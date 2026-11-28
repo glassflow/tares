@@ -867,9 +867,12 @@ def stop_procs():
 
 
 def settle(pid):
-    """Wait until psutil can read the command line of pid (a process just started may not show it yet)."""
-    for _ in range(100):
-        if cc._command_line(pid):
+    """Wait until pid shows its own command line. A process just started may show none yet, or, between
+    fork and exec, this test's own command line, which would be read as the child's."""
+    own = cc._command_line(os.getpid())
+    for _ in range(200):
+        line = cc._command_line(pid)
+        if line and line != own:
             return
         time.sleep(0.05)
 
