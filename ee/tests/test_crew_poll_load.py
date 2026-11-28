@@ -4,11 +4,12 @@
 The cell is the factory seed (`factory_seed.seed`). Every round trip to Postgres goes through the
 proxy of `tests/pg_wire.py`, which holds it back so that one round trip costs about ROUND_TRIP_MS, as
 a cloud cell's database through PgBouncer does (the proxy's own cost is measured first and taken off
-the delay; the run prints what one round trip cost). Two loads run, LOAD_SECONDS each:
+the delay; the run prints what one round trip cost). Two loads run:
 
-- factory-like: 9 crew stations, each making one watch tick (the 6 calls of TICK, one after another)
-  a minute, at times of its own, and 3 console tabs that read a page every 15 seconds;
-- stress: 12 stations that tick together every 2 seconds, and 2 tabs every 5 seconds.
+- factory-like, FACTORY_SECONDS: 9 crew stations, each making one watch tick (the 6 calls of TICK, one
+  after another) a minute, at times of its own, and 3 console tabs that read a page every 15 seconds,
+  each tab moving to the next page of TABS on every read;
+- stress, LOAD_SECONDS: 12 stations that tick together every 2 seconds, and 2 tabs every 5 seconds.
 
 Each request records its time, the time it waited for a connection of the pool, and its status; a
 timer measures how late the event loop runs (its lag). The in-process caches are cleared before every
@@ -37,7 +38,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 
 ROUND_TRIP_MS = 2.0
-LOAD_SECONDS = 20.0
+LOAD_SECONDS = 20.0                 # the stress load
+FACTORY_SECONDS = 90.0              # the factory-like load: long enough for each tab page to be read several times
 STRESS_POOL_WAIT_P95 = 5.0          # ms
 STRESS_LOOP_LAG_P95 = 10.0          # ms
 SLACK = 1.5                         # how far over its FACTORY_OVER p95 a route may read on a slower machine
@@ -162,11 +164,11 @@ async def main() -> int:
             recs[("wait", path.replace(ids["p"], "{p}"))].append(rec["wait"] * 1000)
             recs[("status", path.replace(ids["p"], "{p}"))].append(status)
 
-        async def run(name, stations, tick_every, aligned, tabs, tab_every):
+        async def run(name, stations, tick_every, aligned, tabs, tab_every, seconds):
             recs: dict = collections.defaultdict(list)
             lag: list = []
             rnd = random.Random(7)
-            stop = time.perf_counter() + LOAD_SECONDS
+            stop = time.perf_counter() + seconds
 
             async def loop_lag():
                 while True:
@@ -176,7 +178,7 @@ async def main() -> int:
 
             async def station():
                 if not aligned:
-                    # a tick a minute at a time of its own: in a 20 second run about a third tick
+                    # a tick a minute at a time of its own
                     wait = rnd.uniform(0, tick_every)
                     if wait >= stop - time.perf_counter():
                         return                     # its tick falls after the run
@@ -187,12 +189,15 @@ async def main() -> int:
                     await asyncio.sleep(min(tick_every, max(0.0, stop - time.perf_counter())))
 
             async def tab(i):
-                page = TABS[i % len(TABS)].format(**ids)
+                # each tab moves to the next page on every read, so every page is read by every tab
+                # and gets several samples, not one
+                k = i
                 await asyncio.sleep(rnd.uniform(0, tab_every) if not aligned else 0)
                 while time.perf_counter() < stop:
                     for _, clear in caches:
                         clear()
-                    await call(page, recs)
+                    await call(TABS[k % len(TABS)].format(**ids), recs)
+                    k += 1
                     await asyncio.sleep(min(tab_every, max(0.0, stop - time.perf_counter())))
 
             lt = asyncio.create_task(loop_lag())
@@ -221,8 +226,8 @@ async def main() -> int:
                   f"max {res['lag_max']:.0f} ms")
             return res
 
-        factory = await run("factory-like", 9, 60.0, False, 3, 15.0)
-        stress = await run("stress", 12, 2.0, True, 2, 5.0)
+        factory = await run("factory-like", 9, 60.0, False, 3, 15.0, FACTORY_SECONDS)
+        stress = await run("stress", 12, 2.0, True, 2, 5.0, LOAD_SECONDS)
         await cx.aclose()
     wire.stop()
 

@@ -496,6 +496,14 @@ async def private_shares():
             plan = (await read(key("kbo2", bo))).json()["plan"]
             got = [(x["name"], x["share_text"]) for x in plan["by_project"]]
             ck("a project in view under 1% is left out", got == [("project-a", "99%")], got)
+            # who may not read the page at all (these were in test_factory_crew_cache, TR-1828)
+            token = "nvf_kproj_kproj-secret-for-the-test"
+            store.insert_api_key("kproj", "kproj", "nvf_kproj", hashlib.sha256(token.encode()).hexdigest(),
+                                 ["read"], project="uc_a")
+            r = await cx.get("/api/factory/crew", headers={"Authorization": f"Bearer {token}"})
+            ck("a project key may not read the page", r.status_code == 403, r.status_code)
+            r = await cx.get("/api/factory/crew", headers={"Authorization": "Bearer nope"})
+            ck("nor may an unknown token", r.status_code == 401, r.status_code)
 
 
 def desk(store, text, hours_ago, to=None, project=None, blocking=False, assumptions=(), **more) -> str:

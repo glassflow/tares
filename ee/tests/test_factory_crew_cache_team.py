@@ -113,10 +113,23 @@ async def main():
 
         print("== a change to the people shows on the next read (nothing is kept, TR-1828) ==")
 
+        # the Crew page names no people, so what is checked is that the read after the write goes to
+        # the database (its people included) instead of being answered from anything kept
+        from sqlalchemy import event
+        ran: list = []
+
+        def count(conn, cursor, statement, *a):
+            ran.append(statement)
+        event.listen(store.sessions_db.engine, "before_cursor_execute", count)
+
         async def drops(label, write):
             before = await page("alex")
             out = await write()
-            ck(label, (await page("alex")) is not None and before is not None)
+            ran.clear()
+            after = await page("alex")
+            people = [x for x in ran if "people" in x.lower()]
+            ck(label, before is not None and isinstance(after, dict) and "builders" in after and people,
+               (len(ran), len(people)))
             return out
 
         await drops("someone added from the People page", lambda: send(

@@ -244,7 +244,17 @@ class ClaudeUsageStore:
 
     def latest_rate_limits(self) -> tuple | None:
         """(when, rate_limits, person id or None) from the newest status line report that carried
-        the plan's limits."""
+        the plan's limits. Read once per request: the request's read context keeps the answer."""
+        ctx = reads.current()
+        key = (id(self.sessions_db), "latest_rate_limits")
+        if ctx is not None and ctx.on and key in ctx.kept:
+            return reads.own(ctx.kept[key])
+        got = self._latest_rate_limits()
+        if ctx is not None and ctx.on:
+            ctx.kept[key] = got
+        return reads.own(got)
+
+    def _latest_rate_limits(self) -> tuple | None:
         m = session_meters
         q = (select(m.c.status_at, m.c.status, m.c.status_person)
              .where(m.c.status.like('%"rate_limits"%'))

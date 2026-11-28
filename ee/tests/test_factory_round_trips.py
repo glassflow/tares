@@ -117,6 +117,41 @@ def group_of(name: str) -> str:
 # route reads each table once, whatever the size of the cell.
 GROWS: dict = {}
 
+# Routes that read a table in more than one statement, against rule 2 ("one statement per table per
+# request"): {route: {table: (statements, why)}}. A route reading a table more often than named here fails.
+REPEATS: dict = {
+    "home": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
+    "home_team": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
+    "crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
+    "crew_crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
+    "projects": {"tickets": (3, "the tickets, their progress counted in SQL (a GROUP BY), and the repos of each project")},
+    "project": {"session_stations": (2, "the project's stations, and the stations' roll-up that reads them with their meters"),
+                "assumptions": (2, "the cell's open assumptions for the waiting list, and the project's own list")},
+    "project_big": {"session_stations": (2, "the project's stations, and the stations' roll-up that reads them with their meters"),
+                    "assumptions": (2, "the cell's open assumptions for the waiting list, and the project's own list")},
+    "project_tickets": {"tickets": (2, "the board's projects, and the tickets in review of every project for the review queue (a rule-2 miss the report names)"), "session_stations": (2, "the project's stations, and the stations' roll-up that reads them with their meters")},
+    "project_tickets_list": {"tickets": (2, "the board's projects, and the tickets in review of every project for the review queue (a rule-2 miss the report names)"), "session_stations": (2, "the project's stations, and the stations' roll-up that reads them with their meters")},
+    "tickets": {"tickets": (2, "the board's projects, and the tickets in review of every project for the review queue (a rule-2 miss the report names)"), "session_stations": (2, "the project's stations, and the stations' roll-up that reads them with their meters")},
+    "tickets_list": {"tickets": (2, "the board's projects, and the tickets in review of every project for the review queue (a rule-2 miss the report names)"), "session_stations": (2, "the project's stations, and the stations' roll-up that reads them with their meters")},
+    "project_merge_queue": {"merge_queue": (3, "the open rows (a set), the rows sent back and the merged rows: three filters, of every project")},
+    "project_docs": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
+    "project_doc_open": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
+    "ticket_big": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
+    "doc": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
+    "crew_builder_brief": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
+    "crew_project_docs": {"docs": (3, "the list holds each doc's size, not its body; each of the two bodies is read alone, by id")},
+    "settings": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys"), "docs": (2, "the list holds each doc's size; the skills' bodies are read by kind")},
+    "people": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
+    "settings_keys": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
+    "report": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
+    "report_plain": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
+    "crew_member": {"session_lines": (2, "how many lines the session has, and the page of them")},
+    "crew_tool": {"session_lines": (2, "how many lines the session has, and the page of them")},
+    "settings_usage_model": {"model_usage": (5, "five sums: in all, by surface, by key, by provider and by day")},
+    "crew_brief": {"tickets": (2, "the project's tickets, and the tickets of the pull request's repo (a rule-2 miss the report names)"),
+                   "review_findings": (2, "the ticket's findings, and the recurring ones of the project (a rule-2 miss the report names)")},
+}
+
 # (statements, round trips) of each route on the factory seed, Postgres. Filled from a run with --record
 # (TR-1830, the read layer).
 BUDGET: dict = {
@@ -124,7 +159,7 @@ BUDGET: dict = {
     "licence": (2, 2),
     "health": (1, 1),
     "capabilities": (2, 2),
-    "brain": (7, 7),
+    "brain": (5, 5),
     "setup_progress": (10, 10),
     "home": (27, 27),
     "answers": (5, 5),
@@ -133,19 +168,19 @@ BUDGET: dict = {
     "project": (28, 28),
     "project_big": (28, 28),
     "milestone_summary": (12, 12),
-    "other_project_summary": (8, 8),
+    "other_project_summary": (7, 7),
     "project_github": (7, 7),
     "project_merge_queue": (16, 16),
     "project_docs": (7, 7),
     "project_doc_open": (7, 7),
-    "project_tickets": (26, 26),
+    "project_tickets": (25, 25),
     "ticket": (15, 15),
     "ticket_big": (19, 19),
-    "tickets": (26, 26),
-    "tickets_list": (26, 26),
+    "tickets": (25, 25),
+    "tickets_list": (25, 25),
     "reviews": (13, 13),
     "report": (12, 16),
-    "crew": (16, 16),
+    "crew": (15, 15),
     "crew_member": (11, 13),
     "crew_tool": (10, 12),
     "docs": (5, 5),
@@ -163,7 +198,7 @@ BUDGET: dict = {
     "settings_usage_model": (6, 6),
     "settings_claude_usage": (6, 6),
     "settings_keys": (5, 5),
-    "projects_list": (8, 8),
+    "projects_list": (7, 7),
     "areas": (3, 3),
     "slack_channels": (2, 2),
     "setup": (12, 12),
@@ -174,7 +209,7 @@ BUDGET: dict = {
     "slack_bot_token": (2, 2),
     "slack_signing_secret": (2, 2),
     "home_team": (27, 27),
-    "project_tickets_list": (26, 26),
+    "project_tickets_list": (25, 25),
     "reviews_project": (13, 13),
     "report_plain": (12, 16),
     "factory_integrations": (4, 4),
@@ -201,7 +236,7 @@ BUDGET: dict = {
     "crew_merge_ready": (1, 1),
     "crew_release_ready": (1, 1),
     "crew_integrations_effective": (4, 4),
-    "crew_project": (7, 7),
+    "crew_project": (6, 6),
     "crew_project_crew": (8, 8),
 }
 
@@ -238,6 +273,38 @@ def table_names() -> set:
 
 
 _NAMED = re.compile(r'\b(?:FROM|JOIN)\s+"?([a-z_][a-z0-9_]*)"?', re.I)
+
+
+_TOP_FROM = re.compile(r'\bFROM\s+"?([a-z_][a-z0-9_]*)"?', re.I)
+
+
+def main_tables(sql: str) -> set:
+    """The tables a statement reads as its own: the ones after a FROM outside any parentheses, and
+    those of a parenthesised select that stands in for a table (after FROM) or is a part of a UNION.
+    A table only joined, or read in a scalar subquery, is not counted: the caller's statement reads
+    the key and its person in one (TR-1828)."""
+    depth, flat, groups, start = 0, [], [], 0
+    for i, ch in enumerate(sql):
+        if ch == "(":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                groups.append((start, i))
+                flat.append("0")       # a group stands as one token that is not a table's name
+                continue
+        flat.append(ch if depth == 0 and ch not in "()" else " ")
+    out = set(_TOP_FROM.findall("".join(flat)))
+    for a, b in groups:
+        before = sql[:a].rstrip().upper()
+        after = sql[b + 1:].lstrip().upper()
+        inner = sql[a + 1:b]
+        if inner.lstrip().upper().startswith(("SELECT", "WITH", "(")) and (
+                before == "" or before.endswith(("FROM", "UNION ALL", "UNION")) or after.startswith("UNION")):
+            out |= main_tables(inner)
+    return out
 
 
 def tables_of(statements: list, known: set) -> list:
@@ -337,7 +404,10 @@ async def read_cell(which: str, out_path: str) -> None:
                            "statements": len(stmts),
                            "round_trips": trips["round_trips"], "wire": trips, "tables": tables_of(stmts, known),
                            "per_table": dict(collections.Counter(
-                               (_NAMED.search(x).group(1) if _NAMED.search(x) else x[:20]) for x in stmts))}
+                               t for x in stmts for t in main_tables(x) if t in known))}
+                    # the statements of a table read more than once, to name them when a check fails
+                    rec["repeated"] = {t: [" ".join(x.split())[:160] for x in stmts if t in main_tables(x)]
+                                       for t, n in rec["per_table"].items() if n > 1}
                     seen.add((rec["round_trips"], rec["statements"]))
                     if best is None or (rec["round_trips"], rec["statements"]) < (best["round_trips"], best["statements"]):
                         best = rec
@@ -440,6 +510,16 @@ def check(cells: dict) -> None:
         floor = b[1] - max(SLACK_MIN, int(b[1] * SLACK))
         ck(f"{name}: {r['round_trips']} round trips not far under {b[1]}", r["round_trips"] >= floor,
            f"lower its budget to ({r['statements']}, {r['round_trips']})")
+        repeats = {t: n for t, n in (r.get("per_table") or {}).items()
+                   if n > 1 and re.fullmatch(r"[a-z_][a-z0-9_]*", t)}
+        allowed = REPEATS.get(name, {})
+        over = {t: n for t, n in repeats.items() if n > allowed.get(t, (1,))[0]}
+        ck(f"{name} reads each table once (rule 2), but for REPEATS", not over,
+           f"read more than once: {over}; REPEATS allows {dict((t, v[0]) for t, v in allowed.items())}; "
+           + " | ".join(f"{t}: " + " || ".join((r.get("repeated") or {}).get(t, [])) for t in over))
+        stale = {t for t, v in allowed.items() if repeats.get(t, 1) < v[0]}
+        ck(f"{name}: REPEATS is not above what it reads", not stale,
+           f"lower or remove REPEATS[{name!r}] for {sorted(stale)}: {repeats}")
         group = group_of(name)
         if name in OVER_GROUP:
             ck(f"{name} is still over its group's budget, as OVER_GROUP says",

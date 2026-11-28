@@ -327,8 +327,8 @@ _WARNED: set = set()
 
 
 class Reads:
-    """What one request read, by set. Opened for every request (`ReadsMiddleware`) at CELL; a
-    route's `route(...)` sets its scope."""
+    """What one request read, by set. Opened for every GET and HEAD request (`ReadsMiddleware`) at
+    CELL; a route's `route(...)` sets its scope. The request's first write ends it."""
 
     def __init__(self, scope: Scope = CELL):
         self.scope = scope
@@ -346,9 +346,11 @@ class Reads:
         self.kept.clear()
 
     def wrote(self) -> None:
-        """A write ran: nothing loaded before it is served again. What the request reads after it
-        is read afresh, and kept until the next write."""
+        """A write ran: the context ends (plan 1.2). Nothing loaded before it is served again, and
+        nothing read after it is kept: a read inside the write's transaction, or one that waited
+        on a lock the write holds, reads the database itself."""
         with self._lock:
+            self.on = False
             self.kept.clear()
             self.writes += 1
 
@@ -606,7 +608,9 @@ class ReadsMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http":
+        # only a read request reads through sets: a POST, PUT or DELETE checks what it is about to
+        # change against the database itself, never against rows it read before a lock or an await
+        if scope["type"] != "http" or scope.get("method") not in ("GET", "HEAD"):
             await self.app(scope, receive, send)
             return
         ctx = Reads()

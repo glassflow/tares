@@ -5,7 +5,8 @@ On the store, inside a read context:
 - a narrower scope inside the request's (one project of OPEN) is answered without a statement;
 - an ask the scope does not cover raises under TARES_READS_STRICT=1, and runs its own statement
   without it;
-- a write empties the context: what was read before it is read again after it;
+- a write ends the context: what was read before it is read again after it, and nothing read after
+  it is kept; a POST, PUT or DELETE has no context at all;
 - the readers answer the same with a context and without one (a background job, the CLI);
 - a reader hands out its own copy: a caller that changes what it got changes no one else's.
 On the daemon: every request has a context, auth on or off; two requests share nothing, so a read
@@ -161,8 +162,8 @@ def store_cases(store):
         got = store.get_setting("reads.a")
         n_after = c.n
         again = store.get_setting("reads.a")
-    ck("a write empties the context: the read after it sees the write", got == "9", got)
-    ck("and what is read after the write is kept until the next one", c.n == n_after, (n_after, c.sql))
+    ck("a write ends the context: the read after it sees the write", got == "9", got)
+    ck("and nothing read after the write is kept", c.n > n_after and again == "9", (n_after, c.n, again))
     store.set_setting("reads.a", "1")
 
     with Counter(store) as c, request():
@@ -240,6 +241,10 @@ async def daemon_cases():
             await cx.get("/api/settings/slack-bot-token")
             ck("two requests share none", first and not any(s is first[0] for s in seen if s))
             ck("a request's context is closed when it ends", first and not first[0].on)
+            seen.clear()
+            await cx.put("/api/settings/slack-bot-token", json={"token": "xoxb-reads"})
+            ck("a PUT has no read context: what it checks is read from the database",
+               seen and not any(seen), seen)
             store.get_setting = real
             before = (await cx.get("/api/projects")).json()["projects"]
             r = await cx.post("/api/projects", json={"template": "custom", "name": "Made between reads",

@@ -250,6 +250,12 @@ def _decisions(scope):
 
 reads.define("decisions", _decisions, column="project")
 
+# every repo's chosen decision folders (a small table: a few folders per connected repo), so the
+# brain's list reads them once for all its repos
+reads.define("brain_folders", lambda scope: select(
+    brain_folders_table.c.repo, brain_folders_table.c.path, brain_folders_table.c.chosen_by,
+    brain_folders_table.c.chosen_at).order_by(brain_folders_table.c.repo, brain_folders_table.c.path))
+
 reads.define("open_merges", lambda scope: select(queue_table).where(
     queue_table.c.state.in_(FactoryStore.MERGE_OPEN)).order_by(*FactoryStore._mq_order()))
 
@@ -1090,6 +1096,14 @@ class FactoryStore:
             if {r["milestone"] for r in rows} == want:
                 return [{"project": r["project"], "milestone": r["milestone"], "id": r["id"],
                          "status": r["status"]} for r in rows]
+        elif ctx is not None and ctx.on:
+            # a CELL route (the Tickets board) that read the tickets of a list of projects: each set
+            # holds whole projects, so a milestone found in one has all its tickets there
+            for got in ctx.read_rows(self.sessions_db, "tickets"):
+                rows = [r for r in got if r["milestone"] in want]
+                if {r["milestone"] for r in rows} == want:
+                    return [{"project": r["project"], "milestone": r["milestone"], "id": r["id"],
+                             "status": r["status"]} for r in rows]
         t = tickets_table
         with self.sessions_db.read() as conn:
             rows = conn.execute(select(t.c.project, t.c.milestone, t.c.id, t.c.status).where(
@@ -1783,8 +1797,8 @@ class FactoryStore:
         return {"id": r.id, "number": r.number, "label": f"D{r.number}", "project": r.project,
                 "question": r.question, "context": r.context or "", "options": reads.own(r.options or []),
                 "recommendation": r.recommendation, "why": r.why, "blocks": r.blocks or "",
-                "tickets": r.tickets or [], "blocking": bool(r.blocking),
-                "asked_by": r.asked_by, "assumptions": r.assumptions or [],
+                "tickets": reads.own(r.tickets or []), "blocking": bool(r.blocking),
+                "asked_by": r.asked_by, "assumptions": reads.own(r.assumptions or []),
                 "state": r.state, "reason": r.reason, "created_at": r.created_at,
                 "closed_at": closed, "station": r.station, "command": r.command,
                 "person_id": r.person_id, "to_person_id": r.to_person_id}
@@ -2341,13 +2355,11 @@ class FactoryStore:
 
     def list_brain_folders(self, repo: str) -> list[dict]:
         """The decision folders chosen for `repo`, by path: {path, chosen_by, chosen_by_name, chosen_at}."""
-        t = brain_folders_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t.c.path, t.c.chosen_by, t.c.chosen_at)
-                                .where(t.c.repo == repo).order_by(t.c.path)).fetchall()
-        refs = self._person_refs(r[1] for r in rows)
-        return [{"path": r[0], "chosen_by": r[1], "chosen_by_name": (refs.get(r[1]) or {}).get("name"),
-                 "chosen_at": r[2]} for r in rows]
+        rows = self._rows("brain_folders").where("repo", repo)     # in path order, as read
+        refs = self._person_refs(r["chosen_by"] for r in rows)
+        return [{"path": r["path"], "chosen_by": r["chosen_by"],
+                 "chosen_by_name": (refs.get(r["chosen_by"]) or {}).get("name"),
+                 "chosen_at": r["chosen_at"]} for r in rows]
 
     def set_brain_folders(self, repo: str, paths: list[str], by: str | None, at) -> tuple[list[str], list[str]]:
         """Make `paths` the repo's chosen folders. A folder already chosen keeps its chooser and date.

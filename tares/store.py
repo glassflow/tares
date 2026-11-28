@@ -1471,8 +1471,9 @@ class Store(FactoryStore, ClaudeUsageStore):
             return self._ensure_default_project()
 
     def default_project_id_if_any(self) -> str | None:
-        with self._swrite:
-            return self._default_project_if_any()
+        # a read only, so not under the write lock: a read under it skips the request's sets, and
+        # the default project is made (under the lock) before its setting names it
+        return self._default_project_if_any()
 
     def _default_project_if_any(self) -> str | None:
         """The default project's id when the cell has one, never creating it. Called with the
