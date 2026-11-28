@@ -68,6 +68,7 @@ async def main():
             return await cx.request(method, path, json=body, params=params or None)
 
     async def get(who, path, **params):
+        fh.clear_cache()
         return await call(who, "GET", path, **params)
 
     async with app.router.lifespan_context(app):
