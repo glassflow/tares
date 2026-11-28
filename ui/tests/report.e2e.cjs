@@ -1225,8 +1225,10 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          await page.getByRole("heading", { level: 1, name: "Report", exact: true }).isVisible()
          && await page.getByTestId("report-pickers").isVisible() && (await sections(page)).join("|") === SECTIONS.join("|"));
       if (width === 390) {
-        ck(`${tag}: the slim bar keeps Menu and search`, await page.getByTestId("menu-button").isVisible()
-           && await page.getByTestId("edition-search-button").isVisible());
+        // the ask button shows only on a cell with the Second Brain (TR-1823); this cell has none
+        ck(`${tag}: the slim bar keeps Menu, and no ask button without a Second Brain`,
+           await page.getByTestId("menu-button").isVisible()
+           && (await page.getByTestId("edition-search-button").count()) === 0);
       } else {
         ck(`${tag}: the menu stays, with Report in it`, await page.getByTestId("edition-menu").getByTestId("menu-report").isVisible());
       }
