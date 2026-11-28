@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import functools
 import logging
 import os
@@ -37,6 +38,9 @@ _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('tares_session_store_migrate'
 # times; the metric counts them and a test asserts there are none.
 ON_LOOP: dict[str, int] = {}
 _ON_LOOP_MAX = 200
+# A list a caller sets to hear every on-loop statement of its own context (a test, around one
+# request): unlike ON_LOOP it is never capped, so a seed's places cannot hide a route's.
+ON_LOOP_HERE: contextvars.ContextVar = contextvars.ContextVar("tares_on_loop_here", default=None)
 
 
 def _where() -> str:
@@ -77,9 +81,14 @@ def _seen(conn, cursor, statement, parameters, context, executemany) -> None:
     metrics.db_statement()
     if _on_loop():
         where = _where()
+        here = ON_LOOP_HERE.get()
+        if here is not None:
+            here.append(where)
         if where in ON_LOOP or len(ON_LOOP) < _ON_LOOP_MAX:
             if where not in ON_LOOP:
-                log.warning("a database statement ran on the event loop: %s", where)
+                # debug, not warning: the store's own start-up reads run on the loop, and a line on
+                # stderr there changes what `tares factory` prints (the parity scenarios)
+                log.debug("a database statement ran on the event loop: %s", where)
             ON_LOOP[where] = ON_LOOP.get(where, 0) + 1
         metrics.db_on_loop()
 

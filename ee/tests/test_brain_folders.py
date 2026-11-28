@@ -251,6 +251,22 @@ async def main():
         r = await cx.get("/api/brain")
         ck("GET /api/brain lists each repo's folders", {x["repo"]: x["folders"] for x in r.json()["repos"]}["acme/two"] == ["decisions", "docs/adr"], r.text[:300])
 
+        print("== two changes at once ==")
+        import threading
+        done = threading.Event()
+
+        def watch():
+            if not done.wait(15):
+                print("  FAIL two PUT folders at once answer: the event loop is stuck", flush=True)
+                os._exit(1)
+        threading.Thread(target=watch, daemon=True).start()
+        rs = await asyncio.gather(cx.put(FOLDERS, json={"folders": ["docs/adr"]}),
+                                  cx.put(FOLDERS, json={"folders": ["docs/adr", "decisions"]}))
+        done.set()
+        ck("two PUT folders at once both answer (the repo lock is never held across an await)",
+           [r.status_code for r in rs] == [200, 200], str([(r.status_code, r.text[:100]) for r in rs]))
+        await cx.put(FOLDERS, json={"folders": ["docs/adr"]})
+
         print("== refused folders on connect ==")
         before = (len(store.list_brain_repos()), len(lore.requests), len(changes))
 

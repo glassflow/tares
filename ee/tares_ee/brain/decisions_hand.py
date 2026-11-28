@@ -404,8 +404,8 @@ def register_routes(app, deps) -> None:
         project = (project or "").strip()
         if not 1 <= limit <= 200:
             deps.err(ValueError("limit: a whole number from 1 to 200."))
-        private, known = privacy()
-        viewer, pnames = viewer_of(request), project_names()
+        private, known = await asyncio.to_thread(privacy)
+        viewer, pnames = await asyncio.to_thread(lambda: (viewer_of(request), project_names()))
 
         def wanted(d: dict) -> bool:
             if not visible(d, private, known):

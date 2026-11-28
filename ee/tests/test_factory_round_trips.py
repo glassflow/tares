@@ -305,18 +305,25 @@ async def read_cell(which: str, out_path: str) -> None:
             for name, template, has in routes():
                 path = template.format(**ids)
                 best = None
-                for _ in range(2):
+                seen: set = set()
+                for attempt in range(3):
+                    # two tries, and a third when they differ: a background job's statement on the wire
+                    # lands in one try, never in the lowest of three
+                    if attempt == 2 and len(seen) == 1:
+                        break
                     for _, clear in caches:
                         clear()
                     await asyncio.sleep(0.05)              # let a job a call started finish first
                     stmts: list = []
-                    loop_before = dict(session_store.ON_LOOP)
+                    here: list = []
+                    loop_token = session_store.ON_LOOP_HERE.set(here)
                     token = counter.set(stmts)
                     before = wire.counts()
                     try:
                         resp = await cx.get(path)
                     finally:
                         counter.reset(token)
+                        session_store.ON_LOOP_HERE.reset(loop_token)
                     await asyncio.sleep(0.02)
                     trips = wire.since(before, wire.counts())
                     # the pool's ping is a SELECT 1 on the wire, as is /health's own statement: the
@@ -324,10 +331,11 @@ async def read_cell(which: str, out_path: str) -> None:
                     trips["ping"] = trips["ping"] + trips["statement"] - len(stmts)
                     trips["statement"] = len(stmts)
                     bad = pt.answers_with_content(resp, has)
-                    on_loop = sorted(w for w, n in session_store.ON_LOOP.items() if n > loop_before.get(w, 0))
+                    on_loop = sorted(set(here))
                     rec = {"path": path, "status": resp.status_code, "bad": bad, "on_loop": on_loop,
                            "statements": len(stmts),
                            "round_trips": trips["round_trips"], "wire": trips, "tables": tables_of(stmts, known)}
+                    seen.add((rec["round_trips"], rec["statements"]))
                     if best is None or (rec["round_trips"], rec["statements"]) < (best["round_trips"], best["statements"]):
                         best = rec
                 result["routes"][name] = best
