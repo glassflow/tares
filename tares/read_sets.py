@@ -489,7 +489,7 @@ class Reads:
 def _caller() -> str:
     import traceback
     frames = [f for f in traceback.extract_stack() if "/tares" in f.filename and "site-packages" not in f.filename
-              and not f.filename.endswith(("reads.py", "/store.py", "factory_store.py", "claude_usage_store.py"))]
+              and not f.filename.endswith(("read_sets.py", "/store.py", "factory_store.py", "claude_usage_store.py"))]
     return " < ".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in reversed(frames[-4:]))
 
 

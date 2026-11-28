@@ -114,12 +114,17 @@ async def main():
             # a statement on the loop is counted, and named
             print("== a statement on the event loop ==")
             n = sample(body, "tares_db_on_loop_statements_total") or 0
-            store.get_setting("nothing")           # this coroutine runs on the loop
+            here: list = []
+            token = session_store.ON_LOOP_HERE.set(here)
+            try:
+                store.get_setting("nothing")       # this coroutine runs on the loop
+            finally:
+                session_store.ON_LOOP_HERE.reset(token)
             body = (await cx.get("/metrics")).text
             ck("it is counted", (sample(body, "tares_db_on_loop_statements_total") or 0) >= n + 1,
                str(sample(body, "tares_db_on_loop_statements_total")))
             ck("it is named by the code that ran it",
-               any("test_db_metrics.py" in w for w in session_store.ON_LOOP), str(session_store.ON_LOOP))
+               bool(here) and all("test_db_metrics.py" in w for w in here), str(here))
     print(f"\n{PASS} passed, {FAIL} failed")
     return FAIL
 

@@ -61,7 +61,10 @@ def main() -> int:
     from sqlalchemy.exc import DBAPIError
     from tares.store import Store
     store = Store(tempfile.mkdtemp(prefix="tares-reconnect-"))
-    ck("the store is on Postgres", store.sessions_db.dialect == "postgresql")
+    if store.sessions_db.dialect != "postgresql":
+        # CI's sqlite job sets TARES_TEST_PG without the harness that moves the store there
+        print("skipped: the reconnect is a Postgres case (the store is on SQLite)")
+        return 0
     store.set_setting("reconnect.a", "1")
 
     print("== a read after the connections were ended ==")

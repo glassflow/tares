@@ -245,10 +245,14 @@ def register_routes(app, deps) -> None:
                     source = str(made.get("id") or "")
                     if not source:
                         raise LoreError("The brain did not say which repo it made.")
-                    with lock:
-                        added = await asyncio.to_thread(store.add_brain_repo, repo, source, by, now_utc())
-                        if added and chosen.get(repo):
-                            await asyncio.to_thread(store.set_brain_folders, repo, chosen[repo], by, now_utc())
+                    def add(repo=repo, source=source):
+                        # The lock is a thread lock: it is taken in the worker, never across an await.
+                        with lock:
+                            added = store.add_brain_repo(repo, source, by, now_utc())
+                            if added and chosen.get(repo):
+                                store.set_brain_folders(repo, chosen[repo], by, now_utc())
+                            return added
+                    added = await asyncio.to_thread(add)
                     if added:
                         done.append(repo)
                         decisions.wake()   # its linked projects' docs go in now, not at the next interval
@@ -513,9 +517,15 @@ def register_routes(app, deps) -> None:
         if indexer.is_removing(repo) or repo in removals:
             deps.err(ValueError(f"{repo} is being removed"), 409)
         person = await asyncio.to_thread(deps.current_person, request)
-        with lock:
-            if (await asyncio.to_thread(store.get_brain_repo, repo)) is None:
-                deps.err(KeyError(f"{repo} is not connected to the brain"), 404)
-            added, removed = await asyncio.to_thread(store.set_brain_folders, repo, paths, person["id"] if person else None, now_utc())
+        def change():
+            # The lock is a thread lock: it is taken in the worker, never across an await.
+            with lock:
+                if store.get_brain_repo(repo) is None:
+                    return None
+                return store.set_brain_folders(repo, paths, person["id"] if person else None, now_utc())
+        changed = await asyncio.to_thread(change)
+        if changed is None:
+            deps.err(KeyError(f"{repo} is not connected to the brain"), 404)
+        added, removed = changed
         await folders_mod.notify(repo, added, removed)
         return {"repo": repo, "folders": (await asyncio.to_thread(store.list_brain_folders, repo)), "added": added, "removed": removed}

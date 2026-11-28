@@ -634,7 +634,7 @@ def register(app, h: Deps):
         import asyncio
         guard(request)
         named = github_credentials.credential_name(credential)
-        creds = safe(store.list_github_credentials, []) or []
+        creds = (await asyncio.to_thread(safe, store.list_github_credentials, [])) or []
         dotcom = [c for c in creds if not c.get("api_url")]
         if named:
             creds = [c for c in creds if c["name"] == named]
