@@ -8,6 +8,7 @@ not be read. Reads are cached on the ticket for READ_EVERY seconds.
 """
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import datetime
 from urllib.parse import quote
@@ -291,7 +292,7 @@ async def _tokens(store, repo: str) -> list[tuple[str, str]]:
     credential uses its own API."""
     from .github_credentials import get_token
     out = []
-    for c in store.list_github_credentials():
+    for c in await asyncio.to_thread(store.list_github_credentials):   # never on the event loop
         try:
             out.append((await get_token(store, c["name"], repo),
                         (c.get("api_url") or API).rstrip("/")))

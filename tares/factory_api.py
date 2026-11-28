@@ -304,7 +304,8 @@ async def write_status(store, uid: str, t: dict, stage: str) -> None:
     status = Status(factory_mod.STATUS_OF_STAGE[stage])
     name = ""
     try:
-        name = integrations_resolve.effective("tickets", uid, store=store).integration
+        name = (await asyncio.to_thread(integrations_resolve.effective, "tickets", uid,
+                                        store=store)).integration
         try:
             await _write(store, t, name, status)
         except (ValueError, KeyError) as refused:
@@ -319,7 +320,7 @@ async def write_status(store, uid: str, t: dict, stage: str) -> None:
                 return
     except Exception as e:  # noqa: BLE001 - a status write never fails the route that asked
         print(f"[tares] status write for {t.get('id')} failed: {type(e).__name__}: {e}", flush=True)
-        _keep(store, t, name, status, f"the write failed: {type(e).__name__}")
+        await asyncio.to_thread(_keep, store, t, name, status, f"the write failed: {type(e).__name__}")
 
 
 async def _write(store, t: dict, name: str, status: Status) -> None:
@@ -333,7 +334,7 @@ async def _write(store, t: dict, name: str, status: Status) -> None:
     task.add_done_callback(_WRITING.discard)
     done, _ = await asyncio.wait({task}, timeout=STATUS_WAIT)
     if not done:
-        _keep(store, t, name, status, "the ticket system is slow to answer")
+        await asyncio.to_thread(_keep, store, t, name, status, "the ticket system is slow to answer")
         return
     exc = task.exception()
     if exc is not None:
@@ -455,7 +456,7 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
     if cls is None or not head or not re.match(r"^[0-9a-f]{7,64}$", head):
         return
     if any(r["by"] == name and r["head"] and factory_mod.same_commit(r["head"], head)
-           for r in store.ticket_reviews(t["id"])):
+           for r in await asyncio.to_thread(store.ticket_reviews, t["id"])):
         return                  # the gate has its say on this head: no second call to it
     try:
         v = await cls(store).verdict(PRRef(
@@ -499,7 +500,8 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
         return True
 
     if await asyncio.to_thread(write):
-        await write_status(store, uid, store.get_ticket(uid, t["id"]) or t, "changes")
+        await write_status(store, uid, (await asyncio.to_thread(store.get_ticket, uid, t["id"])) or t,
+                           "changes")
 
 
 async def _refresh(store, uid: str) -> None:
@@ -507,23 +509,27 @@ async def _refresh(store, uid: str) -> None:
     by a `factory/<ref>` branch in the project's repos, only when no other project has a ticket
     in the work with that ref in that repo; a merge seen on GitHub marks the ticket merged even
     when the builder did not."""
-    tickets = store.list_tickets(uid)
-    repos = {t["pr"]["repo"] for t in tickets if t["pr"] and t["pr"].get("repo")}
-    if repos:
-        seen = store.factory_branch_prs(repos)
-        for t in tickets:
-            if t["pr"] or t["stage"] not in ("doing", "review", "changes", "blocked"):
-                continue
-            lab = factory_mod.label(t).upper()
-            hit = next(((r, n) for (r, ref), (_, n) in seen.items() if ref == lab), None)
-            if hit and not store.factory_ref_elsewhere(uid, hit[0], factory_mod.label(t)):
-                t["pr"] = {"repo": hit[0], "number": hit[1], "checked_at": None,
-                           "linked_by": "branch"}
-                store.update_ticket(t["id"], pr=t["pr"])
+    def prelude():
+        # the store's part, in a worker thread: the sync runs on the event loop (TR-1830)
+        tickets = store.list_tickets(uid)
+        repos = {t["pr"]["repo"] for t in tickets if t["pr"] and t["pr"].get("repo")}
+        if repos:
+            seen = store.factory_branch_prs(repos)
+            for t in tickets:
+                if t["pr"] or t["stage"] not in ("doing", "review", "changes", "blocked"):
+                    continue
+                lab = factory_mod.label(t).upper()
+                hit = next(((r, n) for (r, ref), (_, n) in seen.items() if ref == lab), None)
+                if hit and not store.factory_ref_elsewhere(uid, hit[0], factory_mod.label(t)):
+                    t["pr"] = {"repo": hit[0], "number": hit[1], "checked_at": None,
+                               "linked_by": "branch"}
+                    store.update_ticket(t["id"], pr=t["pr"])
+        linked = [t for t in tickets if t["pr"] and t["pr"].get("repo")]
+        lasts = store.last_reviews([t["id"] for t in linked])
+        gate = outside_gate(store, uid)    # an outside review tool: its verdict is read (TR-857)
+        return linked, lasts, gate
+    linked, lasts, gate = await asyncio.to_thread(prelude)
     sem = asyncio.Semaphore(_READS_AT_ONCE)
-    linked = [t for t in tickets if t["pr"] and t["pr"].get("repo")]
-    lasts = store.last_reviews([t["id"] for t in linked])
-    gate = outside_gate(store, uid)    # an outside review tool: its verdict is read (TR-857)
     await asyncio.gather(*(_refresh_one(store, uid, t, sem, gate, lasts.get(t["id"]))
                            for t in linked), return_exceptions=True)
 
@@ -548,26 +554,33 @@ async def _refresh_one(store, uid: str, t: dict, sem: "asyncio.Semaphore",
         reread = True
     elif not _follows(t, pr, last):
         return               # not read again and nothing to write: skip the re-read below
-    cur = store.get_ticket(uid, t["id"])   # re-read: a set_stage may have run meanwhile
-    if cur is None or not cur["pr"] or (cur["pr"].get("repo"), cur["pr"].get("number")) != (
-            pr.get("repo"), pr.get("number")):
+    def apply():
+        # the store's part, in a worker thread: a refresh runs on the event loop (TR-1830)
+        cur = store.get_ticket(uid, t["id"])   # re-read: a set_stage may have run meanwhile
+        if cur is None or not cur["pr"] or (cur["pr"].get("repo"), cur["pr"].get("number")) != (
+                pr.get("repo"), pr.get("number")):
+            return None, None
+        fields: dict = {"pr": pr} if pr is not t["pr"] else {}
+        fields.update(merged_fields(cur, pr))
+        # new commits after the reviewer asked for changes: it is back in review (TR-444)
+        standing = factory_mod.standing_round(store.ticket_reviews(cur["id"]))
+        if (not fields.get("stage") and cur["stage"] == "changes" and standing and pr.get("head")
+                and not verdict_now({"pr": pr}, standing)["current"]):
+            fields["stage"] = "review"
+            store.add_ticket_history(cur["id"], uid, "stage", "review",
+                                     "new commits pushed after the verdict", "github", "github",
+                                     now_utc())
+        if fields:
+            store.update_ticket(cur["id"], touch=not _reread_only(cur, fields), **fields)
+        if fields.get("stage") == "merged":
+            store.add_ticket_history(cur["id"], uid, "stage", "merged",
+                                     "GitHub shows the pull request merged", "github", "github",
+                                     now_utc())
+        return cur, fields
+    cur, fields = await asyncio.to_thread(apply)
+    if cur is None:
         return
-    fields: dict = {"pr": pr} if pr is not t["pr"] else {}
-    fields.update(merged_fields(cur, pr))
-    # new commits after the reviewer asked for changes: it is back in review (TR-444)
-    standing = factory_mod.standing_round(store.ticket_reviews(cur["id"]))
-    if (not fields.get("stage") and cur["stage"] == "changes" and standing and pr.get("head")
-            and not verdict_now({"pr": pr}, standing)["current"]):
-        fields["stage"] = "review"
-        store.add_ticket_history(cur["id"], uid, "stage", "review",
-                                 "new commits pushed after the verdict", "github", "github",
-                                 now_utc())
-    if fields:
-        store.update_ticket(cur["id"], touch=not _reread_only(cur, fields), **fields)
     if fields.get("stage") == "merged":
-        store.add_ticket_history(cur["id"], uid, "stage", "merged",
-                                 "GitHub shows the pull request merged", "github", "github",
-                                 now_utc())
         await write_status(store, uid, cur, "merged")
     elif (watch and reread and (fields.get("stage") or cur["stage"]) == "review"
           and pr.get("state") == "open"):
