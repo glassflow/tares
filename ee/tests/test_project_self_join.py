@@ -411,8 +411,6 @@ async def licensed_cell():
             assert r.status_code == 200, (r.status_code, r.text[:200])
             return {s["key"]: s["done"] for s in r.json()["start"]["steps"]}.get("project")
 
-        from tares import factory_home
-        factory_home.clear_cache()
         first_read = await project_step()   # Home keeps this answer for a few seconds
         ck("someone joining a factory, on no project: the step is open", first_read is False,
            str(first_read))
@@ -423,7 +421,6 @@ async def licensed_cell():
            str(landed(dune)))
         r = await call("lead", "PATCH", f"/api/projects/{dune}", {"scope": "private"})
         assert r.status_code == 200, r.text
-        factory_home.clear_cache()
         ck("once the project is private, joining by yourself no longer ticks it",
            await project_step() is False)
 

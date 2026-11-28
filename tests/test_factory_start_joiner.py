@@ -80,8 +80,6 @@ async def main():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                      timeout=30) as cx:
             async def home(who=root, fresh=True):
-                if fresh:
-                    fh.clear_cache()
                 r = await cx.get("/api/home", headers=who)
                 assert r.status_code == 200, r.text
                 return r.json()

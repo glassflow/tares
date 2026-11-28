@@ -20,7 +20,6 @@ def register(app, h: Deps):
         # the same key the factory home reads: the credential's own name, "console" with no auth
         who = (getattr(request.state, "credential", None) or {}).get("name") or "console"
         (start_steps.hide if hide else start_steps.unhide)(store, who)
-        factory_home.drop_cache(store, request)
         return factory_home.build(store, h.fx, request)["start"]
 
     @app.post(PATH)

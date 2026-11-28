@@ -10,7 +10,7 @@ import uuid
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from .. import factory_home, licence
+from .. import licence
 from .. import providers as providers_mod
 from .. import team as team_mod
 from ..deps import Deps
@@ -193,7 +193,6 @@ def router(deps: Deps) -> APIRouter:
                 if claimed:
                     if picture:
                         claimed = store.update_person(claimed["id"], picture=picture) or claimed
-                    factory_home.clear_cache()   # the kept pages name people
                     return _person_out(claimed)
             with team_mod.ADD_LOCK:   # the seat check and the insert are one step
                 # a creation of this email that held the lock first has made the row since the
@@ -214,7 +213,6 @@ def router(deps: Deps) -> APIRouter:
                                         bool(body.get("is_admin")), via="admin")
             if picture:
                 p = store.update_person(p["id"], picture=picture) or p
-            factory_home.clear_cache()
         except ValueError as e:
             # this handler runs in the thread pool: two creations of one email can both pass the
             # lookup above, and the loser then meets the winner's row. It gets that person (200).
@@ -240,7 +238,6 @@ def router(deps: Deps) -> APIRouter:
             _err(e, 400)
         if not removed:
             raise HTTPException(status_code=404, detail="no such person")
-        factory_home.clear_cache()
         return {"removed": True}
 
     @r.patch("/api/people/{pid}")
@@ -275,7 +272,6 @@ def router(deps: Deps) -> APIRouter:
             _err(e, 409 if "already belongs" in str(e) else 400)
         if not p:
             _err(KeyError(f"no person {pid!r}"), 404)
-        factory_home.clear_cache()
         return _person_out(p)
 
     @r.get("/api/whoami")

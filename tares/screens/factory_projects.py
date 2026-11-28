@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from fastapi import Request
 
 from ..envelope import now_utc
-from .. import request_memo
+from .. import read_sets as reads
 from .. import factory_owners as owners_mod
 from .. import status_words
 from ..factory_home import (_STATE_ORDER, _caller, _count, _dt, _short, for_caller, plain_ago,
@@ -120,7 +120,7 @@ def done_row_for(p: dict, facts: dict, handover: dict | None, now) -> dict | Non
 def register(app, h: Deps):
     store = h.store
     @app.get("/api/factory/projects")
-    @request_memo.page
+    @reads.route(reads.OPEN)
     def factory_projects(request: Request):
         """{projects: [row], counts: {all, building, waiting_on_you, not_started, ready_to_close,
         later, done}, now}. Sorted by state (waiting for you, building, not started, ready to close,

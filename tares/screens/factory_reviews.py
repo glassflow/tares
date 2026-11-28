@@ -14,6 +14,8 @@ every one of them, the API sends them raw.
 """
 from __future__ import annotations
 
+from .. import read_sets as reads
+
 import re
 from urllib.parse import quote
 
@@ -94,6 +96,7 @@ def _row(q: dict, now, milestones: dict[str, list[dict]]) -> dict:
 def register(app, h: Deps):
     store = h.store
     @app.get("/api/factory/reviews")
+    @reads.route(lambda kw: reads.PROJECT(kw["project"]) if kw.get("project") else reads.OPEN)
     def factory_reviews(request: Request, project: str = Query("")):
         """{waiting_for_you: [row], waiting_for_others: [row], with_the_crew: [row], nobody_on_it:
         [row], autonomy_text, project, now}. A pull request that waits for a person's merge is the

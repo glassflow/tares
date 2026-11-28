@@ -17,14 +17,21 @@ count. Per route it records:
 - round trips: what the proxy counted, by kind (ping, begin, commit, rollback, statement);
 - tables: the session store's tables the statements name after FROM or JOIN.
 
+The reads run with TARES_READS_STRICT=1: an ask a route's scope does not cover (tares/read_sets.py)
+raises, so the route answers 500 and fails, and a loop that reads per row cannot hide behind a wide
+statement.
+
 The rules:
 - BUDGET holds each route's (statements, round trips). Over either fails. Far under fails too, so the
   budget follows the code: a route more than SLACK under its round trips asks for the budget to be lowered.
+- Each group has a budget too (GROUP_BUDGET): the routes the crew polls 10, the ones it calls per
+  ticket or launch 18, the console's 30. OVER_GROUP names a route over it, with why.
 - No pool ping: a route whose round trips hold a ping fails.
 - Round trips are the statements plus 2 for each transaction block (its BEGIN and COMMIT), nothing else.
 - The growth run: the same routes on a second cell (GROWN: 4 times the projects, every one handed over,
-  20 more people). A route whose count differs between the two cells fails, unless GROWS names it with
-  the reason it grows; an entry in GROWS for a route that no longer grows fails.
+  20 more people). A route that makes more statements or round trips on the grown cell fails, unless
+  GROWS names it with the reason it grows; an entry in GROWS for a route that no longer grows fails. A
+  route that makes fewer there is printed: a branch the grown cell's data does not reach.
 
 Postgres only: without TARES_TEST_PG it prints a line and passes. The two cells are seeded and read in
 two child processes at once (`--cell factory` and `--cell grown`), each writing its counts to a file.
@@ -33,6 +40,7 @@ two child processes at once (`--cell factory` and `--cell grown`), each writing 
 Run: TARES_TEST_PG=postgresql://... PYTHONPATH=tests/pg_harness .venv/bin/python ee/tests/test_factory_round_trips.py
 """
 import asyncio
+import collections
 import json
 import os
 import re
@@ -85,124 +93,116 @@ CREW_ROUTES = [
     ("crew_project_crew", "/api/projects/{p}/crew", lambda d: isinstance(d, dict)),
 ]
 
-# Routes whose count is allowed to be different on the two cells, each with why. It must be empty once
-# every route reads each table once (TR-1828, PR 2).
-GROWS: dict = {
-    "home": "72 round trips on the factory cell, 74 on the grown one: it reads per row (TR-1828, PR 2)",
-    "projects": "68 round trips on the factory cell, 71 on the grown one: it reads per row (TR-1828, PR 2)",
-    "project": "82 round trips on the factory cell, 84 on the grown one: it reads per row (TR-1828, PR 2)",
-    "project_big": "82 round trips on the factory cell, 84 on the grown one: it reads per row (TR-1828, PR 2)",
-    "milestone_summary": "108 round trips on the factory cell, 78 on the grown one: it reads per row (TR-1828, PR 2)",
-    "project_merge_queue": "42 round trips on the factory cell, 44 on the grown one: it reads per row (TR-1828, PR 2)",
-    "project_tickets": "68 round trips on the factory cell, 71 on the grown one: it reads per row (TR-1828, PR 2)",
-    "ticket_big": "36 round trips on the factory cell, 35 on the grown one: it reads per row (TR-1828, PR 2)",
-    "tickets": "70 round trips on the factory cell, 72 on the grown one: it reads per row (TR-1828, PR 2)",
-    "tickets_list": "70 round trips on the factory cell, 71 on the grown one: it reads per row (TR-1828, PR 2)",
-    "reviews": "35 round trips on the factory cell, 42 on the grown one: it reads per row (TR-1828, PR 2)",
-    "report": "41 round trips on the factory cell, 89 on the grown one: it reads per row (TR-1828, PR 2)",
-    "crew": "42 round trips on the factory cell, 41 on the grown one: it reads per row (TR-1828, PR 2)",
-    "crew_member": "57 round trips on the factory cell, 150 on the grown one: it reads per row (TR-1828, PR 2)",
-    "docs": "39 round trips on the factory cell, 132 on the grown one: it reads per row (TR-1828, PR 2)",
-    "doc": "42 round trips on the factory cell, 135 on the grown one: it reads per row (TR-1828, PR 2)",
-    "settings": "111 round trips on the factory cell, 238 on the grown one: it reads per row (TR-1828, PR 2)",
-    "projects_list": "73 round trips on the factory cell, 259 on the grown one: it reads per row (TR-1828, PR 2)",
-    "setup": "87 round trips on the factory cell, 121 on the grown one: it reads per row (TR-1828, PR 2)",
-    "home_team": "72 round trips on the factory cell, 74 on the grown one: it reads per row (TR-1828, PR 2)",
-    "project_tickets_list": "68 round trips on the factory cell, 71 on the grown one: it reads per row (TR-1828, PR 2)",
-    "report_plain": "41 round trips on the factory cell, 89 on the grown one: it reads per row (TR-1828, PR 2)",
-    "crew_grants": "5 round trips on the factory cell, 4 on the grown one: it reads per row (TR-1828, PR 2)",
-    "crew_projects": "96 round trips on the factory cell, 76 on the grown one: it reads per row (TR-1828, PR 2)",
-    "crew_tickets": "101 round trips on the factory cell, 71 on the grown one: it reads per row (TR-1828, PR 2)",
-    "crew_builder_brief": "33 round trips on the factory cell, 34 on the grown one: it reads per row (TR-1828, PR 2)",
-    "crew_my_work": "48 round trips on the factory cell, 99 on the grown one: it reads per row (TR-1828, PR 2)",
-    "crew_milestones": "106 round trips on the factory cell, 76 on the grown one: it reads per row (TR-1828, PR 2)",
+# The budget of each group of routes (TARES-2-DB-PLAN.md 1.3): the routes the crew polls, the ones it
+# calls once per ticket or launch, and every other one (the console's).
+POLLED = {"crew_context_asks", "crew_settings", "crew_desk", "crew_grants", "crew_projects", "crew_pace",
+          "crew_monitoring_headers", "crew_review_queue", "crew_my_work", "crew_standup", "crew_crew"}
+PER_TICKET = {"crew_ticket", "crew_brief", "crew_builder_brief", "crew_launch"}
+GROUP_BUDGET = {"polled": 10, "per_ticket": 18, "console": 30}
+# Routes over their group's budget on the factory seed, each with the reason: the plan's numbers came
+# from a seed that never entered these branches (TR-1830 says so in its report).
+OVER_GROUP = {
+    "crew_my_work": "10 tables and the caller: the working docs, the milestones and the ladder's ticket "
+                    "history of the caller's tickets come on top of the plan's six",
+    "crew_builder_brief": "18 tables and the caller: the repo map, the desk, the protocol messages and "
+                          "the doc body come on top of the plan's sixteen",
 }
 
-# (statements, round trips) of each route on the factory seed, Postgres. Filled from a run with --record.
+
+def group_of(name: str) -> str:
+    return "polled" if name in POLLED else "per_ticket" if name in PER_TICKET else "console"
+
+
+# Routes allowed to make more round trips on the grown cell, each with why. Empty since TR-1830: every
+# route reads each table once, whatever the size of the cell.
+GROWS: dict = {}
+
+# (statements, round trips) of each route on the factory seed, Postgres. Filled from a run with --record
+# (TR-1830, the read layer).
 BUDGET: dict = {
-    "whoami": (2, 2),
-    "licence": (3, 3),
+    "whoami": (1, 1),
+    "licence": (2, 2),
     "health": (1, 1),
-    "capabilities": (18, 18),
-    "brain": (8, 8),
-    "setup_progress": (48, 64),
-    "home": (62, 72),
+    "capabilities": (2, 2),
+    "brain": (7, 7),
+    "setup_progress": (10, 10),
+    "home": (27, 27),
     "answers": (5, 5),
     "answer_item": (5, 5),
-    "projects": (56, 68),
-    "project": (70, 82),
-    "project_big": (70, 82),
-    "milestone_summary": (106, 108),
-    "other_project_summary": (11, 11),
-    "project_github": (8, 10),
-    "project_merge_queue": (36, 42),
-    "project_docs": (13, 13),
-    "project_doc_open": (13, 13),
-    "project_tickets": (56, 68),
-    "ticket": (22, 26),
-    "ticket_big": (32, 36),
-    "tickets": (58, 70),
-    "tickets_list": (58, 70),
-    "reviews": (27, 35),
-    "report": (37, 41),
-    "crew": (38, 42),
-    "crew_member": (53, 57),
-    "crew_tool": (17, 21),
-    "docs": (39, 39),
-    "doc": (42, 42),
-    "people": (11, 11),
-    "brain_available": (5, 5),
-    "brain_available_folders": (7, 7),
-    "brain_folders": (6, 6),
-    "brain_updates": (5, 5),
-    "brain_decisions": (5, 5),
-    "settings": (109, 111),
-    "people_list": (3, 3),
-    "settings_providers": (9, 9),
-    "settings_usage": (2, 2),
-    "settings_usage_model": (7, 7),
-    "settings_claude_usage": (11, 11),
-    "settings_keys": (30, 30),
-    "projects_list": (73, 73),
-    "areas": (6, 6),
-    "slack_channels": (3, 3),
-    "setup": (71, 87),
-    "setup_github_repos": (3, 3),
-    "github_integrations": (4, 4),
-    "github_install_link": (4, 4),
-    "me_slack": (5, 5),
-    "slack_bot_token": (5, 5),
-    "slack_signing_secret": (4, 4),
-    "home_team": (62, 72),
-    "project_tickets_list": (56, 68),
-    "reviews_project": (29, 37),
-    "report_plain": (37, 41),
-    "factory_integrations": (42, 84),
+    "projects": (26, 28),
+    "project": (28, 28),
+    "project_big": (28, 28),
+    "milestone_summary": (12, 12),
+    "other_project_summary": (8, 8),
+    "project_github": (7, 7),
+    "project_merge_queue": (16, 16),
+    "project_docs": (7, 7),
+    "project_doc_open": (7, 7),
+    "project_tickets": (26, 26),
+    "ticket": (15, 15),
+    "ticket_big": (19, 19),
+    "tickets": (26, 26),
+    "tickets_list": (26, 26),
+    "reviews": (13, 13),
+    "report": (12, 16),
+    "crew": (16, 16),
+    "crew_member": (11, 13),
+    "crew_tool": (10, 12),
+    "docs": (5, 5),
+    "doc": (6, 6),
+    "people": (5, 5),
+    "brain_available": (4, 4),
+    "brain_available_folders": (5, 5),
+    "brain_folders": (5, 5),
+    "brain_updates": (4, 4),
+    "brain_decisions": (2, 2),
+    "settings": (13, 13),
+    "people_list": (2, 2),
+    "settings_providers": (2, 2),
+    "settings_usage": (1, 1),
+    "settings_usage_model": (6, 6),
+    "settings_claude_usage": (6, 6),
+    "settings_keys": (5, 5),
+    "projects_list": (8, 8),
+    "areas": (3, 3),
+    "slack_channels": (2, 2),
+    "setup": (12, 12),
+    "setup_github_repos": (2, 2),
+    "github_integrations": (3, 3),
+    "github_install_link": (3, 3),
+    "me_slack": (3, 3),
+    "slack_bot_token": (2, 2),
+    "slack_signing_secret": (2, 2),
+    "home_team": (27, 27),
+    "project_tickets_list": (26, 26),
+    "reviews_project": (13, 13),
+    "report_plain": (12, 16),
+    "factory_integrations": (4, 4),
     "crew_context_asks": (4, 4),
-    "crew_settings": (5, 5),
-    "crew_desk": (9, 9),
-    "crew_grants": (5, 5),
-    "crew_projects": (82, 96),
-    "crew_pace": (8, 10),
-    "crew_monitoring_headers": (9, 11),
-    "crew_launch": (22, 26),
-    "crew_review_queue": (12, 20),
-    "crew_ticket_messages": (9, 9),
-    "crew_ticket": (14, 18),
-    "crew_tickets": (99, 101),
-    "crew_brief": (22, 28),
-    "crew_builder_brief": (29, 33),
-    "crew_my_work": (48, 48),
-    "crew_standup": (16, 16),
-    "crew_milestones": (104, 106),
-    "crew_project_docs": (10, 10),
-    "crew_crew": (26, 30),
-    "crew_desk_answered": (7, 7),
-    "crew_merge_ready": (2, 2),
-    "crew_release_ready": (2, 2),
-    "crew_integrations_effective": (23, 51),
-    "crew_project": (9, 9),
-    "crew_project_crew": (19, 21),
+    "crew_settings": (2, 2),
+    "crew_desk": (5, 5),
+    "crew_grants": (4, 4),
+    "crew_projects": (9, 9),
+    "crew_pace": (4, 4),
+    "crew_monitoring_headers": (3, 3),
+    "crew_launch": (7, 7),
+    "crew_review_queue": (10, 10),
+    "crew_ticket_messages": (6, 6),
+    "crew_ticket": (12, 12),
+    "crew_tickets": (8, 8),
+    "crew_brief": (16, 16),
+    "crew_builder_brief": (19, 19),
+    "crew_my_work": (11, 11),
+    "crew_standup": (9, 9),
+    "crew_milestones": (11, 11),
+    "crew_project_docs": (6, 6),
+    "crew_crew": (8, 8),
+    "crew_desk_answered": (5, 5),
+    "crew_merge_ready": (1, 1),
+    "crew_release_ready": (1, 1),
+    "crew_integrations_effective": (4, 4),
+    "crew_project": (7, 7),
+    "crew_project_crew": (8, 8),
 }
 
 
@@ -246,6 +246,7 @@ def tables_of(statements: list, known: set) -> list:
 
 async def read_cell(which: str, out_path: str) -> None:
     import pg_wire
+    os.environ["TARES_READS_STRICT"] = "1"      # an ask outside a route's scope fails the route
     target = os.environ["TARES_TEST_PG"]
     wire = pg_wire.start(target)
     import sitecustomize                         # tests/pg_harness: every Store's schema goes through the proxy
@@ -327,7 +328,9 @@ async def read_cell(which: str, out_path: str) -> None:
                     on_loop = sorted(w for w, n in session_store.ON_LOOP.items() if n > loop_before.get(w, 0))
                     rec = {"path": path, "status": resp.status_code, "bad": bad, "on_loop": on_loop,
                            "statements": len(stmts),
-                           "round_trips": trips["round_trips"], "wire": trips, "tables": tables_of(stmts, known)}
+                           "round_trips": trips["round_trips"], "wire": trips, "tables": tables_of(stmts, known),
+                           "per_table": dict(collections.Counter(
+                               (_NAMED.search(x).group(1) if _NAMED.search(x) else x[:20]) for x in stmts))}
                     if best is None or (rec["round_trips"], rec["statements"]) < (best["round_trips"], best["statements"]):
                         best = rec
                 result["routes"][name] = best
@@ -395,6 +398,8 @@ def check(cells: dict) -> None:
     ck("ROUTES names each route once", len(names) == len(set(names)))
     ck("BUDGET names only routes of ROUTES", set(BUDGET) <= set(names), str(sorted(set(BUDGET) - set(names))))
     ck("GROWS names only routes of ROUTES", set(GROWS) <= set(names), str(sorted(set(GROWS) - set(names))))
+    ck("the groups name only routes of ROUTES", (POLLED | PER_TICKET | set(OVER_GROUP)) <= set(names),
+       str(sorted((POLLED | PER_TICKET | set(OVER_GROUP)) - set(names))))
     print(f"\n  {'route':<28} {'statements':>10} {'trips':>6} {'ping':>5} {'blocks':>6}  {'budget':>9}  tables")
     for name in names:
         r = base["routes"].get(name)
@@ -427,6 +432,13 @@ def check(cells: dict) -> None:
         floor = b[1] - max(SLACK_MIN, int(b[1] * SLACK))
         ck(f"{name}: {r['round_trips']} round trips not far under {b[1]}", r["round_trips"] >= floor,
            f"lower its budget to ({r['statements']}, {r['round_trips']})")
+        group = group_of(name)
+        if name in OVER_GROUP:
+            ck(f"{name} is still over its group's budget, as OVER_GROUP says",
+               r["round_trips"] > GROUP_BUDGET[group], "remove it from OVER_GROUP")
+        else:
+            ck(f"{name}: {r['round_trips']} round trips within the {group} budget {GROUP_BUDGET[group]}",
+               r["round_trips"] <= GROUP_BUDGET[group])
     if base.get("on_loop_anywhere"):
         print("\n  statements on the event loop during the run (a route's or a background job's), by where:")
         for where, n in sorted(base["on_loop_anywhere"].items(), key=lambda x: -x[1]):
@@ -439,13 +451,15 @@ def check(cells: dict) -> None:
         r, g = base["routes"].get(name), grown["routes"].get(name)
         if r is None or g is None:
             continue
-        same = (r["statements"], r["round_trips"]) == (g["statements"], g["round_trips"])
-        if not same:
-            print(f"  {name:<28} {r['round_trips']:>5} / {g['round_trips']:<5}  {GROWS.get(name, 'not in GROWS')}")
+        grows = g["statements"] > r["statements"] or g["round_trips"] > r["round_trips"]
+        if (r["statements"], r["round_trips"]) != (g["statements"], g["round_trips"]):
+            note = GROWS.get(name, "not in GROWS" if grows else
+                             "fewer on the grown cell: a branch its data does not reach")
+            print(f"  {name:<28} {r['round_trips']:>5} / {g['round_trips']:<5}  {note}")
         if name in GROWS:
-            ck(f"{name} still grows, as GROWS says", not same, "remove it from GROWS")
+            ck(f"{name} still grows, as GROWS says", grows, "remove it from GROWS")
         else:
-            ck(f"{name} makes the same round trips on both cells", same,
+            ck(f"{name} makes no more round trips on the grown cell", not grows,
                f"{r['statements']}/{r['round_trips']} on the factory cell, {g['statements']}/{g['round_trips']} on the grown one")
 
 

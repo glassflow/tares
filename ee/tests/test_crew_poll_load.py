@@ -16,9 +16,10 @@ tab's read, so a page is read as a cache would miss it.
 
 It fails on any 5xx, and:
 - stress: the pool wait p95 over STRESS_POOL_WAIT_P95 or the event loop lag p95 over STRESS_LOOP_LAG_P95;
-- factory-like: a route's p95 over its entry in FACTORY_P95 times SLACK and times how much slower this
-  machine is than the one the entries were taken on (`calibrate` of test_factory_page_times, never
-  under 1), or a route with no entry.
+- factory-like: a polled crew route's p95 over POLLED_P95 (100 ms), a console tab's over CONSOLE_P95
+  (250 ms), each times how much slower this machine is than the one the limits were set on
+  (`calibrate` of test_factory_page_times, never under 1). A route in FACTORY_OVER is held to its
+  measured p95 times SLACK instead.
 
 Postgres only: without TARES_TEST_PG it prints a line and passes.
 
@@ -39,25 +40,24 @@ ROUND_TRIP_MS = 2.0
 LOAD_SECONDS = 20.0
 STRESS_POOL_WAIT_P95 = 5.0          # ms
 STRESS_LOOP_LAG_P95 = 10.0          # ms
-SLACK = 1.5                         # how far over its FACTORY_P95 entry a route may read on a slower machine
+SLACK = 1.5                         # how far over its FACTORY_OVER p95 a route may read on a slower machine
 
 TICK = ("/api/crew/context/asks", "/api/crew/settings", "/api/desk", "/api/grants", "/api/crew/projects",
         "/api/crew/pace")
 TABS = ("/api/home", "/api/factory/crew", "/api/factory/projects/{p}", "/api/factory/tickets?sort=open&limit=200")
 
-# p95 in ms of each route under the factory-like load: the run on tares2/TR-1821, before the pool,
-# the ping and the event loop changed (TR-1829), so no route reads slower than it did. A PR that
-# moves one says why.
-FACTORY_P95: dict = {
-    "/api/crew/context/asks": 48,
-    "/api/crew/pace": 78,
-    "/api/crew/projects": 832,
-    "/api/crew/settings": 45,
-    "/api/desk": 83,
-    "/api/factory/crew": 408,
-    "/api/factory/projects/{p}": 722,
-    "/api/grants": 46,
-    "/api/home": 617,
+# The factory-like load's limits (TARES-2-DB-PLAN.md, PR 2): a route the crew polls answers within
+# POLLED_P95 at the p95, a console tab within CONSOLE_P95, times how much slower this machine is.
+POLLED_P95 = 100
+CONSOLE_P95 = 250
+# Routes over their limit today, with the highest p95 measured in three runs (ms) and why; each is held to that p95 times
+# SLACK instead. The time left is the Python that turns the sets' rows into the page, not round trips
+# (TR-1830 says so in its report).
+FACTORY_OVER = {
+    "/api/crew/projects": (169, "9 round trips; the rest is building every hand-over's repos and "
+                                "progress from the tickets of every project"),
+    "/api/factory/projects/{p}": (307, "28 round trips; the rest is the stations' roll-up and the "
+                                       "waiting list built from the sets in Python"),
 }
 
 P = F = 0
@@ -236,17 +236,14 @@ async def main() -> int:
        stress["lag_p95"] < STRESS_LOOP_LAG_P95)
     speed = max(1.0, min(pt.calibrate() for _ in range(3)) / pt.CALIBRATION_REF)
     for k, v in factory["routes"].items():
-        lim = FACTORY_P95.get(k)
-        if lim is None:
-            ck(f"factory-like: {k} has a recorded p95", False, f"measured {v['p95']:.0f} ms")
+        if k in FACTORY_OVER:
+            lim = FACTORY_OVER[k][0] * SLACK
+            ck(f"factory-like: {k} p95 {v['p95']:.0f} ms within its measured {FACTORY_OVER[k][0]} ms "
+               f"x {SLACK} x speed {speed:.2f} (over its target)", v["p95"] <= lim * speed)
             continue
-        ck(f"factory-like: {k} p95 {v['p95']:.0f} ms within {lim} ms x {SLACK} x speed {speed:.2f}",
-           v["p95"] <= lim * SLACK * speed)
-    if "--record" in sys.argv:
-        print("FACTORY_P95 = {")
-        for k, v in factory["routes"].items():
-            print(f'    "{k}": {round(v["p95"])},')
-        print("}")
+        lim = POLLED_P95 if k in TICK else CONSOLE_P95
+        ck(f"factory-like: {k} p95 {v['p95']:.0f} ms within {lim} ms x speed {speed:.2f}",
+           v["p95"] <= lim * speed)
     print(f"\n{P} passed, {F} failed")
     return F
 

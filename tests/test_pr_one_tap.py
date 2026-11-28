@@ -61,7 +61,6 @@ async def main():
                                         headers={"Authorization": f"Bearer {TOKEN}", **h})
 
     async def home():
-        fh._cache.clear()
         async with cx_() as cx:
             r = await cx.get("/api/home")
         assert r.status_code == 200, r.text

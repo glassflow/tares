@@ -154,8 +154,6 @@ async def main():
         store.set_setting(claude_usage.PLAN_SETTING, json.dumps({"at": now_utc().isoformat(), "plan": {"limits": [
             {"kind": "session", "label": "5-hour", "percent": 96, "resets_at": soon,
              "severity": "high", "active": True}]}}))
-        fh_clear = __import__("tares.factory_home", fromlist=["clear_cache"]).clear_cache
-        fh_clear()
         a = (await call("alex", "GET", "/api/factory/settings")).json()["crew"]
         k = (await call("kim", "GET", "/api/factory/settings")).json()["crew"]
         ck("Settings tells the owner the crew is slowed", "96%" in a["pace_text"], a["pace_text"])
@@ -164,21 +162,6 @@ async def main():
         ck("the Crew page says so for the owner only",
            bool(ca.get("pacing")) and not (await call("kim", "GET", "/api/factory/crew")).json().get("pacing"),
            str(ca.get("pacing")))
-
-        print("== a save that lands while the home is being built is not lost to the kept copy ==")
-        from tares import factory_home as fh
-        real = fh.home
-        def slow_home(*a, **k):
-            out = real(*a, **k)
-            fh.clear_cache()          # the owner's save lands while this read is still building
-            return out
-        fh.home = slow_home
-        try:
-            fh.clear_cache()
-            await call("kim", "GET", "/api/home")
-        finally:
-            fh.home = real
-        ck("the build that was overtaken by a clear is not kept", not fh._cache, str(list(fh._cache)))
 
         print("== the cell's own credential sets the default ==")
         r = await call("root", "PUT", "/api/crew/settings", {"autonomy": "L3-review"})
@@ -196,7 +179,6 @@ async def main():
                                               "crew-orchestrator", [], now_utc(),
                                               to_person_id=to)["label"], text)
         for who in ("kim", "alex", "root"):
-            fh.clear_cache()
             r = await call(who, "GET", "/api/factory/crew")
             got = [q["label"] for q in r.json().get("questions_for_you", [])]
             home = (await call(who, "GET", "/api/home")).json()["waiting_for_you"]

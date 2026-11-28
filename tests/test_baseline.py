@@ -50,6 +50,32 @@ TABLES = [
 ]
 VERSION_TABLE = "session_store_version"
 
+# The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,
+# unique)}. `tickets_project_status_stage` took the place of `tickets_project`.
+SET_INDEXES = {
+    "tickets_project_status_stage": ("tickets", ["project", "status", "stage"], False),
+    "tickets_milestone": ("tickets", ["milestone"], False),
+    "tickets_holder": ("tickets", ["holder"], False),
+    "milestones_project_position": ("milestones", ["project", "position"], False),
+    "milestone_check_results_project_milestone": ("milestone_check_results", ["project", "milestone"], False),
+    "milestone_acceptances_project": ("milestone_acceptances", ["project"], False),
+    "reviews_project_ticket_round": ("reviews", ["project", "ticket", "round"], False),
+    "review_findings_project_state": ("review_findings", ["project", "state"], False),
+    "review_findings_ticket": ("review_findings", ["ticket"], False),
+    "ticket_history_project_field_changed_at": ("ticket_history", ["project", "field", "changed_at"], False),
+    "ticket_checks_ticket_checked_at": ("ticket_checks", ["ticket", "checked_at"], False),
+    "desk_items_state_project": ("desk_items", ["state", "project"], False),
+    "decisions_project_decided_at": ("decisions", ["project", "decided_at"], False),
+    "assumptions_state_project": ("assumptions", ["state", "project"], False),
+    "spec_questions_state": ("spec_questions", ["state"], False),
+    "grants_project": ("grants", ["project"], False),
+    "merge_queue_project_uid_state": ("merge_queue", ["project_uid", "state"], False),
+    "api_keys_hash": ("api_keys", ["hash"], True),
+    "project_members_person_id": ("project_members", ["person_id"], False),
+    "session_stations_station_seen_at": ("session_stations", ["station", "seen_at"], False),
+    "session_stations_project": ("session_stations", ["project"], False),
+}
+
 
 def ck(name, ok, detail=""):
     print(("  ok   " if ok else "  FAIL ") + name + ("" if ok else f"  {detail}"))
@@ -89,6 +115,14 @@ def check(sdb, where):
     ck(f"{where}: no 1.x name is left", not [n for n in names if "usecase" in n], names)
     diffs = differences(sdb)
     ck(f"{where}: every table is what tables.py declares", diffs == [], diffs[:5])
+    got = {}
+    for t in {t for t, _, _ in SET_INDEXES.values()}:
+        for ix in inspect(sdb.engine).get_indexes(t):
+            got[ix["name"]] = (t, list(ix["column_names"]), bool(ix["unique"]))
+    ck(f"{where}: the {len(SET_INDEXES)} indexes of the sets are there",
+       all(got.get(n) == v for n, v in SET_INDEXES.items()),
+       {n: got.get(n) for n, v in SET_INDEXES.items() if got.get(n) != v})
+    ck(f"{where}: tickets_project is gone", "tickets_project" not in got, sorted(got))
     with sdb.begin() as conn:
         cfg = sdb._config()
         cfg.attributes["connection"] = conn

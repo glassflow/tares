@@ -63,7 +63,6 @@ async def main():
         with store.sessions_db.begin() as c:
             for q in desk_questions:
                 c.execute(update(desk_t).where(desk_t.c.question == q).values(created_at=long_ago))
-        factory_home.clear_cache()   # written to the store directly, past the page's 5 s (TR-1630)
 
     async def standup(cx):
         r = await cx.get("/api/factory/crew")

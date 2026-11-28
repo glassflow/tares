@@ -163,8 +163,6 @@ async def main():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                      timeout=30) as cx:
             async def home(who=root, fresh=True):
-                if fresh:
-                    fh.clear_cache()
                 r = await cx.get("/api/home", headers=who)
                 assert r.status_code == 200, r.text
                 return r.json()
@@ -280,14 +278,10 @@ async def main():
             ck("a key with no person: no other person's crew is its own", j.get("own_crew_up") is False, j)
             ck("a key with no person: no team key", "team" not in j, j)
 
-            print("== one kept home per caller ==")
-            fh.clear_cache()
+            print("== each caller's own home ==")
             first = await home(ana_key, fresh=False)
             other = await home(ben_key, fresh=False)
-            again = await home(ana_key, fresh=False)
-            ck("(the second read of one caller is the kept one)", again["now"] == first["now"],
-               (first["now"], again["now"]))
-            ck("two people reading inside the cache window get their own block",
+            ck("two people reading one after the other get their own block",
                (first["joiner"]["team_crews"], first["joiner"]["own_crew_up"]) == (1, True)
                and (other["joiner"]["team_crews"], other["joiner"]["own_crew_up"]) == (2, False),
                (first["joiner"], other["joiner"]))

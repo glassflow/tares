@@ -23,7 +23,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.dialects.postgresql import insert as _pg_insert
 from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
 
-from .. import metrics, request_memo
+from .. import metrics
+from .. import read_sets as reads
 from .engine import MEMORY, make_engine
 
 log = logging.getLogger("tares.session_store")
@@ -45,7 +46,7 @@ def _where() -> str:
     frames = [f for f in traceback.extract_stack()
               if ("/tares/" in f.filename or "/tares_ee/" in f.filename)
               and "site-packages" not in f.filename
-              and "/session_store/" not in f.filename and "request_memo" not in f.filename]
+              and "/session_store/" not in f.filename and "reads.py" not in f.filename]
     return " < ".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in reversed(frames[-4:]))
 
 
@@ -73,7 +74,7 @@ def _on_loop() -> bool:
 
 
 def _seen(conn, cursor, statement, parameters, context, executemany) -> None:
-    request_memo.statement(statement)      # a write ends what a page read has kept (TR-1631)
+    reads.statement(statement)      # a write ends what the request has read (TR-1828)
     metrics.db_statement()
     if _on_loop():
         where = _where()

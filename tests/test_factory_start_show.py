@@ -101,7 +101,6 @@ async def main():
             kb = (await cx.post("/api/keys", json={"name": "key-b", "scopes": ["read"]})).json()["secret"]
         async with mk(ka) as ax, mk(kb) as bx:
             async def block(c):
-                fh._cache.clear()
                 return (await c.get("/api/home")).json()["start"]
 
             a = await block(ax)

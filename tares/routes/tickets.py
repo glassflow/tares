@@ -3,6 +3,8 @@ with the link to either and its sync. `ticket_out` and `tickets_out` are the sha
 route returns a ticket in (Deps.ticket_out, Deps.tickets_out)."""
 from __future__ import annotations
 
+from .. import read_sets as reads
+
 import asyncio
 from datetime import datetime
 from functools import partial
@@ -227,6 +229,7 @@ def router(deps: Deps) -> APIRouter:
         return str(doc_id)
 
     @r.get("/api/projects/{uid}/tickets")
+    @reads.route(reads.PROJECT, "uid")
     async def list_project_tickets(uid: str):
         """The project's tickets in order, each with the title of its working doc, and the
         Linear project they live in when the project uses Linear (`linear`, with the last
@@ -324,6 +327,7 @@ def router(deps: Deps) -> APIRouter:
         return await asyncio.to_thread(_adopt)
 
     @r.get("/api/projects/{uid}/tickets/{ref}")
+    @reads.route(reads.PROJECT, "uid")
     async def get_project_ticket(uid: str, ref: str):
         """One ticket by its id, number or Linear identifier, with its working doc's body and
         its history (who moved it, when)."""

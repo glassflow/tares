@@ -287,7 +287,6 @@ async def main():
         headers={"Authorization": f"Bearer {token}"} if token else {})
 
     def start_of():
-        fh._cache.clear()
         return fh.home(store, fx, fh.now_utc())["start"]
 
     def done_now():
@@ -347,7 +346,6 @@ async def main():
             ka = (await cx.post("/api/keys", json={"name": "key-a", "scopes": ["read"]})).json()["secret"]
             kb = (await cx.post("/api/keys", json={"name": "key-b", "scopes": ["admin"]})).json()["secret"]
         async with mk(ka) as ax, mk(kb) as bx, mk(None) as nx:
-            fh._cache.clear()
             a0 = (await ax.get("/api/home")).json()["start"]
             b0 = (await bx.get("/api/home")).json()["start"]
             ck("both see the block", a0["show"] is True and b0["show"] is True)

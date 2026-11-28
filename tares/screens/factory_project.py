@@ -35,7 +35,7 @@ from .. import factory_home as fh
 from .. import factory_waiting as fw
 from .. import licence
 from .. import project_secrets
-from .. import request_memo
+from .. import read_sets as reads
 from .. import status_words
 from .. import team as team_mod
 from ..envelope import now_utc
@@ -347,7 +347,7 @@ def register(app, h: Deps):
                 "you": me.get("id"), "people": everyone if (team and (admin or is_lead)) else []}
 
     @app.get("/api/factory/projects/{uid}")
-    @request_memo.page
+    @reads.route(reads.PROJECT, "uid")
     def factory_project(uid: str, request: Request):
         """The whole project page in one read (404 for a project that is not a software factory
         project, and for a draft, which opens at its setup on today's page)."""
@@ -542,6 +542,7 @@ def register(app, h: Deps):
                 "now": fh._iso(now)}
 
     @app.get("/api/factory/projects/{uid}/github")
+    @reads.route(reads.PROJECT, "uid")
     def factory_project_github(uid: str, request: Request):
         """The project's GitHub page: its pull requests by repo (the open ones first, then merged,
         then closed without merging, newest first in each), from the pull request state kept so

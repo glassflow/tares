@@ -2,6 +2,8 @@
 status uses too)."""
 from __future__ import annotations
 
+from .. import read_sets as reads
+
 import asyncio
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -85,6 +87,7 @@ def router(deps: Deps) -> APIRouter:
             hide=_hidden_ids())
 
     @r.get("/api/crew/standup")
+    @reads.route(reads.HANDED)
     def crew_standup(since: str | None = None, until: str | None = None):
         """What moved in each project handed to the crew between `since` and `until` (ISO; the
         last day by default), read from the ledger: done, started, in review, blocked, and the

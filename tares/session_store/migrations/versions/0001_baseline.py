@@ -127,6 +127,7 @@ def upgrade() -> None:
         sa.Column("person_id", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
+    op.create_index("api_keys_hash", "api_keys", ["hash"], unique=True)
     op.create_table("assumptions",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("project", sa.Text(), nullable=True),
@@ -146,6 +147,7 @@ def upgrade() -> None:
         sa.Column("person_id", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
+    op.create_index("assumptions_state_project", "assumptions", ["state", "project"], unique=False)
     op.create_table("brain_calls",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("at", _TS, nullable=True),
@@ -240,6 +242,7 @@ def upgrade() -> None:
         sa.Column("person_id", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
+    op.create_index("decisions_project_decided_at", "decisions", ["project", "decided_at"], unique=False)
     op.create_table("desk_items",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("number", sa.Integer(), nullable=True),
@@ -264,6 +267,7 @@ def upgrade() -> None:
         sa.Column("to_person_id", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
+    op.create_index("desk_items_state_project", "desk_items", ["state", "project"], unique=False)
     op.create_table("docs",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("kind", sa.Text(), nullable=True),
@@ -301,6 +305,7 @@ def upgrade() -> None:
         sa.Column("needs_lead", sa.Boolean(), server_default=sa.false(), nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
+    op.create_index("grants_project", "grants", ["project"], unique=False)
     op.create_table("guardrail_pairs",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("scope", sa.Text(), nullable=True),
@@ -398,6 +403,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id")
         )
     op.create_index("idx_merge_queue_repo", "merge_queue", ["repo", "base"], unique=False)
+    op.create_index("merge_queue_project_uid_state", "merge_queue", ["project_uid", "state"], unique=False)
     op.create_table("merge_records",
         sa.Column("queue_row", sa.Text(), nullable=False),
         sa.Column("project", sa.Text(), nullable=True),
@@ -424,6 +430,7 @@ def upgrade() -> None:
         sa.Column("accepted_at", _TS, nullable=True),
         sa.PrimaryKeyConstraint("milestone")
         )
+    op.create_index("milestone_acceptances_project", "milestone_acceptances", ["project"], unique=False)
     op.create_table("milestone_check_results",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("project", sa.Text(), nullable=True),
@@ -437,6 +444,7 @@ def upgrade() -> None:
         sa.Column("checked_at", _TS, nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
+    op.create_index("milestone_check_results_project_milestone", "milestone_check_results", ["project", "milestone"], unique=False)
     op.create_table("milestones",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("project", sa.Text(), nullable=True),
@@ -450,6 +458,7 @@ def upgrade() -> None:
         sa.Column("updated_at", _TS, nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
+    op.create_index("milestones_project_position", "milestones", ["project", "position"], unique=False)
     op.create_table("model_usage",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("ts", _TS, nullable=True),
@@ -542,6 +551,7 @@ def upgrade() -> None:
         sa.Column("reason", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("project", "person_id")
         )
+    op.create_index("project_members_person_id", "project_members", ["person_id"], unique=False)
     op.create_table("project_merge_method",
         sa.Column("project", sa.Text(), nullable=False),
         sa.Column("method", sa.Text(), nullable=True),
@@ -655,6 +665,8 @@ def upgrade() -> None:
         sa.Column("found_at", _TS, nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
+    op.create_index("review_findings_project_state", "review_findings", ["project", "state"], unique=False)
+    op.create_index("review_findings_ticket", "review_findings", ["ticket"], unique=False)
     op.create_table("reviews",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("project", sa.Text(), nullable=True),
@@ -670,6 +682,7 @@ def upgrade() -> None:
         sa.Column("person_id", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
+    op.create_index("reviews_project_ticket_round", "reviews", ["project", "ticket", "round"], unique=False)
     op.create_table("rule_proposals",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("repo", sa.Text(), nullable=True),
@@ -784,6 +797,8 @@ def upgrade() -> None:
         sa.Column("model", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("session")
         )
+    op.create_index("session_stations_station_seen_at", "session_stations", ["station", "seen_at"], unique=False)
+    op.create_index("session_stations_project", "session_stations", ["project"], unique=False)
     op.create_table("session_turns",
         sa.Column("session", sa.Text(), nullable=False),
         sa.Column("line_key", sa.Text(), nullable=False),
@@ -878,6 +893,7 @@ def upgrade() -> None:
         sa.Column("via", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("project", "id")
         )
+    op.create_index("spec_questions_state", "spec_questions", ["state"], unique=False)
     op.create_table("ticket_checks",
         sa.Column("id", sa.Text(), nullable=False),
         sa.Column("project", sa.Text(), nullable=True),
@@ -892,6 +908,7 @@ def upgrade() -> None:
         sa.Column("person_id", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
+    op.create_index("ticket_checks_ticket_checked_at", "ticket_checks", ["ticket", "checked_at"], unique=False)
     op.create_table("ticket_history",
         sa.Column("ticket", sa.Text(), nullable=True),
         sa.Column("project", sa.Text(), nullable=True),
@@ -904,6 +921,7 @@ def upgrade() -> None:
         sa.Column("person_id", sa.Text(), nullable=True)
         )
     op.create_index("ticket_history_ticket", "ticket_history", ["ticket"], unique=False)
+    op.create_index("ticket_history_project_field_changed_at", "ticket_history", ["project", "field", "changed_at"], unique=False)
     op.create_table("ticket_numbers",
         sa.Column("project", sa.Text(), nullable=False),
         sa.Column("last", sa.Integer(), nullable=True),
@@ -937,7 +955,9 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id")
         )
     op.create_index("tickets_pr", "tickets", ["pr_repo", "pr_number"], unique=False)
-    op.create_index("tickets_project", "tickets", ["project"], unique=False)
+    op.create_index("tickets_project_status_stage", "tickets", ["project", "status", "stage"], unique=False)
+    op.create_index("tickets_milestone", "tickets", ["milestone"], unique=False)
+    op.create_index("tickets_holder", "tickets", ["holder"], unique=False)
     op.create_table("waiting_told",
         sa.Column("person_id", sa.Text(), nullable=False),
         sa.Column("item", sa.Text(), nullable=False),

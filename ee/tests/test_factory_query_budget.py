@@ -65,7 +65,6 @@ os.environ["TARES_EDITION"] = "factory"
 
 import httpx
 
-from tares import claude_usage, factory_home as fh
 from tares.envelope import Envelope
 
 NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
@@ -80,18 +79,20 @@ NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 # ticket from TR-1472 to TR-1819, is in this file's git log; since TR-1815 everything is in the session
 # store, so on SQLite every read is a transaction of its own and costs its BEGIN, and on Postgres a
 # statement is a round trip.
-_TODAY = {"home": 54, "projects": 44, "project": 57, "ticket": 28, "raw_tickets": 9, "raw_ticket": 14}
+# TR-1828: each table is read once per request, as a set, so the counts fell to about one statement
+# per table a page reads.
+_TODAY = {"home": 27, "projects": 24, "project": 27, "ticket": 24, "raw_tickets": 6, "raw_ticket": 13}
 # The Projects list with 12 finished projects added to the cell (the team path, TR-1503: a finished
 # project's row and its "tickets yours" line come from grouped counts, not its tickets): at most
 # DONE_EXTRA more statements than the same page without them, so the count does not grow per project.
 DONE_PROJECTS = 12
 DONE_EXTRA = 5
-_SQLITE = {**_TODAY, "home": 101, "projects": 83, "project": 107, "ticket": 54, "raw_tickets": 17,
-           "raw_ticket": 26}
+_SQLITE = {**_TODAY, "home": 54, "projects": 47, "project": 54, "ticket": 47, "raw_tickets": 11,
+           "raw_ticket": 25}
 # Setup, its progress and Crew had no entry before TR-1634 and TR-1633; their counts are kept the
 # same way.
-BUDGET = {"sqlite": {**_SQLITE, "setup": 99, "setup_progress": 95, "crew": 59},
-          "postgres": {**_TODAY, "setup": 50, "setup_progress": 48, "crew": 31}}
+BUDGET = {"sqlite": {**_SQLITE, "setup": 23, "setup_progress": 21, "crew": 33},
+          "postgres": {**_TODAY, "setup": 12, "setup_progress": 11, "crew": 17}}
 
 FLOOR = 0.9   # a count under this share of its budget means BUDGET is stale: the PR that saved the queries lowers it
 
@@ -277,8 +278,6 @@ async def done_projects(store, sam, call, base):
         return out
 
     async def measure():
-        fh.clear_cache()
-        claude_usage.clear_week_by_project()    # the kept week (TR-1627) must not hide the counts
         counter = [0]
         rows[0] = 0
         token = _COUNTER.set(counter)
@@ -347,8 +346,6 @@ async def crew_growth(store, sam, call):
             store.finish_handover(uid, "done", None, "crew", ago(hours=1), person_id=sam_id)
 
     async def measure():
-        fh.clear_cache()
-        claude_usage.clear_week_by_project()
         counter = [0]
         token = _COUNTER.set(counter)
         try:
@@ -435,8 +432,6 @@ async def main():
         built = {}
         for name, tmpl in ROUTES + SETUP_ROUTES + CREW_ROUTES:
             path = tmpl.format(uid=uid, ref=ref)
-            fh.clear_cache()
-            claude_usage.clear_week_by_project()
             counter = [0]
             builds["read"] = builds["home"] = builds["rollup"] = builds["totals"] = 0
             token = _COUNTER.set(counter)

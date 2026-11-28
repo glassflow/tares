@@ -271,13 +271,18 @@ def reads(s):
         "private_and_records": s.private_and_records,
     }
     agreeing = {
-        "station_rollup": fresh(lambda: s.station_rollup(SRC)),
         "hourly.check": lambda: hourly.check(s),
         "session_read.lines": lambda: session_read.lines(s, SRC, "s1", 100, 0),
+    }
+    # reads whose parts must agree, now read in one statement each (TR-1828: the stations' roll-up
+    # is one UNION ALL, an integration's default and connections are one set), so they need no
+    # snapshot: one statement sees one state
+    plain.update({
+        "station_rollup": fresh(lambda: s.station_rollup(SRC)),
         "get_choice": lambda: s.get_choice("tickets"),
         "get_connection": lambda: s.get_connection("tickets", "tixa"),
         "stored_settings": lambda: s.stored_settings("tickets", "tixa", "p1"),
-    }
+    })
     return plain, agreeing
 
 
