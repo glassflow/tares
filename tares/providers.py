@@ -20,6 +20,8 @@ credential came from. Blank key on an update keeps the stored one.
 """
 from __future__ import annotations
 
+import asyncio
+
 import json
 import os
 import re
@@ -323,7 +325,7 @@ async def discover_models(entry: dict, timeout: float = 8.0) -> list[str]:
 async def refresh_models(store, provider_id: str) -> dict:
     """Discover and store the model list of one OpenAI-format entry. A failure keeps the last
     list and records the error on the entry, so the console can say what went wrong."""
-    entries = _stored(store)
+    entries = await asyncio.to_thread(_stored, store)     # the store off the event loop (TR-1829)
     current = next((e for e in entries if e["id"] == provider_id), None)
     if current is None:
         if provider_id == "anthropic":
@@ -339,7 +341,7 @@ async def refresh_models(store, provider_id: str) -> dict:
             raise KeyError(f"unknown provider {provider_id!r}")
         entries.append(current)
     if provider_id == "anthropic":
-        live = entry(store, "anthropic") or {}
+        live = await asyncio.to_thread(entry, store, "anthropic") or {}
         if not live.get("headers"):
             raise ValueError("no Anthropic key configured yet")
         probe = {"kind": "anthropic", "headers": live["headers"], "base_url": live.get("base_url")}
@@ -360,7 +362,7 @@ async def refresh_models(store, provider_id: str) -> dict:
         current["models_error"] = f"{type(e).__name__}: {e}"[:300]
     from datetime import datetime, timezone
     current["models_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    _save(store, entries)
+    await asyncio.to_thread(_save, store, entries)
     return {"models": current.get("models") or [], "error": current.get("models_error") or ""}
 
 
@@ -472,7 +474,7 @@ async def discover_env_entries(store) -> None:
     not been read yet (the platform's entry, an OpenAI key from the env). A console-saved entry
     is read when it is saved; an environment one has no such moment, and without this the picker
     stays empty until someone presses refresh. Failures are recorded on the entry, never raised."""
-    for e in _entries(store):
+    for e in await asyncio.to_thread(_entries, store):   # the settings off the event loop (TR-1829)
         if e.get("stored") or e["kind"] == "anthropic" or e.get("models_at"):
             continue
         if not _configured(e):

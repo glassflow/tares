@@ -16,6 +16,7 @@ licence or team in them.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import hashlib
 from dataclasses import dataclass, field
@@ -32,6 +33,9 @@ from .store import ReadExclude
 if TYPE_CHECKING:
     from .factory_projects import Projects
     from .store import Store
+
+
+TOUCH_EVERY = 60       # seconds: a key's last_used_at moves at most this often
 
 
 def _bearer(auth: str | None) -> str:
@@ -104,8 +108,10 @@ class Deps:
         key = store.find_api_key(hashlib.sha256(tok.encode()).hexdigest())
         if key:
             last = key.get("last_used_at")
-            if last is None or (now_utc() - last).total_seconds() > 60:   # throttle write churn
-                store.touch_api_key(key["id"])
+            if last is None or (now_utc() - last).total_seconds() > TOUCH_EVERY:   # throttle write churn
+                # stamped after the response (guard.py), so no read request waits on a write (TR-1829)
+                with contextlib.suppress(AttributeError):
+                    request.state.touch_key = key["id"]
             ident = {"id": f"key:{key['id']}", "name": key["name"],
                      "kind": "project" if key.get("project") else "key",
                      "person": self.key_person(key)}

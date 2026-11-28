@@ -5,10 +5,13 @@ cell's Postgres when TARES_STATE_DSN is set. Each table is made by an Alembic re
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import functools
 import logging
 import os
 import threading
+import time
 from collections.abc import Iterator
 
 from alembic import command
@@ -16,10 +19,11 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, event, func, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.dialects.postgresql import insert as _pg_insert
 from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
 
-from .. import request_memo
+from .. import metrics, request_memo
 from .engine import MEMORY, make_engine
 
 log = logging.getLogger("tares.session_store")
@@ -28,8 +32,56 @@ VERSION_TABLE = "session_store_version"
 _LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('tares_session_store_migrate'))"
 
 
+# Statements that ran on the event loop's own thread (TR-1829): while one waits for Postgres, the
+# daemon answers no other request. Each place is kept once, by the code that ran it, with how many
+# times; the metric counts them and a test asserts there are none.
+ON_LOOP: dict[str, int] = {}
+_ON_LOOP_MAX = 200
+
+
+def _where() -> str:
+    """The innermost frames of Tares code that ran the statement, outside the session store."""
+    import traceback
+    frames = [f for f in traceback.extract_stack()
+              if ("/tares/" in f.filename or "/tares_ee/" in f.filename)
+              and "site-packages" not in f.filename
+              and "/session_store/" not in f.filename and "request_memo" not in f.filename]
+    return " < ".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in reversed(frames[-4:]))
+
+
+def _began(conn) -> None:
+    """A transaction on Postgres is a BEGIN and a COMMIT on the wire; a read at AUTOCOMMIT is none."""
+    if conn.get_execution_options().get("isolation_level") != "AUTOCOMMIT":
+        metrics.db_transaction()
+
+
+def _connect(engine):
+    """A connection from the pool, with the time it waited for one (a new connection's own connect
+    time counts as waiting too)."""
+    t0 = time.perf_counter()
+    conn = engine.connect()
+    metrics.db_pool_wait(time.perf_counter() - t0)
+    return conn
+
+
+def _on_loop() -> bool:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    return True
+
+
 def _seen(conn, cursor, statement, parameters, context, executemany) -> None:
     request_memo.statement(statement)      # a write ends what a page read has kept (TR-1631)
+    metrics.db_statement()
+    if _on_loop():
+        where = _where()
+        if where in ON_LOOP or len(ON_LOOP) < _ON_LOOP_MAX:
+            if where not in ON_LOOP:
+                log.warning("a database statement ran on the event loop: %s", where)
+            ON_LOOP[where] = ON_LOOP.get(where, 0) + 1
+        metrics.db_on_loop()
 
 
 # The revisions of the Tares 1.x session store, squashed into 0001_baseline for 2.0 (TR-1816). A
@@ -57,6 +109,63 @@ def _refuse_write(conn, cursor, statement, parameters, context, executemany):
     return statement, parameters
 
 
+_RUNS = ("execute", "scalar", "scalars", "exec_driver_sql")
+
+
+class _Read:
+    """The connection a Postgres `read()` hands its block: AUTOCOMMIT, a write refused before it
+    runs (no transaction would undo it), and one retry (TR-1829). The pool does not ping a connection
+    before it lends it, so the first statement is what finds one that Postgres or PgBouncer closed
+    (a restart, an idle timeout). When that statement fails with a dropped connection, it runs again
+    once on a fresh connection: nothing ran before it and a read holds no transaction, so the block
+    goes on as if the first connection had been good. A drop after the first statement raises, as
+    a write's does."""
+
+    def __init__(self, engine):
+        self._engine = engine
+        self._conn = None
+        self._first = True
+        self._open()
+
+    def _open(self) -> None:
+        conn = _connect(self._engine).execution_options(isolation_level="AUTOCOMMIT")
+        event.listen(conn, "before_cursor_execute", _refuse_write, retval=True)
+        self._conn = conn
+
+    def _run(self, name: str, *args, **kwargs):
+        first, self._first = self._first, False
+        try:
+            return getattr(self._conn, name)(*args, **kwargs)
+        except DBAPIError as e:
+            if not (first and e.connection_invalidated):
+                raise
+            log.info("a read found its connection closed; running it again on a fresh one")
+            self._drop()
+            self._open()
+            return getattr(self._conn, name)(*args, **kwargs)
+
+    def __getattr__(self, name):
+        if name in _RUNS:
+            return functools.partial(self._run, name)
+        return getattr(self._conn, name)
+
+    def _drop(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is None:
+            return
+        try:
+            event.remove(conn, "before_cursor_execute", _refuse_write)
+        except Exception:  # noqa: BLE001 - an invalidated connection may have lost its listeners
+            pass
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001 - closing a dead connection only returns it to the pool
+            pass
+
+    def close(self) -> None:
+        self._drop()
+
+
 class OldStore(RuntimeError):
     """The database is a Tares 1.x one: the store refuses to start on it (the daemon serves its
     degraded page with this reason) instead of running against tables it does not have."""
@@ -66,6 +175,10 @@ class SessionStore:
     def __init__(self, data_dir: str, state_dsn: str | None = None):
         self.engine = make_engine(data_dir, state_dsn)
         event.listen(self.engine, "before_cursor_execute", _seen)
+        if self.engine.dialect.name == "postgresql":
+            event.listen(self.engine, "begin", _began)
+            pool = self.engine.pool
+            metrics.set_db_pool(lambda: pool.checkedout() if hasattr(pool, "checkedout") else 0)
         # An in-memory SQLite is one shared connection (StaticPool): two threads in a transaction
         # at once would interleave on it, so they take turns. A file or Postgres needs no lock.
         self._turns = threading.RLock() if data_dir == MEMORY and not state_dsn else None
@@ -78,7 +191,7 @@ class SessionStore:
     def begin(self) -> Iterator[Connection]:
         """One transaction: commits when the block ends, rolls back when it raises."""
         with self._turns or contextlib.nullcontext():
-            with self.engine.begin() as conn:
+            with _connect(self.engine) as conn, conn.begin():
                 yield conn
 
     @contextlib.contextmanager
@@ -91,18 +204,15 @@ class SessionStore:
         own too, so on Postgres the read runs its statements without a BEGIN and a COMMIT around
         them: two round trips fewer per read, which a page of many reads feels (TR-1819)."""
         with self._turns or contextlib.nullcontext():
-            with self.engine.connect() as conn:
+            if self.dialect == "postgresql":
+                conn = _Read(self.engine)
+                try:
+                    yield conn
+                finally:
+                    conn.close()
+                return
+            with _connect(self.engine) as conn:
                 conn = conn.execution_options(deferred=True)
-                if self.dialect == "postgresql":
-                    # no transaction would undo a write here, so a write is refused before it runs
-                    conn = conn.execution_options(isolation_level="AUTOCOMMIT")
-                    event.listen(conn, "before_cursor_execute", _refuse_write, retval=True)
-                    try:
-                        with conn.begin():
-                            yield conn
-                    finally:
-                        event.remove(conn, "before_cursor_execute", _refuse_write)
-                    return
                 with conn.begin():
                     yield conn
 
@@ -114,7 +224,7 @@ class SessionStore:
         transaction runs at REPEATABLE READ: set for this transaction only, which is what
         PgBouncer in transaction mode allows."""
         with self._turns or contextlib.nullcontext():
-            with self.engine.connect() as conn:
+            with _connect(self.engine) as conn:
                 if self.dialect == "postgresql":
                     conn = conn.execution_options(isolation_level="REPEATABLE READ")
                 with conn.begin():

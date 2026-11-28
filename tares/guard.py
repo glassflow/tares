@@ -8,13 +8,17 @@ root (admin, non-revocable), plus revocable scoped keys in the api_keys table
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
-from .deps import Deps
+from .deps import TOUCH_EVERY, Deps
 from .routes.slack import SLACK_EVENTS_PATH
+
+log = logging.getLogger("tares.guard")
 
 
 def _is_ingest(path: str) -> bool:
@@ -200,6 +204,24 @@ def install(app: FastAPI, deps: Deps) -> None:
         p = store.get_project(project)
         return f"this key only reads project {p['name'] if p else project}"
 
+    stamping: set = set()       # the stamps on their way, so a burst of one key's calls starts one
+
+    def _stamp(kid: str) -> None:
+        try:
+            store.touch_api_key(kid, stale_after=TOUCH_EVERY)
+        except Exception:  # noqa: BLE001 - a missed stamp only leaves "last used" a minute behind
+            log.warning("could not stamp the last use of key %s", kid, exc_info=True)
+        finally:
+            stamping.discard(kid)
+
+    def _stamp_later(kid: str | None) -> None:
+        """A key's `last_used_at`, written after its request has answered and never waited on: one
+        conditional UPDATE in a worker thread (TR-1829)."""
+        if not kid or kid in stamping:
+            return
+        stamping.add(kid)
+        asyncio.get_running_loop().run_in_executor(None, _stamp, kid)
+
     # Auth off (no token) → no middleware, the instance is fully open (local default). Auth on →
     # every non-public route needs a credential carrying the required scope; ingest is gated exactly
     # like reads and management (admin implies all scopes).
@@ -208,15 +230,17 @@ def install(app: FastAPI, deps: Deps) -> None:
         async def _guard(request, call_next):
             required = _required_scope(request.method, request.url.path)
             if required is not None:
-                scopes, ident = deps.resolve_credential(request)
+                # the key is read in a worker thread: a database call on the event loop would hold
+                # every other request while it waits (TR-1829)
+                scopes, ident = await asyncio.to_thread(deps.resolve_credential, request)
                 if not scopes:
                     return JSONResponse({"detail": "authentication required"}, status_code=401)
                 if ident.get("project"):
                     # a project key: only the allowlisted routes, only its own project
                     need = _project_key_scope(request.method, request.url.path, ident["project"])
                     if need is None or (need != "any" and need not in scopes):
-                        return JSONResponse({"detail": _project_key_denied(ident["project"])},
-                                            status_code=403)
+                        detail = await asyncio.to_thread(_project_key_denied, ident["project"])
+                        return JSONResponse({"detail": detail}, status_code=403)
                     request.state.project_key = ident["project"]
                 elif required != "any" and required not in scopes and "admin" not in scopes:
                     return JSONResponse({"detail": f"this credential lacks the {required!r} scope"},
@@ -228,3 +252,4 @@ def install(app: FastAPI, deps: Deps) -> None:
                 return await call_next(request)
             finally:
                 deps.caller_var.reset(token)
+                _stamp_later(getattr(request.state, "touch_key", None))

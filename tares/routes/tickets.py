@@ -491,15 +491,17 @@ def router(deps: Deps) -> APIRouter:
     @r.post("/api/projects/{uid}/linear/sync")
     async def sync_linear_project(uid: str):
         """Sync the project's tickets with Linear now."""
-        _project_or_404(uid)
-        if not store.get_project_linear(uid):
-            _err(ValueError("this project does not use Linear"), 409)
+        def check():
+            _project_or_404(uid)
+            if not store.get_project_linear(uid):
+                _err(ValueError("this project does not use Linear"), 409)
+        await asyncio.to_thread(check)       # the store off the event loop (TR-1829)
         try:
             await _linear_sync_now(uid)
         except _linear.LinearError as e:
             _linear_err(e)
-        return {"tickets": _tickets_out(uid),
-                "linear": store.get_project_linear(uid)}
+        return await asyncio.to_thread(lambda: {"tickets": _tickets_out(uid),
+                                                "linear": store.get_project_linear(uid)})
 
     @r.delete("/api/projects/{uid}/linear")
     def unlink_linear(uid: str):
@@ -521,8 +523,10 @@ def router(deps: Deps) -> APIRouter:
     @r.post("/api/projects/{uid}/github/sync")
     async def sync_github_issues(uid: str):
         """Sync the project's tickets with GitHub now."""
-        _project_or_404(uid)
-        link = store.get_project_github(uid)
+        def check():
+            _project_or_404(uid)
+            return store.get_project_github(uid)
+        link = await asyncio.to_thread(check)      # the store off the event loop (TR-1829)
         if not link:
             _err(ValueError("this project does not use GitHub Issues"), 409)
         if _gh_tickets._backing_off(link):
@@ -534,7 +538,8 @@ def router(deps: Deps) -> APIRouter:
             await _github_sync_now(uid)
         except _gh_tickets.GitHubTicketsError as e:
             _gh_err(e)
-        return {"tickets": _tickets_out(uid), "github": store.get_project_github(uid)}
+        return await asyncio.to_thread(lambda: {"tickets": _tickets_out(uid),
+                                                "github": store.get_project_github(uid)})
 
     @r.delete("/api/projects/{uid}/github")
     def unlink_github(uid: str):

@@ -21,6 +21,7 @@ test_brain_sync
 test_brain_sync_retry
 test_console_answers
 test_crew_page_by_person
+test_crew_poll_load
 test_crew_sessions_route
 test_crew_split
 test_crew_text_and_rule_tickets
@@ -37,6 +38,7 @@ test_factory_people
 test_factory_private_screens
 test_factory_project_controls
 test_factory_query_budget
+test_factory_round_trips
 test_factory_seed
 test_factory_team_home
 test_factory_usage_keep

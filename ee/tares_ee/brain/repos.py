@@ -168,8 +168,8 @@ def register_routes(app, deps) -> None:
     async def visible_repos() -> tuple[list, dict[str, dict], list[str], int]:
         """(credentials, {repo: {repo, private, connected}}, failures, answered): what the cell's GitHub
         connections can read. `failures` are the plain-word reasons a connection did not answer."""
-        creds = store.list_github_credentials()
-        connected = {r["repo"] for r in store.list_brain_repos()}
+        creds = await asyncio.to_thread(store.list_github_credentials)
+        connected = {r["repo"] for r in (await asyncio.to_thread(store.list_brain_repos))}
         seen: dict[str, dict] = {}
         failures, answered = [], 0
         for cred in creds:
@@ -228,11 +228,11 @@ def register_routes(app, deps) -> None:
                 deps.err(ValueError(f"{repo} is in the list twice"))
             repos.append(repo)
         chosen = parse_connect_folders(body.get("folders"), repos)
-        have = {r["repo"] for r in store.list_brain_repos()}
+        have = {r["repo"] for r in (await asyncio.to_thread(store.list_brain_repos))}
         already = [r for r in repos if r in have]
         if already:
             deps.err(ValueError(f"already connected: {', '.join(already)}"), 409)
-        person = deps.current_person(request)
+        person = await asyncio.to_thread(deps.current_person, request)
         by = person["id"] if person else None
         done: list[str] = []
         current = repos[0]
@@ -246,9 +246,9 @@ def register_routes(app, deps) -> None:
                     if not source:
                         raise LoreError("The brain did not say which repo it made.")
                     with lock:
-                        added = store.add_brain_repo(repo, source, by, now_utc())
+                        added = await asyncio.to_thread(store.add_brain_repo, repo, source, by, now_utc())
                         if added and chosen.get(repo):
-                            store.set_brain_folders(repo, chosen[repo], by, now_utc())
+                            await asyncio.to_thread(store.set_brain_folders, repo, chosen[repo], by, now_utc())
                     if added:
                         done.append(repo)
                         decisions.wake()   # its linked projects' docs go in now, not at the next interval
@@ -259,7 +259,7 @@ def register_routes(app, deps) -> None:
             await asyncio.gather(*(indexer.start(r) for r in done))   # never raises: a failure is the row's error
             for repo in done:
                 await folders_mod.notify(repo, chosen.get(repo, []), [])   # never raises
-        return {"repos": [view(store.get_brain_repo(r)) for r in done]}
+        return {"repos": [view(await asyncio.to_thread(store.get_brain_repo, r)) for r in done]}
 
     def parse_connect_folders(value, repos: list[str]) -> dict[str, list[str]]:
         """The `folders` of a connect request as {repo: [paths]}. It is an object keyed by repo
@@ -306,7 +306,7 @@ def register_routes(app, deps) -> None:
         repo = repo_from(owner, name)
         task = removals.get(repo)
         if task is None or task.done():
-            if store.get_brain_repo(repo) is None:
+            if (await asyncio.to_thread(store.get_brain_repo, repo)) is None:
                 deps.err(KeyError(f"{repo} is not connected to the brain"), 404)
             remove_errors.pop(repo, None)
             task = removals[repo] = asyncio.ensure_future(run_remove(repo))
@@ -323,12 +323,12 @@ def register_routes(app, deps) -> None:
         the words are also kept in `remove_errors` for the row. Never raises."""
         try:
             async with indexer.removing(repo):
-                row = store.get_brain_repo(repo)
+                row = await asyncio.to_thread(store.get_brain_repo, repo)
                 if row is not None:   # None: a removal finished first
                     await cancel_job(repo, row)
                     if row["repo_source_id"]:
                         await forget_in_lore(repo, row["repo_source_id"])
-                    store.delete_brain_repo(repo)
+                    await asyncio.to_thread(store.delete_brain_repo, repo)
                     decisions.wake()   # the docs of projects linked only to it go now, not after the deletes below
                     await repo_decisions.forget_repo(repo)   # its decision folder files leave the brain too (TR-1453)
             remove_errors.pop(repo, None)
@@ -386,19 +386,19 @@ def register_routes(app, deps) -> None:
         need_brain()
         deps.require_admin(request)
         repo = repo_from(owner, name)
-        row = store.get_brain_repo(repo)
+        row = await asyncio.to_thread(store.get_brain_repo, repo)
         if row is None:
             deps.err(KeyError(f"{repo} is not connected to the brain"), 404)
         if indexer.is_removing(repo) or repo in removals:
             deps.err(ValueError(f"{repo} is being removed"), 409)
         async with indexer.lock(repo):
-            requeued = store.requeue_brain_repo(repo, "failed")
+            requeued = await asyncio.to_thread(store.requeue_brain_repo, repo, "failed")
         if not requeued:
-            now = (store.get_brain_repo(repo) or row)["state"]
+            now = ((await asyncio.to_thread(store.get_brain_repo, repo)) or row)["state"]
             deps.err(ValueError(f"{repo} is {now}: only a repo whose index failed can be retried"), 409)
         remove_errors.pop(repo, None)
         await indexer.start(repo)
-        fresh = store.get_brain_repo(repo)
+        fresh = await asyncio.to_thread(store.get_brain_repo, repo)
         if fresh is None:   # a removal finished while the start ran
             deps.err(KeyError(f"{repo} is not connected to the brain"), 404)
         return view(fresh)
@@ -440,9 +440,9 @@ def register_routes(app, deps) -> None:
         `scan_error` saying why."""
         need_brain()
         repo = repo_from(owner, name)
-        if store.get_brain_repo(repo) is None:
+        if (await asyncio.to_thread(store.get_brain_repo, repo)) is None:
             deps.err(KeyError(f"{repo} is not connected to the brain"), 404)
-        chosen = store.list_brain_folders(repo)
+        chosen = await asyncio.to_thread(store.list_brain_folders, repo)
         entries, partial, scanned, scan_error, suggested = [], False, False, None, []
         try:
             tree = await scan_tree(repo)
@@ -474,7 +474,7 @@ def register_routes(app, deps) -> None:
         _, seen, failures, answered = await visible_repos()
         if repo not in seen and not (failures and not answered):
             deps.err(KeyError(f"{repo} is not a repo this cell's GitHub connection can read"), 404)
-        chosen = store.list_brain_folders(repo)
+        chosen = await asyncio.to_thread(store.list_brain_folders, repo)
         entries, partial, scanned, scan_error, suggested = [], False, False, None, []
         if repo not in seen:   # GitHub did not answer the list, so the repo cannot be told apart from another
             scan_error = failures[0]
@@ -512,10 +512,10 @@ def register_routes(app, deps) -> None:
             deps.err(e)
         if indexer.is_removing(repo) or repo in removals:
             deps.err(ValueError(f"{repo} is being removed"), 409)
-        person = deps.current_person(request)
+        person = await asyncio.to_thread(deps.current_person, request)
         with lock:
-            if store.get_brain_repo(repo) is None:
+            if (await asyncio.to_thread(store.get_brain_repo, repo)) is None:
                 deps.err(KeyError(f"{repo} is not connected to the brain"), 404)
-            added, removed = store.set_brain_folders(repo, paths, person["id"] if person else None, now_utc())
+            added, removed = await asyncio.to_thread(store.set_brain_folders, repo, paths, person["id"] if person else None, now_utc())
         await folders_mod.notify(repo, added, removed)
-        return {"repo": repo, "folders": store.list_brain_folders(repo), "added": added, "removed": removed}
+        return {"repo": repo, "folders": (await asyncio.to_thread(store.list_brain_folders, repo)), "added": added, "removed": removed}

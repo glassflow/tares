@@ -1,6 +1,8 @@
 """Docs: a project's docs, the cell's global AGENTS.md and memory, and each person's own."""
 from __future__ import annotations
 
+import asyncio
+
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Body, Request
@@ -113,7 +115,7 @@ def router(deps: Deps) -> APIRouter:
         why = factory_mod.may(factory_api.caller(request), "global_docs")
         if why:
             _err(PermissionError(why), 403)
-        person = _current_person(request)
+        person = await asyncio.to_thread(_current_person, request)
         # the name sits in a shared doc: one line, so a name cannot add a bullet of its own
         who = " ".join(str((person or {}).get("name") or "").split())[:60].strip()
         note = (f" (added by {who}, {datetime.now(timezone.utc).date().isoformat()})"
@@ -124,18 +126,24 @@ def router(deps: Deps) -> APIRouter:
                                                _by(request, body))
             except docs_mod.DocError as e:
                 _err(e)
-            ids = _global_ids()
-            return {**_marked(store.get_doc(None, res["doc_id"]), ids), "added": res["added"],
-                    "pending": res["pending"]}
-        ids = _global_ids(create=True)
-        cur = store.get_doc(None, ids[kind])
-        try:
-            text, added = docs_mod.append_line(cur["body"], body.get("text"), note)
-        except docs_mod.DocError as e:
-            _err(e)
-        if added:
-            store.update_doc(ids[kind], body=text, by=_by(request, body))
-        return {**_marked(store.get_doc(None, ids[kind]), ids), "added": added}
+
+            def written():
+                ids = _global_ids()
+                return {**_marked(store.get_doc(None, res["doc_id"]), ids), "added": res["added"],
+                        "pending": res["pending"]}
+            return await asyncio.to_thread(written)      # the store off the event loop (TR-1829)
+
+        def add():
+            ids = _global_ids(create=True)
+            cur = store.get_doc(None, ids[kind])
+            try:
+                text, added = docs_mod.append_line(cur["body"], body.get("text"), note)
+            except docs_mod.DocError as e:
+                _err(e)
+            if added:
+                store.update_doc(ids[kind], body=text, by=_by(request, body))
+            return {**_marked(store.get_doc(None, ids[kind]), ids), "added": added}
+        return await asyncio.to_thread(add)
 
     @r.post("/api/projects/{uid}/docs", status_code=201)
     def create_project_doc(uid: str, request: Request, body: dict = Body(...)):

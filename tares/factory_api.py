@@ -2272,8 +2272,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         """{text}: one dated line in the project's memory (made with the first line). The Tares
         doc takes it first; the cell's memory integration, when it is not Tares, takes it next,
         and `pending` is true when that one did not and the line waits for a retry."""
-        h.project_or_404(uid)
-        by, _ = who(request, body)
+        await asyncio.to_thread(h.project_or_404, uid)
+        by, _ = await asyncio.to_thread(who, request, body)
         said = str(body.get("text") or "").strip()
         try:
             res = await memory_route.write(
@@ -2281,15 +2281,18 @@ def register(app, h: Deps) -> SimpleNamespace:
                 by=by)
         except docs_mod.DocError as e:
             h.err(e)
-        h.ensure_globals(uid)
-        return {"id": res["doc_id"], "added": res["added"], "pending": res["pending"],
-                "body": store.get_doc(uid, res["doc_id"])["body"]}
+
+        def answer():
+            h.ensure_globals(uid)
+            return {"id": res["doc_id"], "added": res["added"], "pending": res["pending"],
+                    "body": store.get_doc(uid, res["doc_id"])["body"]}
+        return await asyncio.to_thread(answer)
 
     @app.get("/api/projects/{uid}/recall")
     async def recall(uid: str, q: str = "", limit: int = 10):
         """The lines of the project's memory and the shared memory that share words with `q`,
         best first, each prefixed [project] or [shared]: {lines, integration, note}."""
-        h.project_or_404(uid)
+        await asyncio.to_thread(h.project_or_404, uid)
         if not q.strip():
             h.err(ValueError("say what to recall: q is a question or a few words"))
         return await memory_route.recall(store, uid, q, limit)
@@ -2475,14 +2478,19 @@ def register(app, h: Deps) -> SimpleNamespace:
         request no ticket has, or a read that fails is `ready` false with a reason, not an
         error. A crew station may read this; nothing is merged."""
         parsed = factory_github.parse_pr(pr)
-        t = store.ticket_for_pr(*parsed) if parsed else None
-        if t is not None:
-            try:
-                h.project_or_404(t["project"])
-            except HTTPException:
-                # a private project the caller is not on answers like a PR no ticket has, so the
-                # reply does not say which PRs it tracks
-                return merge_ready_mod.no_ticket(*parsed)
+
+        def seen() -> bool:
+            t = store.ticket_for_pr(*parsed) if parsed else None
+            if t is not None:
+                try:
+                    h.project_or_404(t["project"])
+                except HTTPException:
+                    return False
+            return True
+        if not await asyncio.to_thread(seen):
+            # a private project the caller is not on answers like a PR no ticket has, so the
+            # reply does not say which PRs it tracks
+            return merge_ready_mod.no_ticket(*parsed)
         return await merge_ready_mod.merge_ready(store, pr, source=h.cc_source())
 
     @app.get("/api/factory/release-ready")
@@ -2495,7 +2503,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         if not project.strip():
             return {"ready": False, "reasons": ["Name the project to check"], "warnings": [],
                     "guardrails": []}
-        p = h.project_or_404(h.resolve_project(project.strip()))
+        p = await asyncio.to_thread(lambda: h.project_or_404(h.resolve_project(project.strip())))
         if not commit.strip():
             return {"ready": False, "reasons": ["Name the commit to ship"], "warnings": [],
                     "guardrails": []}
@@ -2612,14 +2620,14 @@ def register(app, h: Deps) -> SimpleNamespace:
     async def review_brief(uid: str, ref: str, head: str = "", known_map: str = ""):
         """Everything the reviewer needs for one review, as markdown (TR-445). `known_map` is the
         repo map version the reviewer already read: an unchanged map comes as one line."""
-        p = h.project_or_404(uid)
-        t = ticket_or_404(uid, ref)
+        p = await asyncio.to_thread(h.project_or_404, uid)
+        t = await asyncio.to_thread(ticket_or_404, uid, ref)
         with metrics.bind_route("brief"):
             with metrics.step("pr_refresh"):
                 if await refresh_pr(store, uid, t):    # this ticket's pull request only (TR-1474)
-                    t = ticket_or_404(uid, ref)
+                    t = await asyncio.to_thread(ticket_or_404, uid, ref)
             with metrics.step("render"):    # what the phases inside brief_md leave over
-                return {"brief": brief_md(p, t, head.strip(), known_map.strip())}
+                return {"brief": await asyncio.to_thread(brief_md, p, t, head.strip(), known_map.strip())}
 
     def brief_md(p: dict, t: dict, head: str, known_map: str = "") -> str:
         with metrics.step("ticket_read"):
@@ -2726,21 +2734,21 @@ def register(app, h: Deps) -> SimpleNamespace:
         """Everything a builder needs to start or resume one ticket, as markdown. `start` also
         moves a ticket that has not been started (no stage, or todo, and not done or canceled) to doing; a ticket already
         past that (review, changes, blocked, merged) keeps its stage."""
-        p = h.project_or_404(uid)
-        t = ticket_or_404(uid, ref)
+        p = await asyncio.to_thread(h.project_or_404, uid)
+        t = await asyncio.to_thread(ticket_or_404, uid, ref)
         with metrics.bind_route("builder_brief"):
             with metrics.step("pr_refresh"):
                 if await refresh_pr(store, uid, t):    # this ticket's pull request only (TR-1474)
-                    t = ticket_or_404(uid, ref)
+                    t = await asyncio.to_thread(ticket_or_404, uid, ref)
             note = ""
             if start and (t["stage"] or "todo") == "todo" and not factory_mod.finished(t):
                 try:
                     await set_stage(uid, ref, request, {"stage": "doing"})
                 except HTTPException as e:
                     note = f"Could not move the ticket to doing: {e.detail}\n\n"
-                t = ticket_or_404(uid, ref)
+                t = await asyncio.to_thread(ticket_or_404, uid, ref)
             with metrics.step("render"):    # what the phases inside builder_brief_md leave over
-                return {"brief": note + builder_brief_md(p, t)}
+                return {"brief": note + await asyncio.to_thread(builder_brief_md, p, t)}
 
     def builder_brief_md(p: dict, t: dict) -> str:
         uid, lab = p["id"], factory_mod.label(t)
@@ -3319,26 +3327,31 @@ def register(app, h: Deps) -> SimpleNamespace:
         which needs an admin) or, with `grant_kind` personal, one for their own machine. A
         project grant that reaches into repos other people own waits for their consent. An
         assumption batch keeps or overturns each assumption."""
-        deny(request, "desk")
-        d = desk_or_404(ref)
-        if d["state"] != "open":
-            h.err(ValueError(f"{d['label']} is already {d['state']}"), 409)
-        a = parse_answer(d, body)
-        words, letter, over = a["words"], a["letter"], a["over"]
         from datetime import timedelta
-        import asyncio
+
+        def prepare():
+            # the store work runs in worker threads, not on the event loop (TR-1829)
+            deny(request, "desk")
+            d = desk_or_404(ref)
+            if d["state"] != "open":
+                h.err(ValueError(f"{d['label']} is already {d['state']}"), 409)
+            a = parse_answer(d, body)
+            # an item addressed to a person is answered in that person's own recorded sessions; one
+            # from before (no person) keeps the orchestrator's session, or any from an unlabelled caller
+            to = d.get("to_person_id")
+            labeled = bool(caller(request)["station"])
+            sessions = store.role_sessions("orchestrator") if labeled and not to else None
+            giver = to or person_of(request)
+            grant = (standing_grant(d, giver, a["scope"], a["grant_kind"], request)
+                     if a["standing"] else None)
+            return d, a, to, sessions, giver, grant
+
+        d, a, to, sessions, giver, grant = await asyncio.to_thread(prepare)
+        words, letter, over = a["words"], a["letter"], a["over"]
         # only what the person typed after the question was asked can answer it; their machine's
         # clock may run behind the cell's, so a reply a minute "early" still counts
         since = max(d["created_at"] - timedelta(seconds=factory_mod.MATCH_SKEW_SECONDS),
                     now_utc() - timedelta(hours=factory_mod.MATCH_HOURS))
-        # an item addressed to a person is answered in that person's own recorded sessions; one
-        # from before (no person) keeps the orchestrator's session, or any from an unlabelled caller
-        to = d.get("to_person_id")
-        labeled = bool(caller(request)["station"])
-        sessions = store.role_sessions("orchestrator") if labeled and not to else None
-        giver = to or person_of(request)
-        grant = (standing_grant(d, giver, a["scope"], a["grant_kind"], request)
-                 if a["standing"] else None)
 
         def look():
             turns = store.person_turns(h.cc_source(), sessions, since, to)
@@ -3356,21 +3369,23 @@ def register(app, h: Deps) -> SimpleNamespace:
             await asyncio.sleep(1.0)
             waited += 1.0
             turns, hit, heard = await asyncio.to_thread(look)  # scans events
-        plan = assumption_plan(d, a["kept"], over)
-        unheard = [x["label"] for x, st, w in plan if st == "overturned"
-                   and not (factory_mod.words_match(w, turns)
-                            or factory_mod._plain(w) in factory_mod._plain(words))]
-        if (hit is None or unheard) and to:
-            name = (store.get_person(to) or {}).get("name") or to
-            h.err(ValueError(f"Answer not found yet in {name}'s recorded sessions. Recordings can "
-                             "take a minute to arrive; try again after the next sync."), 409)
-        if hit is None or unheard:
-            # nothing is recorded as the person's unless they typed it: the question stays open
-            return {"desk_item": desk_out(d), "matched": False, "granted": False,
-                    "recorded": False, "assumptions": [], "follow_up": [],
-                    "unheard": unheard}
-        return record_answer(d, a, plan, giver, grant, "the person, on the desk", True,
-                             hit["session"], None, to or person_of(request))
+        def finish():
+            plan = assumption_plan(d, a["kept"], over)
+            unheard = [x["label"] for x, st, w in plan if st == "overturned"
+                       and not (factory_mod.words_match(w, turns)
+                                or factory_mod._plain(w) in factory_mod._plain(words))]
+            if (hit is None or unheard) and to:
+                name = (store.get_person(to) or {}).get("name") or to
+                h.err(ValueError(f"Answer not found yet in {name}'s recorded sessions. Recordings can "
+                                 "take a minute to arrive; try again after the next sync."), 409)
+            if hit is None or unheard:
+                # nothing is recorded as the person's unless they typed it: the question stays open
+                return {"desk_item": desk_out(d), "matched": False, "granted": False,
+                        "recorded": False, "assumptions": [], "follow_up": [],
+                        "unheard": unheard}
+            return record_answer(d, a, plan, giver, grant, "the person, on the desk", True,
+                                 hit["session"], None, to or person_of(request))
+        return await asyncio.to_thread(finish)
 
     @app.post("/api/desk/{ref}/reply")
     def desk_reply(ref: str, request: Request, body: dict = Body(...)):
@@ -3490,16 +3505,18 @@ def register(app, h: Deps) -> SimpleNamespace:
         row = await asyncio.to_thread(store.merge_queue_get, mid)
         if row is None:
             h.err(KeyError(f"no merge queue entry {mid!r}"), 404)
-        d = await asyncio.to_thread(store.get_desk_item, row["desk_item"]) if row.get("desk_item") else None
-        if d is not None:
-            me = work_person(request)
-            if not desk_can_act(d, me["id"], request):
-                who = (store.get_person(d.get("to_person_id")) or {}).get("name") or d.get("to_person_id")
-                h.err(PermissionError(f"the merge of PR #{row['pr']} is for {who}: only they approve it"
-                                      if who else f"the merge of PR #{row['pr']} is not addressed to you"),
-                      403)
-        else:
-            lead_or_admin(request, row["project_uid"])
+        def may_approve():
+            d = store.get_desk_item(row["desk_item"]) if row.get("desk_item") else None
+            if d is not None:
+                me = work_person(request)
+                if not desk_can_act(d, me["id"], request):
+                    who = (store.get_person(d.get("to_person_id")) or {}).get("name") or d.get("to_person_id")
+                    h.err(PermissionError(f"the merge of PR #{row['pr']} is for {who}: only they approve it"
+                                          if who else f"the merge of PR #{row['pr']} is not addressed to you"),
+                          403)
+            else:
+                lead_or_admin(request, row["project_uid"])
+        await asyncio.to_thread(may_approve)
         held = row["state"] == "blocked" and row.get("reason") != merge_queue_mod.no_write_reason(
             row["repo"])
         if row["state"] != "waiting_approval" and not held:
@@ -3547,8 +3564,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         refused (TR-633). Nobody signs off first: a repo's owner is asked through a question when
         the spec needs them. A project kept for later starts here. Answers `handover`, and the
         guardrails' `guardrails` (each decision) and `warnings` (the ones that only warn)."""
-        p = h.project_or_404(uid)
-        me = work_person(request)
+        p = await asyncio.to_thread(h.project_or_404, uid)
+        me = await asyncio.to_thread(work_person, request)
         try:
             crew = crew_name_of(request, body.get("crew"))
             if clash := factory_mod.project_name_clash(p["name"], crew):
@@ -3568,25 +3585,30 @@ def register(app, h: Deps) -> SimpleNamespace:
                                         + ", ".join(factory_mod.AUTONOMY))
         except (docs_mod.DocError, ValueError) as e:
             h.err(e)
-        old = store.get_handover(uid) or {}
+        def before():
+            old = store.get_handover(uid) or {}
+            spec = next(iter(store.list_docs(uid, "spec")), None)
+            spec_text = str((store.get_doc(uid, spec["id"]) or {}).get("body") or "") if spec else ""
+            return old, spec_text
+        old, spec_text = await asyncio.to_thread(before)
         repos = factory_mod.merge_repos(old.get("repos") or [], new)
         autonomy = autonomy or old.get("autonomy")
         # the pre_build hook (TR-861): a guardrail that blocks refuses the hand-over before anything is recorded
-        spec = next(iter(store.list_docs(uid, "spec")), None)
-        spec_text = str((store.get_doc(uid, spec["id"]) or {}).get("body") or "") if spec else ""
         gate = await integrations_hooks.gate("pre_build", uid, {
             "project": uid, "goal": p.get("goal") or "", "spec_text": spec_text,
             "repos": [{"path": r.get("path") or "", "name": r.get("name") or ""} for r in repos],
             "autonomy": autonomy or ""})
         if not gate["ok"]:
             h.err(ValueError("The project was not handed to the crew. " + " ".join(gate["reasons"])), 409)
-        store.set_handover(uid, repos, autonomy, by_of(request, body), now_utc(),
-                           person_of(request), crew)
-        # more work on a finished project opens it again; one kept for later starts now
-        if old.get("finished") or p.get("status") == "later":
-            store.update_project(uid, status="active")
-        include_shared_grants(uid)   # a crew-built project shows the grants it is built under
-        ho = store.get_handover(uid)
+        def record():
+            store.set_handover(uid, repos, autonomy, by_of(request, body), now_utc(),
+                               person_of(request), crew)
+            # more work on a finished project opens it again; one kept for later starts now
+            if old.get("finished") or p.get("status") == "later":
+                store.update_project(uid, status="active")
+            include_shared_grants(uid)   # a crew-built project shows the grants it is built under
+            return store.get_handover(uid)
+        ho = await asyncio.to_thread(record)
         return {"handover": {**ho, "repos": factory_mod.own_paths(ho.get("repos") or [], key)},
                 "guardrails": gate["decisions"], "warnings": gate["warnings"]}
 

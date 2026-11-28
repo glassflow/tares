@@ -323,7 +323,8 @@ def make_app() -> FastAPI:
             _metrics.set_info(_pkg_version("tares"))
         except Exception:
             _metrics.set_info(None)
-        _metrics.prime(providers=[p["id"] for p in providers_mod.list_providers(store)["providers"]])
+        listed = await asyncio.to_thread(providers_mod.list_providers, store)   # off the event loop (TR-1829)
+        _metrics.prime(providers=[p["id"] for p in listed["providers"]])
         _metrics.set_licence_probe(licence.peek)
         loop_stop = asyncio.Event()
         loop_mod.attach(asyncio.get_running_loop())   # handlers in threads start work here

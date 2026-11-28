@@ -39,6 +39,7 @@ WEIGHT = {
     "test_login": 9, "test_usage": 9,
     "test_github_tickets": 8, "test_degraded": 8, "test_factory_seed": 45, "test_factory_page_times": 90,
     "test_merge_queue_ci_rerun": 12, "test_migrate_to_2_script": 40,
+    "test_factory_round_trips": 150, "test_crew_poll_load": 100,
 }
 
 

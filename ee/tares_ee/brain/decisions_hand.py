@@ -279,11 +279,11 @@ def register_routes(app, deps) -> None:
         said = body.get("decided_by")
         if said is not None and not isinstance(said, str):
             deps.err(ValueError("decided_by: must be a person's name, email or id."))
-        adder = deps.current_person(request)
+        adder = await asyncio.to_thread(deps.current_person, request)
         if said and said.strip():
-            decider = resolve_person(said)
-        elif adder is not None and store.get_person(adder["id"]) is not None:
-            decider = resolve_person(adder["id"])
+            decider = await asyncio.to_thread(resolve_person, said)
+        elif adder is not None and (await asyncio.to_thread(store.get_person, adder["id"])) is not None:
+            decider = await asyncio.to_thread(resolve_person, adder["id"])
         else:
             deps.err(ValueError("decided_by: say who decided, by name, email or id."))
         if has_file:
@@ -374,7 +374,7 @@ def register_routes(app, deps) -> None:
                         break
                 if found is None:
                     deps.err(KeyError("There is no such decision."), 404)
-                person = deps.current_person(request)
+                person = await asyncio.to_thread(deps.current_person, request)
                 added_by = (found.get("metadata") or {}).get("added_by_id")
                 mine = bool(person and isinstance(added_by, str) and added_by == person["id"])
                 if not (mine or deps.is_admin(request)):

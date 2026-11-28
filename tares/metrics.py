@@ -83,6 +83,16 @@ if AVAILABLE:
                                "archive (a session with a late line counts again)")
     ARCHIVE_BYTES = Counter("tares_archive_bytes_total",
                             "Bytes of gzip parts the hourly archive wrote and checked")
+    DB_POOL_WAIT = Histogram("tares_db_pool_wait_seconds",
+                             "How long a read or write waited for a connection of the session store's pool",
+                             buckets=(0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5))
+    DB_POOL_IN_USE = Gauge("tares_db_pool_in_use", "Connections of the session store's pool lent out now")
+    DB_STATEMENTS = Counter("tares_db_statements_total", "Statements the session store ran, per route",
+                            ["route"])
+    DB_ROUND_TRIPS = Counter("tares_db_round_trips_total", "Round trips to the session store's database, "
+                             "per route: its statements, and a BEGIN and a COMMIT per transaction", ["route"])
+    DB_ON_LOOP = Counter("tares_db_on_loop_statements_total",
+                         "Statements that ran on the event loop's thread, holding every other request")
     ARCHIVE_FAILURES = Counter("tares_archive_failures_total",
                                "Sessions the hourly archive could not move (the rows stay in "
                                "session_lines; the next pass tries again)")
@@ -142,6 +152,42 @@ def archive_failed() -> None:
     """One session the archive could not move (TR-1506)."""
     if AVAILABLE:
         ARCHIVE_FAILURES.inc()
+
+
+# ── the session store's database (TR-1829) ──
+# What one request ran, kept in a context variable the timing middleware sets: every thread the
+# request hands work to copies the context, so its statements count here too.
+_db_request: contextvars.ContextVar = contextvars.ContextVar("tares_db_request", default=None)
+
+
+def db_pool_wait(seconds: float) -> None:
+    """One checkout of a connection from the pool, and how long it waited."""
+    if AVAILABLE:
+        DB_POOL_WAIT.observe(seconds)
+
+
+def set_db_pool(checked_out) -> None:
+    """`checked_out()` is the number of connections lent out now (the pool's own count)."""
+    if AVAILABLE:
+        DB_POOL_IN_USE.set_function(lambda: float(checked_out()))
+
+
+def db_statement() -> None:
+    got = _db_request.get()
+    if got is not None:
+        got[0] += 1
+
+
+def db_transaction() -> None:
+    """A transaction that went to the database: its BEGIN and its COMMIT (or ROLLBACK)."""
+    got = _db_request.get()
+    if got is not None:
+        got[1] += 2
+
+
+def db_on_loop() -> None:
+    if AVAILABLE:
+        DB_ON_LOOP.inc()
 
 
 def observe_request(route: str, method: str, status: str, seconds: float) -> None:
@@ -229,6 +275,8 @@ class RequestTiming:
             return
         status = 500   # the app raised before it started a response
         t0 = time.perf_counter()
+        db = [0, 0]                       # statements, and the round trips beyond them
+        db_token = _db_request.set(db)
 
         async def send_status(message):
             nonlocal status
@@ -245,6 +293,10 @@ class RequestTiming:
                 route = "unmatched" if path.startswith(_API_PREFIXES) else "static"
             observe_request(route, scope.get("method", ""), f"{status // 100}xx",
                             time.perf_counter() - t0)
+            _db_request.reset(db_token)
+            if AVAILABLE and (db[0] or db[1]):
+                DB_STATEMENTS.labels(route=route).inc(db[0])
+                DB_ROUND_TRIPS.labels(route=route).inc(db[0] + db[1])
 
 
 def prime(sources=(), providers=()) -> None:

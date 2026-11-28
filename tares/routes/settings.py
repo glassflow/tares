@@ -180,8 +180,8 @@ def router(deps: Deps) -> APIRouter:
                                                     await _gh_app.get_installation(cred, iid))
                 except ValueError as e:
                     _err(e)
-            store.upsert_github_credential(name, "", "app", api_url, "", config=cfg)
-            hook = _ensure_gh_app_key(name)
+            await asyncio.to_thread(store.upsert_github_credential, name, "", "app", api_url, "", config=cfg)
+            hook = await asyncio.to_thread(_ensure_gh_app_key, name)
             return {"ok": True, "account": "", "source": hook["source"], "ingest_key": hook["key"]}
         if body.kind == "app_broker":
             # Tares Cloud: the control plane keeps the App's key and brokers tokens (TR-166)
@@ -193,9 +193,9 @@ def router(deps: Deps) -> APIRouter:
                    "installation_id": int(body.installation_id),
                    "webhook_secret": body.webhook_secret.strip(),
                    "repositories": _gh_repositories(body.repositories or [])}
-            store.upsert_github_credential(name, "", "app_broker", api_url, body.account.strip(),
+            await asyncio.to_thread(store.upsert_github_credential, name, "", "app_broker", api_url, body.account.strip(),
                                            config=cfg)
-            hook = _ensure_gh_app_key(name)
+            hook = await asyncio.to_thread(_ensure_gh_app_key, name)
             return {"ok": True, "account": body.account.strip(), "source": hook["source"],
                     "ingest_key": hook["key"]}
         if body.kind != "token":
@@ -207,12 +207,12 @@ def router(deps: Deps) -> APIRouter:
             account = (await test_credential(body.token.strip(), api_url or None))["login"]
         except ValueError:
             pass
-        store.upsert_github_credential(name, body.token.strip(), "token", api_url, account)
+        await asyncio.to_thread(store.upsert_github_credential, name, body.token.strip(), "token", api_url, account)
         return {"ok": True, "account": account}
 
     @r.put("/api/integrations/github/{name}")
     async def update_github_credential(name: str, body: GithubCredentialIn):
-        existing = store.get_github_credential(name)
+        existing = await asyncio.to_thread(store.get_github_credential, name)
         if existing is None:
             _err(KeyError(f"unknown GitHub credential {name!r}"), 404)
         api_url = (existing.get("api_url") or "") if body.api_url is None else body.api_url.strip()
@@ -234,7 +234,7 @@ def router(deps: Deps) -> APIRouter:
                     _gh_app.app_jwt(cfg.get("app_id"), cfg["private_key"])
                 except ValueError as e:
                     _err(e)
-            store.upsert_github_credential(name, "", kind, api_url,
+            await asyncio.to_thread(store.upsert_github_credential, name, "", kind, api_url,
                                            body.account.strip() or account, config=cfg)
             forget_repos(name)
             return {"ok": True, "account": body.account.strip() or account}
@@ -244,7 +244,7 @@ def router(deps: Deps) -> APIRouter:
                 account = (await test_credential(token, api_url or None))["login"]
             except ValueError:
                 pass
-        store.upsert_github_credential(name, token, kind, api_url, account)
+        await asyncio.to_thread(store.upsert_github_credential, name, token, kind, api_url, account)
         forget_repos(name)
         return {"ok": True, "account": account}
 
@@ -259,7 +259,7 @@ def router(deps: Deps) -> APIRouter:
 
     @r.post("/api/integrations/github/{name}/test")
     async def test_github_credential(name: str):
-        cred = store.get_github_credential(name)
+        cred = await asyncio.to_thread(store.get_github_credential, name)
         if cred is None:
             _err(KeyError(f"unknown GitHub credential {name!r}"), 404)
         if cred.get("kind") in APP_KINDS:
@@ -269,7 +269,7 @@ def router(deps: Deps) -> APIRouter:
         except ValueError as e:
             return {"ok": False, "error": str(e)}
         if info["login"] and info["login"] != cred.get("account"):
-            store.upsert_github_credential(name, cred["token"], cred.get("kind") or "token",
+            await asyncio.to_thread(store.upsert_github_credential, name, cred["token"], cred.get("kind") or "token",
                                            cred.get("api_url") or "", info["login"])
         return {"ok": True, **info}
 
@@ -283,7 +283,7 @@ def router(deps: Deps) -> APIRouter:
                 insts = [i for i in await _gh_app.list_installations(cred)
                          if _gh_app.may_add_installation(cred, i["id"], i["account"])]
                 cfg = {**(cred.get("config") or {}), "installations": insts}
-                store.update_github_credential_config(cred["name"], cfg)
+                await asyncio.to_thread(store.update_github_credential_config, cred["name"], cfg)
                 cred = {**cred, "config": cfg}
             rows = []
             for inst in _gh_app.installations(cred):
@@ -298,7 +298,7 @@ def router(deps: Deps) -> APIRouter:
 
     @r.get("/api/integrations/github/{name}/repos")
     async def github_credential_repos(name: str, query: str = ""):
-        cred = store.get_github_credential(name)
+        cred = await asyncio.to_thread(store.get_github_credential, name)
         if cred is None:
             _err(KeyError(f"unknown GitHub credential {name!r}"), 404)
         try:
@@ -311,7 +311,7 @@ def router(deps: Deps) -> APIRouter:
 
     @r.get("/api/integrations/github/{name}/tree")
     async def github_credential_tree(name: str, repo: str, ref: str = "", path: str = ""):
-        cred = store.get_github_credential(name)
+        cred = await asyncio.to_thread(store.get_github_credential, name)
         if cred is None:
             _err(KeyError(f"unknown GitHub credential {name!r}"), 404)
         if not repo or "/" not in repo:
@@ -365,7 +365,7 @@ def router(deps: Deps) -> APIRouter:
             if data.get("op") != "create" or not code:
                 raise ValueError("this link is not a GitHub App creation callback")
             name = data["cred"]
-            if store.get_github_credential(name) is not None:
+            if (await asyncio.to_thread(store.get_github_credential, name)) is not None:
                 raise ValueError(f"GitHub credential {name!r} already exists")
             conv = await _gh_app.convert_manifest(code)
         except ValueError as e:
@@ -373,8 +373,8 @@ def router(deps: Deps) -> APIRouter:
         cfg = {k: conv[k] for k in ("app_id", "slug", "client_id", "client_secret", "private_key",
                                     "webhook_secret", "html_url", "owner", "app_name")}
         cfg["installations"] = []
-        store.upsert_github_credential(name, "", "app", "", conv["owner"], config=cfg)
-        _ensure_gh_app_key(name, data["key"])
+        await asyncio.to_thread(store.upsert_github_credential, name, "", "app", "", conv["owner"], config=cfg)
+        await asyncio.to_thread(_ensure_gh_app_key, name, data["key"])
         return _gh_settings({"github": name, "event": "created"})
 
     @r.get("/api/integrations/github/{name}/install")
@@ -404,7 +404,7 @@ def router(deps: Deps) -> APIRouter:
         # for it: our signed state (the install link is admin-only), or, for an install started on
         # GitHub's own page, the App owner's account or one already known. Without the second, a
         # stranger installing a public App would join this cell.
-        apps = [c for c in store.list_github_credentials() if c.get("kind") == "app"
+        apps = [c for c in (await asyncio.to_thread(store.list_github_credentials)) if c.get("kind") == "app"
                 and (named is None or c["name"] == named)]
         for cred in apps:
             try:
@@ -416,10 +416,10 @@ def router(deps: Deps) -> APIRouter:
                 return _gh_settings({"error": f"installation on {inst.get('account')!r} was not "
                                               f"added: start it from Settings > GitHub "
                                               f"(Install / Add an organization)"})
-            store.update_github_credential_config(cred["name"],
+            await asyncio.to_thread(store.update_github_credential_config, cred["name"],
                                                   _gh_app.with_installation(cred, inst))
             if inst.get("account") and not cred.get("account"):
-                store.upsert_github_credential(cred["name"], "", "app", cred.get("api_url") or "",
+                await asyncio.to_thread(store.upsert_github_credential, cred["name"], "", "app", cred.get("api_url") or "",
                                                inst["account"])
             _gh_app.forget_repos(cred["name"], installation_id)
             return _gh_settings({"github": cred["name"], "event": "installed",
