@@ -100,6 +100,7 @@ async def main():
         return tid
 
     async def get_home():
+        fh._cache.clear()
         async with cx_() as cx:
             r = await cx.get("/api/home")
         assert r.status_code == 200, r.text

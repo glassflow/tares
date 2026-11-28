@@ -5,8 +5,8 @@ On the store, inside a read context:
 - a narrower scope inside the request's (one project of OPEN) is answered without a statement;
 - an ask the scope does not cover raises under TARES_READS_STRICT=1, and runs its own statement
   without it;
-- a write ends the context: what was read before it is read again after it, and nothing read after
-  it is kept; a POST, PUT or DELETE has no context at all;
+- a write empties the context: what was read before it is read again after it; a read inside an
+  open write transaction keeps nothing; a POST, PUT or DELETE has no context at all;
 - the readers answer the same with a context and without one (a background job, the CLI);
 - a reader hands out its own copy: a caller that changes what it got changes no one else's.
 On the daemon: every request has a context, auth on or off; two requests share nothing, so a read
@@ -38,6 +38,7 @@ import httpx  # noqa: E402
 from sqlalchemy import event  # noqa: E402
 
 from tares import read_sets as reads  # noqa: E402
+from tares.session_store.tables import settings as store_settings  # noqa: E402
 from tares.store import Store  # noqa: E402
 
 PASS = FAIL = 0
@@ -162,8 +163,19 @@ def store_cases(store):
         got = store.get_setting("reads.a")
         n_after = c.n
         again = store.get_setting("reads.a")
-    ck("a write ends the context: the read after it sees the write", got == "9", got)
-    ck("and nothing read after the write is kept", c.n > n_after and again == "9", (n_after, c.n, again))
+    ck("a write empties the context: the read after it sees the write", got == "9", got)
+    ck("and what is read after the write is kept until the next one", c.n == n_after and again == "9",
+       (n_after, c.n, again))
+    store.set_setting("reads.a", "1")
+
+    with Counter(store) as c, request():
+        with store.sessions_db.begin() as conn:
+            conn.execute(store_settings.update().where(store_settings.c.key == "reads.a").values(value="new"))
+            inside = store.get_setting("reads.a")     # another connection: the old value
+        n = c.n
+        after = store.get_setting("reads.a")
+    ck("a read inside an open write transaction is not kept: after the commit the write shows",
+       after == "new" and c.n > n, (inside, after, n, c.n))
     store.set_setting("reads.a", "1")
 
     with Counter(store) as c, request():

@@ -199,10 +199,21 @@ class SessionStore:
 
     @contextlib.contextmanager
     def begin(self) -> Iterator[Connection]:
-        """One transaction: commits when the block ends, rolls back when it raises."""
+        """One transaction: commits when the block ends, rolls back when it raises. While it is
+        open on a thread, `writing()` is true there: a read the request's sets would keep reads
+        afresh instead, as its rows may not be the ones that commit (TR-1830)."""
         with self._turns or contextlib.nullcontext():
-            with _connect(self.engine) as conn, conn.begin():
-                yield conn
+            reads.WRITING.n = getattr(reads.WRITING, "n", 0) + 1
+            try:
+                with _connect(self.engine) as conn, conn.begin():
+                    yield conn
+            finally:
+                reads.WRITING.n -= 1
+
+    @staticmethod
+    def writing() -> bool:
+        """A `begin()` is open on this thread."""
+        return getattr(reads.WRITING, "n", 0) > 0
 
     @contextlib.contextmanager
     def read(self) -> Iterator[Connection]:

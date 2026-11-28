@@ -32,7 +32,7 @@ from fastapi import FastAPI
 import tares.mcp_factory as mf
 import tares.mcp_server as m
 from session_helpers import seed_usage, wait_usage_ready
-from tares import claude_usage, factory_api
+from tares import factory_api
 from tares import factory_home as fh
 from tares import words
 
@@ -228,6 +228,7 @@ async def main():
                                                                is_system=lambda r: False))
 
     async def get_home(cx):
+        fh._cache.clear()
         r = await cx.get("/api/home")
         assert r.status_code == 200, r.text
         return r.json()
@@ -451,16 +452,23 @@ async def main():
                 fx.settings = real_settings
 
             print("== the route and the cache ==")
+            fh._cache.clear()
             r = await cx.get("/api/home")
             ck("GET /api/home on a factory cell returns this body", r.status_code == 200
                and r.json()["edition"] == "factory" and r.json()["projects"][0]["name"] == "project-x"
                and set(r.json()) == set(h), r.text[:200])
             a1 = fh.build(store, fx, SimpleNamespace(state=SimpleNamespace(credential={"name": "key-a"})))
             a2 = fh.build(store, fx, SimpleNamespace(state=SimpleNamespace(credential={"name": "key-a"})))
-            ck("every read builds the answer afresh: nothing is kept (TR-1828)", a1 is not a2)
-            await m.create_project("project-late", "Made after the last read")
-            ck("a change shows on the very next read",
-               len(fh.build(store, fx, None)["projects"]) == len(fh.home(store, fx, now)["projects"]) == 4)
+            b1 = fh.build(store, fx, SimpleNamespace(state=SimpleNamespace(credential={"name": "key-b"})))
+            o1, o2 = fh.build(store, fx, None), fh.build(store, fx, None)
+            ck("the same credential gets the kept answer, another its own", a1 is a2 and a1 is not b1
+               and o1 is o2 and o1 is not a1)
+            await m.create_project("project-late", "Made after the answer was kept")
+            ck("a change shows after 5 seconds, not before",
+               len(fh.build(store, fx, None)["projects"]) == 3 and len(fh.home(store, fx, now)["projects"]) == 4)
+            for k, (t, v) in list(fh._cache.items()):
+                fh._cache[k] = (t - 6, v)
+            ck("and then it shows", len(fh.build(store, fx, None)["projects"]) == 4)
 
             print("== the cost of a read ==")
             from tares.store import now_utc
@@ -533,18 +541,24 @@ async def private_shares():
             for who, headers in (("a person not on it", key("kbo", bo)),
                                  ("a key with no person", key("knobody")),
                                  ("the cell's token narrowed to the team", narrowed)):
+                fh._cache.clear()
                 r = await read(headers)
                 got = r.json()["plan"]["share_text"]
                 ck(f"{who}: the shares are over the cost in view, from 5% up", got == without, got)
                 ck(f"{who}: neither the private name nor its id",
                    "project-secret" not in r.text and "uc_secret" not in r.text, r.text)
 
-            # one credential, two views, one right after the other
-            await read({})
+            # one credential, two views, inside the five seconds a home is kept
+            fh._cache.clear()
+            first = (await read({})).json()
             then = (await read(narrowed)).json()
             ck("a narrowed read right after a full one is not handed the full home",
                then["plan"]["share_text"] == without and "project-secret" not in json.dumps(then),
                then["plan"]["share_text"])
+            again, kept = (await read({})).json(), (await read(narrowed)).json()
+            ck("each view still has its own kept home",
+               again["now"] == first["now"] and kept["now"] == then["now"], (again["now"], kept["now"]))
+            fh._cache.clear()
             await read(narrowed)
             got = (await read({})).json()["plan"]["share_text"]
             ck("nor a full read the narrowed one", got == everything, got)

@@ -12,7 +12,7 @@ https://docs.glassflow.ai/tares; this file is about the repo itself.
   (the auth guard), `cli.py` (`tares up`, `tares mcp`),
   `store.py` (every read and write, on the session store; its readers answer from `read_sets.py`, where
   each table is a set read once per request at the scope a route declares with `read_sets.route(...)`,
-  and nothing read outlives the request), `session_store/` (SQLite or Postgres:
+  and nothing read outlives the request but Home, kept 5 seconds per caller in `factory_home.py`), `session_store/` (SQLite or Postgres:
   `tables.py` declares every table, the Alembic revisions make them, starting from `0001_baseline`;
   a table change edits both and the list in `tests/test_baseline.py`), `providers.py` and `models.py` (the model provider layer the
   standup, milestone and report summaries call), `mcp*.py` (the MCP proxy),

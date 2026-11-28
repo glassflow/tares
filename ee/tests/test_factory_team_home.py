@@ -19,6 +19,7 @@ import os
 import sys
 import tempfile
 from datetime import timedelta
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import licensed   # scrubs the machine's TARES_* settings and puts the repo and tests/ on sys.path
@@ -84,6 +85,7 @@ async def main():
             return await cx.request(method, path, json=body, params=params or None)
 
     async def home(who):
+        fh._cache.clear()
         r = await call(who, "GET", "/api/home")
         assert r.status_code == 200, r.text
         for i in r.json()["waiting_for_you"]:
@@ -94,6 +96,7 @@ async def main():
 
     async def home_of(who, view=None):
         """The home with the projects view asked for (mine is the default)."""
+        fh._cache.clear()
         r = await call(who, "GET", "/api/home", **({"projects": view} if view else {}))
         assert r.status_code == 200, r.text
         BODIES.append(r.json())
@@ -412,6 +415,7 @@ async def main():
             keys[who + "2"] = {"Authorization": f"Bearer {r.json()['secret']}"}
         store.add_desk_item(shop, "Cache check for Alex?", "", [], "yes", "why", "", [], False,
                             "crew-orchestrator", [], ago(minutes=5), to_person_id=pid["alex"])
+        fh._cache.clear()
         titles = {}
         for who in ("alex2", "lee2"):    # no cache clear between them: the home is kept for a few seconds
             r = await call(who, "GET", "/api/home")
@@ -533,12 +537,25 @@ async def main():
            and len(hk["projects"]) == hk["counts"]["mine"] and len(ht["projects"]) == hk["counts"]["team"],
            (hk["counts"], len(hk["projects"]), len(ht["projects"])))
         ck("every row of Kim's mine view is in her team view", {p["id"] for p in hk["projects"]} <= {p["id"] for p in ht["projects"]})
+        fh._cache.clear()
         r1 = (await call("kim", "GET", "/api/home")).json()
         r2 = (await call("kim", "GET", "/api/home", projects="team")).json()
         r3 = (await call("kim", "GET", "/api/home")).json()
-        ck("each view answers its own: team, then mine again, is mine (nothing is kept, TR-1828)",
+        ck("the home cache is kept per view: team, then mine again, is mine",
            len(r1["projects"]) == r1["counts"]["mine"] and len(r2["projects"]) == r2["counts"]["team"]
            and len(r3["projects"]) == r1["counts"]["mine"])
+        req = SimpleNamespace(state=SimpleNamespace(credential={"name": "k", "person": {"id": "p"}}),
+                              query_params={})
+        req_team = SimpleNamespace(state=req.state, query_params={"projects": "team"})
+        fh._cache.clear()
+        fh._cache[fh._cache_key(store, req)] = (0, {})
+        fh._cache[fh._cache_key(store, req_team)] = (0, {})
+        fh._cache[fh._cache_key(store, SimpleNamespace(
+            state=SimpleNamespace(credential={"name": "x", "person": {"id": "q"}}), query_params={}))] = (0, {})
+        fh.drop_cache(store, req)
+        ck("dropping a credential's kept home drops its mine and team views, not another person's",
+           len(fh._cache) == 1 and next(iter(fh._cache))[1] == "x", list(fh._cache))
+        fh._cache.clear()
         empty = await make_project("kim", "Fresh idea")
         ck("a project Kim leads with no ticket and nothing asked is still hers",
            empty in [p["id"] for p in (await home_of("kim"))["projects"]])
@@ -1007,7 +1024,8 @@ async def main():
         real_person = store.get_person
         store.get_person = lambda p: {**(real_person(p) or {}), "name": None}
         try:
-                a = await home("alex")
+            fh._cache.clear()
+            a = await home("alex")
         finally:
             store.get_person = real_person
         ck("an owner with no name to show: neutral", title(a) == "Claude plan", a["plan"])

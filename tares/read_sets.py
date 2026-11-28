@@ -22,9 +22,11 @@ what it returns from the set, in the order the set was read, as its own statemen
 context (a background job, the CLI, a test that calls the store) a reader runs the set's statement
 at the scope its own arguments give, and keeps nothing.
 
-Nothing read is kept between requests, and a statement of a request that is not a read empties its
-context: nothing loaded before it is served again, and a later ask reads afresh (and is kept until
-the next write).
+Only a GET or HEAD request has a context: a POST, PUT or DELETE reads the database itself, so a
+check that guards a write never sees rows read before a lock or an await. Nothing read is kept
+between requests, and a statement of a request that is not a read empties its context: nothing
+loaded before it is served again, and a later ask reads afresh (and is kept until the next write).
+A read inside an open write transaction reads the database itself and keeps nothing.
 
 An ask the request's scope does not cover (a `CELL` route asking for the tickets of every project)
 runs its own statement, and is how a wrong scope shows: with TARES_READS_STRICT=1 (the tests) it
@@ -328,7 +330,7 @@ _WARNED: set = set()
 
 class Reads:
     """What one request read, by set. Opened for every GET and HEAD request (`ReadsMiddleware`) at
-    CELL; a route's `route(...)` sets its scope. The request's first write ends it."""
+    CELL; a route's `route(...)` sets its scope. A write empties it."""
 
     def __init__(self, scope: Scope = CELL):
         self.scope = scope
@@ -346,11 +348,11 @@ class Reads:
         self.kept.clear()
 
     def wrote(self) -> None:
-        """A write ran: the context ends (plan 1.2). Nothing loaded before it is served again, and
-        nothing read after it is kept: a read inside the write's transaction, or one that waited
-        on a lock the write holds, reads the database itself."""
+        """A write ran: nothing loaded before it is served again. A read inside the write's
+        transaction reads the database itself and keeps nothing (`WRITING`); a read after the
+        transaction is read afresh and kept until the next write. A GET that refreshes what it
+        shows first (a ticket's pull request) keeps reading through sets after that write."""
         with self._lock:
-            self.on = False
             self.kept.clear()
             self.writes += 1
 
@@ -533,9 +535,14 @@ class FreshLock:
         self._lock.release()
 
 
+# How many write transactions (`SessionStore.begin()`) are open on this thread. A read inside one
+# reads the database itself and keeps nothing: what it sees may not be what commits (TR-1830).
+WRITING = threading.local()
+
+
 def current() -> Reads | None:
     got = _CTX.get()
-    if got is None or not got.on or getattr(_FRESH, "depth", 0):
+    if got is None or not got.on or getattr(_FRESH, "depth", 0) or getattr(WRITING, "n", 0):
         return None
     return got
 

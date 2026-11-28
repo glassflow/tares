@@ -9,7 +9,7 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from .. import factory as factory_mod
-from .. import timeline
+from .. import factory_home, timeline
 from .. import read_sets as reads
 from ..deps import Deps
 from ..factory_projects import ProjectError
@@ -116,6 +116,8 @@ def router(deps: Deps) -> APIRouter:
             out = projects.update(uid, name=body.name, **kw)
         except Exception as e:
             _uc_err(e)
+        if body.name.strip() or "icon" in given:
+            factory_home.clear_cache()   # Home keeps its answer for a few seconds
         return out
 
     @r.delete("/api/projects/{uid}")
@@ -125,6 +127,7 @@ def router(deps: Deps) -> APIRouter:
             out = projects.delete(uid)
         except Exception as e:
             _uc_err(e)
+        factory_home.clear_cache()
         return out
 
     @r.post("/api/projects/{uid}/pause")

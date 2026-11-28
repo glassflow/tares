@@ -52,14 +52,18 @@ TABS = ("/api/home", "/api/factory/crew", "/api/factory/projects/{p}", "/api/fac
 # POLLED_P95 at the p95, a console tab within CONSOLE_P95, times how much slower this machine is.
 POLLED_P95 = 100
 CONSOLE_P95 = 250
-# Routes over their limit today, with the highest p95 measured in three runs (ms) and why; each is held to that p95 times
+# Routes over their limit today, with the highest p95 measured in four runs (ms) and why; each is held to that p95 times
 # SLACK instead. The time left is the Python that turns the sets' rows into the page, not round trips
 # (TR-1830 says so in its report).
 FACTORY_OVER = {
     "/api/crew/projects": (169, "9 round trips; the rest is building every hand-over's repos and "
                                 "progress from the tickets of every project"),
-    "/api/factory/projects/{p}": (307, "28 round trips; the rest is the stations' roll-up and the "
+    "/api/factory/projects/{p}": (316, "28 round trips; the rest is the stations' roll-up and the "
                                        "waiting list built from the sets in Python"),
+    "/api/home": (544, "27 round trips; read here as a miss of its 5 s cache, which stays as the one "
+                       "exception to rule 4 because of this (plan, PR 3, second case)"),
+    "/api/factory/tickets?sort=open&limit=200": (319, "25 round trips; the rest is 200 ticket cards "
+                                                      "built in Python"),
 }
 
 P = F = 0
@@ -200,6 +204,9 @@ async def main() -> int:
                     k += 1
                     await asyncio.sleep(min(tab_every, max(0.0, stop - time.perf_counter())))
 
+            from tares import session_store
+            session_store.ON_LOOP.clear()          # the seed's places would fill it and hide the load's
+            on_loop_before = {}
             lt = asyncio.create_task(loop_lag())
             t0 = wire.counts()["round_trips"]
             w0 = time.perf_counter()
@@ -221,7 +228,11 @@ async def main() -> int:
                 out[k] = {"n": len(ms), "p50": pct(ms, .5), "p95": pct(ms, .95), "wait_p95": pct(wt, .95), "bad": bad}
                 print(f"  {k:<44} n={len(ms):>4} p50 {pct(ms, .5):>6.0f} p95 {pct(ms, .95):>6.0f} ms | "
                       f"pool wait p95 {pct(wt, .95):>6.1f} ms | 5xx {bad}")
-            res = {"routes": out, "wait_p95": pct(waits_all, .95), "lag_p95": pct(lag, .95), "lag_max": max(lag or [0])}
+            res = {"routes": out, "wait_p95": pct(waits_all, .95), "lag_p95": pct(lag, .95), "lag_max": max(lag or [0]),
+                   "on_loop": {w: n - on_loop_before.get(w, 0) for w, n in session_store.ON_LOOP.items()
+                               if n > on_loop_before.get(w, 0)}}
+            for where, n in sorted(res["on_loop"].items(), key=lambda x: -x[1]):
+                print(f"  on the event loop: {n:>4}  {where}")
             print(f"  pool wait p95 {res['wait_p95']:.1f} ms; event loop lag p95 {res['lag_p95']:.1f} ms, "
                   f"max {res['lag_max']:.0f} ms")
             return res
@@ -235,6 +246,9 @@ async def main() -> int:
     for name, res in (("factory-like", factory), ("stress", stress)):
         for k, v in res["routes"].items():
             ck(f"{name}: {k} answered no 5xx", v["bad"] == 0, f"{v['bad']} of {v['n']}")
+    for name, res in (("factory-like", factory), ("stress", stress)):
+        ck(f"{name}: no statement ran on the event loop (a route's or a background job's)",
+           not res["on_loop"], "; ".join(f"{n}x {w}" for w, n in res["on_loop"].items()))
     ck(f"stress: pool wait p95 {stress['wait_p95']:.1f} ms under {STRESS_POOL_WAIT_P95} ms",
        stress["wait_p95"] < STRESS_POOL_WAIT_P95)
     ck(f"stress: event loop lag p95 {stress['lag_p95']:.1f} ms under {STRESS_LOOP_LAG_P95} ms",

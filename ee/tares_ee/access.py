@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from fastapi import Body, HTTPException, Request
 
-from tares import licence
+from tares import factory_home, licence
 from tares.factory_api import caller
 
 __all__ = ["NEEDS_LICENCE", "register_routes"]
@@ -64,6 +64,7 @@ def register_routes(app, deps) -> None:
                 store.add_project_member(uid, old_lead, person["id"] if person else "system")
         if want_scope:
             store.set_project_scope(uid, body["scope"])
+        factory_home.clear_cache()   # who sees what just changed
         out = deps.projects.get(uid)
         return out if deps.can_see(store.get_project(uid)) else deps.hidden_project(out)
 
@@ -90,6 +91,7 @@ def register_routes(app, deps) -> None:
         if pid != p["lead_person_id"]:   # the lead is a member already
             by = deps.current_person(request)
             store.add_project_member(uid, pid, by["id"] if by else "system")
+            factory_home.clear_cache()
         return deps.projects.get(uid)
 
     @app.delete("/api/projects/{uid}/members/{person_id}")
@@ -101,6 +103,7 @@ def register_routes(app, deps) -> None:
         if person_id == p["lead_person_id"]:
             deps.err(ValueError("the lead is always a member; make someone else the lead first"), 409)
         store.remove_project_member(uid, person_id)
+        factory_home.clear_cache()
         return deps.projects.get(uid)
 
     @app.post("/api/projects/{uid}/join")
@@ -128,4 +131,5 @@ def register_routes(app, deps) -> None:
                 raise HTTPException(status_code=403, detail={
                     "code": "ask_lead", "detail": f"This project is private. {ask}"})
             store.add_project_member(uid, person["id"], person["id"], reason="self")
+            factory_home.clear_cache()   # Home keeps its answer for a few seconds
         return deps.projects.get(uid)

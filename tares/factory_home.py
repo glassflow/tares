@@ -12,6 +12,8 @@ items; TR-769 fills it, so does every other ticket that adds a kind of item.
 from __future__ import annotations
 
 import hashlib
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 from . import claude_usage
@@ -20,6 +22,12 @@ from . import factory_owners as owners_mod
 from . import status_words
 from . import crew_onboarding, start_steps
 from .envelope import now_utc
+
+# Home is kept for CACHE_SECONDS per caller: the one exception to "nothing read is kept between
+# requests" (TR-1828, rule 4). Without it Home misses its 250 ms under the factory-like load
+# (ee/tests/test_crew_poll_load.py); the plan's PR 3, Home's sets in one statement, is what would
+# take it away. A change a person makes clears it (`clear_cache`), so they see it on the next read.
+CACHE_SECONDS = 5
 
 # the kinds of waiting item; `permission` is a desk item asking to run a command, `signoff` a
 # project ready to close; `grant` (a grant waiting for your consent) and `desk` (a desk item
@@ -722,11 +730,62 @@ def projects_view(request) -> str:
     return "team" if q is not None and q.get("projects") == "team" else "mine"
 
 
+_cache: dict = {}
+_cache_lock = threading.Lock()
+_GEN = [0]      # bumped by clear_cache, so a read that was building then does not store
+
+
 def credential_name(request) -> str:
     """The name of the request's credential ("open" with auth off): whose Start checklist."""
     cred = getattr(getattr(request, "state", None), "credential", None) or {}
     return cred.get("name") or "open"
 
+
+def _cache_key(store, request) -> tuple:
+    """One kept body per cell, caller and project view. The caller is the credential (its name, its
+    person and its own id), whether it is an admin, and whether it asked to read as the public
+    (x-tares-viewer, which hides every private project from the cell's own credential): two keys of
+    one name, or a key rebound to another person, never share a body addressed to one of them.
+    `drop_cache` reads the first three."""
+    state = getattr(request, "state", None)
+    cred = getattr(state, "credential", None) or {}
+    headers = getattr(request, "headers", None) or {}
+    return (id(store), cred.get("name") or "open", (cred.get("person") or {}).get("id"),
+            cred.get("id"), "admin" in (getattr(state, "scopes", None) or []),
+            headers.get("x-tares-viewer") == "public", projects_view(request))
+
+
+def clear_cache() -> None:
+    """Forget every kept Home, so the next read shows a change made just now."""
+    with _cache_lock:
+        _GEN[0] += 1
+        _cache.clear()
+
+
+def drop_cache(store, request) -> None:
+    """Forget the kept Home of the request's credential, so its next read shows a change made just
+    now (the start block's hide and show)."""
+    with _cache_lock:
+        key = _cache_key(store, request)
+        for k in [k for k in _cache if k[:3] == key[:3]]:   # every project view of it
+            _cache.pop(k, None)
+
+
+def _cached(store, request, make, hidden=frozenset()) -> dict:
+    """`make()`, Home for this caller, kept for CACHE_SECONDS. `hidden` is the ids of the projects
+    the caller cannot see: part of the key, as one credential can read with more or less in view."""
+    key = (*_cache_key(store, request), frozenset(hidden))
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
+            return hit[1]
+        gen = _GEN[0]
+    out = make()
+    with _cache_lock:
+        # a clear_cache() that landed while this was building means the body may be stale
+        if gen == _GEN[0]:
+            _cache[key] = (time.monotonic(), out)
+    return out
 
 
 
@@ -739,12 +798,13 @@ def for_caller(fx, request):
 
 
 def build(store, fx=None, request=None, now=None) -> dict:
-    """GET /api/home, read afresh on every call: nothing of it is kept between requests (TR-1828).
-    A caller who passes `now` (a test) reads at that time."""
+    """GET /api/home: `home()` kept for CACHE_SECONDS per caller (the page polls every 15). A
+    caller who passes `now` (a test) gets a fresh read."""
     if now is not None:
         return home(store, fx, now, request=request)
+    name = credential_name(request)     # whose Start checklist
     hidden = fx.hidden_ids() if fx else set()
-    return home(store, fx, now_utc(), credential_name(request), request, hidden)
+    return _cached(store, request, lambda: home(store, fx, now_utc(), name, request, hidden), hidden)
 
 
 # the builders of the waiting items register themselves on import (TR-769)

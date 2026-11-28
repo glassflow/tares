@@ -425,10 +425,11 @@ async def fixtures(cx, made: dict) -> dict:
 
 
 def caches() -> list:
-    """Every in-process cache a page read can hit, as (name, the function that empties it). Only
-    what another service answered is kept: nothing read from the database outlives a request
-    (TR-1828), so the Home cache and the kept week of usage are gone."""
-    out = []
+    """Every in-process cache a page read can hit, as (name, the function that empties it): the
+    Home cache, the one database read kept between requests (TR-1828, rule 4's exception), and
+    what another service answered. The kept week of usage is gone."""
+    from tares import factory_home as fh
+    out = [("factory_home.clear_cache", fh.clear_cache)]
     from tares import github_credentials as gc   # the repo list GitHub gave, kept 5 minutes per credential
     out.append(("github_credentials._repos_cache", gc._repos_cache.clear))
     return out

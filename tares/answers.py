@@ -57,3 +57,6 @@ def record(store, request, *, item: str, kind: str, project: str | None, ask: st
     except Exception:
         log.exception("could not record the answer to %s", item)
         return None
+    finally:
+        from . import factory_home   # imported here: factory_home imports the routes that import this
+        factory_home.clear_cache()
