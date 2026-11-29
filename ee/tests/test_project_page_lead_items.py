@@ -53,6 +53,7 @@ def ck(label, cond, detail=""):
 
 async def main():
     from datetime import timedelta
+    from tares import factory_home as fh
     from tares.daemon import make_app
     from tares.envelope import now_utc
     app = make_app()
@@ -103,6 +104,7 @@ async def main():
         await lead_items(own)
 
         async def get(who, path):
+            fh.clear_cache()
             async with mk(keys[who]) as cx:
                 r = await cx.get(path)
                 assert r.status_code == 200, (path, r.text)
@@ -223,6 +225,7 @@ async def main():
             r = await cx.post("/api/desk", json={"question": "Ship the tray today?", "recommendation": "yes",
                                                  "why": "w", "project": desktop, "to": "kiran@example.com"})
             ck("a question for Kiran", r.status_code < 300, r.text)
+            fh.clear_cache()
             rh = (await cx.get("/api/home")).json()
         ck("root's home does not list Kiran's question or Kiran's milestone",
            not any("tray today" in (w.get("detail") or "") for w in rh["waiting_for_you"])
@@ -301,6 +304,7 @@ async def main():
             r = await cx.post("/api/keys", json={"name": "no-person", "scopes": ["admin"]})
             nobody = {"Authorization": f"Bearer {r.json()['secret']}"}
         async with mk(nobody) as cx:
+            fh.clear_cache()
             r = await cx.get(f"/api/factory/projects/{desktop}")
         ck("its project page lists nothing as its own", r.status_code == 200 and r.json()["waiting"] == []
            and r.json()["state"] != "waiting_on_you", r.text[:300])

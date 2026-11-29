@@ -241,6 +241,7 @@ def reset(team=None, mine=None):
         put(OWNER, team)
     if mine:
         put(MEMBER, mine)
+    factory_home.clear_cache()
     SPY.seen.clear()
     SPY.team_first, SPY.no_home = None, False
 

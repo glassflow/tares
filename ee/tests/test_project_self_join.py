@@ -45,6 +45,7 @@ from sqlalchemy import select
 
 from tares.session_store.tables import project_members as members_t
 from tares.store import Store
+from tares import factory_home
 
 # under the Postgres harness the data file's connection and the session store are one schema, so
 # there is no second project_members table to look at
@@ -421,6 +422,7 @@ async def licensed_cell():
            str(landed(dune)))
         r = await call("lead", "PATCH", f"/api/projects/{dune}", {"scope": "private"})
         assert r.status_code == 200, r.text
+        factory_home.clear_cache()
         ck("once the project is private, joining by yourself no longer ticks it",
            await project_step() is False)
 

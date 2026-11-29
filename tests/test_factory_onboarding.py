@@ -186,6 +186,7 @@ async def main():
         headers={"Authorization": f"Bearer {token}"} if token else {})
 
     def home():
+        fh.clear_cache()
         return fh.home(store, fx, fh.now_utc())
 
     async with app.router.lifespan_context(app):
@@ -272,6 +273,7 @@ async def main():
             h = (await cx.get("/api/home")).json()
             ck("nothing chosen, no GitHub: setup waits", h["start"]["steps"][0]["done"] is False)
             store.upsert_github_credential("main", "ghp_example", "token", "", "example-org")
+            fh.clear_cache()      # a credential written straight to the store: the API would clear it
             h = (await cx.get("/api/home")).json()
             ck("GitHub alone: setup still waits for the choices", h["start"]["steps"][0]["done"] is False
                and h["onboarding"]["github"] == {"connected": True, "text": "GitHub connected as example-org"},

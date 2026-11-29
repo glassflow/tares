@@ -150,11 +150,13 @@ async def state(label, cx, want_o, setup_text="", projects=0):
     done = sum(1 for s in want if s["done"])
     start = {"steps": want, "done": done, "total": 4, "show": done < 4, "hidden": False}
     tag = label
+    fh.clear_cache()
     BUILDS[0] = 0
     rp = await cx.get("/api/factory/setup/progress")
     rs = await cx.get("/api/factory/setup")
     SETUP_BUILDS[0] += BUILDS[0]
     SETUP_READS[0] += 2
+    fh.clear_cache()
     rh = await cx.get("/api/home")
     if (rp.status_code, rs.status_code, rh.status_code) != (200, 200, 200):
         ck(f"{tag}: the three routes answer 200", False,

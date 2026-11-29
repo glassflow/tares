@@ -27,6 +27,7 @@ os.environ["TARES_EDITION"] = "factory"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
 
 import httpx
+from tares import factory_home as fh
 
 
 P = F = 0
@@ -89,6 +90,7 @@ async def main():
             return "Project Quiet" in json.dumps(body)
 
         print("== each person their own page ==")
+        fh.clear_cache()
         a, k = await page("alex"), await page("kim")
         ck("the lead sees the private project", sees(a), a["builders"])
         ck("someone not on it, reading right after, does not", not sees(k), k["builders"])
@@ -97,6 +99,7 @@ async def main():
         print("== a change of who sees it shows on the next read ==")
 
         async def after(label, who, write, was, is_now):
+            fh.clear_cache()
             before = sees(await page(who))
             await write()
             now = sees(await page(who))

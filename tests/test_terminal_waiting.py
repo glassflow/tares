@@ -84,6 +84,7 @@ async def main():
         assert r.status_code < 300, r.text
 
     async def stuck() -> dict:
+        fh.clear_cache()
         async with cx() as c:
             r = await c.get("/api/home")
         assert r.status_code == 200, r.text

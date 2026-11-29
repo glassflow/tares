@@ -58,6 +58,7 @@ async def main():
             return await cx.request(method, path, json=body, params=params or None)
 
     async def home():
+        fh.clear_cache()
         r = await call("GET", "/api/home")
         assert r.status_code == 200, r.text
         return r.json()

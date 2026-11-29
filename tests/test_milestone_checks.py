@@ -64,6 +64,7 @@ async def main():
             return await cx.request(method, path, json=body)
 
     async def waiting():
+        fh.clear_cache()
         r = await call("GET", "/api/home")
         return [i for i in r.json()["waiting_for_you"] if i["kind"] in ("milestone_to_check", "signoff")]
 
