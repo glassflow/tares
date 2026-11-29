@@ -38,7 +38,10 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 ROUND_TRIP_MS = 2.0
 LOAD_SECONDS = 20.0
 STRESS_POOL_WAIT_P95 = 5.0          # ms
-STRESS_LOOP_LAG_P95 = 10.0          # ms
+# ms. On a shared 2-core CI runner the same code measured 5.5 to 12.4 ms over 20 s of stress, so 10 failed
+# at random; with store calls on the loop (before TR-1829) it was 20 ms, worst 361 ms. 15 sits above the
+# runner's noise and still fails when a store call moves back onto the loop.
+STRESS_LOOP_LAG_P95 = 15.0
 SLACK = 1.5                         # how far over its FACTORY_P95 entry a route may read on a slower machine
 
 TICK = ("/api/crew/context/asks", "/api/crew/settings", "/api/desk", "/api/grants", "/api/crew/projects",
