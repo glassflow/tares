@@ -11,7 +11,8 @@ changes asked. Then:
    none for its box;
  - a pull request opened, updated, merged or closed by GitHub's deliveries changes the box and the
    tab, with no ticket written;
- - a ticket that links another pull request, or none, takes its old card away;
+ - a ticket that links another pull request, or none, takes its old card away, and a pull request
+   two tickets link is one card, the ticket's that holds it;
  - the tab and the page make the same statements on a project with 5 tickets as with 300 more
    finished tickets with merged pull requests (a statement's numbers blanked).
 
@@ -350,10 +351,14 @@ async def main():
     ck("a link cleared: no card", 141 not in nums, sorted(nums))
     tA = ticket(g, "Shares 150 first", stage="review", status="in_progress", pr=pr(API, 150, "Shared"))
     tB = ticket(g, "Shares 150 too", stage="review", status="in_progress", pr=pr(API, 150, "Shared"))
+    ck("a pull request two tickets link: one row, the first ticket's", store.pull_request(API, 150)["ticket"] == tA)
     store.update_ticket(tA, pr=pr(API, 151, "Moved on"))
+    store.update_ticket(tB, pr=pr(API, 150, "Shared"))          # the next read of the other ticket
     row = store.pull_request(API, 150)
-    ck("a row passes to the other ticket that links it", row["ticket"] == tB, row and row["ticket"])
-    del tA
+    a = (await cx.get(f"/api/factory/projects/{g}/github")).json()
+    c150 = [c for r in a["repos"] for c in r["prs"] if c["number"] == 150]
+    ck("once the first links another, the other ticket's next read takes the row and its card",
+       row["ticket"] == tB and [c["ticket_title"] for c in c150] == ["Shares 150 too"], [tA, tB, row, c150])
 
     print("== the tab and the page do not grow with tickets ==")
     eng = store.sessions_db.engine

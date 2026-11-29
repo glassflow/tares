@@ -16,6 +16,7 @@ from datetime import timedelta
 
 from sqlalchemy import (Integer, Text, and_, bindparam, case, cast, delete, false, func, insert,
                         literal, null, or_, select, type_coerce, union_all, update)
+from sqlalchemy import literal_column
 from sqlalchemy import text as sql_text
 
 from . import claude_usage_hourly as hourly
@@ -265,9 +266,11 @@ reads.define("project_sessions", _work_set("project_sessions", project_sessions,
              column="project")
 
 
-# a project's pull requests (TR-1838): the rows a ticket links, for the project page, which has the
-# tickets already; and the same rows with only their tickets' ref, title and stage, read by id in
-# the same statement, for the project's Pull requests tab, which reads no other ticket
+# a project's pull requests (TR-1838): the rows that name a ticket, for the project page, which has
+# the tickets already; and the same rows with only their tickets' ref, title, stage and pull request,
+# read by id in the same statement, for the project's Pull requests tab, which reads no other ticket.
+# A row whose ticket links another pull request now is the reader's to leave out
+# (screens/factory_project.links_it): the row keeps its ticket until another ticket's link takes it
 def _pull_requests(scope):
     p = prs_table
     return reads.where(select(p).where(p.c.ticket.is_not(None)), "pull_requests", scope, p).order_by(
@@ -277,7 +280,7 @@ def _pull_requests(scope):
 def _pull_request_cards(scope):
     p, t = prs_table, tickets_table
     q = (select(p, t.c.identifier.label("ticket_identifier"), t.c.number.label("ticket_number"),
-                t.c.title.label("ticket_title"), t.c.stage.label("ticket_stage"))
+                t.c.title.label("ticket_title"), t.c.stage.label("ticket_stage"), t.c.pr.label("ticket_pr"))
          .join(t, and_(t.c.id == p.c.ticket, t.c.project == p.c.project)))
     # in the order of the project's ticket list, as the cards were made from it
     return reads.where(q, "pull_request_cards", scope, p).order_by(
@@ -3219,56 +3222,49 @@ class FactoryStore:
         # the link stays on the ticket that holds it while that one is still in the work and still
         # links this pull request (ticket_for_pr's rule): a finished ticket's re-read never takes it
         cur = t.alias("held")
+        # the existing row by its table's name: an upsert's SET does not correlate a subquery with
+        # the row it updates, so `p.c.ticket` there would read every row of the table (TR-1838)
+        row = {c: literal_column(f"pull_requests.{c}") for c in ("ticket", "repo", "number")}
         holds = (select(cur.c.id).where(
-            cur.c.id == p.c.ticket, cur.c.id != tid, cur.c.pr_repo == p.c.repo,
-            cur.c.pr_number == p.c.number,
+            cur.c.id == row["ticket"], cur.c.id != tid, cur.c.pr_repo == row["repo"],
+            cur.c.pr_number == row["number"],
             or_(cur.c.stage.is_(None), cur.c.stage.not_in(("merged", "shipped"))),
             or_(cur.c.status.is_(None), cur.c.status.not_in(("done", "canceled"))))
-            .correlate(p).exists())
+            .exists())
+        # the ticket's standing review round, in the same statement (TR-1838); a row another ticket
+        # holds keeps that one's
+        rnd = self._standing_round(tid)
+        link.update(rnd)
         relink = {"repo_name": link["repo_name"], "ticket": case((holds, p.c.ticket), else_=tid),
-                  "project": case((holds, p.c.project), else_=project), **read}
+                  "project": case((holds, p.c.project), else_=project), **read,
+                  **{k: case((holds, p.c[k]), else_=v) for k, v in rnd.items()}}
         facts = {} if pr.get("error") else self.pr_facts(pr)
         if facts and pr.get("ci"):        # CI on the head the snapshot read it on
             facts.update(ci=str(pr["ci"]), ci_head=str(pr.get("head") or "") or None, ci_at=now_utc())
         self._pr_write(conn, repo, number, link, facts, self._pr_fact_time(pr), relink=relink)
-        self._pr_round(conn, tid)
 
-    def _pr_unlink(self, conn, tid: str, pr) -> None:
-        """A ticket's `pr` was written (store.update_ticket, before _pr_from_ticket): a row that
-        names this ticket for another pull request (or for any, when `pr` is cleared) passes to
-        another ticket that still links it, else to none (TR-1838), so a card shows only the pull
-        requests tickets link now. One statement when no row names the ticket for another."""
-        repo, number, _ = pr_key(pr) if pr else (None, None, None)
-        p, t = prs_table, tickets_table
-        mine = p.c.ticket == tid
-        if repo is not None and number is not None:
-            mine = and_(mine, or_(p.c.repo != repo, p.c.number != number))
-        for key, n in conn.execute(select(p.c.repo, p.c.number).where(mine)).all():
-            nxt = conn.execute(select(t.c.id, t.c.project).where(
-                t.c.pr_repo == key, t.c.pr_number == n, t.c.id != tid).order_by(
-                t.c.project, t.c.position.nulls_last(), t.c.created_at.nulls_last(), t.c.id)
-                .limit(1)).first()
-            conn.execute(update(p).where(p.c.repo == key, p.c.number == n).values(
-                ticket=nxt[0] if nxt else None, **({"project": nxt[1]} if nxt else {}),
-                review_round=None, review_round_verdict=None, review_round_head=None,
-                linked_at=now_utc() if nxt else None, updated_at=now_utc()))
-            if nxt:
-                self._pr_round(conn, nxt[0])
+    @staticmethod
+    def _standing_round(ticket) -> dict:
+        """The columns of a ticket's standing review round (factory.standing_round) as scalar
+        subqueries on `ticket` (a value or a column), for a write to take in its own statement: the
+        newest round, except a merge queue pass over a reviewer whose last verdict is not a pass."""
+        from .factory import MERGE_QUEUE
+        r = reviews_table
+
+        def newest(col, *where):
+            return (select(col).where(r.c.ticket == ticket, *where)
+                    .order_by(r.c.round.desc().nulls_first(), r.c.id.desc()).limit(1).scalar_subquery())
+        mine = or_(r.c.by_station.is_(None), r.c.by_station != MERGE_QUEUE)
+        own = and_(newest(r.c.by_station) == MERGE_QUEUE, newest(r.c.verdict, mine) != "pass")
+        return {k: case((own, newest(c, mine)), else_=newest(c))
+                for k, c in (("review_round", r.c.round), ("review_round_verdict", r.c.verdict),
+                             ("review_round_head", r.c.head))}
 
     def _pr_round(self, conn, tid: str) -> None:
-        """The ticket's standing review round (factory.standing_round) on the rows that name it
-        (TR-1838): the card's "round 2: passed"."""
-        from .factory import standing_round
-        r = reviews_table
-        rounds = [{"id": x.id, "by": x.by_station, "verdict": x.verdict, "round": x.round, "head": x.head}
-                  for x in conn.execute(select(r.c.id, r.c.by_station, r.c.verdict, r.c.round, r.c.head)
-                                        .where(r.c.ticket == tid)
-                                        .order_by(r.c.round.asc().nulls_last(), r.c.id))]
-        st = standing_round(rounds)
+        """A review round was recorded (add_review, in its transaction): the rows that name the
+        ticket hold its standing round, the card's "round 2: passed" (TR-1838)."""
         p = prs_table
-        conn.execute(update(p).where(p.c.ticket == tid).values(
-            review_round=st["round"] if st else None, review_round_verdict=st["verdict"] if st else None,
-            review_round_head=(st["head"] or None) if st else None))
+        conn.execute(update(p).where(p.c.ticket == tid).values(self._standing_round(tid)))
 
     def pull_request(self, repo: str, number: int) -> dict | None:
         """The row of `repo`#`number` (any case of the repo), or None."""
@@ -3287,8 +3283,8 @@ class FactoryStore:
 
     def project_pull_request_cards(self, uid: str) -> list[dict]:
         """The same rows, each with its ticket's `ticket_identifier`, `ticket_number`,
-        `ticket_title` and `ticket_stage`, in one statement that reads only those tickets: the
-        project's Pull requests tab (TR-1838)."""
+        `ticket_title`, `ticket_stage` and `ticket_pr`, in one statement that reads only those
+        tickets: the project's Pull requests tab (TR-1838)."""
         return [reads.own(r) for r in self._rows("pull_request_cards", reads.PROJECT(uid)).where("project", uid)]
 
     def pull_request_seen(self, repo: str, number: int, at=None, create: bool = False,

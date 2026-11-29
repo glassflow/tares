@@ -38,6 +38,7 @@ from .. import factory_waiting as fw
 from .. import licence
 from .. import project_secrets
 from .. import read_sets as reads
+from ..session_store.pr_columns import pr_key
 from .. import status_words
 from .. import team as team_mod
 from ..envelope import now_utc
@@ -317,8 +318,16 @@ def pr_items(rows: list[dict], tickets: list[dict]) -> list[tuple[dict, dict | N
     another project) is left out, as the tab's join leaves it out."""
     at = {t["id"]: i for i, t in enumerate(tickets)}
     by_id = {t["id"]: t for t in tickets}
-    mine = sorted((r for r in rows if r.get("ticket") in by_id), key=lambda r: at[r["ticket"]])
+    mine = sorted((r for r in rows if r.get("ticket") in by_id and links_it(by_id[r["ticket"]].get("pr"), r)),
+                  key=lambda r: at[r["ticket"]])
     return [row_ticket(r, by_id[r["ticket"]]) for r in mine]
+
+
+def links_it(pr, row: dict) -> bool:
+    """Whether a ticket's `pr` is still the pull request of `row`: a ticket that links another one
+    now, or none, has no card for this one (TR-1838)."""
+    key, number, _ = pr_key(pr)
+    return (key, number) == (row.get("repo"), row.get("number"))
 
 
 def _review_out(last: dict | None, t: dict) -> str | None:
@@ -608,7 +617,7 @@ def register(app, h: Deps):
         items = [row_ticket(r, {"id": r["ticket"], "identifier": r["ticket_identifier"],
                                 "number": r["ticket_number"], "title": r["ticket_title"],
                                 "stage": r["ticket_stage"]})
-                 for r in store.project_pull_request_cards(uid)]
+                 for r in store.project_pull_request_cards(uid) if links_it(r["ticket_pr"], r)]
         handover = store.get_handover(uid) or {}
         clean = cleaner(handover)
         cards = [pr_card(t, factory_mod.label(t), uid, _review_out(last, t), now, clean)
