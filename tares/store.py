@@ -1251,6 +1251,25 @@ class Store(FactoryStore, ClaudeUsageStore):
             out[project]["repos"].append(repo)
         return out
 
+    def ticket_counts_by_assignee(self, project: str) -> dict[str, int]:
+        """{person id: how many of the project's tickets that are not canceled they are assigned}
+        in one grouped statement, one row per person, not every ticket (TR-1842). In the order the
+        project's ticket list first names each person (_ticket_order), so a page lists the holders as
+        a walk over the tickets did."""
+        t = tickets_table
+        live = and_(t.c.project == project, t.c.assignee_person_id.is_not(None),
+                    or_(t.c.status.is_(None), t.c.status != "canceled"))
+        ranked = select(
+            t.c.assignee_person_id.label("who"), t.c.position, t.c.created_at, t.c.number, t.c.id,
+            func.row_number().over(partition_by=t.c.assignee_person_id,
+                                   order_by=self._ticket_order()).label("rn"),
+            func.count().over(partition_by=t.c.assignee_person_id).label("n")).where(live).subquery()
+        q = (select(ranked.c.who, ranked.c.n).where(ranked.c.rn == 1)
+             .order_by(ranked.c.position.nulls_last(), ranked.c.created_at.nulls_last(),
+                       ranked.c.number.nulls_last(), ranked.c.id))
+        with self.sessions_db.read() as conn:
+            return {who: int(n) for who, n in conn.execute(q).all()}
+
     def get_ticket(self, project: str, ref: str) -> dict | None:
         """A ticket of the project by its id, Linear identifier (ENG-12, any case), Linear
         issue id, or number (T3, or 3)."""

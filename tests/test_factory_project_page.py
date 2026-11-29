@@ -587,6 +587,42 @@ async def main():
             ck("tickets in GitHub", l == {"tickets_in": "GitHub", "url": f"https://github.com/{REPO}"}, l)
             store.set_project_github(py, None)
 
+            print("== people and their ticket counts, from one grouped read (TR-1842) ==")
+            pg_ = project("project-pe")
+            alex = store.create_person("Alex Pe", "alex-pe@example.com")["id"]
+            kim = store.create_person("Kim Pe", "kim-pe@example.com")["id"]
+            lee = store.create_person("Lee Pe", "lee-pe@example.com")["id"]
+            dee = store.create_person("Dee Pe", "dee-pe@example.com")["id"]
+            ova = store.create_person("Ova Pe", "ova-pe@example.com")["id"]
+            bea = store.create_person("Bea Pe", "bea-pe@example.com")["id"]
+            store.set_project_lead(pg_, alex)
+            store.add_project_member(pg_, kim, added_by="Alex Pe")
+            store.add_project_member(pg_, ova, added_by="Alex Pe")      # added, holds nothing: 0 tickets
+            for title, who, st in (("Lee first", lee, "todo"), ("Kim one", kim, "todo"), ("Kim two", kim, "done"),
+                                   ("Kim dropped", kim, "canceled"), ("Dee dropped", dee, "canceled"),
+                                   ("Alex one", alex, "in_progress"), ("Lee two", lee, "done"), ("Bea late", bea, "todo")):
+                tid = store.create_ticket(pg_, "tares", title, status=st)
+                store.update_ticket(tid, assignee_person_id=who)
+            ticket(pg_, "Nobody's")
+            seen_sql = []
+            from sqlalchemy import event as sa_event
+            listen = lambda conn, cur, statement, *a_: seen_sql.append(statement)
+            sa_event.listen(store.sessions_db.engine, "before_cursor_execute", listen)
+            try:
+                pe = (await cx.get(f"/api/factory/projects/{pg_}")).json()["people"]
+            finally:
+                sa_event.remove(store.sessions_db.engine, "before_cursor_execute", listen)
+            line = lambda x: (x["name"], x["tickets"])
+            ck("the lead with their count, then the added members, then who holds a ticket without being added, in the ticket list's order",
+               line(pe["lead"]) == ("Alex Pe", 1)
+               and [line(m) for m in pe["members"]] == [("Kim Pe", 2), ("Ova Pe", 0), ("Lee Pe", 2), ("Bea Pe", 1)],
+               [pe["lead"], pe["members"]])
+            ck("a canceled ticket counts for nobody: Dee, who holds only that, is not listed",
+               "Dee Pe" not in json.dumps(pe), [m["name"] for m in pe["members"]])
+            ck("the counts come from one grouped statement, not every ticket row",
+               any("GROUP BY" in s_.upper() or "OVER (PARTITION BY" in s_.upper() for s_ in seen_sql
+                   if "assignee_person_id" in s_), len(seen_sql))
+
             print("== the lead and member controls need a licence ==")
             store.set_project_lead(px, "local")     # the caller leads it and holds an admin key
             pe = (await cx.get(f"/api/factory/projects/{px}")).json()["people"]

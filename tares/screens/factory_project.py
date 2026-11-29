@@ -277,7 +277,7 @@ def _review_out(last: dict | None, t: dict) -> str | None:
 def register(app, h: Deps):
     store = h.store
 
-    def project_people(p: dict, tickets: list[dict], request: Request) -> dict:
+    def project_people(p: dict, request: Request) -> dict:
         """Who is on the project (top right of the page): its lead and its members, each {id,
         name, picture, tickets}. A member is anyone added to the project or holding an open ticket
         in it. Also whether the caller may set the lead (an admin, or the lead) and add members
@@ -285,12 +285,10 @@ def register(app, h: Deps):
         `joined`: they have no secrets until the lead adds them (never the person `local`). For a
         person who is neither the lead nor on the member list: `can_join` (a team project, and a
         key that writes) or `ask_lead` (a private one). All are false on a cell without an
-        enterprise licence: the routes behind them answer 402 there, so the page shows no control."""
-        counts: dict[str, int] = {}
-        for t in tickets:
-            who = t.get("assignee_person_id")
-            if who and t.get("status") != "canceled":
-                counts[who] = counts.get(who, 0) + 1
+        enterprise licence: the routes behind them answer 402 there, so the page shows no control.
+        The ticket counts, and who holds a ticket without being added, come from one grouped
+        statement, not a walk over the project's tickets (TR-1842)."""
+        counts = store.ticket_counts_by_assignee(p["id"])
         rows = store.list_project_members(p["id"])
         # the lead, the members and the assignees in one read, not one read each (TR-1819)
         known = store.people_by_ids([p.get("lead_person_id"), *counts,
@@ -477,7 +475,7 @@ def register(app, h: Deps):
                 for k in ("spec", "plan", "agents", "memory") if k in first]
         docs_total = sum(1 for d in own if d["kind"] in _DOC_LABEL)
 
-        people = project_people(p, tickets, request)
+        people = project_people(p, request)
         home = store.project_ticket_home(uid)
         link = (store.get_project_linear(uid) if home == "linear"
                 else store.get_project_github(uid) if home == "github" else None)
