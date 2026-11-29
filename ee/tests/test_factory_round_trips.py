@@ -295,6 +295,19 @@ async def read_cell(which: str, out_path: str) -> None:
             result["rows"]["handovers_finished"] = c.execute(
                 select(func.count()).select_from(handovers).where(handovers.c.finished_at.is_not(None))).scalar()
         caches = pt.caches()
+
+        async def quiet_wire(still: float = 0.3, longest: float = 30.0) -> None:
+            """Return once the proxy has carried no round trip for `still` seconds (at most `longest`)."""
+            end = time.time() + longest
+            last, since = wire.counts()["round_trips"], time.time()
+            while time.time() < end:
+                await asyncio.sleep(0.05)
+                now = wire.counts()["round_trips"]
+                if now != last:
+                    last, since = now, time.time()
+                elif time.time() - since >= still:
+                    return
+
         event.listen(store.sessions_db.engine, "before_cursor_execute", seen)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", headers=sam,
                                      timeout=300) as cx:
@@ -313,7 +326,11 @@ async def read_cell(which: str, out_path: str) -> None:
                         break
                     for _, clear in caches:
                         clear()
-                    await asyncio.sleep(0.05)              # let a job a call started finish first
+                    # wait until nothing else is on the wire: the daemon's start-up jobs and a job a
+                    # call started run on their own connections, and the proxy counts every round
+                    # trip it carries, so a call measured while they still write takes their BEGINs,
+                    # COMMITs and statements as its own (whoami, the first route, read 36 for 2)
+                    await quiet_wire()
                     stmts: list = []
                     here: list = []
                     loop_token = session_store.ON_LOOP_HERE.set(here)
