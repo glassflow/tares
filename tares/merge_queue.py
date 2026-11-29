@@ -49,6 +49,7 @@ from . import factory_api
 from . import factory_github
 from . import merge_ledger
 from .envelope import now_utc
+from .factory_store import BOUNCE_LADDER
 from .factory_waiting import crew_has, effective_autonomy, handover_of
 from .merge_ready import merge_ready
 
@@ -65,7 +66,7 @@ APPROVE_CHOICE = "Yes, merge"
 _FAR = 10 ** 9        # sorts after every real position
 UNKNOWN_LIMIT = 10    # ticks in a row GitHub may answer "mergeable: null" before the row blocks
 FILES_SHOWN = 5       # conflict files named in a reason
-LADDER = (3, 5)       # bounces at which a ticket climbs a step (TR-1092): the orchestrator, then the desk
+LADDER = BOUNCE_LADDER   # bounces at which a ticket climbs a step (TR-1092): the orchestrator, then the desk
 REASON_SHOWN = 200    # characters of the last reason a desk line carries
 CI_WAIT = timedelta(hours=2)    # an updated row keeps the turn this long for its checks (CI runs about 30 minutes)
 ASK_WAIT = timedelta(hours=4)   # a row waiting for the person's yes keeps the turn this long
@@ -450,9 +451,9 @@ def _sent_before(store, ticket: str, kind: str, head: str) -> bool:
 
 async def send_back(store, row: dict, kind: str, reason: str) -> None:
     """Return the ticket to its builder: stage `changes` with the reason, two ticket history rows
-    (the stage move, then field `send_back` with value `<kind>:<head>`, which the bounce count of
-    TR-1092 reads), the row (when it has an id) ends as `sent_back`, and the status follows in
-    the ticket system. `kind` is conflict, ci_failure or guardrail. The queue moves on."""
+    (the stage move, then field `send_back` with value `<kind>:<head>`), one more bounce on the
+    ticket (TR-1847, `climb`), the row (when it has an id) ends as `sent_back`, and the status
+    follows in the ticket system. `kind` is conflict, ci_failure or guardrail. The queue moves on."""
     reason = _plain(reason)
     uid, tid = row["project_uid"], row["ticket"]
 
@@ -463,6 +464,7 @@ async def send_back(store, row: dict, kind: str, reason: str) -> None:
             store.add_ticket_history(tid, uid, "stage", "changes", reason, BY, BY, now_utc())
             store.add_ticket_history(tid, uid, "send_back", f"{kind}:{row.get('head') or ''}",
                                      reason, BY, BY, now_utc())
+            climb(store, uid, tid, store.add_bounce(tid, reason))   # a bounce (TR-1847)
         if row.get("id"):
             _withdraw(store, row, "the pull request was sent back to its builder")
             _set(store, row, "sent_back", reason)
@@ -537,55 +539,12 @@ def _first_line(text, limit: int = REASON_SHOWN) -> str:
     return one if len(one) <= limit else one[:limit - 3].rstrip() + "..."
 
 
-def _bounce_events(store, ticket: str | None) -> list[tuple]:
-    """Every time the ticket came back, oldest first, as (when, reason): a review whose verdict is
-    changes or block, and a `send_back` history row (the queue's own return for a conflict, failing
-    CI or a blocking guardrail). Each row is one bounce. Not counted: a pass (the same-changes
-    review Tares writes for a head the queue moved is a pass), the `merge_queue` history rows, and
-    a pull request waiting on CI or on a person."""
-    if not ticket:
-        return []
-    out = []
-    for r in store.ticket_reviews(ticket) or []:
-        if r.get("verdict") not in ("changes", "block"):
-            continue
-        fs = r.get("findings") or []
-        pick = next((f for f in fs if f.get("blocking")), fs[0] if fs else None)
-        out.append((r.get("at"), (pick or {}).get("text") or ""))
-    for h in store.ticket_history(ticket) or []:
-        if h.get("field") == "send_back":
-            out.append((h.get("at"), h.get("reason") or ""))
-    out.sort(key=lambda e: e[0].timestamp() if hasattr(e[0], "timestamp") else 0.0)
-    return out
-
-
-def bounces(store, ticket: str | None) -> int:
-    """How many times the ticket came back from review or from the queue: reviews that asked for
-    changes or blocked, plus send backs, each once. A ticket with neither is 0."""
-    return len(_bounce_events(store, ticket))
-
-
-def last_bounce_reason(store, ticket: str | None) -> str:
-    """The reason of the latest bounce, in one short line; empty when it gave none."""
-    events = _bounce_events(store, ticket)
-    return _first_line(events[-1][1]) if events else ""
-
-
-def ladder_step(store, ticket: str | None) -> int:
-    """The highest step of LADDER the ticket has a `ladder` history row for; 0 when none."""
-    if not ticket:
-        return 0
-    steps = [int(h["value"]) for h in store.ticket_history(ticket) or []
-             if h.get("field") == "ladder" and str(h.get("value") or "").isdigit()]
-    return max(steps, default=0)
-
-
 def _desk_five(store, uid: str, t: dict, n: int, reason: str) -> None:
     """The one desk item at the last step: the hand-over's person, not blocking. It is not
-    written again when the project already has an item with this question."""
+    written again while the project has an open item with this question."""
     label = factory_mod.label(t)
     said = f"{label} has come back {n} times" + (f": {reason}" if reason else "") + ". What should happen?"
-    if any(x["question"] == said for x in store.list_desk(None, uid)):
+    if any(x["question"] == said for x in store.list_desk("open", uid)):
         return
     store.add_desk_item(
         uid, said,
@@ -597,31 +556,39 @@ def _desk_five(store, uid: str, t: dict, n: int, reason: str) -> None:
         to_person_id=_person_id(store, uid))
 
 
-def climb_ladder(store, g: dict) -> None:
-    """For each ticket of a project the queue covers that is in review or changes: at LADDER[0]
-    bounces one `ladder` history row (value `3`), at LADDER[1] another (value `5`) and one desk
-    item. Each step is written once; the rows are what `my_work` lists as `bouncing`."""
-    for uid in g["projects"]:
-        for t in g["tickets"].get(uid, []):
-            if t.get("stage") not in ("review", "changes"):
-                continue
-            try:
-                n = bounces(store, t["id"])
-                if n < LADDER[0]:
+PASSED = "the ticket passed review"
+
+
+def climb(store, uid: str, tid: str, bounce: dict | None) -> None:
+    """What a bounce or a pass does past the ticket's own state (TR-1847), right after the write
+    that changed it (`bounce` as store._bounce or store._clear_bounce gives it). A bounce that
+    reaches a step of LADDER writes a `ladder` history row for it (value `3` or `5`, the last
+    reason with it) and, at the last step, first the one desk item; only in a project a crew has,
+    as before. A pass that clears a ticket from the last step withdraws that desk item while it is
+    still open: the question it asked is moot. A failure is printed and never undoes the write."""
+    if not bounce or not tid:
+        return
+    try:
+        t = store.get_ticket(uid, tid)
+        if t is None:
+            return
+        if bounce["step"] > bounce["was"]:
+            if not crew_has(store, store.get_project(uid) or {"id": uid}):
+                return
+            reason = _first_line(bounce.get("reason") or "")
+            for step in LADDER:
+                if not bounce["was"] < step <= bounce["step"]:
                     continue
-                have = {str(h.get("value")) for h in store.ticket_history(t["id"])
-                        if h.get("field") == "ladder"}
-                reason = last_bounce_reason(store, t["id"])
-                for step in LADDER:
-                    if n < step or str(step) in have:
-                        continue
-                    if step == LADDER[-1]:      # the item first: a failed write retries next tick
-                        _desk_five(store, uid, t, n, reason)
-                    store.add_ticket_history(
-                        t["id"], uid, "ladder", str(step), reason or None, BY, BY, now_utc())
-            except Exception as e:  # noqa: BLE001 - one ticket never stops the others
-                print(f"[tares] merge queue ladder of {t.get('id')} failed: "
-                      f"{type(e).__name__}: {e}", flush=True)
+                if step == LADDER[-1]:
+                    _desk_five(store, uid, t, bounce["count"], reason)
+                store.add_ticket_history(tid, uid, "ladder", str(step), reason or None, BY, BY, now_utc())
+        elif bounce["was"] >= LADDER[-1] and bounce["step"] == 0:
+            asked = f"{factory_mod.label(t)} has come back "
+            for d in store.list_desk("open", uid):
+                if d.get("asked_by") == BY and str(d.get("question") or "").startswith(asked):
+                    store.close_desk_item(d["id"], "withdrawn", PASSED, now_utc())
+    except Exception as e:  # noqa: BLE001 - the review or send-back is recorded whatever this does
+        print(f"[tares] merge queue ladder of {tid} failed: {type(e).__name__}: {e}", flush=True)
 
 
 # ── the tick ──────────────────────────────────────────────────────────────────
@@ -1233,4 +1200,3 @@ async def tick(store) -> None:
     g["rows"] = await asyncio.to_thread(store.merge_queue_open)
     await asyncio.to_thread(_load_needed, store, g)
     await _run_queue(store, g, fresh)
-    await asyncio.to_thread(climb_ladder, store, g)

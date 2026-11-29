@@ -798,6 +798,34 @@ class _Gen:
         have_r = {r["ticket"] for r in reviews}
         pick = next((t for t in tickets if t["id"] in have_r), tickets[0])
         self.out["big_project"], self.out["big_ticket"] = pick["project"], pick["id"]
+        # each ticket's bounce state (TR-1847): the reviews and history above went in by Core, not
+        # through the writes that keep it, so it is filled once, as scripts/migrate_to_2.py does
+        self.fill_bounces()
+
+    def fill_bounces(self) -> None:
+        from sqlalchemy import select, update
+        from tares.factory import bounce_state
+        rv, fd, hs, tk = (session_table(x) for x in ("reviews", "review_findings", "ticket_history", "tickets"))
+        reviews: dict = {}
+        history: dict = {}
+        with self.store.sessions_db.read() as c:
+            finds: dict = {}
+            for r in c.execute(select(fd.c.review, fd.c.blocking, fd.c.text).order_by(fd.c.review, fd.c.number)):
+                finds.setdefault(r.review, []).append({"blocking": bool(r.blocking), "text": r.text})
+            for r in c.execute(select(rv.c.id, rv.c.ticket, rv.c.verdict, rv.c.by_station, rv.c.reviewed_at)
+                               .order_by(rv.c.ticket, rv.c.round)):
+                reviews.setdefault(r.ticket, []).append({"verdict": r.verdict, "by": r.by_station,
+                                                         "at": r.reviewed_at, "findings": finds.get(r.id, [])})
+            for r in c.execute(select(hs.c.ticket, hs.c.field, hs.c.value, hs.c.reason, hs.c.changed_at)
+                               .where(hs.c.field.in_(("send_back", "ladder")))):
+                history.setdefault(r.ticket, []).append({"field": r.field, "value": r.value, "reason": r.reason,
+                                                         "at": r.changed_at})
+        with self.store.sessions_db.begin() as c:
+            for tid in sorted(set(reviews) | set(history)):
+                b = bounce_state(reviews.get(tid, []), history.get(tid, []))
+                if b["count"] or b["step"]:
+                    c.execute(update(tk).where(tk.c.id == tid).values(
+                        bounce_count=b["count"], bounce_reason=b["reason"] or None, ladder_step=b["step"]))
 
     # ── docs ───────────────────────────────────────────────────────────────────────────────────
     def docs_group(self):

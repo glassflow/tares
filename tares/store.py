@@ -143,6 +143,8 @@ def _bytes_sqlite(element, compiler, **kw):
 # ── the sets the readers below answer from (TR-1828): each table read once per request ──
 # The small tables, read whole: a reader picks its rows in Python, in the order of the statement
 # it replaced.
+BOUNCE_COLUMNS = ("bounce_count", "bounce_reason", "ladder_step")
+
 reads.define("settings", lambda scope: select(settings_table.c.key, settings_table.c.value))
 reads.define("projects", lambda scope: select(projects_table).order_by(
     projects_table.c.created_at, projects_table.c.id))
@@ -1044,6 +1046,9 @@ class Store(FactoryStore, ClaudeUsageStore):
         """A row of `select(tickets_table)` as callers read a ticket."""
         out = reads.own(dict(r if isinstance(r, Mapping) else r._mapping))
         del out["pr_repo"], out["pr_number"]        # the index of `pr`, not part of the ticket
+        # the bounce state (TR-1847) is read by the crew's work list alone, never part of the ticket
+        for k in BOUNCE_COLUMNS:
+            out.pop(k, None)
         out["depends_on"] = out["depends_on"] or []
         return out
 
@@ -1213,6 +1218,51 @@ class Store(FactoryStore, ClaudeUsageStore):
             return {}
         by = self._rows("tickets", reads.ids(projects)).by("project")
         return {p: [self._ticket_row(r) for r in by.get(p, [])] for p in projects}
+
+    def open_tickets_of(self, person_id: str | None, projects: list[str], led: list[str],
+                        led_private: list[str]) -> list[tuple[dict, dict]]:
+        """The open tickets of `projects` that may be person `person_id`'s, in one statement of
+        only those rows (TR-1847): not finished (done, canceled, merged or shipped), and assigned
+        to them, or in a project they lead (`led`) with no assignee or one who is no longer on
+        the cell, or in a private project they lead (`led_private`: an assignee who cannot see it
+        does not count). `person_id` None: every open ticket of `projects` (a cell of one). The
+        caller keeps the ones factory_owners says are theirs. Each as (the ticket as list_tickets
+        gives it, its bounce state {count, reason, step}), in the list's order."""
+        if not projects:
+            return []
+        t = tickets_table
+        cond = [t.c.project.in_(sorted(set(projects))),
+                or_(t.c.status.is_(None), t.c.status.not_in(DONE_STATUSES)),
+                or_(t.c.stage.is_(None), t.c.stage.not_in(("merged", "shipped")))]
+        if person_id is not None:
+            # the same statement whatever the person leads: an empty list is the id no project has
+            here = select(people_table.c.id).where(people_table.c.removed_at.is_(None))
+            cond.append(or_(t.c.assignee_person_id == person_id,
+                            and_(t.c.project.in_(sorted(set(led)) or [""]), or_(
+                                t.c.assignee_person_id.is_(None), t.c.assignee_person_id.not_in(here))),
+                            t.c.project.in_(sorted(set(led_private)) or [""])))
+        with self.sessions_db.read() as conn:
+            rows = [dict(r._mapping) for r in conn.execute(
+                select(t).where(*cond).order_by(*self._ticket_order()))]
+        return [(self._ticket_row(r), {"count": r["bounce_count"] or 0, "reason": r["bounce_reason"] or "",
+                                       "step": r["ladder_step"] or 0}) for r in rows]
+
+    def bounce_counts(self, project: str) -> dict[str, int]:
+        """{ticket id: its bounce count since its last pass (TR-1847)} of the project's tickets that
+        have one, from the request's `tickets` set: no statement of its own."""
+        return {r["id"]: r["bounce_count"] for r in self._project_tickets(project) if r["bounce_count"]}
+
+    def working_doc_edits(self, pairs) -> dict[tuple[str, str], object]:
+        """{(project, doc id): when the doc was last edited} for the (project, doc) pairs given,
+        each a working doc that project includes, in one statement of only those docs (TR-1847)."""
+        want = {(p, d) for p, d in pairs if p and d}
+        d, link = docs_table, pdocs_table
+        # the statement runs with no pair too (the id no doc has): the crew's check-in makes the
+        # same statements whatever the person holds (TR-1847)
+        q = (select(link.c.project, d.c.id, d.c.updated_at).select_from(link.join(d, d.c.id == link.c.doc))
+             .where(d.c.id.in_(sorted({x for _, x in want}) or [""]), d.c.kind == "working", d.c.owner.is_(None)))
+        with self.sessions_db.read() as conn:
+            return {(r.project, r.id): r.updated_at for r in conn.execute(q) if (r.project, r.id) in want}
 
     def ticket_counts(self, projects: list[str]) -> dict[str, dict[str | None, tuple[int, int]]]:
         """{project: {milestone (None for none): (done, total)}} of `projects`' tickets, counted in

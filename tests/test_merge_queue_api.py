@@ -560,9 +560,11 @@ async def main():
         uid = project("Sent back")
 
         def bounced(tid, n):
+            # as the queue's send_back writes it: the history row and one more bounce (TR-1847)
             for _ in range(n):
                 store.add_ticket_history(tid, uid, "send_back", "sent back", "a conflict",
                                          "merge-queue", None, now_utc())
+                store.add_bounce(tid, "a conflict")
 
         t1, r1 = pull(uid, API, 235, "ORD-59", "Use one rounding rule for every price",
                       "ord-59-one-rule", builder=marcus["id"])

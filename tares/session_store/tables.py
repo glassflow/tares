@@ -605,8 +605,15 @@ tickets = Table(
     Column("assignee_raw", Text),
     Column("pr_repo", Text),
     Column("pr_number", BigInteger),
+    # the ticket's bounce state (TR-1847), kept by the writes that bounce it or pass it: how many
+    # times it came back since its last pass (a review asking for changes or blocking, the merge
+    # queue sending it back), the last one's reason, and the ladder step it reached (0, 3 or 5)
+    Column("bounce_count", Integer),
+    Column("bounce_reason", Text),
+    Column("ladder_step", Integer),
 )
 Index("tickets_pr", tickets.c.pr_repo, tickets.c.pr_number)
+Index("tickets_assignee", tickets.c.assignee_person_id)
 Index("tickets_project_status_stage", tickets.c.project, tickets.c.status, tickets.c.stage)
 Index("tickets_milestone", tickets.c.milestone)
 Index("tickets_holder", tickets.c.holder)

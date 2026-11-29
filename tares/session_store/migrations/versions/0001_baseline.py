@@ -996,9 +996,13 @@ def upgrade() -> None:
         sa.Column("assignee_raw", sa.Text(), nullable=True),
         sa.Column("pr_repo", sa.Text(), nullable=True),
         sa.Column("pr_number", sa.BigInteger(), nullable=True),
+        sa.Column("bounce_count", sa.Integer(), nullable=True),
+        sa.Column("bounce_reason", sa.Text(), nullable=True),
+        sa.Column("ladder_step", sa.Integer(), nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
     op.create_index("tickets_pr", "tickets", ["pr_repo", "pr_number"], unique=False)
+    op.create_index("tickets_assignee", "tickets", ["assignee_person_id"], unique=False)
     op.create_index("tickets_project_status_stage", "tickets", ["project", "status", "stage"], unique=False)
     op.create_index("tickets_milestone", "tickets", ["milestone"], unique=False)
     op.create_index("tickets_holder", "tickets", ["holder"], unique=False)
