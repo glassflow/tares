@@ -604,8 +604,9 @@ def stuck_rows(store, now, only: str | None = None) -> list[dict]:
     """The stations stopped at a prompt in their terminal (store.stuck_stations: each one's newest
     session, read directly, never the Crew page's roll-up), as station_items reads them. A prompt
     left unanswered past the Crew page's window shows as quiet there, so it is not here either.
-    Each names its own project and the one its session last named (`projects`): station_items
-    says nothing of the project or the reason to a reader who cannot see one of them. `only` (a
+    Each names its own project, else the one its session last named (`projects`): station_items
+    says nothing of the project or the reason to a reader who cannot see it, nor of a session that
+    worked in a project since deleted (`gone`). `only` (a
     project's page) reads the stations of that project alone; a station with no project (the
     orchestrator, the reviewer) then never shows, as before."""
     names = {p["id"]: p["name"] for p in store.list_projects()}
@@ -635,7 +636,8 @@ def station_items(stations: list[dict], owners, now, hidden=frozenset(),
             continue
         since = st.get("state_at") or st.get("last_at")
         on = {st.get("project"), *(st.get("projects") or ())} - {None}
-        secret = bool(on & set(hidden))
+        # a session that worked in a project since deleted says nothing of it (TR-1708)
+        secret = bool(on & set(hidden)) or bool(st.get("gone"))
         pid = None if secret else st.get("project")
         project = {"id": pid, "name": st.get("project_name") or pid} if pid else None
         reason = None if secret else str(st.get("state_reason") or "").strip()

@@ -297,6 +297,10 @@ def _stuck_stations(name: str):
         # says nothing of its reason to a reader who cannot see that project
         named = (select(ps.c.project).where(ps.c.session == ss.c.session)
                  .order_by(ps.c.linked_at.desc()).limit(1).scalar_subquery())
+        # the session worked in a project since deleted: its reason may name it, so it is not told
+        from .session_store.tables import projects as projects_t
+        gone = (select(ps.c.session).where(ps.c.session == ss.c.session,
+                                           ps.c.project.not_in(select(projects_t.c.id)))).exists()
 
         def lines(t, s):
             return and_(t.c.session == s.c.session, t.c.source == SOURCE, t.c.line_count > 0)
@@ -308,7 +312,8 @@ def _stuck_stations(name: str):
                         or_(last2 > last, and_(last2 == last, s2.c.session > ss.c.session),
                             and_(last.is_(None), last2.is_not(None)))))
         q = (select(ss.c.session, ss.c.station, ss.c.role, ss.c.project, ss.c.crew_id, st.c.reason,
-                    st.c.state_at, last.label("last_at"), cr.c.person_id, named.label("named"))
+                    st.c.state_at, last.label("last_at"), cr.c.person_id, named.label("named"),
+                    gone.label("gone"))
              .select_from(st.join(ss, ss.c.session == st.c.session).outerjoin(sx, lines(sx, ss))
                           .outerjoin(cr, cr.c.id == ss.c.crew_id))
              .where(st.c.state == "waiting", ~newer.exists()))
@@ -844,7 +849,8 @@ class FactoryStore:
     def stuck_stations(self, project: str | None = None) -> list[dict]:
         """The stations stopped at a prompt in their terminal, one row each (its newest session,
         `_stuck_stations`): {session, name, role, project, crew_id, state, state_reason, state_at,
-        last_at, projects (its own and the one its session last named), person}. `project` keeps those whose station works on it (a project's page);
+        last_at, projects (its own, else the one its session last named), gone (it worked in a
+        project since deleted), person}. `project` keeps those whose station works on it (a project's page);
         None reads the whole cell (Home)."""
         rows = (self._rows("stuck_stations_of", reads.PROJECT(project)) if project
                 else self._rows("stuck_stations"))
@@ -852,7 +858,9 @@ class FactoryStore:
         return [{"session": r["session"], "name": r["station"], "role": r["role"],
                  "project": r["project"], "crew_id": r["crew_id"], "state": "waiting",
                  "state_reason": r["reason"], "state_at": r["state_at"], "last_at": r["last_at"],
-                 "projects": sorted({x for x in (r["project"], r["named"]) if x}),
+                 # the Crew page's rule: its own project, else the one its session last named
+                 "projects": [r["project"] or r["named"]] if (r["project"] or r["named"]) else [],
+                 "gone": bool(r["gone"]),
                  "person": (refs.get(r["person_id"]) or {"id": r["person_id"], "name": None})
                  if r["person_id"] else None}
                 for r in rows]
