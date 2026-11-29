@@ -2,10 +2,6 @@
  "_licence": "Tares enterprise licence, see ee/LICENSE",
  "home": {
   "areas": [],
-  "counts": {
-   "mine": 0,
-   "team": 25
-  },
   "crew": {
    "desk_open": 0,
    "heard": null,
@@ -85,7 +81,7 @@
    "title": "Claude plan"
   },
   "plan_command": "tares factory spec",
-  "projects": [],
+  "project_count": 25,
   "start": {
    "done": 0,
    "hidden": false,
@@ -409,8 +405,8 @@
   "secrets": null,
   "stage": "spec",
   "stage_label": "Spec",
-  "state": "building",
-  "state_label": "Building",
+  "state": "open",
+  "state_label": "",
   "terminal": [
    {
     "command": "tares factory crew attach budget00-build-m1",
@@ -424,873 +420,521 @@
  "projects": {
   "counts": {
    "all": 25,
-   "building": 25,
    "done": 0,
+   "draft": 0,
    "later": 0,
-   "not_started": 0,
-   "ready_to_close": 0,
-   "waiting_on_you": 0
+   "open": 25
   },
   "now": "2026-11-19T12:00:00+00:00",
   "projects": [
    {
-    "builders": 1,
-    "can_close": false,
     "goal": "Goal of project 00",
     "icon": null,
     "id": "uc_budget00",
-    "last_activity": "just now",
     "last_activity_at": "2026-11-19T12:00:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "1 builder \u00b7 Active just now",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active just now",
     "name": "Budget project 00",
     "repo_names": [
      "example-org/budget-00"
     ],
-    "repos": [
-     "budget-00"
-    ],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 1,
-    "can_close": false,
     "goal": "Goal of project 01",
     "icon": null,
     "id": "uc_budget01",
-    "last_activity": "3 minutes ago",
     "last_activity_at": "2026-11-19T11:57:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "1 builder \u00b7 Active 3 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 3 minutes ago",
     "name": "Budget project 01",
     "repo_names": [
      "example-org/budget-01"
     ],
-    "repos": [
-     "budget-01"
-    ],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 1,
-    "can_close": false,
     "goal": "Goal of project 02",
     "icon": null,
     "id": "uc_budget02",
-    "last_activity": "6 minutes ago",
     "last_activity_at": "2026-11-19T11:54:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "1 builder \u00b7 Active 6 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 6 minutes ago",
     "name": "Budget project 02",
     "repo_names": [
      "example-org/budget-02"
     ],
-    "repos": [
-     "budget-02"
-    ],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 03",
     "icon": null,
     "id": "uc_budget03",
-    "last_activity": "9 minutes ago",
     "last_activity_at": "2026-11-19T11:51:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 9 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 9 minutes ago",
     "name": "Budget project 03",
-    "repo_names": [
-     "example-org/budget-03"
-    ],
-    "repos": [
-     "budget-03"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 04",
     "icon": null,
     "id": "uc_budget04",
-    "last_activity": "12 minutes ago",
     "last_activity_at": "2026-11-19T11:48:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 12 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 12 minutes ago",
     "name": "Budget project 04",
-    "repo_names": [
-     "example-org/budget-04"
-    ],
-    "repos": [
-     "budget-04"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 05",
     "icon": null,
     "id": "uc_budget05",
-    "last_activity": "15 minutes ago",
     "last_activity_at": "2026-11-19T11:45:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 15 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 15 minutes ago",
     "name": "Budget project 05",
-    "repo_names": [
-     "example-org/budget-05"
-    ],
-    "repos": [
-     "budget-05"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 06",
     "icon": null,
     "id": "uc_budget06",
-    "last_activity": "18 minutes ago",
     "last_activity_at": "2026-11-19T11:42:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 18 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 18 minutes ago",
     "name": "Budget project 06",
-    "repo_names": [
-     "example-org/budget-06"
-    ],
-    "repos": [
-     "budget-06"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 07",
     "icon": null,
     "id": "uc_budget07",
-    "last_activity": "21 minutes ago",
     "last_activity_at": "2026-11-19T11:39:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 21 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 21 minutes ago",
     "name": "Budget project 07",
-    "repo_names": [
-     "example-org/budget-07"
-    ],
-    "repos": [
-     "budget-07"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 08",
     "icon": null,
     "id": "uc_budget08",
-    "last_activity": "24 minutes ago",
     "last_activity_at": "2026-11-19T11:36:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 24 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 24 minutes ago",
     "name": "Budget project 08",
-    "repo_names": [
-     "example-org/budget-08"
-    ],
-    "repos": [
-     "budget-08"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 09",
     "icon": null,
     "id": "uc_budget09",
-    "last_activity": "27 minutes ago",
     "last_activity_at": "2026-11-19T11:33:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 27 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 27 minutes ago",
     "name": "Budget project 09",
-    "repo_names": [
-     "example-org/budget-09"
-    ],
-    "repos": [
-     "budget-09"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 10",
     "icon": null,
     "id": "uc_budget10",
-    "last_activity": "30 minutes ago",
     "last_activity_at": "2026-11-19T11:30:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 30 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 30 minutes ago",
     "name": "Budget project 10",
-    "repo_names": [
-     "example-org/budget-10"
-    ],
-    "repos": [
-     "budget-10"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 11",
     "icon": null,
     "id": "uc_budget11",
-    "last_activity": "33 minutes ago",
     "last_activity_at": "2026-11-19T11:27:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 33 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 33 minutes ago",
     "name": "Budget project 11",
-    "repo_names": [
-     "example-org/budget-11"
-    ],
-    "repos": [
-     "budget-11"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 12",
     "icon": null,
     "id": "uc_budget12",
-    "last_activity": "36 minutes ago",
     "last_activity_at": "2026-11-19T11:24:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 36 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 36 minutes ago",
     "name": "Budget project 12",
-    "repo_names": [
-     "example-org/budget-12"
-    ],
-    "repos": [
-     "budget-12"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 13",
     "icon": null,
     "id": "uc_budget13",
-    "last_activity": "39 minutes ago",
     "last_activity_at": "2026-11-19T11:21:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 39 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 39 minutes ago",
     "name": "Budget project 13",
-    "repo_names": [
-     "example-org/budget-13"
-    ],
-    "repos": [
-     "budget-13"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 14",
     "icon": null,
     "id": "uc_budget14",
-    "last_activity": "42 minutes ago",
     "last_activity_at": "2026-11-19T11:18:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 42 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 42 minutes ago",
     "name": "Budget project 14",
-    "repo_names": [
-     "example-org/budget-14"
-    ],
-    "repos": [
-     "budget-14"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 15",
     "icon": null,
     "id": "uc_budget15",
-    "last_activity": "45 minutes ago",
     "last_activity_at": "2026-11-19T11:15:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 45 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 45 minutes ago",
     "name": "Budget project 15",
-    "repo_names": [
-     "example-org/budget-15"
-    ],
-    "repos": [
-     "budget-15"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 16",
     "icon": null,
     "id": "uc_budget16",
-    "last_activity": "48 minutes ago",
     "last_activity_at": "2026-11-19T11:12:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 48 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 48 minutes ago",
     "name": "Budget project 16",
-    "repo_names": [
-     "example-org/budget-16"
-    ],
-    "repos": [
-     "budget-16"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 17",
     "icon": null,
     "id": "uc_budget17",
-    "last_activity": "51 minutes ago",
     "last_activity_at": "2026-11-19T11:09:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 51 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 51 minutes ago",
     "name": "Budget project 17",
-    "repo_names": [
-     "example-org/budget-17"
-    ],
-    "repos": [
-     "budget-17"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 18",
     "icon": null,
     "id": "uc_budget18",
-    "last_activity": "54 minutes ago",
     "last_activity_at": "2026-11-19T11:06:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 54 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 54 minutes ago",
     "name": "Budget project 18",
-    "repo_names": [
-     "example-org/budget-18"
-    ],
-    "repos": [
-     "budget-18"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 19",
     "icon": null,
     "id": "uc_budget19",
-    "last_activity": "57 minutes ago",
     "last_activity_at": "2026-11-19T11:03:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 57 minutes ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 57 minutes ago",
     "name": "Budget project 19",
-    "repo_names": [
-     "example-org/budget-19"
-    ],
-    "repos": [
-     "budget-19"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 20",
     "icon": null,
     "id": "uc_budget20",
-    "last_activity": "1 hour ago",
     "last_activity_at": "2026-11-19T11:00:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 1 hour ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 1 hour ago",
     "name": "Budget project 20",
-    "repo_names": [
-     "example-org/budget-20"
-    ],
-    "repos": [
-     "budget-20"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 21",
     "icon": null,
     "id": "uc_budget21",
-    "last_activity": "1 hour ago",
     "last_activity_at": "2026-11-19T10:57:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 1 hour ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 1 hour ago",
     "name": "Budget project 21",
-    "repo_names": [
-     "example-org/budget-21"
-    ],
-    "repos": [
-     "budget-21"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 22",
     "icon": null,
     "id": "uc_budget22",
-    "last_activity": "1 hour ago",
     "last_activity_at": "2026-11-19T10:54:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 1 hour ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 1 hour ago",
     "name": "Budget project 22",
-    "repo_names": [
-     "example-org/budget-22"
-    ],
-    "repos": [
-     "budget-22"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 23",
     "icon": null,
     "id": "uc_budget23",
-    "last_activity": "1 hour ago",
     "last_activity_at": "2026-11-19T10:51:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 1 hour ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 1 hour ago",
     "name": "Budget project 23",
-    "repo_names": [
-     "example-org/budget-23"
-    ],
-    "repos": [
-     "budget-23"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    },
    {
-    "builders": 0,
-    "can_close": false,
     "goal": "Goal of project 24",
     "icon": null,
     "id": "uc_budget24",
-    "last_activity": "1 hour ago",
     "last_activity_at": "2026-11-19T10:48:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "No builders working \u00b7 Active 1 hour ago",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active 1 hour ago",
     "name": "Budget project 24",
-    "repo_names": [
-     "example-org/budget-24"
-    ],
-    "repos": [
-     "budget-24"
-    ],
+    "repo_names": [],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
-     "label": "1 merged, 1 stuck of 10",
+     "label": "1 merged of 10",
      "merged": 1,
-     "queued": 0,
-     "stuck": 1,
      "total": 10
-    },
-    "yours": 0,
-    "yours_text": "10 tickets unassigned"
+    }
    }
   ],
-  "team": {
-   "counts": {
-    "mine": 0,
-    "team": 25
-   },
-   "hidden": []
-  }
+  "team": {}
  },
  "raw_ticket": {
   "assignee": null,
