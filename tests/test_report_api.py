@@ -346,7 +346,10 @@ async def scopes():
 
             print("== mine ==")
             await reads("a lead", k_ada, "mine", ["uc_alpha", "uc_beta"], 3)
-            await reads("a ticket's assignee, not the private one they cannot open", k_cy, "mine",
+            # TR-1845: holding a ticket does not make a project the person's; its lead adds them
+            await reads("a ticket's assignee who was never added to the project", k_cy, "mine", [], 0)
+            s.add_project_member("uc_gamma", cy, reason="manual")
+            await reads("a member, not of the private one they hold a ticket in", k_cy, "mine",
                         ["uc_gamma"], 4)
             await reads("the lead of Private", k_pat, "mine", ["uc_priv"], 8)
             await reads("someone with no project", k_dee, "mine", [], 0)
@@ -500,12 +503,11 @@ async def scopes():
                        and asked(p.get("acme/by-label", {})) == ["Named by its label?"]
                        for p in placed), placed)
                 ck("one read of the weekly table for each", len(reads_of_weeks) == 3, len(reads_of_weeks))
-                del s.tickets_by_project          # mine is Home's rule, which reads the tickets
                 try:
                     got = (await get(root, k_cy, scope="mine")).status_code
                 except RuntimeError as e:
                     got = str(e)
-                ck("mine also reads the tickets, for Home's rule, and nothing else raw",
+                ck("mine reads no ticket and nothing else raw: lead and members only (TR-1845)",
                    got == 200 and not touched, (got, touched))
             finally:
                 report.read_weeks = real_read
@@ -1624,7 +1626,9 @@ async def large():
                 seed_usage(s, f"s-{i}-{back}", f"m-{i}-{back}", replied_at=noon(week(back)),
                            project=uid, cost_usd=2.0)
         report.rebuild_all(s)
-        k = key(s, "klarge", ["read"], person=people[7])     # leads nothing: mine walks the tickets
+        k = key(s, "klarge", ["read"], person=people[7])     # leads nothing: mine is what they were added to
+        for uid in uids[:5]:
+            s.add_project_member(uid, people[7], reason="manual")
         for scope, who in (("factory", None), ("mine", k), (f"team:{people[0]}", k),
                            (f"project:{uids[0]}", k)):
             # one warm-up call, then 5 timed ones; the second slowest is judged, so one moment

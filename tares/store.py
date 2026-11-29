@@ -670,6 +670,17 @@ class Store(FactoryStore, ClaudeUsageStore):
         one who joined by themselves. This is who gets the project's secrets."""
         return self._leads_or_on(uid, person_id, lambda r, p: (r["reason"] or "") != "self")
 
+    # Licence-independent too: the member half of "which projects are mine" (TR-1845).
+    def member_projects(self, person_id: str | None) -> set[str]:
+        """The projects `person_id` is on the member list of, by is_project_member's rule (someone
+        who joined by themselves counts while the project is a team project): two small reads, the
+        projects and the member rows, and no ticket."""
+        if not person_id:
+            return set()
+        private = {r["id"] for r in self._projects() if r["scope"] == "private"}
+        return {r["project"] for r in self._rows("members").where("person_id", person_id)
+                if (r["reason"] or "") != "self" or r["project"] not in private}
+
     def _leads_or_on(self, uid: str, person_id: str | None, counts) -> bool:
         """The person is the project's lead, or has a member row that `counts`."""
         if not person_id:

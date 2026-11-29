@@ -1516,20 +1516,20 @@ def register(app, h: Deps) -> SimpleNamespace:
         return o.owns_all(me) or me in o.project(p)
 
     def my_projects(request: Request) -> set[str] | None:
-        """The projects the caller's person leads or holds a ticket assignment in, or None when
-        nothing narrows the list: the system credential, or a key with no person (a project key)."""
+        """The projects the caller's person leads or was added to (TR-1845), or None when nothing
+        narrows the list: the system credential, or a key with no person (a project key)."""
         if h.is_system(request) or not h.current_person(request):
             return None
         return projects_of(h.current_person(request)["id"])
 
     def projects_of(me: str) -> set[str]:
-        """The projects person `me` owns or owns a ticket in (my_projects' rule): one read of the
-        people, the projects and their tickets."""
+        """The projects person `me` leads (`leads`: an admin also has the ones with no lead) or is
+        a member of (is_project_member's rule), my_projects' rule. Holding a ticket in a project
+        does not make it theirs: its lead adds them (TR-1845). Reads the people, the projects and
+        the member rows, never a ticket."""
         o = owners_mod.Owners(store)
-        ps = store.list_projects()
-        tickets = store.tickets_by_project([p["id"] for p in ps])
-        return {p["id"] for p in ps
-                if leads(p, me, o) or any(is_mine(t, me, p, o) for t in tickets.get(p["id"]) or [])}
+        on = store.member_projects(me)
+        return {p["id"] for p in store.list_projects() if p["id"] in on or leads(p, me, o)}
 
     def crews_of(rows: list[dict]) -> list[dict]:
         """The stations (as `stations()` lists them) grouped by crew, the crew seen last first."""
@@ -1820,7 +1820,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         folder on the crew's machine and the GitHub name), the autonomy it was handed over at
         when stricter than the crew's, its tickets by stage, the milestone it is on, and which
         tickets each repo has. The orchestrator works from this list (TR-462). A person's key
-        sees the projects the person leads or holds a ticket in; the system credential sees all
+        sees the projects the person leads or was added to (TR-1845); the system credential sees all
         (TR-633). A repo's `path` is the folder the asking crew (`crew`, else X-Tares-Crew)
         handed over, else the first one handed over (TR-1222)."""
         try:
