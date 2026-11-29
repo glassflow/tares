@@ -374,7 +374,8 @@ async function waitFor(url, tries = 100) {
     {
       const kid = ids["project-k"];
       await open(page, kid);
-      ck("the Waiting list has the milestone item", (await T("waiting-row").and(page.locator("[data-kind=milestone_to_check]")).count()) === 1);
+      ck("the Waiting list has no milestone item: the orchestrator brings it to the person (TR-1835)",
+         (await T("waiting-row").and(page.locator("[data-kind=milestone_to_check]")).count()) === 0);
       await open(page, kid, "", "milestones");
       const row = page.locator('[data-testid="milestone-row"][data-ms="M1"]');
       ck("project-k: the merged milestone says it has checks for you", (await txt(row.getByTestId("milestone-needs"))) === "2 checks for you to try");
@@ -394,7 +395,7 @@ async function waitFor(url, tries = 100) {
          && ((await row.locator('[data-testid="milestone-check"][data-for="person"]').nth(1).getByTestId("check-state").textContent()) || "").includes("Home lists one more than Reviews"));
       await shot(page, "live-milestone-checks-1440.png");
       await open(page, kid);
-      ck("and the item leaves the Waiting list", (await T("waiting-row").and(page.locator("[data-kind=milestone_to_check]")).count()) === 0);
+      ck("and the Waiting list still has no milestone item", (await T("waiting-row").and(page.locator("[data-kind=milestone_to_check]")).count()) === 0);
     }
 
     // ── 1c. a check that is a command is set as one, a sentence stays as it is (TR-1082) ─────────
@@ -743,8 +744,8 @@ async function waitFor(url, tries = 100) {
             ck("long: nothing pushes out of its card", await p.evaluate(() => [...document.querySelectorAll("[data-testid=factory-project] *")]
               .every((e) => e.closest("details:not([open])") || e.scrollWidth <= e.clientWidth + 1 || getComputedStyle(e).display === "inline" || e.tagName === "CODE")));
           } else if (name === "many") {
-            ck("many: five waiting (three shown), three of eighteen moving, six milestones",
-               (await txt(q("waiting-count"))) === "5 things" && (await q("moving-row").count()) === 3 && (await txt(q("moving-more"))).startsWith("15 more tickets are moving.")
+            ck("many: four waiting, three of eighteen moving, six milestones",
+               (await txt(q("waiting-count"))) === "4 things" && (await q("moving-row").count()) === 3 && (await txt(q("moving-more"))).startsWith("15 more tickets are moving.")
                && (await txt(q("summary-milestones"))).includes("All 6 milestones"), `${await txt(q("moving-more"))} | ${await txt(q("summary-milestones"))}`);
             await q("terminal-open").click();
             await q("terminal").waitFor();
