@@ -29,6 +29,7 @@ from .session_store.tables import (project_sessions, session_commands, session_m
                                    session_meters, session_usage_hourly)
 from .session_store.tables import sessions as sessions_table
 from .session_store.tables import pr_events as pr_events_table
+from .session_store.tables import pull_requests as prs_table
 from .session_store.tables import integration_keys as integration_keys_table
 from .session_store.tables import ticket_history as history_table
 from .session_store.tables import ticket_numbers as numbers_table
@@ -473,7 +474,7 @@ class FactoryStore:
                       acceptances_table, reviews_table, findings_table, assumptions_table,
                       desk_table, grants_table, decisions_table, handovers_table, overrides_table,
                       questions_table, signoffs_table, rules_table, secrets_table,
-                      required_table, method_table):
+                      required_table, method_table, prs_table):
                 conn.execute(delete(t).where(t.c.project == uid))
             for t in (pairs_table, picks_table, queue_table):
                 conn.execute(delete(t).where(t.c.project_uid == uid))
@@ -1411,6 +1412,7 @@ class FactoryStore:
                    for i, x in enumerate(findings, 1)]
             if new:
                 conn.execute(insert(f), new)
+            self._pr_review(conn, ticket, verdict, head, at)
         return {"id": rid, "round": rnd}
 
     @staticmethod
@@ -3099,6 +3101,170 @@ class FactoryStore:
             conn.execute(ins.on_conflict_do_update(index_elements=["project"], set_={
                 k: ins.excluded[k] for k in ("commands", "updated_at", "updated_by")}))
         return saved
+
+    # ── pull requests (TR-1833) ───────────────────────────────────────────────
+    # One row per pull request (tables.pull_requests). The facts GitHub gives (branch, base, head,
+    # state, draft) come from three places: a ticket's `pr` snapshot when it is written, GitHub's
+    # pull_request deliveries and the merge queue's own reads. Each carries when it was true, and a
+    # row takes facts only as new as its `synced_at`, so a late delivery or an older read never
+    # undoes a newer one. Facts with no time (a link written by hand) are taken, and leave
+    # `synced_at` as it was.
+    PR_FACTS = ("branch", "base", "head", "state", "draft", "url")
+    REVIEW_OF = {"pass": "approved", "changes": "changes", "block": "changes"}
+
+    @staticmethod
+    def pr_facts(pr: dict | None) -> dict:
+        """The row's GitHub columns a ticket's `pr` snapshot holds, only those it has a value for.
+        state: merged when it merged, closed or open when GitHub said so."""
+        pr = pr if isinstance(pr, dict) else {}
+        out = {c: str(pr[c]) for c in ("branch", "base", "head", "url") if pr.get(c)}
+        if pr.get("merged"):
+            out["state"] = "merged"
+        elif pr.get("state") in ("open", "closed"):
+            out["state"] = pr["state"]
+        if pr.get("draft") is not None:
+            out["draft"] = bool(pr["draft"])
+        return out
+
+    @staticmethod
+    def _pr_time(v):
+        """A snapshot's `checked_at` (ISO text or a datetime) as an aware datetime, else None."""
+        from datetime import datetime, timezone
+        if isinstance(v, datetime):
+            return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+        try:
+            got = datetime.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
+        except ValueError:
+            return None
+        return got if got is None or got.tzinfo else got.replace(tzinfo=timezone.utc)
+
+    def _pr_write(self, conn, repo: str, number: int, link: dict, facts: dict, at,
+                  create: bool = True) -> bool:
+        """Write one pull request's row in the caller's transaction: `link` (repo_name, project,
+        ticket) always, `facts` when `at` is not older than the row's `synced_at`. A row is made
+        when there is none and `create` (a new one is open until a fact says otherwise). Returns
+        whether a row was written."""
+        p = prs_table
+        now = now_utc()
+        have = conn.execute(select(p.c.synced_at).where(
+            p.c.repo == repo, p.c.number == number)).first()
+        if have is None:
+            if not create:
+                return False
+            conn.execute(self.sessions_db.upsert(p).values(
+                repo=repo, number=number, state="open", updated_at=now, **link,
+                **({"linked_at": now} if link.get("ticket") else {})
+            ).on_conflict_do_nothing(index_elements=["repo", "number"]))
+            have = (None,)
+        values = dict(link)
+        if link.get("ticket"):
+            values["linked_at"] = now
+        if facts and (at is None or have[0] is None or at >= have[0]):
+            values.update(facts)
+            if at is not None:
+                values["synced_at"] = at
+        if not values:
+            return True
+        values["updated_at"] = now
+        conn.execute(update(p).where(p.c.repo == repo, p.c.number == number).values(values))
+        return True
+
+    def _pr_from_ticket(self, conn, tid: str, pr) -> None:
+        """A ticket's `pr` was written (store.update_ticket, in its transaction): the pull request's
+        row names the ticket and its project, and takes the snapshot's facts. A snapshot whose
+        read failed (`error`) holds the last facts, not fresh ones: only the link is written."""
+        repo, number = pr_columns(pr)
+        if repo is None or number is None:
+            return
+        project = conn.execute(select(tickets_table.c.project).where(tickets_table.c.id == tid)).scalar()
+        link = {"repo_name": str(pr.get("repo")).strip(), "project": project, "ticket": tid}
+        facts = {} if pr.get("error") else self.pr_facts(pr)
+        self._pr_write(conn, repo, number, link, facts, self._pr_time(pr.get("checked_at")))
+
+    def pull_request(self, repo: str, number: int) -> dict | None:
+        """The row of `repo`#`number` (any case of the repo), or None."""
+        key, n = pr_columns({"repo": str(repo or "").strip(), "number": number})
+        if key is None or n is None:
+            return None
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(prs_table).where(
+                prs_table.c.repo == key, prs_table.c.number == n)).first()
+        return reads.own(dict(r._mapping)) if r is not None else None
+
+    def pull_request_seen(self, repo: str, number: int, at=None, create: bool = False,
+                          **cols) -> bool:
+        """Write what was learned of a pull request: GitHub facts (PR_FACTS) as of `at`, and the
+        review verdict (`review` on `review_head`) or the CI state (`ci` on `ci_head`), each stamped
+        now. Only an existing row is written unless `create`. Returns whether a row was written."""
+        key, n = pr_columns({"repo": str(repo or "").strip(), "number": number})
+        if key is None or n is None:
+            return False
+        facts = {k: v for k, v in cols.items() if k in self.PR_FACTS and v is not None}
+        link = {}
+        now = now_utc()
+        if "review" in cols:
+            link.update(review=cols["review"], review_head=cols.get("review_head"), review_at=now)
+        if "ci" in cols:
+            link.update(ci=cols["ci"], ci_head=cols.get("ci_head"), ci_at=now)
+        unknown = set(cols) - set(self.PR_FACTS) - {"review", "review_head", "ci", "ci_head"}
+        if unknown:
+            raise ValueError(f"no pull request column {sorted(unknown)}")
+        with self._swrite, self.sessions_db.begin() as conn:
+            return self._pr_write(conn, key, n, link, facts, at, create=create)
+
+    def pull_requests_seen(self, seen: list[dict]) -> int:
+        """GitHub's pull_request deliveries ({repo, number, at, and the PR_FACTS it gave}): each
+        existing row takes the facts unless it holds newer ones. A pull request with no row (no
+        ticket links it yet) is left: the link makes its row. Returns the rows written."""
+        k = 0
+        with self._swrite, self.sessions_db.begin() as conn:
+            for e in seen:
+                key, n = pr_columns({"repo": str(e.get("repo") or "").strip(), "number": e.get("number")})
+                if key is None or n is None:
+                    continue
+                facts = {c: e[c] for c in self.PR_FACTS if e.get(c) is not None}
+                k += self._pr_write(conn, key, n, {}, facts, e.get("at"), create=False)
+        return k
+
+    def _pr_review(self, conn, ticket: str, verdict: str, head: str, at) -> None:
+        """A review round was recorded (add_review, in its transaction): the ticket's pull request
+        row holds the verdict on that head."""
+        t = tickets_table
+        got = conn.execute(select(t.c.pr_repo, t.c.pr_number).where(t.c.id == ticket)).first()
+        if got is None or got[0] is None or got[1] is None:
+            return
+        p = prs_table
+        conn.execute(update(p).where(p.c.repo == got[0], p.c.number == got[1]).values(
+            review=self.REVIEW_OF.get(str(verdict or ""), "none"), review_head=head or None,
+            review_at=at, updated_at=now_utc()))
+
+    def pull_requests_to_enter(self, projects: list[str]) -> list[dict]:
+        """The merge queue's entry step (TR-1833), in one statement: the open pull requests of these
+        projects whose ticket is in review with this pull request as its own, and that have no open
+        queue row. In the projects' order of `projects`, then the ticket list's order. Each row
+        carries `project_uid` and `ticket` as the queue names them. Finished tickets are never read:
+        their pull requests are merged or closed, and the filter is on the pull request's state."""
+        if not projects:
+            return []
+        p, t, q = prs_table, tickets_table, queue_table
+        mine = (select(p, t.c.position.label("t_position"), t.c.created_at.label("t_created"),
+                       t.c.number.label("t_number"))
+                .join(t, and_(t.c.id == p.c.ticket, t.c.project == p.c.project,
+                              t.c.pr_repo == p.c.repo, t.c.pr_number == p.c.number))
+                .where(p.c.project.in_(list(projects)), p.c.state == "open", t.c.stage == "review",
+                       ~select(q.c.id).where(q.c.ticket == p.c.ticket,
+                                             q.c.state.in_(self.MERGE_OPEN)).exists())
+                .order_by(p.c.project, t.c.position.nulls_last(), t.c.created_at.nulls_last(),
+                          t.c.number.nulls_last(), t.c.id))
+        with self.sessions_db.read() as conn:
+            rows = [reads.own(dict(r._mapping)) for r in conn.execute(mine)]
+        where = {uid: i for i, uid in enumerate(projects)}
+        rows.sort(key=lambda r: where.get(r["project"], len(where)))     # stable: list order kept
+        for r in rows:
+            for k in ("t_position", "t_created", "t_number"):
+                r.pop(k, None)
+            r["project_uid"] = r["project"]
+        return rows
 
     # ── merge queue (TR-856) ──────────────────────────────────────────────────
     MERGE_METHODS = ("squash", "merge", "rebase")
