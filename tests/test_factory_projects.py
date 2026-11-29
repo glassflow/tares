@@ -77,9 +77,9 @@ async def main():
         ck("create_project answers with the id, name and goal",
            uid and out.get("name") == "Shop" and out.get("goal") == "Sell things", out)
         p = store.get_project(uid) or {}
-        ck("a factory project, led by its maker, with no template",
+        ck("a factory project, led by its maker, with no template, a draft until its spec is done",
            p.get("kind") == "software_factory" and p.get("lead_person_id") == "local"
-           and "template" not in p and p.get("status") == "active", p)
+           and "template" not in p and p.get("status") == "draft", p)
         listed = json.loads(await m.list_projects())
         ck("list_projects lists it", any(x["id"] == uid and x["name"] == "Shop" for x in listed), listed)
         tl = json.loads(await m.project_timeline(project="Shop"))
