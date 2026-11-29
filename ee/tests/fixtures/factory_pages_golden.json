@@ -155,9 +155,10 @@
   "you_are_waiting_on": []
  },
  "project": {
-  "calls": [],
-  "calls_past": [],
+  "calls_first": null,
+  "calls_open": 0,
   "can_edit_icon": true,
+  "can_join": true,
   "can_later": false,
   "counts": {
    "canceled": 0,
@@ -172,7 +173,8 @@
    "to_do": 3,
    "total": 10
   },
-  "decisions": [],
+  "decisions_first": null,
+  "decisions_total": 0,
   "docs": [],
   "docs_total": 0,
   "goal": "Goal of project 00",
@@ -322,22 +324,7 @@
    "why": "ready, nothing it depends on is open"
   },
   "now": "2026-11-19T12:00:00+00:00",
-  "people": {
-   "ask_lead": false,
-   "can_add": false,
-   "can_join": true,
-   "can_set_lead": true,
-   "lead": null,
-   "members": [],
-   "people": [
-    {
-     "id": "p_1",
-     "name": "Sam",
-     "picture": null
-    }
-   ],
-   "you": "p_1"
-  },
+  "people_count": 0,
   "prs_counts": {
    "closed": 0,
    "merged": 1,
@@ -406,17 +393,10 @@
   "repos": [
    "example-org/budget-00"
   ],
-  "secrets": null,
   "stage": "spec",
   "stage_label": "Spec",
   "state": "building",
   "state_label": "Building",
-  "terminal": [
-   {
-    "command": "tares factory crew attach budget00-build-m1",
-    "label": "Open the builder's session"
-   }
-  ],
   "tickets_href": "/projects/uc_budget00/tickets",
   "waiting": [],
   "waiting_others": []
@@ -1768,7 +1748,6 @@
   "reviews": [],
   "state": "in_review",
   "state_label": "In review",
-  "terminal": [],
   "title": "Ticket 01 of project 00",
   "url": null,
   "who": null

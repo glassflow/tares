@@ -81,6 +81,9 @@ NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 # statement is a round trip.
 # TR-1828: each table is read once per request, as a set, so the counts fell to about one statement
 # per table a page reads.
+# TR-1837: the project and ticket pages no longer read every crew session to say who holds a ticket.
+# TR-1842: the project page's People counts are one grouped statement of their own; TR-1843 moves
+# them, and the secrets, to the People and access tab's own reads.
 # TR-1832: each waiting builder reads its own rows (a project's page its own project's), so Home,
 # Projects and the project page read less again.
 # TR-1838: the project page reads its rows of the pull request table, one statement more.

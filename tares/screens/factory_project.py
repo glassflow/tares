@@ -5,16 +5,20 @@ waits for the person on this project, how many tickets are in each state (`count
 that move now (`moving`: changes asked, in review, in progress, blocked, at most 5, with
 `moving_total` for how many there are), the ticket that goes next, the milestones as compact
 rows (a number, a bar's worth of counts, the acceptance checks and a link to their tickets, no
-ticket lists), the decisions and the open calls the crew made, the project's documents, the
-command that opens a builder's session, and where the tickets live. The full ticket list is the
-project's Tickets page, which `tickets_href` and each milestone's `tickets_href` open. The tickets are
-read once.
+ticket lists), how many crew answers wait and how many decisions there are (with the first of
+each), the project's documents, and where the tickets live. The full ticket list is the project's
+Tickets page, which `tickets_href` and each milestone's `tickets_href` open. The tickets are read
+once.
+
+Two tabs read their own (they are not in the Overview's answer): GET .../{uid}/people, People and
+access (TR-1843), and GET .../{uid}/calls, Crew questions: the decisions and the crew answers with
+their full text (TR-1844).
 
 Every string is worded for people: a builder is "Builder for M1", never the name of its
 station; a time is "3 days ago"; a ticket is "in review", never a stage key. The only folder
 path that could reach the answer is the crew's hand-over repo path, and it is kept out: free
-text that names one shows the repo instead. The one place a station name appears is the
-terminal command that opens a builder's session, because `tares factory crew attach` takes it.
+text that names one shows the repo instead. Who holds a ticket comes from its station's name
+(`role_of`): no page reads the crew's sessions to say it (TR-1837).
 
 `stage_of` and `who_words` are used by the ticket page (TR-760) as well.
 
@@ -36,7 +40,6 @@ from .. import factory_github
 from .. import factory_home as fh
 from .. import factory_waiting as fw
 from .. import licence
-from .. import project_secrets
 from .. import read_sets as reads
 from ..session_store.pr_columns import pr_key
 from .. import status_words
@@ -70,8 +73,6 @@ _MOVING_CAP = 5
 # a count group (factory.count_of) as the page's counts key it; work under way splits by its state
 _COUNT_KEY = {"todo": "to_do", "in progress": "in_progress", "in review": "in_review",
               "changes asked": "changes_asked"}
-# a station whose newest session shows one of these plays no part now
-_GONE = ("ended", "stopped", "replaced")
 
 
 def stage_of(has_start: bool, tickets: list[dict], finished: bool = False) -> str:
@@ -96,29 +97,25 @@ def stage_of(has_start: bool, tickets: list[dict], finished: bool = False) -> st
     return "build"
 
 
-def station_roles(rows: list[dict]) -> dict[str, str]:
-    """{station name: role} from store.station_sessions(...), the newest session's role when a
-    station has had several."""
-    out: dict[str, str] = {}
-    for r in rows:
-        if r.get("station") and r.get("role"):
-            out.setdefault(r["station"], r["role"])
-    return out
+def role_of(station: str | None) -> str | None:
+    """A station's role from its name (TR-1837): crew-reviewer is the reviewer, crew-builder-2 and
+    any -build station a builder, crew-orchestrator the lead. None for a name that names no role."""
+    name = str(station or "").strip()
+    if name.startswith("crew-"):
+        return name[len("crew-"):].split("-", 1)[0] or None
+    if "-build" in name:
+        return "builder"
+    return None
 
 
-def who_words(holder: str | None, roles: dict[str, str], milestone: str | None = None) -> str | None:
+def who_words(holder: str | None, milestone: str | None = None) -> str | None:
     """Who holds a ticket in plain words: "Builder for M1" (`milestone` is the ticket's own, "M1"),
-    "Reviewer", "Lead". The role comes from the station's session (`roles`, station_roles()), else
-    from its name (crew-reviewer, a project's -build station). None without a holder. Never the
-    station's name."""
+    "Reviewer", "Lead", from the station's name (role_of); "The crew" for a name that names no
+    role. None without a holder. Never the station's name."""
     name = str(holder or "").strip()
     if not name:
         return None
-    role = roles.get(name)
-    if not role and name.startswith("crew-"):
-        role = name[len("crew-"):].split("-", 1)[0]
-    if not role and "-build" in name:
-        role = "builder"
+    role = role_of(name)
     word = _ROLE_WHO.get(role or "")
     if word is None:
         return "The crew"
@@ -158,10 +155,6 @@ class Turns:
         if key == "queued" and blocked_by:
             label += " after " + ", ".join(blocked_by)
         return {"turn": key, "turn_label": label, "whose": status_words.TURN_WHOSE[key]}
-
-
-def _stamp(v) -> float:
-    return v.timestamp() if hasattr(v, "timestamp") else 0.0
 
 
 def _pr_out(t: dict) -> dict | None:
@@ -342,14 +335,29 @@ def _review_out(last: dict | None, t: dict) -> str | None:
 
 def register(app, h: Deps):
     store = h.store
-    def read_roles() -> tuple[dict[str, str], list[dict]]:
-        try:
-            rows = store.station_sessions(h.cc_source())
-        except Exception:
-            rows = []
-        return station_roles(rows), rows
 
-    def project_people(p: dict, tickets: list[dict], request: Request) -> dict:
+    def join_flags(p: dict, request: Request, added: list[str]) -> tuple[bool, bool]:
+        """(can_join, ask_lead) for the caller: someone who is neither the project's lead nor on its
+        member list may join a team project with a key that writes, and asks the lead of a private
+        one. Both false without the ee team (the routes behind them answer 402)."""
+        me = h.current_person(request) or {}
+        scopes = getattr(request.state, "scopes", None)
+        admin = scopes is None or "admin" in scopes
+        team = team_mod.enabled()
+        outside = bool(team and me.get("id") and me["id"] != p.get("lead_person_id") and me["id"] not in added)
+        private = p.get("scope") == "private"
+        return outside and not private and (admin or "ingest" in scopes), outside and private
+
+    def page_project(uid: str) -> dict:
+        """The project a page of it is about: 404 for a project that is not a software factory
+        project, and for a private project the caller is not on. A draft opens like any other
+        (TR-1832)."""
+        p = store.get_project(uid)
+        if (p is None or p.get("kind") != "software_factory" or not h.can_see(p)):
+            raise HTTPException(404, f"no factory project {uid!r}")
+        return p
+
+    def project_people(p: dict, request: Request) -> dict:
         """Who is on the project (top right of the page): its lead and its members, each {id,
         name, picture, tickets}. A member is anyone added to the project or holding an open ticket
         in it. Also whether the caller may set the lead (an admin, or the lead) and add members
@@ -357,12 +365,10 @@ def register(app, h: Deps):
         `joined`: they have no secrets until the lead adds them (never the person `local`). For a
         person who is neither the lead nor on the member list: `can_join` (a team project, and a
         key that writes) or `ask_lead` (a private one). All are false on a cell without an
-        enterprise licence: the routes behind them answer 402 there, so the page shows no control."""
-        counts: dict[str, int] = {}
-        for t in tickets:
-            who = t.get("assignee_person_id")
-            if who and t.get("status") != "canceled":
-                counts[who] = counts.get(who, 0) + 1
+        enterprise licence: the routes behind them answer 402 there, so the page shows no control.
+        The ticket counts, and who holds a ticket without being added, come from one grouped
+        statement, not a walk over the project's tickets (TR-1842)."""
+        counts = store.ticket_counts_by_assignee(p["id"])
         rows = store.list_project_members(p["id"])
         # the lead, the members and the assignees in one read, not one read each (TR-1819)
         known = store.people_by_ids([p.get("lead_person_id"), *counts,
@@ -393,34 +399,70 @@ def register(app, h: Deps):
         everyone = [card(x) for x in store.list_people()
                     if not (x["id"] == "local" and not x.get("email"))]
         team = team_mod.enabled()   # the ee team loaded and the licence allows it; a key alone is not enough
-        outside = bool(team and me.get("id") and not is_lead and me["id"] not in added)
-        private = p.get("scope") == "private"
-        return {"lead": lead, "members": members,
-                "can_join": outside and not private and (admin or "ingest" in scopes),
-                "ask_lead": outside and private,
+        can_join, ask_lead = join_flags(p, request, added)
+        return {"lead": lead, "members": members, "can_join": can_join, "ask_lead": ask_lead,
                 "can_set_lead": team and (admin or is_lead),
                 "can_add": team and (is_lead or h.is_system(request)),
                 "you": me.get("id"), "people": everyone if (team and (admin or is_lead)) else []}
 
+    @app.get("/api/factory/projects/{uid}/calls")
+    @reads.route(reads.PROJECT, "uid")
+    def factory_project_calls(uid: str, request: Request):
+        """The Crew questions tab's own read (TR-1844): the project's decisions, newest first; the
+        crew answers still open, in their own order; and the ones kept or changed, newest first,
+        with their full text. The tickets an answer names are read by id, only those."""
+        p = page_project(uid)
+        now = now_utc()
+        clean = cleaner(store.get_handover(uid))
+        # the answer chosen, and the person's words only when they add something (TR-1018)
+        decisions = [{"question": clean(d["question"]),
+                      **{k: clean(v) if v else None for k, v in factory_mod.decision_words(d).items()},
+                      "when": plain_ago(d["at"], now), "at": fh._iso(d["at"])}
+                     for d in store.list_decisions(uid)]
+        answers = store.list_assumptions(uid)
+        refs = store.ticket_labels(uid, [x for a in answers if a["state"] in ("open", "kept", "overturned")
+                                         for x in a["tickets"]])
+        calls, calls_past = [], []
+        for a in answers:
+            by = _ROLE_BY.get(a.get("made_role") or "", "the crew")
+            c = {"ref": a["label"], "question": clean(a["question"]),
+                 "choice": clean(a["choice"]), "why": clean(a["why"]),
+                 "made": f"by {by}, {plain_ago(a['made_at'], now)}".rstrip(", "),
+                 "tickets": [refs[x] for x in a["tickets"] if x in refs]}
+            if a["state"] == "open":
+                calls.append(c)
+            elif a["state"] in ("kept", "overturned"):
+                # the record on the calls page: what the person did with it, newest first
+                calls_past.append({**c, "state": a["state"], "words": clean(a["words"]) if a.get("words") else None,
+                                   "decided": plain_ago(a["decided_at"], now) if a.get("decided_at") else "",
+                                   "at": fh._iso(a.get("decided_at"))})
+        calls_past.sort(key=lambda c: c["at"] or "", reverse=True)
+        return {"id": p["id"], "name": p["name"], "decisions": decisions, "calls": calls,
+                "calls_past": calls_past, "now": fh._iso(now)}
+
+    @app.get("/api/factory/projects/{uid}/people")
+    @reads.route(reads.PROJECT, "uid")
+    def factory_project_people(uid: str, request: Request):
+        """The People and access page's own read (TR-1843): the lead, the members with their ticket
+        counts, what the caller may change, and the people to pick from (project_people). Its
+        secrets come from GET /api/projects/{id}/secrets, for a member only."""
+        p = page_project(uid)
+        return {"id": p["id"], "people": project_people(p, request)}
+
     @app.get("/api/factory/projects/{uid}")
     @reads.route(reads.PROJECT, "uid")
     def factory_project(uid: str, request: Request):
-        """The whole project page in one read (404 for a project that is not a software factory
+        """The whole Overview in one read (404 for a project that is not a software factory
         project). A draft, a project being specced, opens like any other (TR-1832)."""
-        p = store.get_project(uid)
-        if (p is None or p.get("kind") != "software_factory"
-                or not h.can_see(p)):   # a private project the caller is not on is not there
-            raise HTTPException(404, f"no factory project {uid!r}")
+        p = page_project(uid)
         now = now_utc()
         tickets = store.list_tickets(uid)
         milestones = store.list_milestones(uid)
         handover = store.get_handover(uid)
-        roles, station_rows = read_roles()
         rd = factory_mod.readiness(tickets)
         reviews = store.last_reviews([t["id"] for t in tickets])
         turns = Turns(store, {uid: handover} if handover else {})
         number = {m["id"]: f"M{i + 1}" for i, m in enumerate(milestones)}
-        refs = {t["id"]: factory_mod.label(t) for t in tickets}
 
         # the crew's folders stay on the crew's machine: free text that names one shows the repo
         clean = cleaner(handover)
@@ -428,10 +470,9 @@ def register(app, h: Deps):
         def ticket_out(t: dict) -> dict:
             done = factory_mod.finished(t)
             blocked_by = [] if done else rd[t["id"]]["blocked_by"]
-            ref = refs[t["id"]]
+            ref = factory_mod.label(t)
             return {"ref": ref, "title": clean(t["title"]), "state": ticket_state(t, blocked_by),
-                    "who": None if done else who_words(t.get("holder"), roles,
-                                                       number.get(t.get("milestone"))),
+                    "who": None if done else who_words(t.get("holder"), number.get(t.get("milestone"))),
                     "pr": _pr_out(t), "review": _review_out(reviews.get(t["id"]), t),
                     "blocked_by": blocked_by, "href": f"/projects/{uid}/tickets/{ref}",
                     **turns.of(uid, t, blocked_by, reviews.get(t["id"]))}
@@ -495,7 +536,7 @@ def register(app, h: Deps):
         moving_ids = {t["id"] for t in movers}
         pick = next((t for t in tickets if not factory_mod.finished(t) and t["id"] not in moving_ids
                      and rd[t["id"]]["ready"]), None)
-        nxt = ({"ticket": refs[pick["id"]], "title": clean(pick["title"]),
+        nxt = ({"ticket": factory_mod.label(pick), "title": clean(pick["title"]),
                 "why": "ready, nothing it depends on is open"} if pick is not None else None)
 
         # what waits for the caller here is what their home lists for this project; on a team
@@ -519,26 +560,11 @@ def register(app, h: Deps):
         # Later is for a project nobody has handed to the crew yet (or the crew finished)
         with_crew = bool(handover) and not (handover or {}).get("finished")
 
-        # the answer chosen, and the person's words only when they add something (TR-1018)
-        decisions = [{"question": clean(d["question"]),
-                      **{k: clean(v) if v else None for k, v in factory_mod.decision_words(d).items()},
-                      "when": plain_ago(d["at"], now), "at": fh._iso(d["at"])}
-                     for d in store.list_decisions(uid)]
-        calls, calls_past = [], []
-        for a in store.list_assumptions(uid):
-            by = _ROLE_BY.get(a.get("made_role") or "", "the crew")
-            c = {"ref": a["label"], "question": clean(a["question"]),
-                 "choice": clean(a["choice"]), "why": clean(a["why"]),
-                 "made": f"by {by}, {plain_ago(a['made_at'], now)}".rstrip(", "),
-                 "tickets": [refs[x] for x in a["tickets"] if x in refs]}
-            if a["state"] == "open":
-                calls.append(c)
-            elif a["state"] in ("kept", "overturned"):
-                # the record on the calls page: what the person did with it, newest first
-                calls_past.append({**c, "state": a["state"], "words": clean(a["words"]) if a.get("words") else None,
-                                   "decided": plain_ago(a["decided_at"], now) if a.get("decided_at") else "",
-                                   "at": fh._iso(a.get("decided_at"))})
-        calls_past.sort(key=lambda c: c["at"] or "", reverse=True)
+        # the Crew questions box and the sidebar's count: two one-row reads of this project, no
+        # answer's full text and no ticket (TR-1844); the tab reads the rest itself
+        calls_open, calls_first = store.open_calls_head(uid)
+        decisions_total, newest = store.decisions_head(uid)
+        decisions_first = (clean(factory_mod.decision_words(newest)["answer"]) or None) if newest else None
 
         # the card shows the four the project is about, one of each (the first written); every
         # document, working notes and notes too, is on the project's docs page
@@ -551,22 +577,12 @@ def register(app, h: Deps):
                 for k in ("spec", "plan", "agents", "memory") if k in first]
         docs_total = sum(1 for d in own if d["kind"] in _DOC_LABEL)
 
-        # a builder's station plays by its newest session, shown as the crew page shows it
-        # (factory_api.stations): an older session that is still working does not bring it back
-        newest: dict[str, dict] = {}
-        for r in station_rows:
-            name, cur = r.get("station"), newest.get(r.get("station"))
-            if name and (cur is None or _stamp(r.get("last_at")) > _stamp(cur.get("last_at"))):
-                newest[name] = r
-        terminal = [{"label": "Open the builder's session",
-                     "command": factory_mod.attach_command(name)}
-                    for name, s in newest.items()
-                    if s.get("role") == "builder" and s.get("project") == uid
-                    and factory_mod.shown_state(s.get("state") or "working", s.get("last_at"), now)
-                    not in _GONE]
-        terminal = list({t["command"]: t for t in terminal}.values())
-
-        people = project_people(p, tickets, request)
+        # the sidebar's count of People and access: the lead and the people added, no ticket read;
+        # who holds a ticket without being added is listed on that page, not counted here (TR-1843)
+        added = [m["person_id"] for m in store.list_project_members(uid)]
+        lead_id = p.get("lead_person_id")
+        people_count = (1 if lead_id else 0) + sum(1 for x in added if x != lead_id)
+        can_join, _ = join_flags(p, request, added)
         # the Pull requests box and the sidebar count: the project's rows of the pull request table,
         # with the tickets the page read already (TR-1838)
         prs = pr_items(store.project_pull_requests(uid), tickets)
@@ -588,14 +604,16 @@ def register(app, h: Deps):
                                "closed": sum(pr_state(t) == "closed" for t, _ in prs)},
                 # the three newest pull requests, as the GitHub page words them
                 "prs_recent": recent_prs(prs, uid, now, clean), "milestones": out_ms,
-                "decisions": decisions, "calls": calls, "calls_past": calls_past, "docs": docs, "docs_total": docs_total, "terminal": terminal,
+                # Crew questions: how many answers wait, the first one's question, how many decisions
+                # and the newest one's answer (the box's line when nothing waits)
+                "calls_open": calls_open, "calls_first": clean(calls_first) if calls_first else None,
+                "decisions_total": decisions_total, "decisions_first": decisions_first, "docs": docs, "docs_total": docs_total,
                 "linked": {"tickets_in": {"linear": "Linear", "github": "GitHub"}.get(home or ""),
                            "url": (link or {}).get("url")},
                 "later": later, "can_later": not later and not closed and not with_crew,
-                "people": people,
+                "people_count": people_count, "can_join": can_join,
                 # the repos handed over to the crew, by name only: their folders stay on the crew's machine
                 "repos": repo_names(handover),
-                "secrets": project_secrets.page_listing(store, h, p, request),   # TR-775: None when not a member
                 "now": fh._iso(now)}
 
     @app.get("/api/factory/projects/{uid}/github")
