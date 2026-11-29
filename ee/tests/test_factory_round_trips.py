@@ -75,6 +75,7 @@ CREW_ROUTES = [
     ("crew_desk", "/api/desk", lambda d: isinstance(d, (dict, list))),
     ("crew_grants", "/api/grants", lambda d: isinstance(d, (dict, list))),
     ("crew_projects", "/api/crew/projects", lambda d: isinstance(d, (dict, list))),
+    ("crew_projects_progress", "/api/crew/projects?progress=1", lambda d: isinstance(d, (dict, list))),
     ("crew_pace", "/api/crew/pace", lambda d: "level" in d),
     ("crew_monitoring_headers", "/api/factory/monitoring/headers", lambda d: isinstance(d, dict)),
     ("crew_launch", "/api/factory/stations/{station}/launch?role=builder&project={p}", lambda d: d["command"]),
@@ -234,7 +235,10 @@ BUDGET: dict = {
     "crew_settings": (2, 2),
     "crew_desk": (5, 5),
     "crew_grants": (4, 4),
-    "crew_projects": (9, 9),
+    # TR-1846: no ticket, no review and no milestone without progress (9 before); progress adds one
+    # count of the tickets and the milestones
+    "crew_projects": (6, 6),
+    "crew_projects_progress": (8, 8),
     "crew_pace": (4, 4),
     "crew_monitoring_headers": (3, 3),
     "crew_launch": (7, 7),

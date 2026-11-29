@@ -1214,6 +1214,36 @@ class Store(FactoryStore, ClaudeUsageStore):
         by = self._rows("tickets", reads.ids(projects)).by("project")
         return {p: [self._ticket_row(r) for r in by.get(p, [])] for p in projects}
 
+    def ticket_counts(self, projects: list[str]) -> dict[str, dict[str | None, tuple[int, int]]]:
+        """{project: {milestone (None for none): (done, total)}} of `projects`' tickets, counted in
+        one GROUP BY: done is merged or shipped, or a done or canceled status (canceled counts as
+        done here, as the crew's project list always counted it). No ticket row is read (TR-1846)."""
+        if not projects:
+            return {}
+        t = tickets_table
+        done = or_(t.c.stage.in_(("merged", "shipped")), t.c.status.in_(DONE_STATUSES))
+        q = (select(t.c.project, t.c.milestone, func.count().label("total"),
+                    func.sum(case((done, 1), else_=0)).label("done"))
+             .where(t.c.project.in_(sorted(set(projects)))).group_by(t.c.project, t.c.milestone))
+        out: dict[str, dict] = {}
+        with self.sessions_db.read() as conn:
+            for r in conn.execute(q):
+                out.setdefault(r.project, {})[r.milestone] = (int(r.done or 0), int(r.total or 0))
+        return out
+
+    def ticket_holders(self, projects: list[str]) -> dict[str, list[str]]:
+        """{project: the stations that hold one of its tickets, sorted} for `projects`, in one
+        statement of the distinct holders: no ticket row is read (TR-1846)."""
+        if not projects:
+            return {}
+        t = tickets_table
+        out: dict[str, list[str]] = {}
+        with self.sessions_db.read() as conn:
+            for r in conn.execute(select(t.c.project, t.c.holder).distinct().where(
+                    t.c.project.in_(sorted(set(projects))), t.c.holder.is_not(None), t.c.holder != "")):
+                out.setdefault(r.project, []).append(r.holder)
+        return {p: sorted(hs) for p, hs in out.items()}
+
     def tickets_in_work(self, projects: list[str], also=()) -> dict[str, list[dict]]:
         """{project: its tickets in review or changes, and the tickets `also` names, as list_tickets
         gives them}, plus the tickets those named ones depend on, under their own project. What the

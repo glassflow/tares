@@ -981,21 +981,17 @@ async def my_work(crew: str = "", project: str = "", since: str = "") -> str:
 @mcp.tool()
 async def crew_projects() -> str:
     """The projects handed to the crew, oldest first: each with its repos (`path` on this
-    machine, GitHub `name`) and the tickets and open PRs of each, the autonomy it was handed
-    over at when stricter than the crew's, tickets done of all, and the milestone it is on. The
-    orchestrator works from this list: a project here with no builder is one to start. Projects
-    the person said are done are not in it (`finished` lists them apart). `releasing` lists the
-    projects the person took back from the crew (`tares factory session <project>`) that still
-    wait for the orchestrator to stop their builders (`holders`) and call release_project; they
-    are no longer the crew's to work on."""
+    machine, GitHub `name`) and the autonomy it was handed over at when stricter than the crew's.
+    The orchestrator works from this list: a project here with no builder is one to start; its
+    tickets are in `my_work` and `list_tickets`. Projects the person said are done are not in it.
+    `releasing` lists the projects the person took back from the crew (`tares factory session
+    <project>`) that still wait for the orchestrator to stop their builders (`holders`) and call
+    release_project; they are no longer the crew's to work on."""
     async with _cx(15) as cx:
         r = await cx.get(f"{TARESD}/api/crew/projects")
     if r.status_code >= 400:
         return _out(r)
-    data = r.json()
-    data["finished"] = [{"name": p["name"], "finished": p.get("finished")}
-                        for p in data.get("finished") or []]
-    return json.dumps(data, default=str)
+    return json.dumps(r.json(), default=str)
 
 
 @writable()

@@ -491,6 +491,7 @@ def cmd_projects(argv: list, env: dict) -> int:
 
 def _projects(args: list, env: dict) -> int:
     client = prelude(["projects", *args], env)
+    client.want_progress = True     # the table prints each project's progress (TR-1846)
     with client:
         if "--json" in args:
             # a script must tell "no projects" from "Tares refused the list"; the text view keeps bash's answer
@@ -1471,6 +1472,7 @@ def cmd_session(argv: list, env: dict) -> int:
 
 def _session(args: list, env: dict) -> int:
     client = prelude(["session", *args], env)
+    client.want_progress = True     # a project with the crew is named with its progress (TR-1846)
     with client:
         if not on_codex(client, env):
             claude_bin(env)  # a crew on Claude Code looks for it first, as bash did

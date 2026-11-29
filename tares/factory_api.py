@@ -1815,14 +1815,23 @@ def register(app, h: Deps) -> SimpleNamespace:
                                             now or now_utc(), waiting or [])
 
     @app.get("/api/crew/projects")
-    def crew_projects(request: Request, crew: str | None = None):
-        """The projects handed to the crew, oldest hand-over first: each with its repos (the
-        folder on the crew's machine and the GitHub name), the autonomy it was handed over at
-        when stricter than the crew's, its tickets by stage, the milestone it is on, and which
-        tickets each repo has. The orchestrator works from this list (TR-462). A person's key
-        sees the projects the person leads or was added to (TR-1845); the system credential sees all
-        (TR-633). A repo's `path` is the folder the asking crew (`crew`, else X-Tares-Crew)
-        handed over, else the first one handed over (TR-1222)."""
+    def crew_projects(request: Request, crew: str | None = None, progress: bool = False):
+        """The projects handed to the crew, oldest hand-over first, with what the crew reads every
+        minute (TR-1846): each project's id, name, `autonomy` (the one it was handed over at, when
+        stricter than the crew's), `handed_over_at`, `handed_over_by`, `handed_over_person`, and
+        its `repos` from the hand-over (the folder on the crew's machine as `path` and the GitHub
+        name). `releasing` lists the projects the person took back (TR-520) that the orchestrator
+        has not released yet, each with its `takeover`, `repos` and the stations that still hold
+        its tickets (`holders`). The orchestrator works from this list (TR-462). A person's key sees
+        the projects the person leads or was added to (TR-1845); the system credential sees all
+        (TR-633). A repo's `path` is the folder the asking crew (`crew`, else X-Tares-Crew) handed
+        over, else the first one handed over (TR-1222).
+
+        `progress=1` (what `tares factory status` asks) adds to each project `tickets_done` and
+        `tickets_total` (canceled ones count as done) and `milestone`, the first milestone with
+        tickets that is not done ({name, done, total}; null when none is left), from one count of
+        the tickets and the milestones' stored done time (TR-1839). Without it no ticket is read,
+        but for the distinct holders of the projects being released."""
         try:
             key = factory_mod.crew_key(person_of(request), crew_name_of(request, crew))
         except ValueError as e:
@@ -1832,38 +1841,37 @@ def register(app, h: Deps) -> SimpleNamespace:
         mine = my_projects(request)
         names = {u: n for u, n in names.items()
                  if u not in hidden and (mine is None or u in mine)}
-        active = store.handed_over_projects(finished=False, taken=False)
-        finished = store.handed_over_projects(finished=True)
-        # every listed project's tickets in one query, shared by progress and repos
-        tk = store.tickets_by_project(sorted({u for u in [*active, *finished] if u in names}))
+        hos = store.handovers_by_project([u for u in store.handed_over_projects() if u in names])
+        active = [u for u in store.handed_over_projects(finished=False, taken=False) if u in hos]
         out = []
         for uid in active:
-            if uid not in names:
-                continue
-            ho = store.get_handover(uid) or {}
-            out.append({"id": uid, "name": names[uid], **project_progress(store, uid, tk[uid]),
-                        "repos": repo_rows(uid, factory_mod.own_paths(ho.get("repos") or [], key),
-                                           tk[uid]),
+            ho = hos[uid]
+            out.append({"id": uid, "name": names[uid],
+                        "repos": factory_mod.own_paths(ho.get("repos") or [], key),
                         "autonomy": ho.get("autonomy"), "handed_over_at": ho.get("at"),
                         "handed_over_by": ho.get("by_label") or ho.get("by"),
                         "handed_over_person": ho.get("person")})
         out.sort(key=lambda p: str(p["handed_over_at"] or ""))
-        done = []
-        for uid in finished:
-            if uid in names:
-                ho = store.get_handover(uid) or {}
-                done.append({"id": uid, "name": names[uid], **project_progress(store, uid, tk[uid]),
-                             "finished": ho.get("finished")})
-        done.sort(key=lambda p: str((p["finished"] or {}).get("at") or ""), reverse=True)
-        releasing = []
-        for uid in store.handed_over_projects(finished=False, taken=True):
-            ho = store.get_handover(uid) or {}
-            if uid in names and not (ho.get("takeover") or {}).get("released_at"):
-                releasing.append({"id": uid, "name": names[uid], "takeover": ho["takeover"],
-                                  "repos": factory_mod.own_paths(ho.get("repos") or [], key),
-                                  "holders": sorted({t["holder"] for t in store.list_tickets(uid)
-                                                     if t["holder"]})})
-        return {"projects": out, "finished": done, "releasing": releasing, "now": now_utc()}
+        if progress and out:
+            ids = [p["id"] for p in out]
+            counts, milestones = store.ticket_counts(ids), store.milestones_in(ids)
+            for p in out:
+                by = counts.get(p["id"]) or {}
+                current = None
+                for m in milestones.get(p["id"]) or []:
+                    done, total = by.get(m["id"], (0, 0))
+                    if total and not m.get("done_at"):
+                        current = {"name": m["name"], "done": done, "total": total}
+                        break
+                p.update(tickets_done=sum(d for d, _ in by.values()),
+                         tickets_total=sum(n for _, n in by.values()), milestone=current)
+        taken = [u for u in store.handed_over_projects(finished=False, taken=True)
+                 if u in hos and not (hos[u].get("takeover") or {}).get("released_at")]
+        holders = store.ticket_holders(taken) if taken else {}
+        releasing = [{"id": uid, "name": names[uid], "takeover": hos[uid]["takeover"],
+                      "repos": factory_mod.own_paths(hos[uid].get("repos") or [], key),
+                      "holders": holders.get(uid, [])} for uid in taken]
+        return {"projects": out, "releasing": releasing, "now": now_utc()}
 
     SINCE_MAX = 1000   # lines a refresh from `since` reads at most (TR-1177)
     @app.get("/api/crew/{name}")

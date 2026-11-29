@@ -770,6 +770,19 @@ class FactoryStore:
         return [self._ms_row(r) for r in
                 self._rows("milestones", reads.PROJECT(project)).where("project", project)]
 
+    def milestones_in(self, projects: list[str]) -> dict[str, list[dict]]:
+        """{project: its milestones in order} for `projects`, in one statement of only their rows,
+        the same statement however many projects it names (the crew's project list, TR-1846)."""
+        if not projects:
+            return {}
+        m = milestones_table
+        out: dict[str, list[dict]] = {}
+        with self.sessions_db.read() as conn:
+            for r in conn.execute(select(m).where(m.c.project.in_(sorted(set(projects))))
+                                  .order_by(m.c.project, *self._ms_order())):
+                out.setdefault(r.project, []).append(self._ms_row(r))
+        return out
+
     def milestones_by_project(self, projects: list[str]) -> dict[str, list[dict]]:
         """{project: its milestones in order} in one query (the home page)."""
         if not projects:
