@@ -17,8 +17,9 @@ tab's read, so a page is read as a cache would miss it.
 
 It fails on any 5xx, and:
 - stress: the pool wait p95 over STRESS_POOL_WAIT_P95 or the event loop lag p95 over STRESS_LOOP_LAG_P95;
-- either: a store call that waited THREAD_WAIT_MAX or more for one of the loop's worker threads (the
-  calls holding them are printed: a background job that fills them stalls every request);
+- either: a store call that waited THREAD_WAIT_MAX or more for one of the loop's worker threads while
+  every one was busy (the calls holding them are printed: a background job that fills them stalls every
+  request; a long wait with threads free is printed too, but it is the interpreter lock, not the pool);
 - factory-like: a polled crew route's p95 over POLLED_P95 (100 ms), a console tab's over CONSOLE_P95
   (250 ms), each times how much slower this machine is than the one the limits were set on
   (`calibrate` of test_factory_page_times, never under 1). A route in FACTORY_OVER is held to its
@@ -277,7 +278,7 @@ async def main() -> int:
             for at, k, ms, th, wt in recs["slow"]:
                 if ms > (POLLED_P95 if k in TICK else CONSOLE_P95) and k not in FACTORY_OVER:
                     print(f"  slow at {at - w0:6.1f} s: {k} {ms:.0f} ms (thread wait {th:.0f}, pool wait {wt:.0f})")
-            res = {"routes": out, "held": held, "wait_p95": pct(waits_all, .95), "lag_p95": pct(lag, .95), "lag_max": max(lag or [0]),
+            res = {"routes": out, "held": held, "max_workers": workers._max_workers, "wait_p95": pct(waits_all, .95), "lag_p95": pct(lag, .95), "lag_max": max(lag or [0]),
                    "on_loop": {w: n - on_loop_before.get(w, 0) for w, n in session_store.ON_LOOP.items()
                                if n > on_loop_before.get(w, 0)}}
             for where, n in sorted(res["on_loop"].items(), key=lambda x: -x[1]):
@@ -299,9 +300,14 @@ async def main() -> int:
         ck(f"{name}: no statement ran on the event loop (a route's or a background job's)",
            not res["on_loop"], "; ".join(f"{n}x {w}" for w, n in res["on_loop"].items()))
     for name, res in (("factory-like", factory), ("stress", stress)):
-        worst = max((w for w, _ in res["held"]), default=0.0)
-        ck(f"{name}: no store call waited {THREAD_WAIT_MAX} ms or more for a worker thread "
-           + (f"(the longest {worst * 1000:.0f} ms)" if worst else "(none waited that long)"), worst * 1000 < THREAD_WAIT_MAX)
+        # only a wait while every worker thread was busy is the pool running out; a wait with threads
+        # free is the interpreter lock held by one long call (a 1.2 s Home build on a 2-core runner),
+        # which the lines above print but which no larger pool would fix
+        full = [w for w, names in res["held"] if len(names) >= res["max_workers"]]
+        worst = max(full, default=0.0)
+        ck(f"{name}: no store call waited {THREAD_WAIT_MAX} ms or more for a worker thread while all "
+           f"{res['max_workers']} were busy " + (f"(the longest {worst * 1000:.0f} ms)" if worst else "(none did)"),
+           worst * 1000 < THREAD_WAIT_MAX)
     ck(f"stress: pool wait p95 {stress['wait_p95']:.1f} ms under {STRESS_POOL_WAIT_P95} ms",
        stress["wait_p95"] < STRESS_POOL_WAIT_P95)
     ck(f"stress: event loop lag p95 {stress['lag_p95']:.1f} ms under {STRESS_LOOP_LAG_P95} ms",
