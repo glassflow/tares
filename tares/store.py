@@ -1935,10 +1935,18 @@ class Store(FactoryStore, ClaudeUsageStore):
                 people_table.c.removed_at.is_(None)).limit(2)).scalars())
         return rows == ["local"]
 
-    def touch_api_key(self, kid: str) -> None:
+    def touch_api_key(self, kid: str, stale_after: float | None = None) -> None:
+        """Stamp the key's last use now. With `stale_after` (seconds) only when its stamp is older
+        than that, or missing: one conditional UPDATE, so two requests that both saw an old stamp
+        write it once."""
+        t = api_keys_table
+        now = now_utc()
+        q = update(t).where(t.c.id == kid)
+        if stale_after is not None:
+            q = q.where(or_(t.c.last_used_at.is_(None),
+                            t.c.last_used_at < now - timedelta(seconds=stale_after)))
         with self.sessions_db.begin() as conn:
-            conn.execute(update(api_keys_table).where(api_keys_table.c.id == kid).values(
-                last_used_at=now_utc()))
+            conn.execute(q.values(last_used_at=now))
 
     def revoke_api_key(self, kid: str) -> bool:
         """Revoke the key. False when there is no active key `kid`."""

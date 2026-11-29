@@ -201,7 +201,7 @@ async def query(store, gql: str, variables: dict | None = None, conn: dict | Non
     A rate limited request (HTTP 429, or a RATELIMITED error) is waited out and sent again, alone,
     at most RATE_RETRIES times: Linear refuses it before it runs, so even a mutation is not made
     twice. Anything else that goes wrong is not retried. Raises LinearError."""
-    saved = get_connection(store) if conn is None and store is not None else None
+    saved = await asyncio.to_thread(get_connection, store) if conn is None and store is not None else None
     conn = conn or saved
     if not conn:
         raise LinearError("Linear is not connected; connect it in Settings")
@@ -229,7 +229,7 @@ async def query(store, gql: str, variables: dict | None = None, conn: dict | Non
     if r.status_code >= 400:
         # Linear answers a write its scope does not allow with HTTP 400 and the error in the body
         if _is_write(gql) and conn is saved and _scope_refused(r.text):
-            _note_write_refused(store, conn["token"])
+            await asyncio.to_thread(_note_write_refused, store, conn["token"])
         raise LinearError(f"Linear answered {r.status_code}: {r.text[:200]}")
     try:
         body = r.json()
@@ -244,10 +244,10 @@ async def query(store, gql: str, variables: dict | None = None, conn: dict | Non
             raise LinearError("Linear did not accept the credential; check the key or connect "
                               "again in Settings")
         if _is_write(gql) and conn is saved and _scope_refused(msg):
-            _note_write_refused(store, conn["token"])
+            await asyncio.to_thread(_note_write_refused, store, conn["token"])
         raise LinearError(f"Linear: {msg}")
     if _is_write(gql) and conn is saved:
-        _clear_write_refused(store, conn["token"])
+        await asyncio.to_thread(_clear_write_refused, store, conn["token"])
     return body.get("data") or {}
 
 
@@ -294,7 +294,7 @@ async def connect_api_key(store, key: str) -> dict:
     conn = {"kind": "api_key", "token": key}
     conn["account"] = await _account(store, conn)
     conn["connected_at"] = now_utc().isoformat()
-    _save_connection(store, conn)
+    await asyncio.to_thread(_save_connection, store, conn)
     return conn
 
 
@@ -426,20 +426,20 @@ def _env(project: dict, link: dict, issue: dict, change: str, text: str, detail:
 async def sync_project(store, uid: str) -> list[Envelope]:
     """Bring a project's Linear tickets up to date and return one event per change. Records
     the sync's time or error on the project's link. Raises LinearError (after recording it)."""
-    project = store.get_project(uid)
-    link = store.get_project_linear(uid)
+    project = await asyncio.to_thread(store.get_project, uid)
+    link = await asyncio.to_thread(store.get_project_linear, uid)
     if project is None or not link:
         return []
     try:
         issues = await fetch_issues(store, link["id"])
         milestones = await fetch_milestones(store, link["id"])
-        if not issues and any(t["owner"] == "linear" for t in store.list_tickets(uid)):
+        if not issues and any(t["owner"] == "linear" for t in await asyncio.to_thread(store.list_tickets, uid)):
             raise LinearError("Linear returned no issues for this project; nothing was changed")
     except LinearError as e:
-        store.set_project_linear(uid, {**link, "error": str(e)})
+        await asyncio.to_thread(store.set_project_linear, uid, {**link, "error": str(e)})
         raise
-    ms_ids = _sync_milestones(store, uid, milestones)
-    have = {t["external_id"]: t for t in store.list_tickets(uid) if t["owner"] == "linear"}
+    ms_ids = await asyncio.to_thread(_sync_milestones, store, uid, milestones)
+    have = {t["external_id"]: t for t in await asyncio.to_thread(store.list_tickets, uid) if t["owner"] == "linear"}
     seen, out = set(), []
     people: dict = {}
     nameless = [i for i in issues if isinstance(i.get("assignee"), dict)
@@ -458,7 +458,7 @@ async def sync_project(store, uid: str) -> list[Envelope]:
             who = {} if mapped is None else {"assignee_person_id": mapped[0],
                                              "assignee_raw": mapped[1]}
             # find-or-insert in one locked step: a write_ticket may have adopted it since the read
-            store.adopt_ticket(uid, "linear", iss["id"], iss.get("title") or ident, status, ident,
+            await asyncio.to_thread(store.adopt_ticket, uid, "linear", iss["id"], iss.get("title") or ident, status, ident,
                                iss.get("url"), position=pos, milestone=ms, **who)
             if mapped is not None:
                 team.assignee_sync_join(store, project, mapped[0], status)
@@ -492,31 +492,31 @@ async def sync_project(store, uid: str) -> list[Envelope]:
             team.assignee_sync_join(store, project, mapped[0], status)
         why = f"Linear marked it {(iss.get('state') or {}).get('name') or status}"
         if changes:
-            store.update_ticket(cur["id"], why=why, **changes)
-        if moved is not None and not store.update_ticket(cur["id"], why=why, status=status,
+            await asyncio.to_thread(store.update_ticket, cur["id"], why=why, **changes)
+        if moved is not None and not await asyncio.to_thread(store.update_ticket, cur["id"], why=why, status=status,
                                                          unless_pending=True):
             out.remove(moved)      # a status change is waiting to reach Linear: Tares's stands
     # blocking relations become dependencies, once every issue has its ticket
-    by_ext = {t["external_id"]: t for t in store.list_tickets(uid) if t["owner"] == "linear"}
+    by_ext = {t["external_id"]: t for t in await asyncio.to_thread(store.list_tickets, uid) if t["owner"] == "linear"}
     for iss in issues:
         t = by_ext.get(iss["id"])
         if t is None:
             continue
         deps = [by_ext[b]["id"] for b in blockers_of(iss) if b in by_ext and b != iss["id"]]
         if sorted(deps) != sorted(t["depends_on"]):
-            store.update_ticket(t["id"], depends_on=deps)
+            await asyncio.to_thread(store.update_ticket, t["id"], depends_on=deps)
     for ext, cur in have.items():
         if ext in seen or cur["status"] == "canceled":
             continue
         # gone from the project in Linear (moved, deleted, archived): canceled here, not dropped,
         # so its working doc stays reachable
-        store.update_ticket(cur["id"], status="canceled", why="it left the Linear project")
-        store.pending_writeback_clear(cur["id"])     # nothing left in Linear to write to
+        await asyncio.to_thread(store.update_ticket, cur["id"], status="canceled", why="it left the Linear project")
+        await asyncio.to_thread(store.pending_writeback_clear, cur["id"])     # nothing left in Linear to write to
         out.append(_env(project, link,
                         {"id": ext, "identifier": cur["identifier"], "title": cur["title"]},
                         "removed", f"{cur['identifier']} left the Linear project",
                         {"from": cur["status"], "to": "canceled"}))
-    store.set_project_linear(uid, {**link, "synced_at": now_utc().isoformat(), "error": None,
+    await asyncio.to_thread(store.set_project_linear, uid, {**link, "synced_at": now_utc().isoformat(), "error": None,
                                    "issues": len(issues)})
     return out
 

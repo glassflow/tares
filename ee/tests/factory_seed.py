@@ -87,6 +87,7 @@ SHAPE = {
                            "P1/fixed": 28},
         "findings_blocking": 441,
         "merge_queue_states": {"merged": 268, "sent_back": 3}, "merge_queue_with_desk_item": 25,
+        "handovers_finished": 14,
         "desk_states": {"answered": 360, "withdrawn": 53, "open": 2}, "desk_with_person": 232,
         "decisions_scope_all": 2,
         "assumption_states": {"kept": 310, "overturned": 8, "open": 5},
@@ -866,7 +867,14 @@ class _Gen:
         # hand-overs, grants, members, checks, wiring
         n = self.need("handovers")
         rows = []
-        for p in self.ticket_projects[:n]:
+        # the hand-overs go to projects with tickets: `handovers_finished` of the finished projects
+        # (the person said they are done) and the rest of the ones still open
+        k = min(self.mix.get("handovers_finished", n), n)
+        done = [p for p in self.ticket_projects if p["status"] == "done"]
+        open_ = [p for p in self.ticket_projects if p["status"] != "done"]
+        handed = done[:k] + open_[:n - k]
+        handed += [p for p in self.ticket_projects if p not in handed][:n - len(handed)]
+        for p in sorted(handed, key=self.ticket_projects.index):
             at = p["created"] + timedelta(hours=2)
             done = p["status"] == "done"
             c = self.crews[p["crew"]]

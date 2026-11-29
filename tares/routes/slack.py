@@ -170,7 +170,7 @@ def router(deps: Deps) -> APIRouter:
 
     @r.get("/api/slack/channels")
     async def list_slack_channels():
-        token, _origin = resolve_slack_token(store)
+        token, _origin = await asyncio.to_thread(resolve_slack_token, store)
         if not token:
             return {"channels": [], "reason": "no_token"}
         async with _channels_lock:
@@ -300,7 +300,7 @@ def router(deps: Deps) -> APIRouter:
           runs in a background task after the ACK.
         """
         raw = await request.body()
-        secret, _origin = slack_verify.resolve_secret(store)
+        secret, _origin = await asyncio.to_thread(slack_verify.resolve_secret, store)
         if not secret:
             # Never "accept and hope". Refusing to serve is the only safe failure here.
             return JSONResponse({"detail": "Slack is not configured on this instance: set "

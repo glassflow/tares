@@ -153,8 +153,8 @@ def router(deps: Deps) -> APIRouter:
         without every sign-off (`events`). `threads` stays, empty, since triggers and agents went.
         Page with `before` = the previous page's `next_before`; a `before` without a zone is UTC.
         Any of `trigger`, `agent`, `outcome`, `entity` filters threads, so `events` are left out."""
-        _project_or_404(uid)
-        if projects.get(uid) is None:
+        await asyncio.to_thread(_project_or_404, uid)
+        if await asyncio.to_thread(projects.get, uid) is None:
             _err(KeyError(f"unknown project {uid!r}"), 404)
         at = None
         if before:
@@ -171,7 +171,7 @@ def router(deps: Deps) -> APIRouter:
             agent=agent, outcome=outcome, entity=entity, scheduled=set())
         filtered = bool(trigger or agent or outcome or entity)
         events = [] if filtered else timeline.override_events(
-            store.list_handover_overrides(uid), at, out.get("next_before"))
+            await asyncio.to_thread(store.list_handover_overrides, uid), at, out.get("next_before"))
         if events:
             # every hand-over the lead pushed through without every sign-off (TR-636), on the page
             # whose window holds its time, so across pages none repeats and none is lost

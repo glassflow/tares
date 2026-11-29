@@ -56,13 +56,16 @@ def register(app, h: Deps):
     async def factory_ticket(uid: str, ref: str):
         """The whole ticket page in one read (404 for a project that is not a software factory
         project, for a draft, and for a ticket the project does not have)."""
-        p = store.get_project(uid)
-        if (p is None or p.get("kind") != "software_factory" or p.get("status") == "draft"
-                or not h.can_see(p)):   # a private project the caller is not on is not there
-            raise HTTPException(404, f"no factory project {uid!r}")
-        t = store.get_ticket(uid, ref)
-        if t is None:
-            raise HTTPException(404, f"no ticket {ref!r} in this project")
+        def find():
+            p = store.get_project(uid)
+            if (p is None or p.get("kind") != "software_factory" or p.get("status") == "draft"
+                    or not h.can_see(p)):   # a private project the caller is not on is not there
+                raise HTTPException(404, f"no factory project {uid!r}")
+            t = store.get_ticket(uid, ref)
+            if t is None:
+                raise HTTPException(404, f"no ticket {ref!r} in this project")
+            return p, t
+        p, t = await asyncio.to_thread(find)    # off the event loop (TR-1829)
         await factory_api.refresh_pr(store, uid, t)   # this ticket's pull request only (TR-1474)
         return await asyncio.to_thread(build, uid, p, t["id"])
 

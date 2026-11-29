@@ -542,7 +542,7 @@ def register(app, h: Deps):
                 "now": fh._iso(now)}
 
     @app.get("/api/factory/projects/{uid}/github")
-    async def factory_project_github(uid: str, request: Request):
+    def factory_project_github(uid: str, request: Request):
         """The project's GitHub page: its pull requests by repo (the open ones first, then merged,
         then closed without merging, newest first in each), from the pull request state kept so
         far: the page makes no GitHub call, the background sync and a ticket's own read keep it

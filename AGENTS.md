@@ -147,6 +147,7 @@ Every knob is a `TARES_*` variable read at start. The ones you will meet most:
 |---|---|
 | `TARES_HOME` | data directory (default `~/.tares`); `--data-dir` overrides. The daemon keeps `tares.sqlite` and the default archive there; `taresd` alone uses the current directory when it is unset |
 | `TARES_STATE_DSN` | a Postgres DSN: the session store (every table of the cell) lives there instead of `tares.sqlite` |
+| `TARES_DB_POOL` | the session store's Postgres pool as `size,overflow` (default `10,10`); with PgBouncer in front, its `max_client_conn` must allow size plus overflow for each cell |
 | `TARES_HOST`, `TARES_PORT` | daemon bind address (127.0.0.1:8787) |
 | `TARES_MCP_HOST`, `TARES_MCP_PORT`, `TARES_MCP_TRANSPORT` | the MCP endpoint (127.0.0.1:8788, streamable-http) |
 | `TARESD_URL` | where `tares-mcp` finds the daemon |

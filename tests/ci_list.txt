@@ -100,6 +100,7 @@ test_crew_watch_restart
 test_crew_watch_revive
 test_crew_with_secrets
 test_crews_single
+test_db_metrics
 test_decision_answers
 test_default_rules_in_sync
 test_degraded
@@ -253,6 +254,7 @@ test_session_nul_id
 test_session_project
 test_session_read_no_write_lock
 test_session_store
+test_session_store_reconnect
 test_session_turns
 test_session_write_failure
 test_sessions_table

@@ -8,6 +8,7 @@ not be read. Reads are cached on the ticket for READ_EVERY seconds.
 """
 from __future__ import annotations
 
+import asyncio
 import re
 from datetime import datetime
 from urllib.parse import quote
@@ -291,7 +292,7 @@ async def _tokens(store, repo: str) -> list[tuple[str, str]]:
     credential uses its own API."""
     from .github_credentials import get_token
     out = []
-    for c in store.list_github_credentials():
+    for c in await asyncio.to_thread(store.list_github_credentials):   # never on the event loop
         try:
             out.append((await get_token(store, c["name"], repo),
                         (c.get("api_url") or API).rstrip("/")))
@@ -507,7 +508,7 @@ async def post_review(store, repo: str, number: int, head: str, verdict: str, co
     the two went up `why` names the other, so the reviewer posts just that one with `gh`."""
     out = {"posted_check": False, "posted_comment": False, "posted": False, "why": ""}
     from .github_credentials import get_token, is_app
-    creds = [c for c in store.list_github_credentials() if is_app(c)]
+    creds = [c for c in await asyncio.to_thread(store.list_github_credentials) if is_app(c)]
     if not creds:
         out["why"] = "no GitHub App credential on this Tares (Settings, GitHub)"
         return out

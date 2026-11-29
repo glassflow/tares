@@ -197,15 +197,16 @@ def dsn_rewrite():
         ck(f"{scheme}:// keeps host, port, database and password",
            (url.host, url.port, url.database, url.password) == ("h", 5432, "db", "p"), str(url))
         ck(f"{scheme}:// keeps the query string", url.query.get("options") == "-csearch_path=x", dict(url.query))
-        ck(f"{scheme}:// pool is 2 plus 2 and pre-pinged",
-           e.pool.size() == 2 and e.pool._max_overflow == 2 and e.pool._pre_ping, "")
+        ck(f"{scheme}:// pool is 10 plus 10, not pinged, recycled after 5 minutes (TR-1829)",
+           e.pool.size() == 10 and e.pool._max_overflow == 10 and not e.pool._pre_ping
+           and e.pool._recycle == 300, "")
         e.dispose()
     e = make_engine("/unused", "postgresql+psycopg://u:p@h/db")
     ck("a psycopg DSN is left alone", e.url.drivername == "postgresql+psycopg")
     e.dispose()
     e = make_engine("/unused", "host=h port=5432 dbname=db user=u")
     ck("a libpq keyword DSN gets a psycopg engine", e.url.drivername == "postgresql+psycopg"
-       and e.pool.size() == 2 and e.pool._pre_ping, str(e.url))
+       and e.pool.size() == 10 and not e.pool._pre_ping, str(e.url))
     e.dispose()
     e = make_engine(":memory:", None)
     ck("a Store on :memory: gets an in-memory SQLite", str(e.url) == "sqlite://", str(e.url))
