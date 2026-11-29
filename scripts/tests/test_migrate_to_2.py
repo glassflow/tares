@@ -216,6 +216,12 @@ def content_checks(label: str, out: str, pg: bool):
        == [(META["ingest_key"], "ci_github", META["credential"], "github")])
     ck(f"{label}: pr_events holds the 3 pull request events of the window",
        sorted(r[0] for r in q(e, "SELECT delivery_id FROM pr_events")) == ["delivery-0000", "delivery-0001", "delivery-0002"])
+    ck(f"{label}: pull_requests holds the open pull request the ticket in review links (TR-1833)",
+       [tuple(r) for r in q(e, "SELECT repo, number, repo_name, project, ticket, head, branch, state "
+                               "FROM pull_requests")]
+       == [("example-org/lantern", 7, "example-org/lantern", "uc_lantern01",
+            q(e, "SELECT id FROM tickets WHERE stage = 'review'")[0][0], "a" * 40, None, "open")],
+       q(e, "SELECT * FROM pull_requests"))
     ck(f"{label}: the challenger line DuckDB alone held is in challenges",
        len(q(e, "SELECT 1 FROM challenges WHERE event_type = 'challenge_commit'")) == 1)
     u = q(e, "SELECT cost_usd FROM session_usage WHERE message = 'msg_only_duck'")
@@ -318,6 +324,8 @@ def migrate(label: str, args_in: list[str], out: str, input_dir: str, pg: bool):
                 "integration_keys          build    catalog_sources", "pr_events                 build    DuckDB events",
                 "session_usage_hourly      rebuild"):
         ck(f"{label}: --check prints {row.split()[0]} ({row.split()[1]})", row in text, row)
+    ck(f"{label}: --check prints pull_requests (build, 1 row)",
+       any(ln.split()[:4] == ["pull_requests", "build", "tickets", "1"] for ln in text.splitlines()), text[-2500:])
     ck(f"{label}: --check lists what is left behind",
        "catalog_sources" in text.split("Left behind")[1] and "session_moves" in text.split("Left behind")[1])
     if not pg:
@@ -405,6 +413,49 @@ def refusals():
             c.execute(f'CREATE TABLE "{sch}".x (a int)')
         rc, text = run("--apply", d, "--to", pg_dsn(sch))
         ck("an output schema that holds a table is refused", rc == 2 and "new schema" in text, text[-800:])
+
+
+def pull_request_fill():
+    print("== pull requests: only the open ones, one row each (TR-1833) ==")
+    pr = lambda repo, n, **more: json.dumps({"repo": repo, "number": n,
+                                             "url": f"https://github.com/{repo}/pull/{n}", **more})
+    d = variant([
+        "UPDATE tickets SET pr = '" + pr("example-org/lantern", 5, merged=True, state="closed")
+        + "', pr_repo = 'example-org/lantern', pr_number = 5 WHERE id = 'tk_be2dc2fa66'",
+        "UPDATE tickets SET pr = '" + pr("example-org/lantern", 6, state="closed")
+        + "', pr_repo = 'example-org/lantern', pr_number = 6 WHERE id = 'tk_0a470d5f97'",
+        "INSERT INTO tickets (id, project, owner, title, status, stage, position, pr, pr_repo, pr_number) "
+        "VALUES ('tk_harbor0009', 'uc_harbor002', 'tares', 'Harbor', 'in_progress', 'review', 1, '"
+        + pr("Example-Org/Harbor", 9, head="b" * 40, branch="factory/T1", base="main", state="open",
+             checked_at="2026-11-19T10:00:00+00:00") + "', 'example-org/harbor', 9)",
+        "INSERT INTO tickets (id, project, owner, title, status, stage, position, pr, pr_repo, pr_number) "
+        "VALUES ('tk_dup0000007', 'uc_lantern01', 'tares', 'Dup', 'done', 'merged', -5, '"
+        + pr("example-org/lantern", 7) + "', 'example-org/lantern', 7)",
+        "INSERT INTO tickets (id, project, owner, title, status, stage, position, pr) "
+        "VALUES ('tk_badpr00001', 'uc_lantern01', 'tares', 'Bad', 'todo', 'doing', 9, '"
+        + json.dumps({"repo": "example-org/lantern", "number": "seven"}) + "')"])
+    out = os.path.join(SCRATCH, "out-prs")
+    rc, text = run("--apply", d, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("the cell moves and is verified", rc == 0 and "pull_requests 2" in text, text[-1500:])
+    e = engine_of(out)
+    got = sorted(tuple(r) for r in q(e, "SELECT repo, number, repo_name, project, ticket, head, branch, base, "
+                                        "state, synced_at IS NOT NULL FROM pull_requests"))
+    ck("a merged and a closed pull request get no row, a bad number none, one linked twice one row "
+       "naming the ticket still in the work, and the repo is the key in lower case",
+       got == [("example-org/harbor", 9, "Example-Org/Harbor", "uc_harbor002", "tk_harbor0009", "b" * 40,
+                "factory/T1", "main", "open", True),
+               ("example-org/lantern", 7, "example-org/lantern", "uc_lantern01", "tk_5c2cda7bbc", "a" * 40,
+                None, None, "open", False)], got)
+    e.dispose()
+    rc, text = run("--verify", d, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("--verify passes on it", rc == 0, text[-1500:])
+    e = engine_of(out)
+    with e.begin() as c:
+        c.execute(sa.text("DELETE FROM pull_requests WHERE number = 9"))
+    e.dispose()
+    rc, text = run("--verify", d, "--to", out, "--pr-events-since", SINCE)
+    ck("and fails, naming the table, when an open pull request has no row",
+       rc != 0 and "pull_requests:" in text, text[-1500:])
 
 
 def skills_and_drop():
@@ -606,6 +657,7 @@ def main() -> int:
         sqlite_suite()
         postgres_suite()
         refusals()
+        pull_request_fill()
         skills_and_drop()
         review_fixes()
         broken()
