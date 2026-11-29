@@ -508,7 +508,7 @@ async def post_review(store, repo: str, number: int, head: str, verdict: str, co
     the two went up `why` names the other, so the reviewer posts just that one with `gh`."""
     out = {"posted_check": False, "posted_comment": False, "posted": False, "why": ""}
     from .github_credentials import get_token, is_app
-    creds = [c for c in store.list_github_credentials() if is_app(c)]
+    creds = [c for c in await asyncio.to_thread(store.list_github_credentials) if is_app(c)]
     if not creds:
         out["why"] = "no GitHub App credential on this Tares (Settings, GitHub)"
         return out

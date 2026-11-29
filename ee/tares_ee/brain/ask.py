@@ -23,6 +23,7 @@ settings, 404 too.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import threading
 import time
@@ -157,11 +158,12 @@ def register_routes(app, deps) -> None:
         try:
             data = await coro
         except LoreError as e:
-            store.finish_brain_call(call_id, int((time.monotonic() - started) * 1000), False, error=str(e))
+            await asyncio.to_thread(store.finish_brain_call, call_id, int((time.monotonic() - started) * 1000),
+                                    False, error=str(e))
             lore_error(e)
         ms = int((time.monotonic() - started) * 1000)
         tokens = usage(data) if usage else (None, None)
-        store.finish_brain_call(call_id, ms, True, tokens[0], tokens[1])
+        await asyncio.to_thread(store.finish_brain_call, call_id, ms, True, tokens[0], tokens[1])
         return data, ms
 
     def tokens_of(data: dict) -> tuple[int | None, int | None]:

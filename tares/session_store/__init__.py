@@ -44,11 +44,16 @@ _ON_LOOP_MAX = 200
 ON_LOOP_HERE: contextvars.ContextVar = contextvars.ContextVar("tares_on_loop_here", default=None)
 
 
+# The checkout holding the tares package (tares/, ee/ and tests/ sit under it), whatever its
+# folders are called; an install's site-packages is left out below.
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))) + os.sep
+
+
 def _where() -> str:
     """The innermost frames of Tares code that ran the statement, outside the session store."""
     import traceback
     frames = [f for f in traceback.extract_stack()
-              if ("/tares/" in f.filename or "/tares_ee/" in f.filename)
+              if (f.filename.startswith(_ROOT) or "/tares_ee/" in f.filename)
               and "site-packages" not in f.filename
               and "/session_store/" not in f.filename and "read_sets.py" not in f.filename]
     return " < ".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in reversed(frames[-4:]))

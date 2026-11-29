@@ -101,7 +101,7 @@ def router(deps: Deps) -> APIRouter:
         from .. import github_webhook
         from ..webhook_verify import verify
         source = row.get("source") or "github"
-        cred = store.get_github_credential(row.get("credential") or "") or {}
+        cred = await asyncio.to_thread(store.get_github_credential, row.get("credential") or "") or {}
         secret = str((cred.get("config") or {}).get("webhook_secret") or "")
         reason = verify("github", secret, await request.body(), dict(request.headers), None)
         if reason:
