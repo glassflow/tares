@@ -42,7 +42,8 @@ that is NOT NULL without a default fails the run); `usecases` becomes `projects`
 request events of the last 30 days; every session line is stored under the source `claude_code`
 with the default render flags; a session whose lines are not all in `session_lines` and the archive
 gets the missing ones from DuckDB; challenger lines and model replies DuckDB holds and the store
-does not are added; `session_usage_hourly` is built again. The platform tables, the move ledgers,
+does not are added; `session_usage_hourly` is built again; each milestone's `done_at` is filled from its
+tickets (TR-1839: 2.0 keeps it on every ticket write and never fills it at start). The platform tables, the move ledgers,
 `catalog_sources`, `skills` and the DuckDB events are left behind.
 
 The rebuild step. What a 2.0 cell writes as each line is stored (the facts and turns of a session,
@@ -1451,6 +1452,11 @@ class Copier:
             self.expected["session_rollup_state"] = self.out.count("session_rollup_state")
             say(f"  built session_usage_hourly for {n(k)} session(s): "
                 f"{n(self.expected['session_usage_hourly'])} rows")
+            # when each milestone was done (TR-1839): 2.0 keeps milestones.done_at on every ticket
+            # write; 1.61.0 worked it out on each read, so it is filled once here, from each
+            # milestone's tickets, and never at a 2.0 start
+            k = fill_milestones_done(self.out)
+            say(f"  filled done_at of {n(k)} done milestone(s) from their tickets")
         finally:
             sdb.close()
 
@@ -1478,6 +1484,33 @@ class Copier:
 
 
 # ── verification ─────────────────────────────────────────────────────────────────────────────
+def milestones_done(out: Out) -> dict[str, object]:
+    """{milestone id: when it was done} for each milestone of the output that is done by 2.0's rule
+    (tares.factory.milestone_done: every ticket that is not canceled merged or closed), the time
+    being its newest such ticket's last change."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from tares.factory import count_of, milestone_done
+    t = out.t("tickets")
+    by: dict[str, list[dict]] = {}
+    with out.engine.connect() as c:
+        for mid, stage, status, pr, at in c.execute(select(t.c.milestone, t.c.stage, t.c.status, t.c.pr,
+                                                           t.c.updated_at).where(t.c.milestone.is_not(None))):
+            by.setdefault(mid, []).append({"stage": stage, "status": status, "pr": _obj(pr), "at": at})
+    return {mid: max((x["at"] for x in ts if x["at"] is not None and count_of(x) != "canceled"), default=None)
+            or datetime.now(timezone.utc) for mid, ts in by.items() if milestone_done(ts)}
+
+
+def fill_milestones_done(out: Out) -> int:
+    """Set milestones.done_at of the output's done milestones (milestones_done), once. Returns how many."""
+    done = milestones_done(out)
+    m = out.t("milestones")
+    with out.engine.begin() as conn:
+        for mid, at in done.items():
+            conn.execute(m.update().where(m.c.id == mid).values(done_at=utc(at)))
+    return len(done)
+
+
 def checksum(engine, dialect, t, keys, ts, where=None) -> tuple[int, str]:
     q = select(*[t.c[k] for k in keys], t.c[ts]).order_by(*[ordered(t.c[k], dialect) for k in keys])
     if where is not None:
@@ -1565,6 +1598,15 @@ def verify(cell: Cell, out: Out, args, expected: dict | None, rebuilt: set) -> l
         fails.append(f"sessions: sources other than claude_code are left: {srcs}")
     if flags:
         fails.append(f"session_lines: {flags} line(s) without the default render flags")
+    # a milestone is done when its tickets say so, and only then (TR-1839)
+    want_done = set(milestones_done(out))
+    mt = out.t("milestones")
+    with out.engine.connect() as c:
+        have_done = {r[0] for r in c.execute(select(mt.c.id).where(mt.c.done_at.is_not(None)))}
+    if want_done != have_done:
+        wrong = sorted(want_done ^ have_done)
+        fails.append(f"milestones: done_at disagrees with the tickets for {len(wrong)} milestone(s) "
+                     f"(first {wrong[0]})")
     # integration keys: byte-equal to the catalog's
     want = sorted((a["ingest_key"], a["config"].get("credential"), a["name"])
                   for a in github_sources(cell) if a["ingest_key"])

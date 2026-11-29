@@ -60,6 +60,18 @@ export interface ProjectMilestone {
   tickets_href: string;
 }
 
+/** The Overview's line for the current milestone (TR-1839). */
+export interface ProjectMilestoneNow {
+  id: string;
+  number: string;
+  name: string;
+  done: boolean;
+  counts: { total: number; merged: number; closed: number; label: string };
+}
+
+/** The body of GET /api/factory/projects/{id}/milestones, the Milestones tab's own read (TR-1839). */
+export interface ProjectMilestonesData { id: string; milestones: ProjectMilestone[] }
+
 export interface ProjectCall {
   ref: string;
   question: string;
@@ -146,7 +158,11 @@ export interface FactoryProjectData {
   moving_total: number;
   tickets_href: string;
   next: { ticket: string; title: string; why: string } | null;
-  milestones: ProjectMilestone[];
+  /** The Milestones box (TR-1839): the current milestone, the first not done (else the last), with
+   *  its count line; null when there is none. `milestones_total` is how many there are. The tab reads
+   *  each milestone's checks and states itself. */
+  milestones_now: ProjectMilestoneNow | null;
+  milestones_total: number;
   /** Crew questions on the Overview (TR-1844): how many crew answers wait for the person and the first
    *  one's question; how many decisions there are and the newest one's answer. The tab reads the lists itself. */
   calls_open: number;
@@ -206,6 +222,10 @@ function askLead(message: string): string | null {
 
 export const factoryProject = (id: string) =>
   request<FactoryProjectData>(`/api/factory/projects/${encodeURIComponent(id)}`);
+
+/** The Milestones tab's own read (TR-1839): each milestone with its checks, results and states. */
+export const factoryProjectMilestones = (id: string) =>
+  request<ProjectMilestonesData>(`/api/factory/projects/${encodeURIComponent(id)}/milestones`);
 
 /** The Crew questions tab's own read (TR-1844): the decisions and the crew answers, open and past. */
 export const factoryProjectCalls = (id: string) =>

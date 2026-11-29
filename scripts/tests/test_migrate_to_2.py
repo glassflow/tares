@@ -477,6 +477,56 @@ def broken():
     ck("a changed session line fails the run", rc == 1 and "FAIL  session_lines:" in text, text[-1500:])
 
 
+def milestones_done():
+    """TR-1839: 2.0 keeps milestones.done_at on every ticket write; the move fills it once, from each
+    milestone's tickets, by 2.0's rule, and its verification catches a milestone that disagrees."""
+    print("== milestones record when they are done ==")
+    p = "uc_lantern01"
+    tk = lambda tid, ms, status, stage, at, pr="NULL": (
+        f"INSERT INTO tickets (id, project, owner, title, status, stage, milestone, pr, updated_at) VALUES "
+        f"('{tid}', '{p}', 'tares', 'A ticket', '{status}', {stage}, '{ms}', {pr}, '{at}')")
+    ms = lambda mid: f"INSERT INTO milestones (id, project, owner, name) VALUES ('{mid}', '{p}', 'tares', '{mid}')"
+    merged_pr = "'{\"number\": 9, \"url\": \"https://github.com/example-org/lantern/pull/9\", \"merged\": true}'"
+    edits = [ms("ms_alldone"), ms("ms_oneopen"), ms("ms_empty"), ms("ms_canceled"), ms("ms_bypr"), ms("ms_allcanceled"),
+             tk("tk_d1", "ms_alldone", "done", "'merged'", "2026-11-20 10:00:00.000000"),
+             tk("tk_d2", "ms_alldone", "done", "NULL", "2026-11-21 10:00:00.000000"),          # closed, no merge
+             tk("tk_o1", "ms_oneopen", "done", "'merged'", "2026-11-20 10:00:00.000000"),
+             tk("tk_o2", "ms_oneopen", "in_progress", "'review'", "2026-11-22 10:00:00.000000"),
+             tk("tk_c1", "ms_canceled", "done", "'shipped'", "2026-11-19 10:00:00.000000"),
+             tk("tk_c2", "ms_canceled", "canceled", "NULL", "2026-11-23 10:00:00.000000"),    # left out
+             tk("tk_p1", "ms_bypr", "in_progress", "'review'", "2026-11-18 10:00:00.000000", merged_pr),
+             tk("tk_x1", "ms_allcanceled", "canceled", "NULL", "2026-11-18 10:00:00.000000")]
+    src = variant(edits)
+    out = os.path.join(SCRATCH, "out-milestones")
+    rc, text = run("--apply", src, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("milestones: --apply passes with the done ones filled", rc == 0 and "filled done_at of" in text, text[-1500:])
+    e = engine_of(out)
+    got = {r[0]: r[1] for r in q(e, "SELECT id, done_at FROM milestones WHERE id LIKE 'ms_%'")}
+    done = {k for k, v in got.items() if v is not None}
+    ck("milestones: done when every ticket not canceled is merged, closed or merged by its pull request",
+       {"ms_alldone", "ms_canceled", "ms_bypr"} <= done, sorted(done))
+    ck("milestones: not done with an open ticket, with no ticket, or with only canceled ones",
+       not ({"ms_oneopen", "ms_empty", "ms_allcanceled"} & done), sorted(done))
+    ck("milestones: the fixture's own milestone, with tickets open, is not done", got.get("ms_9fcc25fe4f") is None, got)
+    ck("milestones: done_at is the newest finished ticket's last change (a canceled one does not count)",
+       str(got["ms_alldone"]).startswith("2026-11-21 10:00:00") and str(got["ms_canceled"]).startswith("2026-11-19"), got)
+    e.dispose()
+    rc, text = run("--verify", src, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("milestones: --verify passes on that output", rc == 0 and "Verified" in text, text[-1500:])
+
+    mod = load_script()
+    orig = mod.fill_milestones_done
+    mod.fill_milestones_done = lambda o: 0          # a move that forgot to fill them
+    out = os.path.join(SCRATCH, "out-milestones-unfilled")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = mod.main(["--apply", variant(edits), "--to", out, "--pr-events-since", SINCE])
+    mod.fill_milestones_done = orig
+    text = buf.getvalue()
+    ck("milestones: a done milestone left without done_at fails the verification, naming the table",
+       rc == 1 and "FAIL  milestones: done_at disagrees" in text, text[-1500:])
+
+
 def duck_edit(d: str, stmts: list[tuple]) -> None:
     import duckdb
     c = duckdb.connect(os.path.join(d, "tares.duckdb"))
@@ -609,6 +659,7 @@ def main() -> int:
         skills_and_drop()
         review_fixes()
         broken()
+        milestones_done()
     finally:
         drop_schemas()
         shutil.rmtree(SCRATCH, ignore_errors=True)

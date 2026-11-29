@@ -591,6 +591,9 @@ milestones = Table(
     Column("position", Double),
     Column("created_at", UTCDateTime),
     Column("updated_at", UTCDateTime),
+    # when every ticket of the milestone that is not canceled was merged or closed; cleared when
+    # that stops being true. Kept by the ticket writes that can change it (TR-1839)
+    Column("done_at", UTCDateTime),
 )
 Index("milestones_project_position", milestones.c.project, milestones.c.position)
 

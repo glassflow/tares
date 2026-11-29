@@ -5,7 +5,8 @@
 import { countLine } from "@/components/ProgressRing";
 import type { HomeAction, HomeItem } from "./home.types";
 import type {
-  FactoryProjectData, MovingTicket, ProjectCall, ProjectCallsData, ProjectDecision, ProjectMilestone, TicketState, TicketTurn, TurnWhose,
+  FactoryProjectData, MovingTicket, ProjectCall, ProjectCallsData, ProjectDecision, ProjectMilestone, ProjectMilestonesData,
+  TicketState, TicketTurn, TurnWhose,
 } from "./FactoryProject.api";
 
 const NOW = "2026-11-02T10:00:00+00:00";
@@ -110,6 +111,8 @@ interface Parts {
 
 // what each sample's Crew questions tabs read (GET .../calls), by the sample's answer (TR-1844)
 const CALLS_OF = new WeakMap<FactoryProjectData, ProjectCallsData>();
+// and its Milestones tab (GET .../milestones, TR-1839)
+const MILESTONES_OF = new WeakMap<FactoryProjectData, ProjectMilestonesData>();
 
 function make(p: Parts): FactoryProjectData {
   const moving = p.moving ?? [];
@@ -118,14 +121,16 @@ function make(p: Parts): FactoryProjectData {
   for (const t of moving) (counts[COUNT_KEY[t.state]] as number) += 1;
   counts.label = countLine({ ...counts, total: counts.total - counts.canceled });
   const state = p.state ?? "building";
-  const decisions = p.decisions ?? [], calls = p.calls ?? [];
+  const decisions = p.decisions ?? [], calls = p.calls ?? [], milestones = p.milestones ?? [];
+  const now = milestones.find((m) => !m.done) ?? milestones[milestones.length - 1];
   const d: FactoryProjectData = {
     id: PID, name: p.name, goal: p.goal, stage: p.stage ?? "build",
     stage_label: { spec: "Spec", build: "Build", review: "Review", done: "Done" }[p.stage ?? "build"],
     state, state_label: p.state_label ?? { building: "Building", waiting_on_you: "Waiting for you", not_started: "Not started",
       ready_to_close: "Ready to close", later: "Later", finished: "Done" }[state],
     waiting: p.waiting ?? [], counts, moving, moving_total: p.moving_total ?? moving.length, tickets_href: TICKETS,
-    next: p.next ?? null, milestones: p.milestones ?? [],
+    next: p.next ?? null, milestones_now: now ? { id: now.id, number: now.number, name: now.name, done: now.done, counts: now.counts } : null,
+    milestones_total: milestones.length,
     calls_open: calls.length, calls_first: calls[0]?.question ?? null,
     decisions_total: decisions.length, decisions_first: decisions[0]?.answer ?? null,
     docs: p.docs ?? DOCS,
@@ -133,6 +138,7 @@ function make(p: Parts): FactoryProjectData {
     can_close: p.can_close ?? false, now: NOW,
   };
   CALLS_OF.set(d, { id: PID, name: p.name, decisions, calls, calls_past: [], now: NOW });
+  MILESTONES_OF.set(d, { id: PID, milestones });
   return d;
 }
 
@@ -231,6 +237,7 @@ const TEAM: FactoryProjectData = {
 };
 
 CALLS_OF.set(TEAM, CALLS_OF.get(BUILDING)!);
+MILESTONES_OF.set(TEAM, MILESTONES_OF.get(BUILDING)!);
 
 const SAMPLES: Record<string, FactoryProjectData | "load" | "err"> = {
   building: BUILDING, spec: SPEC, ready: READY, dialog: READY, fail: READY, finished: FINISHED, empty: EMPTY,
@@ -259,6 +266,14 @@ export function sampleCalls(name: string): Promise<ProjectCallsData> {
   if (s === "load") return new Promise(() => {});
   if (s === "err") return Promise.reject(new Error("The cell did not answer."));
   return Promise.resolve(CALLS_OF.get(s) ?? { id: PID, name: s.name, decisions: [], calls: [], calls_past: [], now: NOW });
+}
+
+/** What the Milestones tab reads for a sample, as sampleCalls does. */
+export function sampleMilestones(name: string): Promise<ProjectMilestonesData> {
+  const s = SAMPLES[name] ?? READY;
+  if (s === "load") return new Promise(() => {});
+  if (s === "err") return Promise.reject(new Error("The cell did not answer."));
+  return Promise.resolve(MILESTONES_OF.get(s) ?? { id: PID, milestones: [] });
 }
 
 /** What a read of the page answers for a sample: the data, never an answer (`load`), or an error (`err`). */

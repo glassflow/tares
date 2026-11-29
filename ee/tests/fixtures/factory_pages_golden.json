@@ -186,58 +186,19 @@
    "tickets_in": null,
    "url": null
   },
-  "milestones": [
-   {
-    "accepted": false,
-    "can_accept": false,
-    "checks": [
-     {
-      "by": null,
-      "check": "open the home page",
-      "expect": "it loads",
-      "for": "crew",
-      "n": 1,
-      "note": null,
-      "result": null
-     }
-    ],
-    "checks_for": [],
-    "counts": {
-     "closed": 0,
-     "label": "1 merged, 1 stuck of 5",
-     "merged": 1,
-     "total": 5
-    },
-    "done": false,
-    "goal": "The pages are live.",
-    "id": "ms_1",
-    "name": "M1: first pages",
-    "needs_person": false,
-    "number": "M1",
-    "tickets_href": "/projects/uc_budget00/tickets?milestone=ms_1",
-    "yours": false
+  "milestones_now": {
+   "counts": {
+    "closed": 0,
+    "label": "1 merged, 1 stuck of 5",
+    "merged": 1,
+    "total": 5
    },
-   {
-    "accepted": false,
-    "can_accept": false,
-    "checks": [],
-    "checks_for": [],
-    "counts": {
-     "closed": 0,
-     "label": "0 merged of 5",
-     "merged": 0,
-     "total": 5
-    },
-    "done": false,
-    "goal": "Search works.",
-    "id": "ms_2",
-    "name": "M2: search",
-    "needs_person": false,
-    "number": "M2",
-    "tickets_href": "/projects/uc_budget00/tickets?milestone=ms_2",
-    "yours": false
-   }
-  ],
+   "done": false,
+   "id": "ms_1",
+   "name": "M1: first pages",
+   "number": "M1"
+  },
+  "milestones_total": 2,
   "moving": [
    {
     "blocked_by": [],

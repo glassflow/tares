@@ -456,6 +456,7 @@ def upgrade() -> None:
         sa.Column("position", sa.Double(), nullable=True),
         sa.Column("created_at", _TS, nullable=True),
         sa.Column("updated_at", _TS, nullable=True),
+        sa.Column("done_at", _TS, nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
     op.create_index("milestones_project_position", "milestones", ["project", "position"], unique=False)
