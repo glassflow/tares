@@ -116,12 +116,11 @@ function make(p: Parts): FactoryProjectData {
                    stuck: 0, merged: p.merged ?? 0, closed: 0, canceled: p.canceled ?? 0, label: "" };
   for (const t of moving) (counts[COUNT_KEY[t.state]] as number) += 1;
   counts.label = countLine({ ...counts, total: counts.total - counts.canceled });
-  const state = p.state ?? "building";
+  const state = p.state ?? "open";
   return {
     id: PID, name: p.name, goal: p.goal, stage: p.stage ?? "build",
     stage_label: { spec: "Spec", build: "Build", review: "Review", done: "Done" }[p.stage ?? "build"],
-    state, state_label: p.state_label ?? { building: "Building", waiting_on_you: "Waiting for you", not_started: "Not started",
-      ready_to_close: "Ready to close", later: "Later", finished: "Done" }[state],
+    state, state_label: p.state_label ?? { open: "", draft: "Draft", later: "Later", finished: "Done" }[state],
     waiting: p.waiting ?? [], counts, moving, moving_total: p.moving_total ?? moving.length, tickets_href: TICKETS,
     next: p.next ?? null, milestones: p.milestones ?? [], decisions: p.decisions ?? [], calls: p.calls ?? [],
     docs: p.docs ?? DOCS, terminal: p.terminal ?? TERMINAL,
@@ -136,7 +135,7 @@ const CHECKS_M1 = [
 ];
 
 const BUILDING = make({
-  name: "project-y", goal: "Publish 1,000 answers to common questions on the docs site.", state: "waiting_on_you",
+  name: "project-y", goal: "Publish 1,000 answers to common questions on the docs site.", state: "open",
   waiting: [REVIEW, CALLS, PERMISSION, QUESTION],
   moving: [
     ticket("T14", "Show a last checked date on each answer", "in review", { who: "Reviewer", review: "round 1: waiting for the reviewer",
@@ -160,11 +159,11 @@ const BUILDING = make({
 
 const SPEC = make({
   name: "project-x", goal: "Let customers connect their own tools, with a setup page for each.", stage: "spec",
-  state: "not_started", total: 0, docs: DOCS.slice(0, 1), terminal: [], decisions: [],
+  state: "draft", total: 0, docs: DOCS.slice(0, 1), terminal: [], decisions: [],
 });
 
 const READY = make({
-  name: "project-z", goal: "Prepare the workshop for the whole team.", stage: "done", state: "ready_to_close",
+  name: "project-z", goal: "Prepare the workshop for the whole team.", stage: "done", state: "open",
   total: 12, merged: 12, tracker: "GitHub",
   milestones: [ms(1, "M1: The export", "A customer can ask for an export and get a zip file.", 6, 6, CHECKS_M1),
                ms(2, "M2: The schedule", "An export can be set to repeat.", 6, 6)],
@@ -178,7 +177,7 @@ const FINISHED = make({
                ms(2, "M2: The schedule", "An export can be set to repeat.", 6, 6)],
 });
 
-const EMPTY = make({ name: "project-w", goal: "A project the crew has not planned yet.", stage: "build", state: "not_started",
+const EMPTY = make({ name: "project-w", goal: "A project the crew has not planned yet.", stage: "build", state: "draft",
   docs: [], terminal: [] });
 
 const LONG_TEXT = "Move every answer article off the old docs template, check each against the fact sheet, rewrite the " +
@@ -202,7 +201,7 @@ const LONG = make({
 });
 
 const MANY = make({
-  name: "project-y", goal: "Publish 1,000 answers to common questions on the docs site.", state: "waiting_on_you",
+  name: "project-y", goal: "Publish 1,000 answers to common questions on the docs site.", state: "open",
   waiting: [REVIEW, CALLS, PERMISSION, QUESTION, CHECK],
   moving: Array.from({ length: 5 }, (_, i) => ticket(`T${30 + i}`, `Ticket number ${30 + i} in motion`, i < 2 ? "in review" : "in progress",
     { who: "Builder for M2" })),

@@ -15,7 +15,7 @@ import { joinProject } from "./FactoryProject.api";
 import { COLS, isTeam, LEFT, MUTED, PAGE, reason, RIGHT, SectionHead } from "./homeShared";
 import { InlineIcon } from "./ProjectIcon";
 import { ChoicesForm } from "./SetupParts";
-import type { HomeData, HomeOnboarding, HomeProject, HomeProjectRow, HomeStart } from "./home.types";
+import type { HomeData, HomeOnboarding, HomeStart, HomeTeam, HomeTeamProject } from "./home.types";
 import YourTeam from "./YourTeam";
 
 // Home for a person joining a factory someone else set up (TR-1723): the team (YourTeam), what it already
@@ -210,11 +210,15 @@ function MachineStep({ steps, n, of }: { steps: StartStep[]; n: number; of: numb
 
 const askLead = (lead: string) => (lead ? <>Ask <span data-user-text>{lead}</span></> : "Ask its lead");
 
-function ProjectStep({ step, n, of, rows, onChanged }: {
+type ProjectStepRow = HomeTeamProject | { hidden: true; lead: { name: string } | null };
+
+function ProjectStep({ step, n, of, team, onChanged }: {
   step: StartStep; n: number; of: number;
-  /** The team's projects, a private one the person is not on as a stub. */
-  rows: HomeProjectRow[]; onChanged: () => void;
+  /** The team's projects (factory_home.joiner_team), then a stub for each private one the person is not on. */
+  team?: HomeTeam; onChanged: () => void;
 }) {
+  const rows: ProjectStepRow[] = [...(team?.projects ?? []),
+    ...(team?.private ?? []).map((p) => ({ hidden: true as const, lead: p.lead }))];
   const { personId } = useWho();
   const [busy, setBusy] = React.useState<string>();
   const [joined, setJoined] = React.useState<string[]>([]);
@@ -227,9 +231,9 @@ function ProjectStep({ step, n, of, rows, onChanged }: {
       (e: unknown) => { setBusy(undefined); setErrors((all) => ({ ...all, [id]: reason(e) })); },
     );
   };
-  const onIt = (p: HomeProject) => joined.includes(p.id)
+  const onIt = (p: HomeTeamProject) => joined.includes(p.id)
     || (!!personId && (p.lead?.id === personId || !!p.members?.some((m) => m?.id === personId)));
-  const row = (p: HomeProjectRow, i: number) => {
+  const row = (p: ProjectStepRow, i: number) => {
     if ("hidden" in p) {
       return (
         <ListRow key={`hidden:${i}`} className="justify-between px-0" data-testid="joiner-hidden-project">
@@ -275,7 +279,7 @@ function ProjectStep({ step, n, of, rows, onChanged }: {
 }
 
 export default function JoinerStart({ data, onChanged, notice, waiting }: {
-  /** The home as its Team list answers it (`?projects=team`). */
+  /** The home; a person joining has the team's projects in `joiner.team`. */
   data: HomeData;
   /** Called after every change the cell took, so the page reads again. */
   onChanged: () => void;
@@ -301,7 +305,7 @@ export default function JoinerStart({ data, onChanged, notice, waiting }: {
           {waiting}
           {settings && <SettingsStep step={settings} n={++n} of={of} onboarding={data.onboarding} onChanged={onChanged} />}
           {machine.length > 0 && <MachineStep steps={machine} n={++n} of={of} />}
-          {project && <ProjectStep step={project} n={++n} of={of} rows={data.projects} onChanged={onChanged} />}
+          {project && <ProjectStep step={project} n={++n} of={of} team={data.joiner?.team} onChanged={onChanged} />}
         </div>
         {isTeam(data) && (
           <aside className={RIGHT}>

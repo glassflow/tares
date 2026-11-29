@@ -7,7 +7,8 @@ import type { HomeItem } from "./home.types";
 import type { SecretsDoc } from "./ProjectSecrets";
 
 export type ProjectStage = "spec" | "build" | "review" | "done";
-export type ProjectPageState = "building" | "waiting_on_you" | "not_started" | "ready_to_close" | "later" | "finished";
+/** The project's own status (TR-1831): an open project has no tag, a finished one says Done. */
+export type ProjectPageState = "open" | "draft" | "later" | "finished";
 
 /** A ticket's state in words, as the cell says it. */
 export type TicketState = "to do" | "in progress" | "in review" | "changes asked" | "blocked" | "merged" | "canceled";

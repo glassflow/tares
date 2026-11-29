@@ -7,16 +7,15 @@ import TeamActions from "./home/actions";
 import { HOME_SAMPLES_EE } from "./home/samples";
 import { CrewLimit, ReposYouOwn, TeamCrews } from "./home/Side";
 import { WaitingForYou, YouAreWaitingOn } from "./home/Waiting";
-import { HiddenRows, LeadLine, PrivateLock, ProjectsSwitch } from "./projects/Projects";
+import { HiddenLine, LeadLine, PrivateLock } from "./projects/Projects";
 import { PROJECTS_SAMPLES_EE } from "./projects/samples";
 
 /** Called once by the console after the cell says its licence allows enterprise. Each ee screen
  *  registers itself under a slot name here. */
 export function register(registerSlot: RegisterSlot, registerSamples: RegisterSamples): void {
-  registerSlot("projects.switch", ProjectsSwitch);
   registerSlot("projects.lock", PrivateLock);
   registerSlot("projects.lead", LeadLine);
-  registerSlot("projects.hidden", HiddenRows);
+  registerSlot("projects.hidden", HiddenLine);
   registerSlot("page.settings.areas", AreasPanel);
   registerSlot("settings.people", PeoplePanel);
   registerSlot("settings.keyPerson", KeyPersonCell);

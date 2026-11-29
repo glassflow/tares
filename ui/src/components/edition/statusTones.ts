@@ -34,11 +34,10 @@ export type CallState = "waiting for you" | "confirmed" | "you changed it";
 /** "changes asked" -> "changes_asked": several screens send states in words, and toneOf keys them this way. */
 type Keyed<S extends string> = S extends `${infer A} ${infer B}` ? Keyed<`${A}_${B}`> : S;
 
+// A project's own status (TR-1831): an open one shows no tag, so its tone is never drawn.
 const project = {
-  building: shared("building"),
-  waiting_on_you: "waiting",
-  not_started: shared("not_started"),
-  ready_to_close: "ready",
+  draft: "quiet",
+  open: shared("building"),
   later: "quiet",
   done: shared("done"),
   finished: "done",
