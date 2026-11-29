@@ -83,13 +83,14 @@ NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 # per table a page reads.
 # TR-1832: each waiting builder reads its own rows (a project's page its own project's), so Home,
 # Projects and the project page read less again.
-_TODAY = {"home": 20, "projects": 17, "project": 21, "ticket": 24, "raw_tickets": 6, "raw_ticket": 13}
+# TR-1838: the project page reads its rows of the pull request table, one statement more.
+_TODAY = {"home": 20, "projects": 17, "project": 22, "ticket": 24, "raw_tickets": 6, "raw_ticket": 13}
 # The Projects list with 12 finished projects added to the cell (the team path, TR-1503: a finished
 # project's row and its "tickets yours" line come from grouped counts, not its tickets): at most
 # DONE_EXTRA more statements than the same page without them, so the count does not grow per project.
 DONE_PROJECTS = 12
 DONE_EXTRA = 5
-_SQLITE = {**_TODAY, "home": 40, "projects": 34, "project": 42, "ticket": 47, "raw_tickets": 11,
+_SQLITE = {**_TODAY, "home": 40, "projects": 34, "project": 44, "ticket": 47, "raw_tickets": 11,
            "raw_ticket": 25}
 # Setup, its progress and Crew had no entry before TR-1634 and TR-1633; their counts are kept the
 # same way.

@@ -174,11 +174,14 @@ BUDGET: dict = {
     "answers": (5, 5),
     "answer_item": (5, 5),
     "projects": (19, 21),
-    "project": (24, 24),
-    "project_big": (24, 24),
+    # TR-1838: the Pull requests box reads the project's rows of the pull request table (one more)
+    "project": (25, 25),
+    "project_big": (25, 25),
     "milestone_summary": (12, 12),
     "other_project_summary": (7, 7),
-    "project_github": (7, 7),
+    # TR-1838: the tab reads its pull requests with their tickets in one statement, no ticket list
+    # and no reviews
+    "project_github": (5, 5),
     "project_merge_queue": (16, 16),
     "project_docs": (7, 7),
     "project_doc_open": (7, 7),
