@@ -20,7 +20,9 @@ terminal command that opens a builder's session, because `tares factory crew att
 
 GET /api/factory/projects/{uid}/github is the project's GitHub page: every pull request its
 tickets opened, by repo, open, merged or closed without merging, with CI, the review, the size of
-the change and who merged it, as GitHub said when Tares last read it.
+the change and who merged it, as GitHub said when Tares last read it. It and the page's Pull
+requests box read the pull request table (`pull_requests`, TR-1838), never the project's tickets
+to find them.
 """
 from __future__ import annotations
 
@@ -36,6 +38,7 @@ from .. import factory_waiting as fw
 from .. import licence
 from .. import project_secrets
 from .. import read_sets as reads
+from ..session_store.pr_columns import pr_key
 from .. import status_words
 from .. import team as team_mod
 from ..envelope import now_utc
@@ -260,18 +263,71 @@ def pr_card(t: dict, ref: str, uid: str, review: str | None, now, clean=str) -> 
                                                   or pr.get("created_at") or "")}
 
 
-def recent_prs(tickets: list[dict], uid: str, reviews: dict, now, clean=str, n: int = 3) -> list[dict]:
+def _iso(v):
+    return v.isoformat() if hasattr(v, "isoformat") else v
+
+
+def row_ticket(row: dict, ticket: dict) -> tuple[dict, dict | None]:
+    """A `pull_requests` row (TR-1838) as what pr_card reads: a ticket (`ticket`: its id, ref
+    fields, title and stage) whose `pr` holds the row's facts as a GitHub read gives them, and the
+    ticket's standing review round as last_reviews gives it. The state: merged or closed as GitHub
+    said; open (or a draft) as it said, or with no state when GitHub never said one, so the ticket's
+    stage says merged as before. CI only while it is on the head."""
+    head = row.get("head")
+    st = row.get("state")
+    ci = row.get("ci")
+    if ci and row.get("ci_head") and head and not factory_mod.same_commit(row["ci_head"], head):
+        ci = None                                       # CI of an older commit
+    pr = {"number": row.get("number"), "url": row.get("url"), "repo": row.get("repo_name") or row.get("repo"),
+          "title": row.get("title"), "author": row.get("author"), "merged_by": row.get("merged_by"),
+          "branch": row.get("branch"), "base": row.get("base"), "head": head,
+          "created_at": _iso(row.get("created_at")), "merged_at": _iso(row.get("merged_at")),
+          "closed_at": _iso(row.get("closed_at")),
+          "additions": row.get("additions"), "deletions": row.get("deletions"),
+          "changed_files": row.get("changed_files"), "commits": row.get("commits"),
+          "ci": ci, "draft": bool(row.get("draft")), "merged": st == "merged",
+          "state": (None if not row.get("state_seen") and st not in ("merged", "closed")
+                    else "closed" if st in ("merged", "closed") else "open"),
+          "error": row.get("read_error"), "checked_at": _iso(row.get("read_at"))}
+    t = {**ticket, "pr": pr}
+    last = None
+    if row.get("review_round") is not None:
+        last = {"verdict": row.get("review_round_verdict"), "head": row.get("review_round_head") or "",
+                "round": row["review_round"], "at": None}
+    return t, last
+
+
+def recent_prs(items: list[tuple[dict, dict | None]], uid: str, now, clean=str, n: int = 3) -> list[dict]:
     """The `n` pull requests the project's tickets opened last (newest first; a PR GitHub never
-    dated goes by its number)."""
-    with_pr = [t for t in tickets if pr_state(t)]
-    with_pr.sort(key=lambda t: (str((t["pr"] or {}).get("created_at") or ""),
-                                (t["pr"] or {}).get("number") or 0), reverse=True)
+    dated goes by its number). `items` are (ticket, its standing review round), as row_ticket
+    gives them, in the ticket list's order."""
+    with_pr = [x for x in items if pr_state(x[0])]
+    with_pr.sort(key=lambda x: (str((x[0]["pr"] or {}).get("created_at") or ""),
+                                (x[0]["pr"] or {}).get("number") or 0), reverse=True)
     out = []
-    for t in with_pr[:n]:
-        c = pr_card(t, factory_mod.label(t), uid, _review_out(reviews.get(t["id"]), t), now, clean)
+    for t, last in with_pr[:n]:
+        c = pr_card(t, factory_mod.label(t), uid, _review_out(last, t), now, clean)
         c.pop("_at")
         out.append(c)
     return out
+
+
+def pr_items(rows: list[dict], tickets: list[dict]) -> list[tuple[dict, dict | None]]:
+    """The project's pull request rows as row_ticket gives them, with their tickets from `tickets`
+    (the page's own read), in the ticket list's order. A row whose ticket is not among them (in
+    another project) is left out, as the tab's join leaves it out."""
+    at = {t["id"]: i for i, t in enumerate(tickets)}
+    by_id = {t["id"]: t for t in tickets}
+    mine = sorted((r for r in rows if r.get("ticket") in by_id and links_it(by_id[r["ticket"]].get("pr"), r)),
+                  key=lambda r: at[r["ticket"]])
+    return [row_ticket(r, by_id[r["ticket"]]) for r in mine]
+
+
+def links_it(pr, row: dict) -> bool:
+    """Whether a ticket's `pr` is still the pull request of `row`: a ticket that links another one
+    now, or none, has no card for this one (TR-1838)."""
+    key, number, _ = pr_key(pr)
+    return (key, number) == (row.get("repo"), row.get("number"))
 
 
 def _review_out(last: dict | None, t: dict) -> str | None:
@@ -511,6 +567,9 @@ def register(app, h: Deps):
         terminal = list({t["command"]: t for t in terminal}.values())
 
         people = project_people(p, tickets, request)
+        # the Pull requests box and the sidebar count: the project's rows of the pull request table,
+        # with the tickets the page read already (TR-1838)
+        prs = pr_items(store.project_pull_requests(uid), tickets)
         home = store.project_ticket_home(uid)
         link = (store.get_project_linear(uid) if home == "linear"
                 else store.get_project_github(uid) if home == "github" else None)
@@ -523,12 +582,12 @@ def register(app, h: Deps):
                 "waiting": waiting, "waiting_others": others, "counts": counts, "moving": moving, "moving_total": len(movers),
                 "tickets_href": f"/projects/{uid}/tickets", "next": nxt,
                 # how many pull requests the GitHub page lists, and how many in each state
-                "prs_total": sum(1 for t in tickets if pr_state(t)),
-                "prs_counts": {"open": sum(pr_state(t) in ("open", "draft") for t in tickets),
-                               "merged": sum(pr_state(t) == "merged" for t in tickets),
-                               "closed": sum(pr_state(t) == "closed" for t in tickets)},
+                "prs_total": sum(1 for t, _ in prs if pr_state(t)),
+                "prs_counts": {"open": sum(pr_state(t) in ("open", "draft") for t, _ in prs),
+                               "merged": sum(pr_state(t) == "merged" for t, _ in prs),
+                               "closed": sum(pr_state(t) == "closed" for t, _ in prs)},
                 # the three newest pull requests, as the GitHub page words them
-                "prs_recent": recent_prs(tickets, uid, reviews, now, clean), "milestones": out_ms,
+                "prs_recent": recent_prs(prs, uid, now, clean), "milestones": out_ms,
                 "decisions": decisions, "calls": calls, "calls_past": calls_past, "docs": docs, "docs_total": docs_total, "terminal": terminal,
                 "linked": {"tickets_in": {"linear": "Linear", "github": "GitHub"}.get(home or ""),
                            "url": (link or {}).get("url")},
@@ -553,12 +612,16 @@ def register(app, h: Deps):
                 or not h.can_see(p)):
             raise HTTPException(404, f"no factory project {uid!r}")
         now = now_utc()
-        tickets = store.list_tickets(uid)
-        reviews = store.last_reviews([t["id"] for t in tickets if pr_state(t)])
+        # one read: the project's rows of the pull request table, each with its ticket's ref, title
+        # and stage (TR-1838); no other ticket and no review is read
+        items = [row_ticket(r, {"id": r["ticket"], "identifier": r["ticket_identifier"],
+                                "number": r["ticket_number"], "title": r["ticket_title"],
+                                "stage": r["ticket_stage"]})
+                 for r in store.project_pull_request_cards(uid) if links_it(r["ticket_pr"], r)]
         handover = store.get_handover(uid) or {}
         clean = cleaner(handover)
-        cards = [pr_card(t, factory_mod.label(t), uid, _review_out(reviews.get(t["id"]), t), now, clean)
-                 for t in tickets if pr_state(t)]
+        cards = [pr_card(t, factory_mod.label(t), uid, _review_out(last, t), now, clean)
+                 for t, last in items if pr_state(t)]
         order = [r.get("name") for r in handover.get("repos") or [] if r.get("name")]
         by_repo: dict[str, list[dict]] = {}
         for c in cards:
@@ -580,7 +643,7 @@ def register(app, h: Deps):
                           "removed": sum((c["size"] or {}).get("deletions", 0) for c in merged),
                           "prs": prs})
         # the last read that worked; a failed read says why instead
-        checked = max((str((t.get("pr") or {}).get("checked_at") or "") for t in tickets
+        checked = max((str((t.get("pr") or {}).get("checked_at") or "") for t, _ in items
                        if pr_state(t) and not (t.get("pr") or {}).get("error")), default="")
         errors = [c["error"] for c in cards if c["error"]]
         shared = errors[0] if errors and len(set(errors)) == 1 else None
