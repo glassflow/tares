@@ -627,18 +627,38 @@ def climb_ladder(store, g: dict) -> None:
 # ── the tick ──────────────────────────────────────────────────────────────────
 
 def _gather(store) -> dict:
-    """What one tick works on, read together: the projects a crew has, their tickets and
-    milestone positions, and the open rows."""
+    """What one tick works on, read together: the projects a crew has, the tickets it works on
+    (those in review or changes, those of the queue's rows and what they depend on: never a
+    finished ticket of its own, TR-1833), the milestone positions, and the open rows."""
     projects = [p for p in store.list_projects(kind="software_factory") if crew_has(store, p)]
     ids = [p["id"] for p in projects]
-    tickets = store.tickets_by_project(ids)
-    by_id = {t["id"]: t for ts in tickets.values() for t in ts}
     ms = {m["id"]: m["position"] for uid in ids for m in store.list_milestones(uid)}
     rows = [r for r in store.merge_queue_open() if r["project_uid"] in ids]
     sent = [r for r in store.merge_queue_sent_back() if r["project_uid"] in ids]
+    tickets = store.tickets_in_work(ids, [r["ticket"] for r in rows + sent])
+    by_id = {t["id"]: t for ts in tickets.values() for t in ts}
     return {"projects": {p["id"]: p for p in projects}, "tickets": tickets, "by_id": by_id,
             "ms": ms, "rows": rows, "sent": sent,
             "level": {uid: autonomy_of(store, uid) for uid in ids}}
+
+
+def _load_needed(store, g: dict) -> None:
+    """The tickets of the open rows, and the tickets they depend on, that `g` has not read: a row
+    `_enter` added this tick names a ticket whose dependencies `_gather` never looked for, and a
+    dependency left unread would read as met. One statement, only when something is missing."""
+    have = g["by_id"]
+    missing = {r["ticket"] for r in g["rows"] if r.get("ticket") and r["ticket"] not in have}
+    missing |= {d for r in g["rows"] for d in (have.get(r.get("ticket")) or {}).get("depends_on") or []
+                if d not in have}
+    if not missing:
+        return
+    got = store.tickets_by_ids(missing)
+    for t in got:
+        have[t["id"]] = t
+    deps = {d for r in g["rows"] for d in (have.get(r.get("ticket")) or {}).get("depends_on") or []
+            if d not in have}
+    for t in (store.tickets_by_ids(deps) if deps else []):
+        have[t["id"]] = t
 
 
 def _key(g: dict, row: dict):
@@ -838,40 +858,69 @@ async def _back_to_review(store, g: dict) -> None:
                       f"{type(e).__name__}: {e}", flush=True)
 
 
+def _note(store, p: dict, ans: dict) -> None:
+    """What merge_ready just read of a pull request, kept on its row (TR-1833): its head, state,
+    draft and base, the review verdict and the CI state on that head. Nothing when GitHub could
+    not be read, and no write when the row says it all already."""
+    head = str(ans.get("head") or "")
+    brief = ans.get("pr") or {}
+    if not head:
+        return
+    cols = {"head": head, "draft": bool(brief.get("draft")),
+            "state": "merged" if brief.get("merged") else (brief.get("state") or "open")}
+    if brief.get("base"):
+        cols["base"] = brief["base"]
+    review = (ans.get("review") or {}).get("state")
+    review = "none" if review == "stale" else review       # a verdict on an older commit
+    if review in ("approved", "changes", "pending", "none"):
+        cols.update(review=review, review_head=head)
+    ci = (ans.get("ci") or {}).get("state")
+    if ci in ("success", "failure", "pending", "none"):
+        cols.update(ci=ci, ci_head=head)
+    if all(p.get(k) == v for k, v in cols.items()):
+        return
+    # read from GitHub just now: taken as it is (no time of GitHub's own to compare with)
+    store.pull_request_seen(p["repo"], int(p["number"]), at=None, **cols)
+
+
 async def _enter(store, g: dict, fresh: dict[str, dict]) -> None:
-    """Tickets in review with an open pull request and no open row: a ready one gets a row."""
-    have = {r["ticket"] for r in await asyncio.to_thread(store.merge_queue_open)}
-    for uid in g["projects"]:
-        for t in g["tickets"].get(uid, []):
-            pr = t.get("pr") or {}
-            if (t.get("stage") != "review" or not pr.get("repo") or not pr.get("number")
-                    or pr.get("merged") or pr.get("state") == "closed" or t["id"] in have):
+    """Open pull requests of a ticket in review with no open row: a ready one gets a row. They
+    come from the pull request table in one statement (TR-1833), read now, so a ticket that
+    `_back_to_review` returned to review this tick is among them."""
+    found = await asyncio.to_thread(store.pull_requests_to_enter, list(g["projects"]))
+    for p in found:
+        tid, uid = p["ticket"], p["project_uid"]
+        repo, number = p["repo_name"] or p["repo"], int(p["number"])
+        try:
+            branch = p.get("branch")
+            if not branch:
+                prev = (g["by_id"].get(tid) or {}).get("pr")
+                got = await factory_github.read_pr(store, repo, number, prev)
+                branch = got.get("branch")
+                if not branch or got.get("error"):
+                    continue        # unread: whether it is a milestone branch is not known
+                await asyncio.to_thread(
+                    store.pull_request_seen, repo, number,
+                    at=store._pr_fact_time(got) or now_utc(),
+                    **store.pr_facts(got))
+            if is_milestone_branch(branch):
                 continue
-            try:
-                branch = pr.get("branch")
-                if not branch:
-                    got = await factory_github.read_pr(store, pr["repo"], int(pr["number"]), pr)
-                    branch = got.get("branch")
-                    if not branch:
-                        continue        # unread: whether it is a milestone branch is not known
-                if is_milestone_branch(branch):
-                    continue
-                ans = await merge_ready(store, f"{pr['repo']}#{pr['number']}")
-                brief = ans.get("pr") or {}
-                if not ans.get("ready") or not ans.get("head") or not brief.get("base"):
-                    if ans.get("head"):     # reviewed, but CI or a guardrail fails: back it goes
-                        await _back_if_failed(store, {
-                            "ticket": t["id"], "project_uid": uid, "head": ans["head"],
-                            "repo": pr["repo"], "pr": int(pr["number"])}, ans)
-                    continue
-                row = await asyncio.to_thread(
-                    store.merge_queue_add, pr["repo"], brief["base"], int(pr["number"]),
-                    ans["head"], t["id"], uid)
-                g["rows"].append(row)
-                fresh[row["id"]] = ans
-            except Exception as e:  # noqa: BLE001
-                print(f"[tares] merge queue entry of {t.get('id')} failed: "
-                      f"{type(e).__name__}: {e}", flush=True)
+            ans = await merge_ready(store, f"{repo}#{number}")
+            await asyncio.to_thread(_note, store, p, ans)
+            brief = ans.get("pr") or {}
+            if not ans.get("ready") or not ans.get("head") or not brief.get("base"):
+                if ans.get("head"):     # reviewed, but CI or a guardrail fails: back it goes
+                    await _back_if_failed(store, {
+                        "ticket": tid, "project_uid": uid, "head": ans["head"],
+                        "repo": repo, "pr": number}, ans)
+                continue
+            row = await asyncio.to_thread(
+                store.merge_queue_add, repo, brief["base"], number, ans["head"], tid, uid)
+            g["rows"].append(row)
+            fresh[row["id"]] = ans
+        except Exception as e:  # noqa: BLE001
+            print(f"[tares] merge queue entry of {tid} failed: "
+                  f"{type(e).__name__}: {e}", flush=True)
 
 
 async def _merge(store, row: dict, t: dict, level: str | None = None) -> None:
@@ -1182,5 +1231,6 @@ async def tick(store) -> None:
     await _enter(store, g, fresh)
     # what changed above is in `g["rows"]` (the same dicts); re-read states the walkers wrote
     g["rows"] = await asyncio.to_thread(store.merge_queue_open)
+    await asyncio.to_thread(_load_needed, store, g)
     await _run_queue(store, g, fresh)
     await asyncio.to_thread(climb_ladder, store, g)

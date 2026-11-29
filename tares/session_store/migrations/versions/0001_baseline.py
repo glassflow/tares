@@ -66,6 +66,7 @@ TABLES = (
     "project_sessions",
     "project_skills",
     "projects",
+    "pull_requests",
     "repo_map_history",
     "repo_maps",
     "report_texts",
@@ -520,6 +521,31 @@ def upgrade() -> None:
         )
     op.create_index("pr_events_at", "pr_events", ["at"], unique=False)
     op.create_index("pr_events_repo_branch", "pr_events", ["repo", "branch"], unique=False)
+    op.create_table("pull_requests",
+        sa.Column("repo", sa.Text(), nullable=False),
+        sa.Column("number", sa.BigInteger(), nullable=False),
+        sa.Column("repo_name", sa.Text(), nullable=True),
+        sa.Column("project", sa.Text(), nullable=True),
+        sa.Column("ticket", sa.Text(), nullable=True),
+        sa.Column("url", sa.Text(), nullable=True),
+        sa.Column("branch", sa.Text(), nullable=True),
+        sa.Column("base", sa.Text(), nullable=True),
+        sa.Column("head", sa.Text(), nullable=True),
+        sa.Column("state", sa.Text(), nullable=True),
+        sa.Column("draft", sa.Boolean(), nullable=True),
+        sa.Column("review", sa.Text(), nullable=True),
+        sa.Column("review_head", sa.Text(), nullable=True),
+        sa.Column("review_at", _TS, nullable=True),
+        sa.Column("ci", sa.Text(), nullable=True),
+        sa.Column("ci_head", sa.Text(), nullable=True),
+        sa.Column("ci_at", _TS, nullable=True),
+        sa.Column("synced_at", _TS, nullable=True),
+        sa.Column("linked_at", _TS, nullable=True),
+        sa.Column("updated_at", _TS, nullable=True),
+        sa.PrimaryKeyConstraint("repo", "number")
+        )
+    op.create_index("pull_requests_project_state", "pull_requests", ["project", "state"], unique=False)
+    op.create_index("pull_requests_ticket", "pull_requests", ["ticket"], unique=False)
     op.create_table("project_docs",
         sa.Column("project", sa.Text(), nullable=False),
         sa.Column("doc", sa.Text(), nullable=False),
