@@ -487,10 +487,13 @@ def daemon_checks(data_dir):
         if not base:
             return
         home = httpx.get(f"{base}/api/home", timeout=30).json()
-        shown = {p["name"] for p in home.get("projects") or []}
-        ck("Home is the factory's and lists the five projects",
-           home.get("edition") == "factory" and shown == set(NAMES),
-           f"{home.get('edition')} {shown}")
+        # Home sends a count, not project rows, since TR-1831: the rows are the Projects list's
+        rows = httpx.get(f"{base}/api/factory/projects", timeout=30).json().get("projects") or []
+        shown = {p["name"] for p in rows}
+        live = sum(p.get("state") not in ("done", "later") for p in rows)
+        ck("Home is the factory's, the Projects list lists the five projects, and Home counts the live ones",
+           home.get("edition") == "factory" and shown == set(NAMES) and home.get("project_count") == live,
+           f"{home.get('edition')} {shown} {home.get('project_count')} {live}")
         waiting = {w["kind"] for w in home.get("waiting_for_you") or []}
         ck("Home has things waiting for the person", "question" in waiting, str(waiting))
         crew = home.get("crew") or {}
