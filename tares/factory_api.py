@@ -43,6 +43,7 @@ from .integrations import resolve as integrations_resolve
 from .integrations.review import CREW_REVIEWED_GATES
 from .integrations.types import PRRef, Status
 from .envelope import now_utc
+from .factory_projects import settle_spec
 from .factory_store import MapChanged
 from .deps import Deps
 
@@ -3660,7 +3661,9 @@ def register(app, h: Deps) -> SimpleNamespace:
                                    project=uid, ask=f"Hand {p['name']} to the crew", choice="no",
                                    said="Later", person_id=answerer(request))
         elif p.get("status") == "later":
-            store.update_project(uid, status="active")
+            # started again: a draft until its spec is complete, as any project is (TR-1832)
+            store.update_project(uid, status="draft")
+            settle_spec(store, uid)
             factory_home.clear_cache()
         return {"later": later}
 
