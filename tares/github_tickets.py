@@ -244,7 +244,7 @@ async def sync_project(store, uid: str) -> list[Envelope]:
         err = (f"no issues carry {label} in {repo} any more; was the issue label renamed?")
         await asyncio.to_thread(store.set_project_github, uid, {**link, "error": err})
         raise GitHubTicketsError(err)
-    ms_ids = _sync_milestones(store, uid, milestones, issues)
+    ms_ids = await asyncio.to_thread(_sync_milestones, store, uid, milestones, issues)
     seen, out = set(), []
     team = team_mod.get()
     for iss in issues:

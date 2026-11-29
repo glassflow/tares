@@ -562,7 +562,7 @@ def router(deps: Deps) -> APIRouter:
             await _linear.connect_api_key(store, str(body.get("api_key") or ""))
         except _linear.LinearError as e:
             _linear_err(e)
-        return _linear.public_connection(store)
+        return await asyncio.to_thread(_linear.public_connection, store)
 
     @r.put("/api/settings/linear-connection")
     def linear_cloud_set(body: dict = Body(...)):
