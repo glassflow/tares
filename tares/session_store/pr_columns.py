@@ -73,3 +73,65 @@ def fill_pr_columns(conn: Connection) -> int:
         ).values(pr_repo=sa.bindparam("repo"), pr_number=sa.bindparam("number")), stale)
         log.info("session store: set pr_repo and pr_number of %d tickets from pr", len(stale))
     return len(stale)
+
+
+# ── a ticket's `pr` as its pull_requests row (TR-1833, TR-1838) ──────────────────────────────────
+# One place for what a `pr` snapshot gives a `pull_requests` row, so the store's writers and the
+# 1.61.0 to 2.0 move (scripts/migrate_to_2.py) cannot disagree.
+
+import re as _re
+from datetime import datetime as _dt, timezone as _tz
+
+_PR_URL = _re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
+
+# what a card shows of a pull request, as GitHub gave it (factory_github.read_pr's keys)
+CARD_TEXT = ("title", "author", "merged_by")
+CARD_TIMES = ("created_at", "merged_at", "closed_at")
+CARD_COUNTS = ("additions", "deletions", "changed_files", "commits")
+CARD = CARD_TEXT + CARD_TIMES + CARD_COUNTS
+
+
+def pr_key(pr) -> tuple[str | None, int | None, str | None]:
+    """(row key repo, number, repo as the ticket names it) of a ticket's `pr`: its repo and number
+    (pr_columns), else the ones its URL names (a link written by hand with only a URL). The row of
+    such a link is the pull request's own; the ticket's pr_repo and pr_number stay NULL."""
+    repo, number = pr_columns(pr)
+    if repo is not None and number is not None:
+        return repo, number, str(pr.get("repo"))
+    m = _PR_URL.search(str((pr or {}).get("url") or "")) if isinstance(pr, dict) else None
+    if m is None:
+        return None, None, None
+    got = pr_columns({"repo": m.group(1), "number": int(m.group(2))})
+    if got[0] is None or got[1] is None:
+        return None, None, None
+    return got[0], got[1], m.group(1)
+
+
+def pr_time(v):
+    """A snapshot's time (ISO text or a datetime) as an aware UTC datetime, else None."""
+    if isinstance(v, _dt):
+        return v if v.tzinfo else v.replace(tzinfo=_tz.utc)
+    try:
+        got = _dt.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
+    except ValueError:
+        return None
+    return got if got is None or got.tzinfo else got.replace(tzinfo=_tz.utc)
+
+
+def card_facts(pr) -> dict:
+    """The card columns a snapshot (or a pull_request delivery's pull request, in read_pr's keys)
+    has a value for: text as text, times as aware datetimes, the sizes as whole numbers."""
+    pr = pr if isinstance(pr, dict) else {}
+    out: dict = {}
+    for c in CARD_TEXT:
+        if pr.get(c):
+            out[c] = str(pr[c])
+    for c in CARD_TIMES:
+        t = pr_time(pr.get(c))
+        if t is not None:
+            out[c] = t
+    for c in CARD_COUNTS:
+        v = pr.get(c)
+        if type(v) in (int, float) and 0 <= v <= _MAX_NUMBER and v == int(v):
+            out[c] = int(v)
+    return out

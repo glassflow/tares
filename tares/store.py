@@ -1146,6 +1146,8 @@ class Store(FactoryStore, ClaudeUsageStore):
                        if closes else None)
                 if values:
                     conn.execute(update(t).where(t.c.id == tid).values(values))
+                if "pr" in values:          # a row it named for another pull request passes on (TR-1838)
+                    self._pr_unlink(conn, tid, values["pr"])
                 if values.get("pr"):        # the pull request's own row follows (TR-1833)
                     self._pr_from_ticket(conn, tid, values["pr"])
         if was and was[1] in OPEN_STAGES:
