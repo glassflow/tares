@@ -82,7 +82,7 @@ function countOf(d: FactoryProjectData, page: ProjectPage): number {
     case "tickets": return d.counts.total;
     case "prs": return d.prs_total ?? 0;
     case "milestones": return d.milestones.length;
-    case "decisions": return d.decisions.length + d.calls.length;
+    case "decisions": return d.decisions_total + d.calls_open;   // two counts in the answer (TR-1844)
     case "docs": return d.docs_total ?? d.docs.length;
     // the lead and the people added: a ticket holder who was not added is listed on the page, not counted (TR-1843)
     case "people": return d.people_count ?? 0;

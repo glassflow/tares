@@ -230,7 +230,23 @@ async function waitFor(url, tries = 100) {
     await checkWords(page, ck, "project-y milestones page");
 
     // calls: the Answered by the crew tab of Crew questions; keep removes, change needs words
-    await open(page, y, "", "calls");
+    {
+      const asked = [];
+      const seen = (r) => { const u = new URL(r.url()).pathname; if (u.startsWith("/api/")) asked.push(u); };
+      page.on("request", seen);
+      await open(page, y, "", "calls");
+      page.off("request", seen);
+      ck("Crew questions reads its own decisions and crew answers (TR-1844)", asked.includes(`/api/factory/projects/${y}/calls`), JSON.stringify(asked));
+      const ov = await (await page.request.get(`${BASE}/api/factory/projects/${y}`)).json();
+      const own = await (await page.request.get(`${BASE}/api/factory/projects/${y}/calls`)).json();
+      ck("the Overview's answer has the counts and the first open question only, matching the tab's read",
+         !("decisions" in ov) && !("calls" in ov) && !("calls_past" in ov) && ov.calls_open === own.calls.length
+         && ov.calls_first === own.calls[0].question && ov.decisions_total === own.decisions.length
+         && ov.decisions_first === own.decisions[0].answer, JSON.stringify([ov.calls_open, ov.calls_first, ov.decisions_total]));
+      const span = T("project-page-decisions").getByTestId("project-page-count");
+      ck("the sidebar counts the decisions and the open crew answers, as before",
+         Number(await span.innerText()) === own.decisions.length + own.calls.length, await span.innerText());
+    }
     await checkPaper(page, ck, "calls page");
     await shot(page, "calls-1440.png");
     ck("Answered by the crew is the first tab of Crew questions", JSON.stringify(await T("decision-tabs").locator("a").evaluateAll((as) => as.map((a) => a.dataset.testid))) === JSON.stringify(["tab-calls", "tab-decisions"]));

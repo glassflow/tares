@@ -155,8 +155,8 @@
   "you_are_waiting_on": []
  },
  "project": {
-  "calls": [],
-  "calls_past": [],
+  "calls_first": null,
+  "calls_open": 0,
   "can_close": false,
   "can_edit_icon": true,
   "can_join": true,
@@ -174,7 +174,8 @@
    "to_do": 3,
    "total": 10
   },
-  "decisions": [],
+  "decisions_first": null,
+  "decisions_total": 0,
   "docs": [],
   "docs_total": 0,
   "goal": "Goal of project 00",

@@ -5,10 +5,14 @@ waits for the person on this project, how many tickets are in each state (`count
 that move now (`moving`: changes asked, in review, in progress, blocked, at most 5, with
 `moving_total` for how many there are), the ticket that goes next, the milestones as compact
 rows (a number, a bar's worth of counts, the acceptance checks and a link to their tickets, no
-ticket lists), the decisions and the open calls the crew made, the project's documents, and where the tickets
-live. The full ticket list is the
-project's Tickets page, which `tickets_href` and each milestone's `tickets_href` open. The tickets are
-read once.
+ticket lists), how many crew answers wait and how many decisions there are (with the first of
+each), the project's documents, and where the tickets live. The full ticket list is the project's
+Tickets page, which `tickets_href` and each milestone's `tickets_href` open. The tickets are read
+once.
+
+Two tabs read their own (they are not in the Overview's answer): GET .../{uid}/people, People and
+access (TR-1843), and GET .../{uid}/calls, Crew questions: the decisions and the crew answers with
+their full text (TR-1844).
 
 Every string is worded for people: a builder is "Builder for M1", never the name of its
 station; a time is "3 days ago"; a ticket is "in review", never a stage key. The only folder
@@ -345,6 +349,41 @@ def register(app, h: Deps):
                 "can_add": team and (is_lead or h.is_system(request)),
                 "you": me.get("id"), "people": everyone if (team and (admin or is_lead)) else []}
 
+    @app.get("/api/factory/projects/{uid}/calls")
+    @reads.route(reads.PROJECT, "uid")
+    def factory_project_calls(uid: str, request: Request):
+        """The Crew questions tab's own read (TR-1844): the project's decisions, newest first; the
+        crew answers still open, in their own order; and the ones kept or changed, newest first,
+        with their full text. The tickets an answer names are read by id, only those."""
+        p = page_project(uid)
+        now = now_utc()
+        clean = cleaner(store.get_handover(uid))
+        # the answer chosen, and the person's words only when they add something (TR-1018)
+        decisions = [{"question": clean(d["question"]),
+                      **{k: clean(v) if v else None for k, v in factory_mod.decision_words(d).items()},
+                      "when": plain_ago(d["at"], now), "at": fh._iso(d["at"])}
+                     for d in store.list_decisions(uid)]
+        answers = store.list_assumptions(uid)
+        refs = store.ticket_labels(uid, [x for a in answers if a["state"] in ("open", "kept", "overturned")
+                                         for x in a["tickets"]])
+        calls, calls_past = [], []
+        for a in answers:
+            by = _ROLE_BY.get(a.get("made_role") or "", "the crew")
+            c = {"ref": a["label"], "question": clean(a["question"]),
+                 "choice": clean(a["choice"]), "why": clean(a["why"]),
+                 "made": f"by {by}, {plain_ago(a['made_at'], now)}".rstrip(", "),
+                 "tickets": [refs[x] for x in a["tickets"] if x in refs]}
+            if a["state"] == "open":
+                calls.append(c)
+            elif a["state"] in ("kept", "overturned"):
+                # the record on the calls page: what the person did with it, newest first
+                calls_past.append({**c, "state": a["state"], "words": clean(a["words"]) if a.get("words") else None,
+                                   "decided": plain_ago(a["decided_at"], now) if a.get("decided_at") else "",
+                                   "at": fh._iso(a.get("decided_at"))})
+        calls_past.sort(key=lambda c: c["at"] or "", reverse=True)
+        return {"id": p["id"], "name": p["name"], "decisions": decisions, "calls": calls,
+                "calls_past": calls_past, "now": fh._iso(now)}
+
     @app.get("/api/factory/projects/{uid}/people")
     @reads.route(reads.PROJECT, "uid")
     def factory_project_people(uid: str, request: Request):
@@ -368,7 +407,6 @@ def register(app, h: Deps):
         reviews = store.last_reviews([t["id"] for t in tickets])
         turns = Turns(store, {uid: handover} if handover else {})
         number = {m["id"]: f"M{i + 1}" for i, m in enumerate(milestones)}
-        refs = {t["id"]: factory_mod.label(t) for t in tickets}
 
         # the crew's folders stay on the crew's machine: free text that names one shows the repo
         clean = cleaner(handover)
@@ -376,7 +414,7 @@ def register(app, h: Deps):
         def ticket_out(t: dict) -> dict:
             done = factory_mod.finished(t)
             blocked_by = [] if done else rd[t["id"]]["blocked_by"]
-            ref = refs[t["id"]]
+            ref = factory_mod.label(t)
             return {"ref": ref, "title": clean(t["title"]), "state": ticket_state(t, blocked_by),
                     "who": None if done else who_words(t.get("holder"), number.get(t.get("milestone"))),
                     "pr": _pr_out(t), "review": _review_out(reviews.get(t["id"]), t),
@@ -442,7 +480,7 @@ def register(app, h: Deps):
         moving_ids = {t["id"] for t in movers}
         pick = next((t for t in tickets if not factory_mod.finished(t) and t["id"] not in moving_ids
                      and rd[t["id"]]["ready"]), None)
-        nxt = ({"ticket": refs[pick["id"]], "title": clean(pick["title"]),
+        nxt = ({"ticket": factory_mod.label(pick), "title": clean(pick["title"]),
                 "why": "ready, nothing it depends on is open"} if pick is not None else None)
 
         # what waits for the caller here is what their home lists for this project; on a team
@@ -466,26 +504,11 @@ def register(app, h: Deps):
         # Later is for a project nobody has handed to the crew yet (or the crew finished)
         with_crew = bool(handover) and not (handover or {}).get("finished")
 
-        # the answer chosen, and the person's words only when they add something (TR-1018)
-        decisions = [{"question": clean(d["question"]),
-                      **{k: clean(v) if v else None for k, v in factory_mod.decision_words(d).items()},
-                      "when": plain_ago(d["at"], now), "at": fh._iso(d["at"])}
-                     for d in store.list_decisions(uid)]
-        calls, calls_past = [], []
-        for a in store.list_assumptions(uid):
-            by = _ROLE_BY.get(a.get("made_role") or "", "the crew")
-            c = {"ref": a["label"], "question": clean(a["question"]),
-                 "choice": clean(a["choice"]), "why": clean(a["why"]),
-                 "made": f"by {by}, {plain_ago(a['made_at'], now)}".rstrip(", "),
-                 "tickets": [refs[x] for x in a["tickets"] if x in refs]}
-            if a["state"] == "open":
-                calls.append(c)
-            elif a["state"] in ("kept", "overturned"):
-                # the record on the calls page: what the person did with it, newest first
-                calls_past.append({**c, "state": a["state"], "words": clean(a["words"]) if a.get("words") else None,
-                                   "decided": plain_ago(a["decided_at"], now) if a.get("decided_at") else "",
-                                   "at": fh._iso(a.get("decided_at"))})
-        calls_past.sort(key=lambda c: c["at"] or "", reverse=True)
+        # the Crew questions box and the sidebar's count: two one-row reads of this project, no
+        # answer's full text and no ticket (TR-1844); the tab reads the rest itself
+        calls_open, calls_first = store.open_calls_head(uid)
+        decisions_total, newest = store.decisions_head(uid)
+        decisions_first = (clean(factory_mod.decision_words(newest)["answer"]) or None) if newest else None
 
         # the card shows the four the project is about, one of each (the first written); every
         # document, working notes and notes too, is on the project's docs page
@@ -522,7 +545,10 @@ def register(app, h: Deps):
                                "closed": sum(pr_state(t) == "closed" for t in tickets)},
                 # the three newest pull requests, as the GitHub page words them
                 "prs_recent": recent_prs(tickets, uid, reviews, now, clean), "milestones": out_ms,
-                "decisions": decisions, "calls": calls, "calls_past": calls_past, "docs": docs, "docs_total": docs_total,
+                # Crew questions: how many answers wait, the first one's question, how many decisions
+                # and the newest one's answer (the box's line when nothing waits)
+                "calls_open": calls_open, "calls_first": clean(calls_first) if calls_first else None,
+                "decisions_total": decisions_total, "decisions_first": decisions_first, "docs": docs, "docs_total": docs_total,
                 "linked": {"tickets_in": {"linear": "Linear", "github": "GitHub"}.get(home or ""),
                            "url": (link or {}).get("url")},
                 # Close is for whoever owns the project's work (factory_owners)

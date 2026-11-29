@@ -1347,6 +1347,42 @@ class FactoryStore:
         """Every open assumption of every project in one query, oldest first (the home page)."""
         return [self._as_row(reads.Row(r)) for r in self._rows("open_assumptions")]
 
+    def open_calls_head(self, project: str) -> tuple[int, str | None]:
+        """(how many of the project's crew answers are open, the first one's question), in one
+        statement of one row: the first in list_assumptions' order (by number). For the project
+        Overview's Crew questions box, which reads no answer's full text (TR-1844)."""
+        t = assumptions_table
+        q = (select(t.c.question, func.count().over().label("n"))
+             .where(t.c.project == project, t.c.state == "open")
+             .order_by(t.c.number.asc().nulls_last()).limit(1))
+        with self.sessions_db.read() as conn:
+            r = conn.execute(q).first()
+        return (int(r.n), r.question) if r else (0, None)
+
+    def decisions_head(self, project: str) -> tuple[int, dict | None]:
+        """(how many decisions the project has, the newest one's {words, choice}), in one statement
+        of one row, as list_decisions(project) orders them (newest first). A decision asked with no
+        project is none of the project's (TR-1844)."""
+        d = decisions_table
+        q = (select(d.c.words, d.c.choice, func.count().over().label("n"))
+             .where(d.c.project == project)
+             .order_by(d.c.decided_at.desc().nulls_last()).limit(1))
+        with self.sessions_db.read() as conn:
+            r = conn.execute(q).first()
+        return (int(r.n), {"words": r.words, "choice": r.choice}) if r else (0, None)
+
+    def ticket_labels(self, project: str, ids) -> dict[str, str]:
+        """{ticket id: how it is named (factory.label)} for the tickets of the project among `ids`,
+        read by id only: the refs a list of crew answers names, not every ticket (TR-1844)."""
+        want = sorted({i for i in ids if i})
+        if not want:
+            return {}
+        t = tickets_table
+        q = select(t.c.id, t.c.identifier, t.c.number).where(t.c.project == project, t.c.id.in_(want))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        return {r.id: r.identifier or (f"T{r.number}" if r.number else r.id) for r in rows}
+
     def get_assumption(self, project: str, ref: str) -> dict | None:
         m = re.match(r"^[Aa]?(\d{1,6})$", (ref or "").strip())
         num = int(m.group(1)) if m else -1

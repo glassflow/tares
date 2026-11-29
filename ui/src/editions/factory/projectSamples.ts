@@ -4,7 +4,9 @@
 
 import { countLine } from "@/components/ProgressRing";
 import type { HomeAction, HomeItem } from "./home.types";
-import type { FactoryProjectData, MovingTicket, ProjectCall, ProjectMilestone, TicketState, TicketTurn, TurnWhose } from "./FactoryProject.api";
+import type {
+  FactoryProjectData, MovingTicket, ProjectCall, ProjectCallsData, ProjectDecision, ProjectMilestone, TicketState, TicketTurn, TurnWhose,
+} from "./FactoryProject.api";
 
 const NOW = "2026-11-02T10:00:00+00:00";
 const PID = "uc_sample";
@@ -102,9 +104,12 @@ interface Parts {
   name: string; goal: string; stage?: FactoryProjectData["stage"]; state?: FactoryProjectData["state"];
   state_label?: string; waiting?: HomeItem[]; moving?: MovingTicket[]; moving_total?: number;
   merged?: number; canceled?: number; total?: number; next?: FactoryProjectData["next"];
-  milestones?: ProjectMilestone[]; decisions?: FactoryProjectData["decisions"]; calls?: ProjectCall[];
+  milestones?: ProjectMilestone[]; decisions?: ProjectDecision[]; calls?: ProjectCall[];
   docs?: typeof DOCS; tracker?: "Linear" | "GitHub" | null; can_close?: boolean;
 }
+
+// what each sample's Crew questions tabs read (GET .../calls), by the sample's answer (TR-1844)
+const CALLS_OF = new WeakMap<FactoryProjectData, ProjectCallsData>();
 
 function make(p: Parts): FactoryProjectData {
   const moving = p.moving ?? [];
@@ -113,17 +118,22 @@ function make(p: Parts): FactoryProjectData {
   for (const t of moving) (counts[COUNT_KEY[t.state]] as number) += 1;
   counts.label = countLine({ ...counts, total: counts.total - counts.canceled });
   const state = p.state ?? "building";
-  return {
+  const decisions = p.decisions ?? [], calls = p.calls ?? [];
+  const d: FactoryProjectData = {
     id: PID, name: p.name, goal: p.goal, stage: p.stage ?? "build",
     stage_label: { spec: "Spec", build: "Build", review: "Review", done: "Done" }[p.stage ?? "build"],
     state, state_label: p.state_label ?? { building: "Building", waiting_on_you: "Waiting for you", not_started: "Not started",
       ready_to_close: "Ready to close", later: "Later", finished: "Done" }[state],
     waiting: p.waiting ?? [], counts, moving, moving_total: p.moving_total ?? moving.length, tickets_href: TICKETS,
-    next: p.next ?? null, milestones: p.milestones ?? [], decisions: p.decisions ?? [], calls: p.calls ?? [],
+    next: p.next ?? null, milestones: p.milestones ?? [],
+    calls_open: calls.length, calls_first: calls[0]?.question ?? null,
+    decisions_total: decisions.length, decisions_first: decisions[0]?.answer ?? null,
     docs: p.docs ?? DOCS,
     linked: { tickets_in: p.tracker ?? null, url: p.tracker ? "https://example.com/tickets" : null },
     can_close: p.can_close ?? false, now: NOW,
   };
+  CALLS_OF.set(d, { id: PID, name: p.name, decisions, calls, calls_past: [], now: NOW });
+  return d;
 }
 
 const CHECKS_M1 = [
@@ -220,6 +230,8 @@ const TEAM: FactoryProjectData = {
   } as unknown as FactoryProjectData["waiting"][number]],
 };
 
+CALLS_OF.set(TEAM, CALLS_OF.get(BUILDING)!);
+
 const SAMPLES: Record<string, FactoryProjectData | "load" | "err"> = {
   building: BUILDING, spec: SPEC, ready: READY, dialog: READY, fail: READY, finished: FINISHED, empty: EMPTY,
   long: LONG, many: MANY, team: TEAM, load: "load", err: "err",
@@ -240,6 +252,14 @@ export const sampleClosed = (d: FactoryProjectData): FactoryProjectData => ({
 
 // The Pull requests page's merge queue samples (`queue-*`, see mergeQueueSamples.ts) borrow the ready project for the frame.
 export const isSample = (name: string | null): name is string => !!name && (name in SAMPLES || name.startsWith("queue-"));
+
+/** What the Crew questions tabs read for a sample; `load` never answers and `err` fails, as the page's read. */
+export function sampleCalls(name: string): Promise<ProjectCallsData> {
+  const s = SAMPLES[name] ?? READY;
+  if (s === "load") return new Promise(() => {});
+  if (s === "err") return Promise.reject(new Error("The cell did not answer."));
+  return Promise.resolve(CALLS_OF.get(s) ?? { id: PID, name: s.name, decisions: [], calls: [], calls_past: [], now: NOW });
+}
 
 /** What a read of the page answers for a sample: the data, never an answer (`load`), or an error (`err`). */
 export function sampleLoad(name: string): Promise<FactoryProjectData> {

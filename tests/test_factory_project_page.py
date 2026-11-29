@@ -218,6 +218,11 @@ async def main():
         # ── project-y: its own waiting item and tickets; project-z: nothing ready ───
         py = project("project-y")
         ty1 = ticket(py, "Export the posts")
+        # a crew answer that names a ticket of its own project, one of another project and one gone:
+        # only its own project's ticket is named (TR-1844 reads them by id)
+        a3 = store.add_assumption(px, "Which font?", "the system one", "it loads fast", "", [t9, ty1, "tk_gone"],
+                                  "crew-reviewer", "reviewer", ago(hours=20))
+        store.decide_assumption(a3["id"], "overturned", "Use Inter", None, now_utc())
         ticket(py, "Import the posts", depends_on=[ty1])
         store.add_assumption(py, "Which export format?", "JSON", "it is simple", "", [], "project-y-build-m1",
                              "builder", ago(hours=5))
@@ -306,7 +311,7 @@ async def main():
             ck("the top level has exactly the fields of the page",
                set(a) == {"id", "name", "icon", "can_edit_icon", "goal", "stage", "stage_label", "state", "state_label", "waiting",
                           "counts", "moving", "moving_total", "tickets_href", "next", "milestones",
-                          "decisions", "calls", "calls_past", "docs", "linked", "can_close", "now",
+                          "calls_open", "calls_first", "decisions_total", "decisions_first", "docs", "linked", "can_close", "now",
                           "people_count", "can_join", "docs_total", "later", "can_later", "prs_total", "prs_recent", "waiting_others",
                           "prs_counts", "repos"}, sorted(a))
             ck("the repos handed over, by name only", a["repos"] == [REPO], a["repos"])
@@ -384,15 +389,40 @@ async def main():
                 "ticket": "T6", "title": "Add the news page", "why": "ready, nothing it depends on is open"}
                and a["next"]["ticket"] not in {m["ref"] for m in a["moving"]}, a["next"])
 
-            ck("decisions: newest first, all of them", [d["question"] for d in a["decisions"]]
-               == ["Which licence?", "Use tabs or spaces?"] and a["decisions"][0]["when"] == "2 hours ago"
-               and a["decisions"][1]["when"] == "3 days ago"
-               and all(set(d) == {"question", "answer", "said", "when", "at"} and d["at"] for d in a["decisions"]),
-               a["decisions"])
-            ck("calls: the open assumptions only, with who made them and when", a["calls"] == [
+            print("== Crew questions reads its own; the Overview reads two one-row heads (TR-1844) ==")
+            ck("the Overview: one answer to confirm with its question, two decisions with the newest's answer",
+               (a["calls_open"], a["calls_first"], a["decisions_total"], a["decisions_first"])
+               == (1, "Which date format?", 2, "MIT"), [a[k] for k in ("calls_open", "calls_first", "decisions_total", "decisions_first")])
+            heavy = []
+            from sqlalchemy import event as sa_event
+            # the project's own reads; the waiting list's cell-wide read of the open answers is TR-1832's to drop
+            look = lambda conn, cur, statement, *a_: heavy.append(statement) if (
+                ("assumptions.why" in statement and "assumptions.project = " in statement)
+                or "decisions.question" in statement) else None
+            sa_event.listen(store.sessions_db.engine, "before_cursor_execute", look)
+            try:
+                again = (await cx.get(f"/api/factory/projects/{px}")).json()
+            finally:
+                sa_event.remove(store.sessions_db.engine, "before_cursor_execute", look)
+            ck("an Overview load reads no crew answer's or decision's full text", heavy == [] and again["calls_open"] == 1,
+               [" ".join(x.split())[-200:] for x in heavy])
+            cr = await cx.get(f"/api/factory/projects/{px}/calls")
+            ck("the tab's route answers", cr.status_code == 200, cr.text[:300])
+            cl = cr.json()
+            ck("the tab's answer has the decisions and the crew answers, open and past",
+               set(cl) == {"id", "name", "decisions", "calls", "calls_past", "now"}, sorted(cl))
+            ck("past: newest first, with what the person did; a ticket is named only when it is this project's",
+               [(c["ref"], c["state"], c["tickets"], c["words"]) for c in cl["calls_past"]]
+               == [("A3", "overturned", ["T9"], "Use Inter"), ("A2", "kept", [], None)], cl["calls_past"])
+            ck("decisions: newest first, all of them", [d["question"] for d in cl["decisions"]]
+               == ["Which licence?", "Use tabs or spaces?"] and cl["decisions"][0]["when"] == "2 hours ago"
+               and cl["decisions"][1]["when"] == "3 days ago"
+               and all(set(d) == {"question", "answer", "said", "when", "at"} and d["at"] for d in cl["decisions"]),
+               cl["decisions"])
+            ck("calls: the open assumptions only, with who made them and when", cl["calls"] == [
                 {"ref": "A1", "question": "Which date format?", "choice": "ISO dates",
                  "why": f"it sorts, see {REPO}/dates", "made": "by the builder, 2 days ago", "tickets": ["T2"]}],
-               a["calls"])
+               cl["calls"])
             ck("docs: the four the project is about, in reading order, each opening the project's docs page",
                [d["kind_label"] for d in a["docs"]] == ["Spec", "Plan", "Rules", "Memory"]
                and all(d["href"] == f"/projects/{px}/docs?doc={d['id']}" and d["updated"] for d in a["docs"]), a["docs"])
@@ -443,16 +473,16 @@ async def main():
                 [sorted(w) for w in a["waiting"]][:1])
 
             print("== nothing of the crew's machine ==")
-            text = json.dumps(a)
+            text = json.dumps([a, cl])
             ck("no folder of the crew's machine", "/Users/" not in text and PATH not in text, text[:200])
             hand = (await cx.get(f"/api/projects/{px}/crew")).json()
             ck("the hand-over path is on the crew route (so the check above means something)",
                PATH in json.dumps(hand), hand.get("handover"))
             ck("free text that names the folder shows the repo instead",
-               a["decisions"][1]["said"] == f"Tabs, as in {REPO}/style.md", a["decisions"][1])
+               cl["decisions"][1]["said"] == f"Tabs, as in {REPO}/style.md", cl["decisions"][1])
             ck("a decision reads as the answer chosen, the person's words under it when they add something (TR-1018)",
-               (a["decisions"][1]["answer"], a["decisions"][0]["answer"], a["decisions"][0]["said"]) == ("tabs", "MIT", None),
-               a["decisions"])
+               (cl["decisions"][1]["answer"], cl["decisions"][0]["answer"], cl["decisions"][0]["said"]) == ("tabs", "MIT", None),
+               cl["decisions"])
             bad = [(p, k, s) for p, k, s in strings(a)
                    if s[:1] in ("/", "~") and k not in ("url", "href", "tickets_href", "ticket_href")]
             ck("no value starts with / or ~ except a link", bad == [], bad)

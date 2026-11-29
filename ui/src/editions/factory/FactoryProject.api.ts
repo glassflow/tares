@@ -76,6 +76,20 @@ export interface PastCall extends ProjectCall {
   decided: string;
 }
 
+/** A question the person answered: `answer` is what was chosen; `said` the person's words as typed,
+ *  only when they add something ("D85 A"). */
+export interface ProjectDecision { question: string; answer: string; said: string | null; when: string; at: string }
+
+/** The body of GET /api/factory/projects/{id}/calls, the Crew questions tab's own read (TR-1844). */
+export interface ProjectCallsData {
+  id: string;
+  name: string;
+  decisions: ProjectDecision[];
+  calls: ProjectCall[];
+  calls_past: PastCall[];
+  now: string;
+}
+
 export interface ProjectDoc {
   id: string;
   title: string;
@@ -133,10 +147,12 @@ export interface FactoryProjectData {
   tickets_href: string;
   next: { ticket: string; title: string; why: string } | null;
   milestones: ProjectMilestone[];
-  /** `answer` is what was chosen; `said` the person's words as typed, only when they add something ("D85 A"). */
-  decisions: { question: string; answer: string; said: string | null; when: string; at: string }[];
-  calls: ProjectCall[];
-  calls_past?: PastCall[];
+  /** Crew questions on the Overview (TR-1844): how many crew answers wait for the person and the first
+   *  one's question; how many decisions there are and the newest one's answer. The tab reads the lists itself. */
+  calls_open: number;
+  calls_first: string | null;
+  decisions_total: number;
+  decisions_first: string | null;
   docs: ProjectDoc[];
   /** How many documents the project has, working notes and notes too (its docs page lists them). */
   docs_total?: number;
@@ -190,6 +206,10 @@ function askLead(message: string): string | null {
 
 export const factoryProject = (id: string) =>
   request<FactoryProjectData>(`/api/factory/projects/${encodeURIComponent(id)}`);
+
+/** The Crew questions tab's own read (TR-1844): the decisions and the crew answers, open and past. */
+export const factoryProjectCalls = (id: string) =>
+  request<ProjectCallsData>(`/api/factory/projects/${encodeURIComponent(id)}/calls`);
 
 /** The People and access page's own read (TR-1843): the lead, the members with their ticket counts,
  *  what the caller may change, and the people to pick from. */
