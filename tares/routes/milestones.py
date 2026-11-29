@@ -8,7 +8,6 @@ from functools import partial
 
 from fastapi import APIRouter, Body, Request
 
-from .. import answers as answers_mod
 from .. import docs as docs_mod
 from .. import factory as factory_mod
 from .. import factory_api, milestone_summary
@@ -25,7 +24,6 @@ def router(deps: Deps) -> APIRouter:
     store = deps.store
     _err = deps.err
     _current_person = deps.current_person
-    _is_system = deps.is_system
     _project_or_404 = deps.project_or_404
     _by = deps.by
     _tickets_out = deps.tickets_out
@@ -158,8 +156,9 @@ def router(deps: Deps) -> APIRouter:
 
     @r.post("/api/projects/{uid}/milestones/{ref}/accept")
     def accept_milestone(uid: str, ref: str, request: Request, body: dict = Body(default={})):
-        """The person accepts a milestone as it is (TR-1017): every ticket merged, whatever checks
-        are still open. Its item leaves the person's waiting list."""
+        """The person accepts a milestone as it is (TR-1017), from the project's Milestones tab:
+        every ticket merged, whatever checks are still open. The orchestrator asks or tells the
+        person when one is ready; the waiting list has no item of its own for it (TR-1835)."""
         _project_or_404(uid)
         m = _milestone_or_404(uid, ref)
         if factory_api.caller(request)["station"]:
@@ -167,16 +166,6 @@ def router(deps: Deps) -> APIRouter:
         person = _current_person(request)
         store.accept_milestone(uid, m["id"], _by(request, body), (person or {}).get("id"), now_utc())
         summaries.queue(uid, m["id"])   # written in the background (TR-1645); never raises
-        # the answer to the milestone's home item (TR-1450), in the words the item asked
-        from .. import factory_waiting as _fw
-        place = next((i for i, x in enumerate(store.milestones_by_project([uid]).get(uid) or [], 1)
-                      if x["id"] == m["id"]), 1)
-        answers_mod.record(store, request, item=f"milestone_to_check:{uid}:{m['id']}",
-                           kind="milestone_to_check", project=uid,
-                           ask=_fw.milestone_ask(store.get_project(uid)["name"], place),
-                           choice="yes", said="Accepted",
-                           person_id=(person or {}).get("id")
-                           or ("local" if _is_system(request) else None))
         return next(x for x in _milestones_out(uid) if x["id"] == m["id"])
 
     @r.post("/api/projects/{uid}/milestones", status_code=201)

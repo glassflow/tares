@@ -8,7 +8,7 @@ TR-1450: when the merge queue asks the same person to approve the pull request, 
 primary action is Merge (approve_merge with the queue row), and the queue's own desk question
 shows no more, so the decision shows once. Approved, the PR leaves Home (the queue has it) and the
 answer is recorded under the PR item's id, from the surface that sent it. A milestone to check
-is accepted in one tap (accept_milestone), and that is recorded too.
+is accepted on its Milestones tab; Home has no item for it (TR-1835).
 
 Run: .venv/bin/python tests/test_pr_one_tap.py
 """
@@ -167,25 +167,19 @@ async def main():
         ck("a new commit waits again once the queue asks: the approval was for the old one",
            any(i["id"] == pid for i in await home()))
 
-        print("== a milestone accepted in one tap (TR-1450) ==")
+        print("== a milestone is accepted from its Milestones tab, not from Home (TR-1835) ==")
         async with cx_() as cx:
             await cx.post(f"/api/projects/{uid}/milestones", json={
                 "name": "M1: cart", "checks": [{"check": "add a book", "expect": "the cart counts it", "for": "person"}]})
         mid = store.milestones_by_project([uid])[uid][0]["id"]
         done = store.create_ticket(uid, "tares", "Cart model", milestone=mid, repo=REPO)
         store.update_ticket(done, stage="merged", status="done")
-        w = await home()
-        mc = next((i for i in w if i["kind"] == "milestone_to_check"), None)
-        ck("the milestone item offers Accept", mc and mc["actions"][0] == {
-            "label": "Accept", "primary": True, "do": "accept_milestone", "project": uid, "milestone": mid},
-           mc)
+        ck("its tickets all merged, Home has no item for it", all(i["kind"] != "milestone_to_check" for i in await home()))
         async with cx_() as cx:
             r = await cx.post(f"/api/projects/{uid}/milestones/{mid}/accept", json={})
-        ck("accepted", r.status_code == 200, r.text)
-        ck("accepted, it leaves Home", all(i["kind"] != "milestone_to_check" for i in await home()))
-        a = (await answers()).get(f"milestone_to_check:{uid}:{mid}") or {}
-        ck("the acceptance is recorded", a.get("choice") == "yes" and a.get("said") == "Accepted"
-           and a.get("via") == "console" and a.get("ask") == mc["ask"] == "Check M1 of shop", a)
+        ck("accepted", r.status_code == 200 and r.json().get("accepted"), r.text)
+        ck("and no answer is recorded for a Home item that is no more",
+           f"milestone_to_check:{uid}:{mid}" not in await answers())
 
     print(f"\n{P} passed, {F} failed")
     sys.exit(1 if F else 0)

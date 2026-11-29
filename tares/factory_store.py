@@ -276,6 +276,12 @@ reads.define("open_questions_of", _waiting_set(
     "open_questions_of", questions_table, select(questions_table).where(questions_table.c.state == "open"),
     questions_table.c.asked_at.asc().nulls_last(), questions_table.c.project,
     cast(func.substr(questions_table.c.id, 2), Integer)), column="project")
+# what waits of the whole cell (Home): only the open questions and the waiting project grants (TR-1835)
+reads.define("open_questions", lambda scope: select(questions_table).where(questions_table.c.state == "open").order_by(
+    questions_table.c.asked_at.asc().nulls_last(), questions_table.c.project,
+    cast(func.substr(questions_table.c.id, 2), Integer)))
+reads.define("waiting_grants", lambda scope: select(grants_table).where(
+    grants_table.c.state == "waiting", grants_table.c.kind == "project").order_by(grants_table.c.id))
 reads.define("waiting_grants_of", _waiting_set(
     "waiting_grants_of", grants_table, select(grants_table).where(
         grants_table.c.state == "waiting", grants_table.c.kind == "project"), grants_table.c.id),
@@ -578,6 +584,45 @@ class FactoryStore:
     def _ms_row(r) -> dict:
         m = reads.own(dict(r if isinstance(r, Mapping) else r._mapping))
         return {**m, "goal": m["goal"] or "", "checks": m["checks"] or []}
+
+    @staticmethod
+    def _keep_milestones_done(conn, milestones) -> None:
+        """Set or clear `done_at` of `milestones` from their tickets, in the caller's write
+        transaction (TR-1839): the one place a milestone's done state is worked out. Done is
+        factory.milestone_done (every ticket that is not canceled merged or closed); a milestone
+        that becomes done keeps the moment it first did until it stops being done. Every ticket
+        write that can change it calls this for the milestones it touched: a ticket made in one, a
+        stage, status or pull request that changed, a ticket moved in or out, one deleted."""
+        from .factory import milestone_done
+        ids = sorted({m for m in milestones if m})
+        if not ids:
+            return
+        t, m = tickets_table, milestones_table
+        # the milestones with their done_at and their tickets, in one statement; a write only when
+        # one of them changes
+        was: dict[str, object] = {}
+        by: dict[str, list[dict]] = {}
+        for r in conn.execute(select(m.c.id, m.c.done_at, t.c.id.label("ticket"), t.c.stage, t.c.status, t.c.pr)
+                              .select_from(m.outerjoin(t, t.c.milestone == m.c.id)).where(m.c.id.in_(ids))).all():
+            was[r.id] = r.done_at
+            if r.ticket is not None:
+                by.setdefault(r.id, []).append({"stage": r.stage, "status": r.status, "pr": r.pr})
+        done = [i for i in was if milestone_done(by.get(i, [])) and was[i] is None]
+        undone = [i for i in was if not milestone_done(by.get(i, [])) and was[i] is not None]
+        if done:
+            conn.execute(update(m).where(m.c.id.in_(done)).values(done_at=now_utc()))
+        if undone:
+            conn.execute(update(m).where(m.c.id.in_(undone)).values(done_at=None))
+
+    def milestone_ticket_states(self, milestone: str) -> list[dict]:
+        """The tickets of one milestone with only what counts them (id, stage, status, pull
+        request), in one statement of that milestone's rows: the Overview's Milestones box counts
+        its current milestone from these, not from a walk over the project's tickets (TR-1839)."""
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(t.c.id, t.c.stage, t.c.status, t.c.pr)
+                                .where(t.c.milestone == milestone)).all()
+        return [{"id": r.id, "stage": r.stage, "status": r.status, "pr": r.pr} for r in rows]
 
     @staticmethod
     def _ms_order():
@@ -1477,9 +1522,55 @@ class FactoryStore:
         out = [a for a in out if ticket in a["tickets"]] if ticket else out
         return self._with_people(out, "made_by")
 
+    def open_assumptions_of(self, projects) -> list[dict]:
+        """The open assumptions of `projects`, in one read of their assumptions (TR-1835): a
+        project's page reads its own anyway."""
+        want = {p for p in projects if p}
+        if not want:
+            return []
+        rows = [r for r in self._rows("assumptions", reads.ids(want))
+                if r["project"] in want and r["state"] == "open"]
+        return self._with_people([self._as_row(reads.Row(r)) for r in rows], "made_by")
+
     def open_assumptions(self) -> list[dict]:
         """Every open assumption of every project in one query, oldest first (the home page)."""
         return [self._as_row(reads.Row(r)) for r in self._rows("open_assumptions")]
+
+    def open_calls_head(self, project: str) -> tuple[int, str | None]:
+        """(how many of the project's crew answers are open, the first one's question), in one
+        statement of one row: the first in list_assumptions' order (by number). For the project
+        Overview's Crew questions box, which reads no answer's full text (TR-1844)."""
+        t = assumptions_table
+        q = (select(t.c.question, func.count().over().label("n"))
+             .where(t.c.project == project, t.c.state == "open")
+             .order_by(t.c.number.asc().nulls_last()).limit(1))
+        with self.sessions_db.read() as conn:
+            r = conn.execute(q).first()
+        return (int(r.n), r.question) if r else (0, None)
+
+    def decisions_head(self, project: str) -> tuple[int, dict | None]:
+        """(how many decisions the project has, the newest one's {words, choice}), in one statement
+        of one row, as list_decisions(project) orders them (newest first). A decision asked with no
+        project is none of the project's (TR-1844)."""
+        d = decisions_table
+        q = (select(d.c.words, d.c.choice, func.count().over().label("n"))
+             .where(d.c.project == project)
+             .order_by(d.c.decided_at.desc().nulls_last()).limit(1))
+        with self.sessions_db.read() as conn:
+            r = conn.execute(q).first()
+        return (int(r.n), {"words": r.words, "choice": r.choice}) if r else (0, None)
+
+    def ticket_labels(self, project: str, ids) -> dict[str, str]:
+        """{ticket id: how it is named (factory.label)} for the tickets of the project among `ids`,
+        read by id only: the refs a list of crew answers names, not every ticket (TR-1844)."""
+        want = sorted({i for i in ids if i})
+        if not want:
+            return {}
+        t = tickets_table
+        q = select(t.c.id, t.c.identifier, t.c.number).where(t.c.project == project, t.c.id.in_(want))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        return {r.id: r.identifier or (f"T{r.number}" if r.number else r.id) for r in rows}
 
     def get_assumption(self, project: str, ref: str) -> dict | None:
         m = re.match(r"^[Aa]?(\d{1,6})$", (ref or "").strip())
@@ -1941,7 +2032,8 @@ class FactoryStore:
                 "asked_by": r.asked_by, "assumptions": reads.own(r.assumptions or []),
                 "state": r.state, "reason": r.reason, "created_at": r.created_at,
                 "closed_at": closed, "station": r.station, "command": r.command,
-                "person_id": r.person_id, "to_person_id": r.to_person_id}
+                "person_id": r.person_id, "to_person_id": r.to_person_id,
+                "crew_id": getattr(r, "crew_id", None), "crew_person_id": getattr(r, "crew_person_id", None)}
 
     def _dk_people(self, rows: list[dict]) -> list[dict]:
         """Desk rows with `person` (who asked) and `to_person` ({id, name} or None, who it is
@@ -1956,7 +2048,10 @@ class FactoryStore:
                       recommendation: str, why: str, blocks: str, tickets: list[str],
                       blocking: bool, asked_by: str, assumptions: list[str], at,
                       station: str | None = None, command: str | None = None,
-                      person_id: str | None = None, to_person_id: str | None = None) -> dict:
+                      person_id: str | None = None, to_person_id: str | None = None,
+                      crew_id: str | None = None, crew_person_id: str | None = None) -> dict:
+        """`crew_id` and `crew_person_id` are the crew whose station asks and its person
+        (crew_of_station), kept so the waiting list says whom a question comes from (TR-1835)."""
         did = "dk_" + uuid.uuid4().hex[:10]
         t = desk_table
         with self._swrite, self.sessions_db.begin() as conn:
@@ -1968,8 +2063,33 @@ class FactoryStore:
                 blocks=blocks or None, tickets=tickets or [], blocking=blocking,
                 asked_by=asked_by or None, assumptions=assumptions or [], state="open",
                 created_at=at, station=station or None, command=command or None,
-                person_id=person_id or None, to_person_id=to_person_id or None))
+                person_id=person_id or None, to_person_id=to_person_id or None,
+                crew_id=crew_id or None, crew_person_id=crew_person_id or None))
         return self.get_desk_item(did)
+
+    def crew_of_station(self, station: str | None, person_id: str | None,
+                        crew_name: str | None = None) -> tuple[str | None, str | None]:
+        """(crew id, its person) of the crew whose station `station` is asking (TR-1835): the
+        asking key's own crew of that name (`crew_name`) with that station, else any of its crews
+        with it, else any crew with it, the one that saw it last first. (None, None) when no crew
+        has a station of that name."""
+        if not station:
+            return None, None
+        ss, cr = session_stations, crews_table
+        q = (select(cr.c.id, cr.c.person_id, cr.c.name, func.max(ss.c.seen_at).label("seen"))
+             .select_from(cr.join(ss, ss.c.crew_id == cr.c.id)).where(ss.c.station == station)
+             .group_by(cr.c.id, cr.c.person_id, cr.c.name))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        if not rows:
+            return None, None
+        me = person_id or "local"
+
+        def rank(r):
+            seen = r.seen.timestamp() if hasattr(r.seen, "timestamp") else 0.0
+            return (r.person_id != me, bool(crew_name) and r.name != crew_name, -seen, r.id)
+        best = min(rows, key=rank)
+        return best.id, best.person_id
 
     def get_desk_item(self, ref: str) -> dict | None:
         m = re.match(r"^[Dd]?(\d{1,6})$", (ref or "").strip())
@@ -2387,11 +2507,11 @@ class FactoryStore:
         return self._sq_rows([reads.Row(r)])[0] if r else None
 
     def open_spec_questions(self, project: str | None = None) -> list[dict]:
-        """The open spec questions for the waiting list (TR-1832): `project`'s alone, read for it
-        (a project's page), else every project's."""
-        if not project:
-            return self.list_spec_questions(state="open")
-        return self._sq_rows([reads.Row(r) for r in self._rows("open_questions_of", reads.PROJECT(project))])
+        """The open spec questions for the waiting list (TR-1832, TR-1835): only the open ones, read
+        so; `project`'s alone, read for it (a project's page), else every project's."""
+        rows = (self._rows("open_questions_of", reads.PROJECT(project)) if project
+                else self._rows("open_questions"))
+        return self._sq_rows([reads.Row(r) for r in rows])
 
     def list_spec_questions(self, project: str | None = None, state: str | None = None,
                             to_person_id: str | None = None) -> list[dict]:
@@ -2688,12 +2808,11 @@ class FactoryStore:
         return self._grant_row(reads.Row(r)) if r else None
 
     def waiting_grant_rows(self, project: str | None = None) -> list[dict]:
-        """The project grants waiting for someone to agree, oldest first (TR-1832): `project`'s
-        alone, read for it (a project's page), else every project's."""
-        if not project:
-            return [g for g in self.all_grant_rows() if g["state"] == "waiting" and g["kind"] == "project"]
-        return sorted((self._grant_row(reads.Row(r)) for r in self._rows("waiting_grants_of", reads.PROJECT(project))),
-                      key=lambda g: int(g["id"][1:]))
+        """The project grants waiting for someone to agree, oldest first (TR-1832, TR-1835): only
+        those, read so; `project`'s alone, read for it (a project's page), else every project's."""
+        rows = (self._rows("waiting_grants_of", reads.PROJECT(project)) if project
+                else self._rows("waiting_grants"))
+        return sorted((self._grant_row(reads.Row(r)) for r in rows), key=lambda g: int(g["id"][1:]))
 
     def all_grant_rows(self) -> list[dict]:
         """Every grant of every kind and state, oldest first."""

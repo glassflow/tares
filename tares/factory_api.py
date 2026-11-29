@@ -1795,13 +1795,6 @@ def register(app, h: Deps) -> SimpleNamespace:
         """`tickets` ({project: tickets}) kept to the caller's person on a team cell."""
         return team_mod.get().own_tickets(team_reader(), request, tickets, projects)
 
-    def team_projects(request: Request, open_ps: list, tickets: dict, rows: list, which: str,
-                      now=None, waiting: list | None = None) -> dict:
-        """The team's version of the home's `projects` (TR-739): lead, members, scope, what is
-        the caller's, the Mine and Team counts; {} on a cell of one person."""
-        return team_mod.get().team_projects(team_reader(), request, open_ps, tickets, rows, which,
-                                            now or now_utc(), waiting or [])
-
     @app.get("/api/crew/projects")
     def crew_projects(request: Request, crew: str | None = None):
         """The projects handed to the crew, oldest hand-over first: each with its repos (the
@@ -2144,7 +2137,8 @@ def register(app, h: Deps) -> SimpleNamespace:
             "Say what the crew should do so it can continue",
             "The station holding it cannot continue without a person.",
             f"What happens to {label}", [label], True, station or by or "the crew", [], now_utc(),
-            station or None, None, person_of(request), desk_target(request, None, uid, [label]))
+            station or None, None, person_of(request), desk_target(request, None, uid, [label]),
+            *store.crew_of_station(station, person_of(request)))
 
     def unstuck_on_desk(uid: str, t: dict, stage: str) -> None:
         """The ticket moved on: the item its block filed has nothing left to ask. Items a person
@@ -3050,12 +3044,20 @@ def register(app, h: Deps) -> SimpleNamespace:
         by, _ = who(request, body)
         to = desk_target(request, body.get("to"), uid, tickets)
         stuck = [x for lb in tickets for x in stuck_items(uid, lb)]
+        station = station or next((x["station"] for x in stuck if x.get("station")), None)
+        asked_by = str(body.get("asked_by") or by)[:120]
+        # the crew whose station asks, and its person, kept on the item (TR-1835)
+        try:
+            crew_name = crew_name_of(request)
+        except ValueError:
+            crew_name = None
+        crew_id, crew_person = store.crew_of_station(station or caller(request)["station"] or asked_by,
+                                                     person_of(request), crew_name)
         d = store.add_desk_item(uid, q, ctx, opts, rec, why,
                                 " ".join(str(body.get("blocks") or "").split())[:300], tickets,
-                                bool(body.get("blocking")), str(body.get("asked_by") or by)[:120],
-                                asm, now_utc(), station or next((x["station"] for x in stuck
-                                                                 if x.get("station")), None),
-                                command, person_of(request), to)
+                                bool(body.get("blocking")), asked_by,
+                                asm, now_utc(), station, command, person_of(request), to,
+                                crew_id, crew_person)
         for x in stuck:     # the station's own question says more than "is stuck"
             store.close_desk_item(x["id"], "withdrawn", f"asked in {d['label']}", now_utc())
         return desk_out(d)
@@ -3947,7 +3949,7 @@ def register(app, h: Deps) -> SimpleNamespace:
                          settings=settings,
                          team_home=team_home, project_waiting=project_waiting,
                          waiting_for_person=waiting_for_person,
-                         team_projects=team_projects, own_stations=own_stations,
+                         own_stations=own_stations,
                          own_desk=own_desk, own_tickets=own_tickets,
                          hidden_ids=lambda: h.hidden_ids(),
                          caller_person=lambda request: h.current_person(request),

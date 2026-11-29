@@ -128,7 +128,7 @@ async function visit(browser, base, { blockChunk = false } = {}) {
       await page.route(/\/api\/home(\?|$)/, async (route) => {
         const res = await route.fetch();
         const data = await res.json();
-        return route.fulfill({ response: res, json: { ...data, summary: "", counts: { mine: 0, team: projects.length },
+        return route.fulfill({ response: res, json: { ...data, summary: "", project_count: Math.max(1, projects.length),
           waiting_for_you: waiting, waiting_total: waiting.length, projects, you_are_waiting_on: [], crews: [], crews_quiet: [], areas: [] } });
       });
     };

@@ -21,7 +21,7 @@ from datetime import timedelta
 
 from .envelope import Envelope, now_utc
 from .claude_usage_store import ClaudeUsageStore
-from .factory import DONE_STATUSES, OPEN_STAGES, state_of
+from .factory import DONE_STATUSES, OPEN_STAGES
 from .factory_store import FactoryStore
 from . import read_sets as reads
 from .read_sets import CELL, PROJECT
@@ -1070,6 +1070,7 @@ class Store(FactoryStore, ClaudeUsageStore):
             working_doc=working_doc, created_at=ts, updated_at=ts, milestone=milestone,
             depends_on=depends_on or None, number=num, repo=repo,
             assignee_person_id=assignee_person_id or None, assignee_raw=assignee_raw or None))
+        self._keep_milestones_done(conn, [milestone])     # a new ticket in it: open, or a finished one
         return tid
 
     def adopt_ticket(self, project: str, owner: str, external_id: str, title: str, status: str,
@@ -1102,7 +1103,10 @@ class Store(FactoryStore, ClaudeUsageStore):
                     values[col] = float(v) if col == "position" else v
             if depends_on is not None:
                 values["depends_on"] = depends_on or None
+            was_in = conn.execute(select(t.c.milestone).where(t.c.id == tid)).scalar() if milestone else None
             conn.execute(update(t).where(t.c.id == tid).values(values))
+            if milestone is not None and was_in != milestone:
+                self._keep_milestones_done(conn, [was_in, milestone])   # moved from one to another
         return tid
 
     def update_ticket(self, tid: str, touch: bool = True, why: str | None = None,
@@ -1144,10 +1148,21 @@ class Store(FactoryStore, ClaudeUsageStore):
                     return False
                 was = (conn.execute(select(t.c.project, t.c.stage).where(t.c.id == tid)).first()
                        if closes else None)
-                if values:
+                # a write that can change whether its milestone is done (TR-1839): the stage, the
+                # status, the pull request (merged), or the milestone itself (the old one and the new)
+                moves = bool({"status", "stage", "pr", "milestone"} & set(fields)) and bool(values)
+                # a move needs the milestone it left; otherwise the write names the one it is in
+                was_in = (conn.execute(select(t.c.milestone).where(t.c.id == tid)).scalar()
+                          if moves and "milestone" in fields else None)
+                if values and moves and "milestone" not in fields:
+                    was_in = conn.execute(update(t).where(t.c.id == tid).values(values)
+                                          .returning(t.c.milestone)).scalar()
+                elif values:
                     conn.execute(update(t).where(t.c.id == tid).values(values))
                 if values.get("pr"):        # the pull request's own row follows (TR-1833)
                     self._pr_from_ticket(conn, tid, values["pr"])
+                if moves:
+                    self._keep_milestones_done(conn, [was_in, fields.get("milestone", was_in)])
         if was and was[1] in OPEN_STAGES:
             self.add_ticket_history(tid, was[0], "stage", None,
                                     why or f"the ticket was marked {fields['status']}",
@@ -1188,6 +1203,34 @@ class Store(FactoryStore, ClaudeUsageStore):
         by = self._rows("tickets", reads.ids(projects)).by("project")
         return {p: [self._ticket_row(r) for r in by.get(p, [])] for p in projects}
 
+    def ticket_counts_by_project(self, projects: list[str]) -> dict[str, dict]:
+        """{project: {merged, closed, total, last_at}} for `projects`, from one grouped statement and
+        no ticket rows (TR-1831): what the Projects list's bar and its "Active" read. merged is a
+        merge (the stage, or the pull request's own `merged`, as factory.turn_of reads it), closed a
+        done status without one, and total leaves the canceled ones out, as factory.progress counts
+        them. last_at is the newest ticket change. A project with no ticket reads zeros and None."""
+        out = {p: {"merged": 0, "closed": 0, "total": 0, "last_at": None} for p in projects}
+        if not projects:
+            return out
+        t = tickets_table
+        # `pr` is JSON text written by json.dumps, so a merged pull request reads `"merged": true`
+        merged = or_(func.coalesce(t.c.stage, "").in_(("merged", "shipped")),
+                     func.coalesce(cast(t.c.pr, Text), "").like('%"merged": true%'))
+        done = func.coalesce(t.c.status, "") == "done"
+        canceled = func.coalesce(t.c.status, "") == "canceled"
+        q = (select(t.c.project,
+                    func.sum(case((merged, 1), else_=0)),
+                    func.sum(case((and_(~merged, done), 1), else_=0)),
+                    func.sum(case((and_(~merged, ~done, canceled), 0), else_=1)),
+                    func.max(t.c.updated_at))
+             .where(t.c.project.in_(list(projects))).group_by(t.c.project))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        for project, m, c, total, last in rows:
+            out[project] = {"merged": int(m or 0), "closed": int(c or 0), "total": int(total or 0),
+                            "last_at": last}
+        return out
+
     def tickets_in_work(self, projects: list[str], also=()) -> dict[str, list[dict]]:
         """{project: its tickets in review or changes, and the tickets `also` names, as list_tickets
         gives them}, plus the tickets those named ones depend on, under their own project. What the
@@ -1214,70 +1257,24 @@ class Store(FactoryStore, ClaudeUsageStore):
             out.setdefault(r["project"], []).append(r)
         return out
 
-    def done_ticket_facts(self, project_ids: list[str]) -> dict[str, dict]:
-        """{project: {merged, closed, queued, stuck, total, repos, repo_from_pr, assignees, exact}}
-        from two grouped queries, so a finished project's row needs no ticket rows. merged, closed,
-        queued, stuck and total are what factory.progress gives for the same keys; repos are the full repo
-        names of the tickets in the order the ticket list shows them; repo_from_pr counts the
-        tickets with no repo whose pull request may name one. exact is False when groups cannot
-        give progress: a ticket that would read "to do" but lists dependencies (whether it is
-        queued depends on those tickets), or one still open that has a pull request (it counts as
-        merged when that pull request is), so the caller loads that project's tickets. assignees is
-        {person id or None: how many tickets that are not canceled}, what a team cell's "tickets
-        yours" line reads."""
-        if not project_ids:
-            return {}
-        out = {p: {"merged": 0, "closed": 0, "queued": 0, "stuck": 0, "total": 0, "repos": [],
-                   "repo_from_pr": 0, "assignees": {}, "exact": True} for p in project_ids}
+    def ticket_counts_by_assignee(self, project: str) -> dict[str, int]:
+        """{person id: how many of the project's tickets that are not canceled they are assigned}
+        in one grouped statement, one row per person, not every ticket (TR-1842). In the order the
+        project's ticket list first names each person (_ticket_order), so a page lists the holders as
+        a walk over the tickets did."""
         t = tickets_table
-        mine = t.c.project.in_(list(project_ids))
-        has_pr = and_(t.c.pr.is_not(None), cast(t.c.pr, Text).not_in(("", "null", "{}")))
-        no_deps = or_(t.c.depends_on.is_(None),
-                      cast(t.c.depends_on, Text).in_(("", "null", "[]")))
-        no_repo = or_(t.c.repo.is_(None), t.c.repo == "")
-        # the flags are worked out in a subquery, so the grouping names its columns: Postgres does
-        # not take two copies of an expression with bound values for the same one
-        flags = select(
-            t.c.project, t.c.stage, t.c.status,
-            case((no_deps, 0), else_=1).label("has_deps"),
-            case((and_(no_repo, has_pr), 1), else_=0).label("from_pr"),
-            case((has_pr, 1), else_=0).label("has_pr"),
-            t.c.assignee_person_id).where(mine).subquery()
+        live = and_(t.c.project == project, t.c.assignee_person_id.is_not(None),
+                    or_(t.c.status.is_(None), t.c.status != "canceled"))
         ranked = select(
-            t.c.project, t.c.repo, t.c.position, t.c.created_at,
-            func.row_number().over(partition_by=(t.c.project, t.c.repo),
-                                   order_by=self._ticket_order()).label("rn")
-        ).where(mine, t.c.repo.is_not(None), t.c.repo != "").subquery()
-        with self.sessions_db.consistent_read() as conn:
-            groups = conn.execute(select(*flags.c, func.count()).group_by(*flags.c)).all()
-            first = conn.execute(
-                select(ranked.c.project, ranked.c.repo).where(ranked.c.rn == 1)
-                .order_by(ranked.c.project, ranked.c.position.nulls_last(),
-                          ranked.c.created_at.nulls_last())).all()
-        for project, stage, status, has_deps, from_pr, has_pr, who, n in groups:
-            facts = out[project]
-            if status != "canceled":
-                facts["assignees"][who] = facts["assignees"].get(who, 0) + n
-            state = state_of({"stage": stage, "status": status})
-            merged = stage in ("merged", "shipped")
-            if state == "to do" and has_deps:
-                facts["exact"] = False
-            if has_pr and not merged and state not in ("merged", "canceled"):
-                facts["exact"] = False      # its pull request may be merged: factory.turn_of
-            if from_pr:
-                facts["repo_from_pr"] += n
-            if state == "canceled":
-                continue
-            facts["total"] += n
-            if merged:                      # factory.turn_of: merged only for a merge
-                facts["merged"] += n
-            elif state == "merged":
-                facts["closed"] += n        # a done status with no merge
-            elif state == "blocked":
-                facts["stuck"] += n
-        for project, repo in first:
-            out[project]["repos"].append(repo)
-        return out
+            t.c.assignee_person_id.label("who"), t.c.position, t.c.created_at, t.c.number, t.c.id,
+            func.row_number().over(partition_by=t.c.assignee_person_id,
+                                   order_by=self._ticket_order()).label("rn"),
+            func.count().over(partition_by=t.c.assignee_person_id).label("n")).where(live).subquery()
+        q = (select(ranked.c.who, ranked.c.n).where(ranked.c.rn == 1)
+             .order_by(ranked.c.position.nulls_last(), ranked.c.created_at.nulls_last(),
+                       ranked.c.number.nulls_last(), ranked.c.id))
+        with self.sessions_db.read() as conn:
+            return {who: int(n) for who, n in conn.execute(q).all()}
 
     def get_ticket(self, project: str, ref: str) -> dict | None:
         """A ticket of the project by its id, Linear identifier (ENG-12, any case), Linear
@@ -1319,8 +1316,10 @@ class Store(FactoryStore, ClaudeUsageStore):
         with self._swrite:
             with self.sessions_db.begin() as conn:
                 conn.execute(delete(writeback_table).where(writeback_table.c.ticket == tid))
-                row = conn.execute(select(t.c.project).where(t.c.id == tid)).first()
+                row = conn.execute(select(t.c.project, t.c.milestone).where(t.c.id == tid)).first()
                 conn.execute(delete(t).where(t.c.id == tid))
+                if row:
+                    self._keep_milestones_done(conn, [row[1]])    # its milestone lost a ticket
                 if row:
                     for oid, deps in conn.execute(select(t.c.id, t.c.depends_on).where(
                             t.c.project == row[0], t.c.depends_on.is_not(None))).all():

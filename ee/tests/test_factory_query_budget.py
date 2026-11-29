@@ -81,16 +81,23 @@ NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 # statement is a round trip.
 # TR-1828: each table is read once per request, as a set, so the counts fell to about one statement
 # per table a page reads.
+# TR-1837: the project and ticket pages no longer read every crew session to say who holds a ticket.
+# TR-1842: the project page's People counts are one grouped statement of their own; TR-1843 moves
+# them, and the secrets, to the People and access tab's own reads. TR-1839: the Milestones box counts
+# its current milestone from that milestone's own tickets, one statement. The ticket page's pull
+# request refresh writes the ticket's pr, and a pr write checks whether its milestone is now done
+# (a merged pull request can finish it): one more statement there.
 # TR-1832: each waiting builder reads its own rows (a project's page its own project's), so Home,
 # Projects and the project page read less again.
-# TR-1838: the project page reads its rows of the pull request table, one statement more.
-_TODAY = {"home": 20, "projects": 17, "project": 22, "ticket": 24, "raw_tickets": 6, "raw_ticket": 13}
-# The Projects list with 12 finished projects added to the cell (the team path, TR-1503: a finished
-# project's row and its "tickets yours" line come from grouped counts, not its tickets): at most
-# DONE_EXTRA more statements than the same page without them, so the count does not grow per project.
+# TR-1831: Projects reads only the projects, their hand-overs, members and people, and one grouped
+# count of the tickets: no waiting list, no stations, no ticket rows. TR-1838: the project page reads
+# its rows of the pull request table, one statement more. TR-1835: the waiting list reads only what
+# waits (grants, spec questions, the desk with its crew).
+_TODAY = {"home": 18, "projects": 8, "project": 20, "ticket": 23, "raw_tickets": 6, "raw_ticket": 13}
+# The Projects list with 12 finished projects added to the cell: the same statements as the same page
+# without them (TR-1831: every project's tickets are counted in one grouped statement).
 DONE_PROJECTS = 12
-DONE_EXTRA = 5
-_SQLITE = {**_TODAY, "home": 40, "projects": 34, "project": 44, "ticket": 47, "raw_tickets": 11,
+_SQLITE = {**_TODAY, "home": 36, "projects": 15, "project": 40, "ticket": 44, "raw_tickets": 11,
            "raw_ticket": 25}
 # Setup, its progress and Crew had no entry before TR-1634 and TR-1633; their counts are kept the
 # same way.
@@ -250,12 +257,8 @@ def seed(store):
 
 async def done_projects(store, sam, call, base):
     """12 finished projects of 5 tickets (assigned to sam, to the cell's own person and to no one, one
-    canceled) join the cell. The Projects list on a team cell reads each project's tickets for its
-    "tickets yours" line; for a finished project it must read counts instead: a few statements more
-    than the page without them, not a few per project, and none of its ticket rows. The same page
-    with `done_ticket_facts` turned off (every finished project's tickets loaded, as before TR-1503)
-    gives the before: the same body, 60 more ticket rows read (the statements are about the same, as
-    the tickets of all projects come in one query)."""
+    canceled) join the cell. The Projects list counts every project's tickets in one grouped
+    statement and reads no ticket row (TR-1831): it runs the same statements with them as without."""
     sam_id = store.find_person_by_email("sam-budget@example.com")["id"]
     local_id = next(p["id"] for p in store.list_people() if p["id"] != sam_id)
     who = [sam_id, local_id, None]
@@ -272,52 +275,34 @@ async def done_projects(store, sam, call, base):
                            None, None, ago(days=9))
         store.finish_handover(uid, "done", None, "crew", ago(days=1, hours=i))
 
-    rows = [0]
+    read = [0]
     real_tickets = store.tickets_by_project
 
     def counted_tickets(ids):
-        out = real_tickets(ids)
-        rows[0] += sum(len(v) for v in out.values())
-        return out
+        read[0] += 1
+        return real_tickets(ids)
 
-    async def measure():
-        counter = [0]
-        rows[0] = 0
-        token = _COUNTER.set(counter)
-        store.tickets_by_project = counted_tickets
-        try:
-            resp = await call(sam, "/api/factory/projects")
-        finally:
-            store.tickets_by_project = real_tickets
-            _COUNTER.reset(token)
-        return resp, counter[0], rows[0]
-
-    after_resp, after, after_rows = await measure()
-    real = store.done_ticket_facts
-    store.done_ticket_facts = lambda ids: {}          # the way it read before: every ticket row
+    counter = [0]
+    token = _COUNTER.set(counter)
+    store.tickets_by_project = counted_tickets
     try:
-        before_resp, before, before_rows = await measure()
+        resp = await call(sam, "/api/factory/projects")
     finally:
-        store.done_ticket_facts = real
-    ck("the Projects list with finished projects answers 200", after_resp.status_code == 200
-       and before_resp.status_code == 200, f"{after_resp.status_code} {before_resp.text[:200]}")
-    after_body, before_body = steady(after_resp.json()), steady(before_resp.json())
-    done_rows = [p for p in after_body["projects"] if p["state"] == "done"]
-    print(f"  without finished projects: {base} statements; with {DONE_PROJECTS}: {after} statements and "
-          f"{after_rows} ticket rows from counts, {before} and {before_rows} from ticket rows")
+        store.tickets_by_project = real_tickets
+        _COUNTER.reset(token)
+    after = counter[0]
+    ck("the Projects list with finished projects answers 200", resp.status_code == 200, resp.text[:200])
+    done_rows = [p for p in resp.json()["projects"] if p["state"] == "done"]
+    print(f"  without finished projects: {base} statements; with {DONE_PROJECTS}: {after} statements")
     ck(f"all {DONE_PROJECTS} finished projects are listed", len(done_rows) == DONE_PROJECTS, len(done_rows))
-    ck("a finished project's yours_text names the assignees",
-       all(p.get("yours_text") for p in done_rows) and any("yours" in p["yours_text"] for p in done_rows),
-       [p.get("yours_text") for p in done_rows][:3])
-    ck("the canceled ticket is not counted in yours_text",
-       all(p["yours_text"].count("ticket") <= 1 and "5 " not in p["yours_text"] for p in done_rows),
-       [p["yours_text"] for p in done_rows][:3])
-    ck("the body from counts is the body from ticket rows", after_body == before_body,
-       "the team path changed what the page answers")
-    ck(f"finished projects add at most {DONE_EXTRA} statements ({after} against {base})",
-       after <= base + DONE_EXTRA, f"{after} over {base} + {DONE_EXTRA}")
-    ck(f"a finished project's tickets are not read ({after_rows} ticket rows against {before_rows})",
-       before_rows - after_rows == DONE_PROJECTS * 5, (after_rows, before_rows))
+    from tares import factory as factory_mod
+    prog = {p["id"]: factory_mod.progress(store.list_tickets(p["id"])) for p in done_rows}
+    ck("a finished project's bar counts as factory.progress does",
+       all((p["tickets"]["merged"], p["tickets"]["closed"], p["tickets"]["total"])
+           == tuple(prog[p["id"]][k] for k in ("merged", "closed", "total")) for p in done_rows),
+       [p["tickets"] for p in done_rows][:3])
+    ck(f"finished projects add no statement ({after} against {base})", after == base, (after, base))
+    ck("no ticket row is read", read[0] == 0, read[0])
 
 
 # Crew's standup reads the handed-over projects together (TR-1633): this many more of them, half open
@@ -458,7 +443,8 @@ async def main():
     th.HomeRead.__init__, th._team_home = real_init, real_home
     store.station_rollup = real_rollup
     ck("Home reads the stations roll-up once (TR-1629)", built["home"]["rollup"] == 1, str(built["home"]))
-    ck("Projects reads the stations roll-up once (TR-1631)", built["projects"]["rollup"] == 1,
+    ck("Projects reads no stations roll-up and builds no team home (TR-1831)",
+       (built["projects"]["rollup"], built["projects"]["read"], built["projects"]["home"]) == (0, 0, 0),
        str(built["projects"]))
     for name, _ in SETUP_ROUTES:
         b = built[name]

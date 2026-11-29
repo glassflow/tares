@@ -266,6 +266,8 @@ def upgrade() -> None:
         sa.Column("command", sa.Text(), nullable=True),
         sa.Column("person_id", sa.Text(), nullable=True),
         sa.Column("to_person_id", sa.Text(), nullable=True),
+        sa.Column("crew_id", sa.Text(), nullable=True),
+        sa.Column("crew_person_id", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
     op.create_index("desk_items_state_project", "desk_items", ["state", "project"], unique=False)
@@ -457,6 +459,7 @@ def upgrade() -> None:
         sa.Column("position", sa.Double(), nullable=True),
         sa.Column("created_at", _TS, nullable=True),
         sa.Column("updated_at", _TS, nullable=True),
+        sa.Column("done_at", _TS, nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
     op.create_index("milestones_project_position", "milestones", ["project", "position"], unique=False)

@@ -23,8 +23,8 @@ import { formatCount } from "../../lib/number";
 // review round with its findings, the checks the builder ran, the calls and decisions, its history
 // and its working notes. The cell words every string for people. The ticket's title, a finding's
 // text, questions, choices and decisions are the person's own text (data-user-text). A review's own
-// words, a check's command and result, a history reason, the working notes and the terminal command
-// are shown as written (data-words-exempt).
+// words, a check's command and result, a history reason and the working notes are shown as written
+// (data-words-exempt).
 
 const POLL_MS = 15_000;
 const SHOW_ROUNDS = 3;
@@ -301,28 +301,6 @@ function Links({ items, testid }: { items: TicketLink[]; testid: string }) {
   );
 }
 
-function Command({ command }: { command: string }) {
-  const [copied, setCopied] = React.useState<"" | "yes" | "failed">("");
-  React.useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(""), 2000);
-    return () => clearTimeout(t);
-  }, [copied]);
-  const copy = () => {
-    // a cell served over plain http has no clipboard: the command stays on the page to select
-    if (!navigator.clipboard) { setCopied("failed"); return; }
-    navigator.clipboard.writeText(command).then(() => setCopied("yes"), () => setCopied("failed"));
-  };
-  return (
-    <div className="flex items-center gap-2 bg-muted px-2 py-1.5">
-      <code data-words-exempt data-testid="command-text" className="min-w-0 flex-1 bg-transparent font-mono text-[12.5px] [overflow-wrap:anywhere]">{command}</code>
-      <Button variant="secondary" className="h-8 text-[13px]" onClick={copy} data-testid="command-copy">
-        {copied === "yes" ? "Copied" : copied === "failed" ? "Select it to copy" : "Copy"}
-      </Button>
-    </div>
-  );
-}
-
 function Facts({ d }: { d: FactoryTicketData }) {
   const closed = d.state === "merged" || d.state === "canceled";
   return (
@@ -344,16 +322,6 @@ function Facts({ d }: { d: FactoryTicketData }) {
             </div>
           ) : <span className={NONE}>No pull request yet</span>}
         </Fact>
-        {d.terminal.length > 0 && (
-          <Fact title="Open in a terminal" testid="fact-terminal">
-            {d.terminal.map((t) => (
-              <div key={t.command} className="flex flex-col gap-1">
-                {d.terminal.length > 1 && <span className="text-xs text-muted-foreground">{t.label}</span>}
-                <Command command={t.command} />
-              </div>
-            ))}
-          </Fact>
-        )}
       </dl>
     </aside>
   );

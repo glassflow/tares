@@ -12,7 +12,7 @@ import { cn } from "../../lib/utils";
 import {
   milestoneSummary, rewriteMilestoneSummary,
   type ProjectPeople, type ProjectPerson,
-  type FactoryProjectData, type MovingTicket, type ProjectCall, type ProjectMilestone,
+  type FactoryProjectData, type MovingTicket, type ProjectCall, type ProjectDecision, type ProjectMilestone,
 } from "./FactoryProject.api";
 import type { HomeAction, HomeItem } from "./home.types";
 import { AllowDialog } from "./FactoryHome";
@@ -699,7 +699,7 @@ export function CallRow({ c, onDecide }: { c: ProjectCall; onDecide: (c: Project
 }
 
 /** One decision: the question, the answer chosen, the person's own words when they add something. */
-export function DecisionRow({ x, wide }: { x: FactoryProjectData["decisions"][number]; wide?: boolean }) {
+export function DecisionRow({ x, wide }: { x: ProjectDecision; wide?: boolean }) {
   if (wide) {
     // its own page: the question and when it was decided on one line, the answer below; rules between
     return (
@@ -856,9 +856,10 @@ function Summary({ d }: { d: FactoryProjectData }) {
   const prs = d.prs_counts ?? { open: 0, merged: 0, closed: 0 };
   const prTotal = d.prs_total ?? 0;
   const pr = d.prs_recent?.[0];
-  const ms = d.milestones;
-  const now = ms.find((m) => !m.done) ?? ms[ms.length - 1];
-  const open = d.calls.length;
+  // the current milestone, the first not done (else the last), as the cell picks it (TR-1839)
+  const now = d.milestones_now;
+  const total = d.milestones_total;
+  const open = d.calls_open;
   return (
     <div className="grid gap-4 md:grid-cols-3" data-testid="summary">
       <SummaryCard testid="summary-prs" to={pageHref(d.id, "prs")} title="Pull requests"
@@ -869,12 +870,12 @@ function Summary({ d }: { d: FactoryProjectData }) {
       <SummaryCard testid="summary-milestones" to={pageHref(d.id, "milestones")} title="Milestones"
                    big={now ? now.counts.label : "None yet"}
                    line={now ? <span data-user-text>{now.name}</span> : "The crew adds them when it plans the build."}
-                   more={ms.length > 0 ? `All ${plural(ms.length, "milestone", "milestones")}` : "Milestones"} />
+                   more={total > 0 ? `All ${plural(total, "milestone", "milestones")}` : "Milestones"} />
       <SummaryCard testid="summary-decisions" to={open > 0 ? pageHref(d.id, "decisions") : `/projects/${encodeURIComponent(d.id)}/decisions`}
                    title="Crew questions"
-                   big={open > 0 ? `${open} to confirm` : d.decisions.length > 0 ? plural(d.decisions.length, "answer", "answers") : "None yet"}
-                   line={open > 0 ? <span data-user-text>{d.calls[0].question}</span>
-                     : d.decisions[0] ? <span data-user-text>{d.decisions[0].answer}</span> : "When you answer the crew, it is kept here."}
+                   big={open > 0 ? `${open} to confirm` : d.decisions_total > 0 ? plural(d.decisions_total, "answer", "answers") : "None yet"}
+                   line={open > 0 ? <span data-user-text>{d.calls_first}</span>
+                     : d.decisions_total > 0 ? <span data-user-text>{d.decisions_first}</span> : "When you answer the crew, it is kept here."}
                    more={open > 0 ? "Answers to confirm" : "All your answers"} />
     </div>
   );
@@ -888,7 +889,7 @@ function Overview({ ctx }: { ctx: ProjectCtx }) {
   const [allowing, setAllowing] = React.useState<{ item: HomeItem; desk: string; mayLimit: boolean } | null>(null);
   const [moving, setMoving] = React.useState(false);
   const finished = d.state === "finished";
-  const canJoin = !sample && d.people?.can_join === true;
+  const canJoin = !sample && d.can_join === true;
   const target = deskTarget(useLocation().hash);
   // a finished project lists nothing as waiting; the desk item the address names still shows
   const named = (list: HomeItem[]) => list.filter((w) => standsFor(w, target));
