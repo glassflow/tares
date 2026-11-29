@@ -223,6 +223,31 @@ async def sync_prs(store, stop: asyncio.Event) -> None:
             print(f"[tares] memory retry failed: {type(e).__name__}: {e}", flush=True)
 
 
+def note_local_ci(store, uid: str, t: dict, source: str | None = None) -> None:
+    """Checks were recorded on the ticket (TR-1833): for a project whose CI is local, its pull
+    request's row takes the CI state on its head, as the local checks integration gives it now.
+    Nothing for a ticket with no pull request row or no known head, or another CI. Never raises."""
+    pr = (t or {}).get("pr") or {}
+    if not pr.get("repo") or not pr.get("number"):
+        return
+    try:
+        if integrations_resolve.effective("ci", uid, store=store).integration != "local":
+            return
+        row = store.pull_request(pr["repo"], pr["number"])
+        head = str((row or {}).get("head") or pr.get("head") or "")
+        if row is None or not head:
+            return
+        from .integrations.builtin.ci_local import LocalCI
+        got = LocalCI(store, source=source)._state(PRRef(
+            repo=row["repo_name"] or row["repo"], number=int(row["number"]), head=head,
+            base=row.get("base") or "", url=row.get("url") or "", ticket=t["id"],
+            project_uid=uid), [])
+        store.pull_request_seen(row["repo"], int(row["number"]), ci=got.state, ci_head=head)
+    except Exception as e:  # noqa: BLE001 - the checks are recorded whatever happens here
+        print(f"[tares] CI of {t.get('id')}'s pull request not kept: {type(e).__name__}: {e}",
+              flush=True)
+
+
 def merged_fields(t: dict, pr: dict) -> dict:
     """What a merge seen on GitHub changes on the ticket: its stage becomes merged (nothing when
     it already is). A pull request counts once it is merged into its base, which for a project
@@ -2079,6 +2104,8 @@ def register(app, h: Deps) -> SimpleNamespace:
                 t = ticket_or_404(uid, t["id"])
             was = t["stage"]
             store.update_ticket(t["id"], **fields)
+            if checks and fields.get("pr"):     # the row is there only now: its CI too
+                note_local_ci(store, uid, ticket_or_404(uid, t["id"]), h.cc_source())
             by, role = who(request, body)
             store.add_ticket_history(t["id"], uid, "stage", stage, reason, by, role or None,
                                      now_utc(), person_of(request))
@@ -2275,6 +2302,7 @@ def register(app, h: Deps) -> SimpleNamespace:
                 body_now = factory_mod.add_check_to_doc(body_now, line)
             doc_id = store.create_doc(uid, "working", f"Working: {t['title']}", body_now, by=by)
             store.update_ticket(t["id"], working_doc=doc_id)
+        note_local_ci(store, uid, t, h.cc_source())
         return lines, doc_id
 
     @app.post("/api/projects/{uid}/tickets/{ref}/checks", status_code=201)
