@@ -14,6 +14,7 @@ Everything here is read-only towards GitHub.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 
 import httpx
@@ -105,7 +106,7 @@ async def _candidates(store, link: dict, repo: str) -> list[tuple[str, str]]:
     """[(credential name, token)] for the stored github.com credentials that can give a token,
     the one the link remembers first. Whether a token can read `repo` is not checked here."""
     from .github_credentials import get_token
-    names = [c["name"] for c in store.list_github_credentials() if not c.get("api_url")]
+    names = [c["name"] for c in await asyncio.to_thread(store.list_github_credentials) if not c.get("api_url")]
     first = link.get("credential")
     if first in names:
         names.remove(first)
@@ -219,29 +220,29 @@ def _backing_off(link: dict) -> bool:
 async def sync_project(store, uid: str) -> list[Envelope]:
     """Bring a project's GitHub tickets up to date and return one event per change. Records the
     sync's time or error on the project's link. Raises GitHubTicketsError (after recording it)."""
-    project = store.get_project(uid)
-    link = store.get_project_github(uid)
+    project = await asyncio.to_thread(store.get_project, uid)
+    link = await asyncio.to_thread(store.get_project_github, uid)
     if project is None or not link or _backing_off(link):
         return []
     label, repo = link["issue_label"], link["repo"]
     try:
         info, milestones, issues = await fetch(store, link)
     except GitHubTicketsError as e:
-        now = store.get_project_github(uid)
+        now = await asyncio.to_thread(store.get_project_github, uid)
         if now and (now["repo"], now["issue_label"]) == (repo, label):
             saved = {**now, "error": str(e)}
             if e.rate_limited:
                 saved["backoff_until"] = (now_utc() + timedelta(seconds=RATE_BACKOFF)).isoformat()
-            store.set_project_github(uid, saved)
+            await asyncio.to_thread(store.set_project_github, uid, saved)
         raise
-    link = store.get_project_github(uid)
+    link = await asyncio.to_thread(store.get_project_github, uid)
     if not link or (link["repo"], link["issue_label"]) != (repo, label):
         return []   # unlinked (or linked elsewhere) while GitHub was answering: write nothing
-    have = {t["external_id"]: t for t in store.list_tickets(uid) if t["owner"] == "github"}
+    have = {t["external_id"]: t for t in await asyncio.to_thread(store.list_tickets, uid) if t["owner"] == "github"}
     if not issues and any(t["status"] in ("todo", "in_progress") for t in have.values()):
         # most likely the issue label was renamed or deleted; cancel nothing on a guess
         err = (f"no issues carry {label} in {repo} any more; was the issue label renamed?")
-        store.set_project_github(uid, {**link, "error": err})
+        await asyncio.to_thread(store.set_project_github, uid, {**link, "error": err})
         raise GitHubTicketsError(err)
     ms_ids = _sync_milestones(store, uid, milestones, issues)
     seen, out = set(), []
@@ -258,7 +259,7 @@ async def sync_project(store, uid: str) -> list[Envelope]:
             who = {} if mapped is None else {"assignee_person_id": mapped[0],
                                              "assignee_raw": mapped[1]}
             # find-or-insert in one locked step: a write_ticket may have adopted it since the read
-            store.adopt_ticket(uid, "github", iss["id"], iss.get("title") or ident, status, ident,
+            await asyncio.to_thread(store.adopt_ticket, uid, "github", iss["id"], iss.get("title") or ident, status, ident,
                                iss.get("url"), position=pos, milestone=ms, **who)
             if mapped is not None:
                 team.assignee_sync_join(store, project, mapped[0], status)
@@ -292,12 +293,12 @@ async def sync_project(store, uid: str) -> list[Envelope]:
             team.assignee_sync_join(store, project, mapped[0], status)
         why = f"GitHub shows the issue {status.replace('_', ' ')}"
         if changes:
-            store.update_ticket(cur["id"], why=why, **changes)
-        if moved is not None and not store.update_ticket(cur["id"], why=why, status=status,
+            await asyncio.to_thread(store.update_ticket, cur["id"], why=why, **changes)
+        if moved is not None and not await asyncio.to_thread(store.update_ticket, cur["id"], why=why, status=status,
                                                          unless_pending=True):
             out.remove(moved)      # a status change is waiting to reach GitHub: Tares's stands
     # "blocked by" becomes dependencies, once every issue has its ticket
-    by_ext = {t["external_id"]: t for t in store.list_tickets(uid) if t["owner"] == "github"}
+    by_ext = {t["external_id"]: t for t in await asyncio.to_thread(store.list_tickets, uid) if t["owner"] == "github"}
     for iss in issues:
         t = by_ext.get(iss["id"])
         if t is None:
@@ -306,20 +307,20 @@ async def sync_project(store, uid: str) -> list[Envelope]:
         deps = [by_ext[b["id"]]["id"] for b in blockers
                 if b.get("id") in by_ext and b["id"] != iss["id"] and b["id"] in seen]
         if sorted(deps) != sorted(t["depends_on"]):
-            store.update_ticket(t["id"], depends_on=deps)
+            await asyncio.to_thread(store.update_ticket, t["id"], depends_on=deps)
     for ext, cur in have.items():
         if ext in seen or cur["status"] == "canceled":
             continue
         # no longer carries the issue label (or deleted, or moved to another repo): canceled
         # here, not dropped, so its working doc stays reachable
-        store.update_ticket(cur["id"], status="canceled",
+        await asyncio.to_thread(store.update_ticket, cur["id"], status="canceled",
                             why="the issue no longer carries the label, or left the repo")
-        store.pending_writeback_clear(cur["id"])     # nothing left in GitHub to write to
+        await asyncio.to_thread(store.pending_writeback_clear, cur["id"])     # nothing left in GitHub to write to
         out.append(_env(project, link,
                         {"id": ext, "identifier": cur["identifier"], "title": cur["title"]},
                         "removed", f"{cur['identifier']} no longer carries {label}",
                         {"from": cur["status"], "to": "canceled"}))
-    store.set_project_github(uid, {**link, "synced_at": now_utc().isoformat(), "error": None,
+    await asyncio.to_thread(store.set_project_github, uid, {**link, "synced_at": now_utc().isoformat(), "error": None,
                                    "issues": len(issues), "credential": info["credential"],
                                    "backoff_until": None})
     return out
