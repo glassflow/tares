@@ -27,14 +27,15 @@ async def what_needs_me() -> str:
 
 @mcp.tool()
 async def how_is_project(project: str) -> str:
-    """How one project is doing, as its row on the home page shows it: where it stands, the
-    milestone it is on, tickets merged and blocked out of all, builders working, repos and when
-    it last moved. Then every open ticket with whose turn it is, as the console words it ("Ready
+    """How one project is doing, as its row on the Projects list shows it: its status (draft, open,
+    later, done), tickets merged and closed out of all, its repos and when it last moved. Then
+    every open ticket with whose turn it is, as the console words it ("Ready
     for you", "Checks failing", "Queued after T3"), the person's first, and how many are with
     each: you, the crew, GitHub's checks, or waiting on another ticket. `project` is its name or
     id."""
+    # the Projects list's rows: Home sends no project rows since TR-1831
     async with _cx(15) as cx:
-        r = await cx.get(f"{TARESD}/api/home")
+        r = await cx.get(f"{TARESD}/api/factory/projects")
     if r.status_code >= 400:
         return f"error {r.status_code}: {r.text}"
     rows = r.json().get("projects") or []
@@ -42,7 +43,7 @@ async def how_is_project(project: str) -> str:
     if hit is None:
         names = ", ".join(p["name"] for p in rows)
         return f"No project called {project}. Projects: {names}." if names else \
-            f"No project called {project}. There are no open projects."
+            f"No project called {project}. There are no projects."
     async with _cx(15) as cx:
         r = await cx.get(f"{TARESD}/api/factory/tickets",
                          params={"project": hit["id"], "sort": "open", "limit": TICKETS_MAX})
