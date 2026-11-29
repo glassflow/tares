@@ -17,6 +17,8 @@ tab's read, so a page is read as a cache would miss it.
 
 It fails on any 5xx, and:
 - stress: the pool wait p95 over STRESS_POOL_WAIT_P95 or the event loop lag p95 over STRESS_LOOP_LAG_P95;
+- either: a store call that waited THREAD_WAIT_MAX or more for one of the loop's worker threads (the
+  calls holding them are printed: a background job that fills them stalls every request);
 - factory-like: a polled crew route's p95 over POLLED_P95 (100 ms), a console tab's over CONSOLE_P95
   (250 ms), each times how much slower this machine is than the one the limits were set on
   (`calibrate` of test_factory_page_times, never under 1). A route in FACTORY_OVER is held to its
@@ -42,6 +44,7 @@ LOAD_SECONDS = 20.0                 # the stress load
 FACTORY_SECONDS = 90.0              # the factory-like load: long enough for each tab page to be read several times
 STRESS_POOL_WAIT_P95 = 5.0          # ms
 STRESS_LOOP_LAG_P95 = 10.0          # ms
+THREAD_WAIT_MAX = 100.0             # ms a request's store call may wait for one of the loop's worker threads
 SLACK = 1.5                         # how far over its FACTORY_OVER p95 a route may read on a slower machine
 
 TICK = ("/api/crew/context/asks", "/api/crew/settings", "/api/desk", "/api/grants", "/api/crew/projects",
@@ -151,7 +154,7 @@ async def main() -> int:
                 start = time.perf_counter()
                 if rec is not None:
                     rec["thread"] += start - t
-                if start - t > 0.1:
+                if start - t >= THREAD_WAIT_MAX / 1000:
                     TimedExecutor.held.append((start - t, sorted(
                         (f"{n} {(start - s0) * 1000:.0f} ms" for n, s0 in list(TimedExecutor.running.values())),
                         key=lambda x: x)))
@@ -263,6 +266,7 @@ async def main() -> int:
                 print(f"  {k:<44} n={len(ms):>4} p50 {pct(ms, .5):>6.0f} p95 {pct(ms, .95):>6.0f} ms | "
                       f"pool wait p95 {pct(wt, .95):>6.1f} ms | thread wait p95 {pct(recs[('thread', k)], .95):>6.1f} "
                       f"ms | 5xx {bad}")
+            held = list(TimedExecutor.held)
             for w, names in TimedExecutor.held:
                 print(f"  a call waited {w * 1000:.0f} ms for a worker thread; the {len(names)} running: "
                       + "; ".join(names[:40]))
@@ -270,7 +274,7 @@ async def main() -> int:
             for at, k, ms, th, wt in recs["slow"]:
                 if ms > (POLLED_P95 if k in TICK else CONSOLE_P95) and k not in FACTORY_OVER:
                     print(f"  slow at {at - w0:6.1f} s: {k} {ms:.0f} ms (thread wait {th:.0f}, pool wait {wt:.0f})")
-            res = {"routes": out, "wait_p95": pct(waits_all, .95), "lag_p95": pct(lag, .95), "lag_max": max(lag or [0]),
+            res = {"routes": out, "held": held, "wait_p95": pct(waits_all, .95), "lag_p95": pct(lag, .95), "lag_max": max(lag or [0]),
                    "on_loop": {w: n - on_loop_before.get(w, 0) for w, n in session_store.ON_LOOP.items()
                                if n > on_loop_before.get(w, 0)}}
             for where, n in sorted(res["on_loop"].items(), key=lambda x: -x[1]):
@@ -291,6 +295,10 @@ async def main() -> int:
     for name, res in (("factory-like", factory), ("stress", stress)):
         ck(f"{name}: no statement ran on the event loop (a route's or a background job's)",
            not res["on_loop"], "; ".join(f"{n}x {w}" for w, n in res["on_loop"].items()))
+    for name, res in (("factory-like", factory), ("stress", stress)):
+        worst = max((w for w, _ in res["held"]), default=0.0)
+        ck(f"{name}: no store call waited {THREAD_WAIT_MAX} ms or more for a worker thread "
+           (f"(the longest {worst * 1000:.0f} ms)" if worst else "(none waited that long)"), worst * 1000 < THREAD_WAIT_MAX)
     ck(f"stress: pool wait p95 {stress['wait_p95']:.1f} ms under {STRESS_POOL_WAIT_P95} ms",
        stress["wait_p95"] < STRESS_POOL_WAIT_P95)
     ck(f"stress: event loop lag p95 {stress['lag_p95']:.1f} ms under {STRESS_LOOP_LAG_P95} ms",
