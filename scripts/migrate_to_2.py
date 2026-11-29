@@ -38,8 +38,8 @@ What happens to each table is printed by --check. In short: every factory table 
 by column (the columns both versions have; a 2.0 column with no source keeps its default, and one
 that is NOT NULL without a default fails the run); `usecases` becomes `projects`, `usecase_objects`
 `project_docs` (kind doc) and `project_skills` (kind skill), `usecase_log` `project_log`;
-`integration_keys` is made from the github_app catalog sources and `pr_events` from DuckDB's pull
-request events of the last 30 days; every session line is stored under the source `claude_code`
+`integration_keys` is made from the github_app catalog sources, `pr_events` from DuckDB's pull
+request events of the last 30 days and `pull_requests` from the tickets' pull requests still open; every session line is stored under the source `claude_code`
 with the default render flags; a session whose lines are not all in `session_lines` and the archive
 gets the missing ones from DuckDB; challenger lines and model replies DuckDB holds and the store
 does not are added; `session_usage_hourly` is built again. The platform tables, the move ledgers,
@@ -61,7 +61,7 @@ cell's archive with `--archive-url` when it is not the default; reading an s3://
 Verification (after --apply, and --verify): the 2.0 tables are exactly the baseline's; per table
 the row count is the one the input gives; for projects, tickets, reviews, decisions and the session
 lines an MD5 of the ordered ids with their timestamps equals the input's; every webhook key is the
-catalog source's key, byte for byte; a sample of archived parts reads back with the size, MD5 and
+catalog source's key, byte for byte; every open pull request a ticket links has its row; a sample of archived parts reads back with the size, MD5 and
 lines its row records. Any difference fails, naming the table.
 """
 from __future__ import annotations
@@ -104,7 +104,7 @@ TABLES_2 = [
     "milestones", "model_usage", "pending_memory", "pending_writeback", "people",
     "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
     "project_merge_method", "project_required_checks", "project_secrets", "project_sessions", "project_skills",
-    "projects", "repo_map_history", "repo_maps", "report_texts", "report_weeks",
+    "projects", "pull_requests", "repo_map_history", "repo_maps", "report_texts", "report_weeks",
     "review_findings", "reviews", "rule_proposals", "session_archive_parts", "session_commands",
     "session_files", "session_lines", "session_messages", "session_meters", "session_rollup_state",
     "session_said", "session_states", "session_stations", "session_turns", "session_usage",
@@ -131,7 +131,7 @@ MOVED_1 = [
 
 RENAMED = {"projects": "usecases", "project_log": "usecase_log"}
 FROM_OBJECTS = {"project_docs": "doc", "project_skills": "skill"}
-MADE = ("integration_keys", "pr_events")               # 2.0 tables with no 1.61.0 table
+MADE = ("integration_keys", "pr_events", "pull_requests")    # 2.0 tables with no 1.61.0 table
 REBUILT = ("session_usage_hourly", "session_rollup_state")
 LEDGERS = ("session_moves", "session_ingest_marks", "session_store_copies", "tares_state_meta")
 PROJECT_COLUMNS = ("id", "name", "status", "created_at", "updated_at", "goal", "linear",
@@ -668,6 +668,9 @@ def plan_tables(cell: Cell, plan: Plan, sources: dict, moves: dict, mk: dict, ar
             k = len(pr_event_rows(cell, args.pr_events_since))
             plan.rows.append((name, "build", "DuckDB events", k,
                               f"pull_request events since {args.pr_events_since.date().isoformat()}"))
+        elif name == "pull_requests":
+            k = len(open_pr_rows(cell, drop_ids))
+            plan.rows.append((name, "build", "tickets", k, "the open pull requests the tickets link"))
         elif name in REBUILT:
             plan.rows.append((name, "rebuild", "session_usage", cell.count(name),
                               "built again from session_usage (rows not copied)"))
@@ -860,6 +863,53 @@ def pr_event_rows(cell: Cell, since: datetime) -> list[dict]:
                                   "branch": str(branch),
                                   "action": str(lab.get("action") or p.get("action") or ""), "at": at})
     return list(out.values())
+
+
+def open_pr_rows(cell: Cell, drop: set | None = None) -> list[dict]:
+    """The `pull_requests` rows of 1.61.0's tickets (TR-1833): one per pull request a ticket links
+    (`tickets.pr`) that is still open, not merged and not closed, so the 2.0 merge queue finds it.
+    The key is 2.0's: the repo in lower case and the number (tares/session_store/pr_columns.py). A
+    pull request linked by more than one ticket takes the one still in the work, else the first in
+    the list's order. Tickets of a dropped project (`drop`) are left out."""
+    t = cell.t("tickets")
+    q = select(t.c.id, t.c.project, t.c.stage, t.c.pr).where(t.c.pr.is_not(None)).order_by(
+        t.c.project, t.c.position, t.c.created_at, t.c.id)
+    out: dict[tuple, dict] = {}
+    now = datetime.now(timezone.utc)
+    for tid, project, stage, raw in cell.rows(q):
+        if drop and project in drop:
+            continue
+        pr = _obj(raw)
+        name = str(pr.get("repo") or "")          # as 2.0's pr_columns reads it: no strip
+        number = pr.get("number")
+        try:
+            too_long = len(name.lower().encode("utf-8")) > 1000
+        except UnicodeEncodeError:
+            continue
+        if (not name or "\x00" in name or too_long
+                or type(number) not in (int, float) or not 0 < number <= 2**63 - 1
+                or number != int(number)):
+            continue
+        if pr.get("merged") or pr.get("state") == "closed":
+            continue
+        key = (name.lower(), int(number))
+        done = stage in ("merged", "shipped")
+        have = out.get(key)
+        if have is not None and not (have["_done"] and not done):
+            continue        # the first stays, unless only this one is still in the work
+        checked = pr.get("checked_at")
+        try:
+            synced = utc(datetime.fromisoformat(str(checked).replace("Z", "+00:00"))) if checked else None
+        except ValueError:
+            synced = None
+        out[key] = {
+            "repo": key[0], "number": key[1], "repo_name": name, "project": project, "ticket": tid,
+            "url": pr.get("url") or None, "branch": pr.get("branch") or None,
+            "base": pr.get("base") or None, "head": pr.get("head") or None, "state": "open",
+            "draft": None if pr.get("draft") is None else bool(pr.get("draft")),
+            "synced_at": synced, "linked_at": now, "updated_at": now,
+            "_done": done}
+    return [{k: v for k, v in r.items() if k != "_done"} for r in out.values()]
 
 
 def print_plan(cell: Cell, plan: Plan) -> None:
@@ -1170,8 +1220,11 @@ class Copier:
             self.expected["integration_keys"] = self.insert(conn, "integration_keys", rows)
             self.expected["pr_events"] = self.insert(conn, "pr_events",
                                                      pr_event_rows(self.cell, self.args.pr_events_since))
+            self.expected["pull_requests"] = self.insert(conn, "pull_requests",
+                                                         open_pr_rows(self.cell, self.drop_ids))
         say(f"  built integration_keys {n(self.expected['integration_keys'])}, "
-            f"pr_events {n(self.expected['pr_events'])}")
+            f"pr_events {n(self.expected['pr_events'])}, "
+            f"pull_requests {n(self.expected['pull_requests'])}")
 
     # ── sessions ──
     def sessions(self) -> None:
@@ -1530,6 +1583,16 @@ def verify(cell: Cell, out: Out, args, expected: dict | None, rebuilt: set) -> l
                 col = "id" if name == "projects" else project_column(cell.t(src))
                 w = (lambda c: lambda t: t.c[c].is_(None) | t.c[c].not_in(drop))(col) if col and drop else None
                 expected[name] = cell.count(src, w)
+    # pull requests: every open one a ticket links has its row. Only that it is there: a 2.0 cell
+    # started on the output before --verify may have merged one, linked it to another ticket or
+    # added others since
+    want = {(r["repo"], r["number"]) for r in open_pr_rows(cell, set(drop))}
+    pt_ = out.t("pull_requests")
+    with out.engine.connect() as c:
+        got = {(r[0], int(r[1])) for r in c.execute(select(pt_.c.repo, pt_.c.number))}
+    if want - got:
+        fails.append(f"pull_requests: {len(want - got)} of the {len(want)} open pull requests the "
+                     f"tickets link have no row (first {sorted(want - got)[0]})")
     for name in sorted(expected):
         got = out.count(name)
         if got != expected[name]:
