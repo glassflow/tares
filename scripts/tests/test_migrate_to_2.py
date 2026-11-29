@@ -230,9 +230,17 @@ def content_checks(label: str, out: str, pg: bool):
     ready = q(e, "SELECT ready_at FROM session_rollup_state WHERE name = 'usage_hourly'")
     ck(f"{label}: session_usage_hourly is built and ready",
        q(e, "SELECT count(*) FROM session_usage_hourly")[0][0] > 0 and ready and ready[0][0] is not None, ready)
+    # each fixture has its own ids: the item is the open one a station asked, its crew one that has
+    # a station of that name, and the person that crew's
+    placed = [tuple(r) for r in q(e, "SELECT d.id, d.crew_id, d.crew_person_id, c.person_id FROM desk_items d "
+                                     "JOIN crews c ON c.id = d.crew_id WHERE d.state = 'open'")]
+    crew_of = {tuple(r) for r in q(e, "SELECT s.station, s.crew_id FROM session_stations s")}
+    asked = {r[0]: (r[1], r[2]) for r in q(e, "SELECT id, station, asked_by FROM desk_items WHERE state = 'open'")}
     ck(f"{label}: the open desk item a station asked is placed with the station's crew (TR-1835)",
-       [tuple(r) for r in q(e, "SELECT crew_id, crew_person_id FROM desk_items WHERE id = 'dk_cc44254c28'")]
-       == [("c_37927fa14f", "local")], q(e, "SELECT id, crew_id, crew_person_id FROM desk_items"))
+       len(placed) == 1 and all(person == crew_person and (
+           (asked[did][0], cid) in crew_of or (asked[did][1], cid) in crew_of)
+           for did, cid, person, crew_person in placed),
+       (placed, q(e, "SELECT id, station, asked_by, crew_id, crew_person_id FROM desk_items")))
     ck(f"{label}: no 1.x table is left",
        not [t for t in sa.inspect(e).get_table_names() if t in ("usecases", "catalog_sources", "skills",
                                                                 "session_moves", "session_store_copies")])
