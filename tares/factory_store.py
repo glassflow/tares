@@ -3140,43 +3140,40 @@ class FactoryStore:
 
     def _pr_write(self, conn, repo: str, number: int, link: dict, facts: dict, at,
                   create: bool = True) -> bool:
-        """Write one pull request's row in the caller's transaction: `link` (repo_name, project,
-        ticket) always, `facts` when `at` is not older than the row's `synced_at`. A row is made
-        when there is none and `create` (a new one is open until a fact says otherwise). Returns
-        whether a row was written."""
+        """Write one pull request's row in the caller's transaction, in one statement: `link`
+        (repo_name, project, ticket: a value or a subquery) always, `facts` when `at` is not older
+        than the row's `synced_at` (or `at` is None, which leaves `synced_at` as it was). A row is
+        made when there is none and `create` (a new one is open until a fact says otherwise).
+        Returns whether a row was written."""
         p = prs_table
         now = now_utc()
-        have = conn.execute(select(p.c.synced_at).where(
-            p.c.repo == repo, p.c.number == number)).first()
-        if have is None:
-            if not create:
-                return False
-            conn.execute(self.sessions_db.upsert(p).values(
-                repo=repo, number=number, state="open", updated_at=now, **link,
-                **({"linked_at": now} if link.get("ticket") else {})
-            ).on_conflict_do_nothing(index_elements=["repo", "number"]))
-            have = (None,)
-        values = dict(link)
+        values = {**link, "updated_at": now}
         if link.get("ticket"):
             values["linked_at"] = now
-        if facts and (at is None or have[0] is None or at >= have[0]):
-            values.update(facts)
-            if at is not None:
-                values["synced_at"] = at
-        if not values:
-            return True
-        values["updated_at"] = now
-        conn.execute(update(p).where(p.c.repo == repo, p.c.number == number).values(values))
+        newer = None if at is None else or_(p.c.synced_at.is_(None), p.c.synced_at <= literal(at, UTCDateTime()))
+        for k, v in facts.items():
+            values[k] = v if newer is None else case((newer, literal(v, p.c[k].type)), else_=p.c[k])
+        if facts and newer is not None:
+            values["synced_at"] = case((newer, literal(at, UTCDateTime())), else_=p.c.synced_at)
+        if not create:
+            res = conn.execute(update(p).where(p.c.repo == repo, p.c.number == number).values(values))
+            return bool(res.rowcount)
+        first = {**link, **facts, "repo": repo, "number": number, "state": facts.get("state", "open"),
+                 "updated_at": now, "synced_at": at if facts else None,
+                 **({"linked_at": now} if link.get("ticket") else {})}
+        ins = self.sessions_db.upsert(p).values(first)
+        conn.execute(ins.on_conflict_do_update(index_elements=["repo", "number"], set_=values))
         return True
 
     def _pr_from_ticket(self, conn, tid: str, pr) -> None:
         """A ticket's `pr` was written (store.update_ticket, in its transaction): the pull request's
-        row names the ticket and its project, and takes the snapshot's facts. A snapshot whose
-        read failed (`error`) holds the last facts, not fresh ones: only the link is written."""
+        row names the ticket and its project, and takes the snapshot's facts, in one statement. A
+        snapshot whose read failed (`error`) holds the last facts, not fresh ones: only the link is
+        written."""
         repo, number = pr_columns(pr)
         if repo is None or number is None:
             return
-        project = conn.execute(select(tickets_table.c.project).where(tickets_table.c.id == tid)).scalar()
+        project = select(tickets_table.c.project).where(tickets_table.c.id == tid).scalar_subquery()
         link = {"repo_name": str(pr.get("repo")).strip(), "project": project, "ticket": tid}
         facts = {} if pr.get("error") else self.pr_facts(pr)
         self._pr_write(conn, repo, number, link, facts, self._pr_time(pr.get("checked_at")))
