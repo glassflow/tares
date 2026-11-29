@@ -33,6 +33,10 @@ The rules:
   GROWS names it with the reason it grows; an entry in GROWS for a route that no longer grows fails. A
   route that makes fewer there is printed: a branch the grown cell's data does not reach.
 
+- The waiting list of a project's page (TR-1832): the statements `factory_home.project_waiting` runs
+  inside the project routes (WAITING), held to WAITING_BUDGET on both cells, each one naming its
+  project, so the list costs the same however many projects the cell has.
+
 Postgres only: without TARES_TEST_PG it prints a line and passes. The two cells are seeded and read in
 two child processes at once (`--cell factory` and `--cell grown`), each writing its counts to a file.
 `--record` prints BUDGET and GROWS as measured, for a PR that moves a count (it says why).
@@ -113,6 +117,13 @@ def group_of(name: str) -> str:
     return "polled" if name in POLLED else "per_ticket" if name in PER_TICKET else "console"
 
 
+# The project page's waiting list (factory_home.project_waiting, TR-1832): the routes it is measured
+# in, and how many statements it may run there. Each builder reads its own project's rows: the open
+# spec questions, the grants waiting, the open desk, the stations stopped at a prompt, the merge
+# queue's asks, and the crews of the stations that asked on the desk.
+WAITING = {"project": "p", "project_big": "bp"}
+WAITING_BUDGET = {"project": 6, "project_big": 6}
+
 # Routes allowed to make more round trips on the grown cell, each with why. Empty since TR-1830: every
 # route reads each table once, whatever the size of the cell.
 GROWS: dict = {}
@@ -125,12 +136,8 @@ REPEATS: dict = {
     "crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "crew_crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "projects": {"tickets": (3, "the tickets, their progress counted in SQL (a GROUP BY), and the repos of each project")},
-    "project": {"assumptions": (2, "the cell's open assumptions for the waiting list, and the Crew questions box's one row: the open count and the first question (TR-1844)")},
-    "project_big": {"assumptions": (2, "the cell's open assumptions for the waiting list, and the Crew questions box's one row: the open count and the first question (TR-1844)")},
-    "project_tickets": {"tickets": (2, "the board's projects, and the tickets in review of every project for the review queue (a rule-2 miss the report names)")},
-    "project_tickets_list": {"tickets": (2, "the board's projects, and the tickets in review of every project for the review queue (a rule-2 miss the report names)")},
-    "tickets": {"tickets": (2, "the board's projects, and the tickets in review of every project for the review queue (a rule-2 miss the report names)")},
-    "tickets_list": {"tickets": (2, "the board's projects, and the tickets in review of every project for the review queue (a rule-2 miss the report names)")},
+    "project": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)")},
+    "project_big": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)")},
     "project_merge_queue": {"merge_queue": (3, "the open rows (a set), the rows sent back and the merged rows: three filters, of every project")},
     "project_docs": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
     "project_doc_open": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
@@ -159,26 +166,29 @@ BUDGET: dict = {
     "capabilities": (2, 2),
     "brain": (5, 5),
     "setup_progress": (10, 10),
-    "home": (27, 27),
+    "home": (20, 20),
     "answers": (5, 5),
     "answer_item": (5, 5),
-    "projects": (26, 28),
-    "project": (26, 26),
-    "project_big": (26, 26),
+    "projects": (19, 21),
+    # TR-1838: the Pull requests box reads the project's rows of the pull request table (one more)
+    "project": (25, 25),
+    "project_big": (25, 25),
     "milestone_summary": (12, 12),
     "other_project_summary": (7, 7),
-    "project_github": (7, 7),
+    # TR-1838: the tab reads its pull requests with their tickets in one statement, no ticket list
+    # and no reviews
+    "project_github": (5, 5),
     "project_people": (5, 5),
     "project_secrets": (4, 4),
     "project_calls": (7, 7),
     "project_merge_queue": (16, 16),
     "project_docs": (7, 7),
     "project_doc_open": (7, 7),
-    "project_tickets": (24, 24),
+    "project_tickets": (19, 19),
     "ticket": (13, 13),
     "ticket_big": (17, 17),
-    "tickets": (24, 24),
-    "tickets_list": (24, 24),
+    "tickets": (19, 19),
+    "tickets_list": (19, 19),
     "reviews": (13, 13),
     "report": (12, 16),
     "crew": (15, 15),
@@ -209,8 +219,8 @@ BUDGET: dict = {
     "me_slack": (3, 3),
     "slack_bot_token": (2, 2),
     "slack_signing_secret": (2, 2),
-    "home_team": (27, 27),
-    "project_tickets_list": (24, 24),
+    "home_team": (20, 20),
+    "project_tickets_list": (19, 19),
     "reviews_project": (13, 13),
     "report_plain": (12, 16),
     "factory_integrations": (4, 4),
@@ -266,6 +276,10 @@ def grown_shape(base: dict) -> dict:
     mix["handovers_finished"] = t["handovers"]      # every finished project with tickets, and the open ones
     t["people"] += 20
     return s
+
+
+import contextvars as _cv
+WAITING_SEEN: _cv.ContextVar = _cv.ContextVar("waiting_seen", default=None)
 
 
 def table_names() -> set:
@@ -335,11 +349,32 @@ async def read_cell(which: str, out_path: str) -> None:
     app = make_app()
     store = pt.STORE = app.state.store
     counter: contextvars.ContextVar = contextvars.ContextVar("round_trip_statements", default=None)
+    waiting: contextvars.ContextVar = contextvars.ContextVar("waiting_statements", default=None)
 
     def seen(conn, cursor, statement, parameters, context, executemany):
         got = counter.get()
         if got is not None:
             got.append(statement)
+        w = waiting.get()
+        if w is not None:
+            w.append((statement, repr(parameters)))
+
+    # the project page's waiting list, measured inside its route (WAITING)
+    from tares import factory_home as fh
+    real_waiting = fh.project_waiting
+
+    def counted_waiting(*a, **kw):
+        got = waiting.get()
+        token = waiting.set([] if got is None else got)
+        try:
+            return real_waiting(*a, **kw)
+        finally:
+            spent = waiting.get()
+            waiting.reset(token)
+            took = WAITING_SEEN.get()
+            if took is not None:
+                took.extend(spent)
+    fh.project_waiting = counted_waiting
 
     known = table_names()
     root = {"Authorization": f"Bearer {pt.TOKEN}"}
@@ -402,6 +437,8 @@ async def read_cell(which: str, out_path: str) -> None:
                     await quiet_wire()
                     stmts: list = []
                     here: list = []
+                    in_waiting: list = []
+                    w_token = WAITING_SEEN.set(in_waiting)
                     loop_token = session_store.ON_LOOP_HERE.set(here)
                     token = counter.set(stmts)
                     before = wire.counts()
@@ -409,6 +446,7 @@ async def read_cell(which: str, out_path: str) -> None:
                         resp = await cx.get(path)
                     finally:
                         counter.reset(token)
+                        WAITING_SEEN.reset(w_token)
                         session_store.ON_LOOP_HERE.reset(loop_token)
                     await asyncio.sleep(0.02)
                     trips = wire.since(before, wire.counts())
@@ -426,6 +464,12 @@ async def read_cell(which: str, out_path: str) -> None:
                     # the statements of a table read more than once, to name them when a check fails
                     rec["repeated"] = {t: [" ".join(x.split())[:160] for x in stmts if t in main_tables(x)]
                                        for t, n in rec["per_table"].items() if n > 1}
+                    if name in WAITING:
+                        uid = ids[WAITING[name]]
+                        rec["waiting"] = {"statements": len(in_waiting),
+                                          "unnamed": [" ".join(x.split())[:160] for x, params in in_waiting
+                                                      if uid not in params],
+                                          "tables": sorted({t for x, _ in in_waiting for t in main_tables(x) if t in known})}
                     seen.add((rec["round_trips"], rec["statements"]))
                     if best is None or (rec["round_trips"], rec["statements"]) < (best["round_trips"], best["statements"]):
                         best = rec
@@ -549,6 +593,22 @@ def check(cells: dict) -> None:
         print("\n  statements on the event loop during the run (a route's or a background job's), by where:")
         for where, n in sorted(base["on_loop_anywhere"].items(), key=lambda x: -x[1]):
             print(f"    {n:>5}  {where}")
+    print("\n  the project page's waiting list (TR-1832)")
+    for name, budget in WAITING_BUDGET.items():
+        r = base["routes"].get(name) or {}
+        w = r.get("waiting")
+        if w is None:
+            ck(f"{name}: its waiting list was measured", False)
+            continue
+        print(f"  {name:<28} {w['statements']:>4} statements: {', '.join(w['tables'])}")
+        ck(f"{name}: the waiting list runs {w['statements']} statements, within {budget}", w["statements"] <= budget)
+        ck(f"{name}: the waiting list's budget is not above what it runs", w["statements"] >= budget,
+           f"lower WAITING_BUDGET[{name!r}] to {w['statements']}")
+        ck(f"{name}: every statement of the waiting list names the project", not w["unnamed"], w["unnamed"])
+        g = (cells.get("grown") or {}).get("routes", {}).get(name, {}).get("waiting")
+        if g is not None:
+            ck(f"{name}: the waiting list runs as many statements on the grown cell",
+               g["statements"] == w["statements"], f"{w['statements']} on the factory cell, {g['statements']} on the grown one")
     grown = cells.get("grown")
     if grown is None:
         return

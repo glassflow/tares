@@ -78,7 +78,7 @@ export interface RowState { busy?: HomeVerb; error?: string; copied?: boolean }
 type OnAction = (a: HomeAction, item?: HomeItem) => void;
 
 const BUSY_LABEL: Partial<Record<HomeVerb, string>> = {
-  keep_assumptions: "Keeping...", allow: "Allowing...", close: "Closing...", agree: "Agreeing...",
+  keep_assumptions: "Keeping...", keep_batch: "Keeping...", allow: "Allowing...", close: "Closing...", agree: "Agreeing...",
   answer: "Sending...", choose: "Sending...", decline: "Declining...", later: "Moving...",
   approve_merge: "Approving...", accept_milestone: "Accepting...",
 };

@@ -8,8 +8,8 @@
  * (at most 3, with a link to all of them). Milestones has a compact row per milestone with its counts,
  * Calls the calls the crew made (Keep or Overturn), Decisions your decisions, Settings the icon, the
  * plan, the repos and Delete; no page offers the command for a builder's session (TR-1837). A button
- * that opens another page uses the address the cell sends. Close asks first. A project with every
- * ticket merged says "Ready to close" and can be closed from the header or from the Waiting list.
+ * that opens another page uses the address the cell sends. Close is on Settings and asks first; it closes
+ * the project whatever its tickets say, and nothing on the page asks to close it (TR-1832).
  * An old ticket or doc link, a project that is not a factory project and an address with no project
  * show today's project page. Every state shows only words from words.json and none scrolls
  * sideways at 390 px.
@@ -137,7 +137,7 @@ async function waitFor(url, tries = 100) {
     // the project's pages hide the main menu, as Settings does; Back is the way out (Projects on a fresh load)
     ck("the main menu is hidden and Back leads to Projects", (await page.getByTestId("edition-menu").count()) === 0
        && (await T("project-back").getAttribute("href")) === "/projects" && (await txt(T("project-back"))) === "Back");
-    ck("no Close button while tickets are open", (await T("project-close").count()) === 0);
+    ck("no Close button on Overview: closing is on Settings (TR-1832)", (await T("project-close").count()) === 0);
     const steps = T("project-steps").locator("li");
     ck("four stages, Build is the current one, Spec is done",
        (await steps.count()) === 4 && (await steps.nth(1).getAttribute("aria-current")) === "step" &&
@@ -163,7 +163,8 @@ async function waitFor(url, tries = 100) {
        && (await T("waiting-row").first().getAttribute("data-kind")) !== "milestone_to_check", await T("waiting-row").first().getAttribute("data-kind"));
     ck("all four show: nothing that waits is behind a button here", (await T("waiting-row").count()) === 4 && (await T("waiting-more").count()) === 0,
        String(await T("waiting-row").count()));
-    ck("nothing here opens Home, so there is no note about arrows", !(await txt(T("waiting"))).includes("Buttons with an arrow"));
+    ck("the PR's Merge is done on Home, so the note about arrows shows",
+       (await txt(T("waiting"))).includes("Buttons with an arrow"), await txt(T("waiting")));
     const row = (kind) => T("waiting-row").and(page.locator(`[data-kind=${kind}]`));
     ck("a question: Answer opens the desk of this project", (await row("question").getByRole("link", { name: "Answer" }).getAttribute("href")) === `/projects/${y}#desk-D1`);
     ck("a permission: Answer opens the request, and the command is code",
@@ -171,11 +172,14 @@ async function waitFor(url, tries = 100) {
        && (await row("permission").locator("code[data-words-exempt]").innerText()) === "gh pr merge 13 --squash");
     ck("a permission: Allow is done here, a button with no arrow (TR-1074)", (await row("permission").getByTestId("waiting-allow").count()) === 1
        && !(await txt(row("permission").getByTestId("waiting-allow"))).includes("↗"));
-    ck("calls to confirm: Read them opens the project's calls page",
-       (await row("calls_to_confirm").getByRole("link", { name: "Read them" }).getAttribute("href")) === `/projects/${y}/calls`);
-    ck("calls to confirm: each call on its own line", (await row("calls_to_confirm").getByTestId("detail-lines").locator("li").count()) === 2);
+    const batch = T("waiting-row").filter({ hasText: "2 crew answers to confirm" });
+    ck("the crew's answers, as their desk question: Change some opens the project's calls page (TR-1832)",
+       (await batch.getByRole("link", { name: "Change some" }).getAttribute("href")) === `/projects/${y}/calls`);
+    ck("the crew's answers: each call on its own line", (await batch.getByTestId("detail-lines").locator("li").count()) === 2);
     ck("Keep both is done here: a button, no arrow, no trip to Home",
-       (await row("calls_to_confirm").getByTestId("waiting-keep").count()) === 1 && !(await txt(row("calls_to_confirm").getByTestId("waiting-keep"))).includes("↗"));
+       (await batch.getByTestId("waiting-keep").count()) === 1 && !(await txt(batch.getByTestId("waiting-keep"))).includes("↗"));
+    ck("the merge the queue asks for is one row with the PR, not a question of its own",
+       !(await txt(T("waiting"))).includes("Merge PR #13"), await txt(T("waiting")));
     await checkWords(page, ck, "project-y waiting, three shown");
 
     ck("1 PR to review: Review opens the reviews of this project",
@@ -568,25 +572,23 @@ async function waitFor(url, tries = 100) {
       await c.close();
     }
 
-    // ── 2. project-z: ready to close ────────────────────────────────────────────────────────────
+    // ── 2. project-z: every ticket merged, closed from its Settings (TR-1832) ──────────────────────
     const z = ids["project-z"];
     await open(page, z);
-    ck("project-z says Ready to close, in the chip and the header button",
-       (await raw(T("project-chip"))) === "Ready to close" && (await T("project-close").count()) === 1);
+    ck("project-z says Ready to close in the chip, with no Close on Overview",
+       (await raw(T("project-chip"))) === "Ready to close" && (await T("project-close").count()) === 0);
     ck("every stage is at Done", (await steps.nth(3).getAttribute("aria-current")) === "step");
-    const ready = T("waiting-row").and(page.locator("[data-kind=signoff]"));
-    ck("the Waiting list asks to close the project, in its own words",
-       (await raw(ready)).includes("Close the project?") && (await txt(ready)).includes("All 3 tickets are merged") && (await txt(ready)).includes("Close the project when you have checked the result."), await txt(ready));
-    // the cell's own row (a Close button and an Open project link to this very page): one Close, no self link
-    ck("the Ready to close row has one Close button and no link to this page",
-       (await ready.count()) === 1 && (await ready.getByTestId("waiting-close").count()) === 1
-       && (await ready.getByRole("link").count()) === 0 && !(await txt(ready)).includes("Open project"), await txt(ready));
-    ck("no separate milestone item: a project ready to close folds them into Ready to close (TR-1017)",
-       (await T("waiting-row").and(page.locator("[data-kind=milestone_to_check]")).count()) === 0);
-    ck("Waiting counts the one", (await txt(T("waiting-count"))) === "1 thing", await txt(T("waiting-count")));
+    ck("nothing on the Waiting list asks to close it", (await T("waiting-row").and(page.locator("[data-kind=signoff]")).count()) === 0
+       && !(await txt(T("factory-project"))).includes("Close the project?"));
     ck("with no builder at work there is no Work on it yourself", (await T("terminal-open").count()) === 0);
-    await checkWords(page, ck, "project-z ready");
+    await checkWords(page, ck, "project-z all merged");
     await shot(page, "live-ready-1440.png");
+    await open(page, z, "", "settings");
+    const closePart = T("close-project");
+    ck("Settings has Close project beside Delete project",
+       (await closePart.getByTestId("project-close").count()) === 1 && (await T("delete-project").count()) === 1
+       && (await txt(T("close-project-text"))) === "It moves to Done, whatever its tickets say. Handing it to the crew again opens it.",
+       await txt(closePart));
     const finishPosts = [];
     page.on("request", (req) => { if (req.method() === "POST" && req.url().endsWith("/finish")) finishPosts.push(req.postData()); });
     await T("project-close").click();
@@ -600,10 +602,10 @@ async function waitFor(url, tries = 100) {
     await dialog.waitFor({ state: "hidden" });
     ck("Cancel closes nothing", finishPosts.length === 0);
     await page.route(`**/api/projects/${z}/finish`, (r) => r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: SERVER_WORDS }) }));
-    await ready.getByTestId("waiting-close").click();
+    await T("project-close").click();
     await dialog.getByTestId("close-confirm").click();
     await T("close-error").waitFor();
-    ck("a refusal shows the cell's sentence under the heading and the project stays open",
+    ck("a refusal shows the cell's sentence and the project stays open",
        (await txt(T("close-error"))) === `The project was not closed. ${SERVER_WORDS}` && (await T("project-close").count()) === 1 && (await dialog.count()) === 0, await txt(T("close-error")));
     await checkWords(page, ck, "close refused");
     await shot(page, "live-closeerr-1440.png");
@@ -613,9 +615,14 @@ async function waitFor(url, tries = 100) {
     await dialog.getByTestId("close-confirm").click();
     await page.getByText("project-z is closed. It moved to Done.").first().waitFor();
     await settle(page);
-    ck("Close sends one finish, with words", finishPosts.length === 1 && JSON.parse(finishPosts[0]).words === "Closed from the project page", JSON.stringify(finishPosts));
-    ck("the page now says Done, with no Close and an empty Waiting list",
-       (await raw(T("project-chip"))) === "Done" && (await T("project-close").count()) === 0 && (await txt(T("waiting-empty"))) === "Nothing waits for you in this project.");
+    ck("Close sends one finish, with words, whatever the tickets say",
+       finishPosts.length === 1 && JSON.parse(finishPosts[0]).words === "Closed from the project page"
+       && JSON.parse(finishPosts[0]).with_open_tickets === true, JSON.stringify(finishPosts));
+    ck("Settings now says it is closed, with no Close button", (await T("project-close").count()) === 0
+       && (await txt(T("close-project-text"))).startsWith("It is closed and listed under Done."), await txt(T("close-project-text")));
+    await open(page, z);
+    ck("the page now says Done, with an empty Waiting list",
+       (await raw(T("project-chip"))) === "Done" && (await txt(T("waiting-empty"))) === "Nothing waits for you in this project.");
     ck("a finished project has every stage done", (await steps.evaluateAll((l) => l.every((x) => x.textContent.trim().startsWith("✓")))));
     await checkWords(page, ck, "project-z finished");
     await shot(page, "live-finished-1440.png");
@@ -637,7 +644,7 @@ async function waitFor(url, tries = 100) {
     await open(page, ids["project-p"], "", "milestones");
     ck("a project with no milestones has no filter for them", (await txt(T("milestones-empty"))).startsWith("No milestones yet.") && (await page.locator("select, [role=combobox]").count()) === 0);
     await open(page, ids["project-d"]);
-    ck("a finished project (closed before) says Done and has no Close", (await raw(T("project-chip"))) === "Done" && (await T("project-close").count()) === 0);
+    ck("a finished project (closed before) says Done", (await raw(T("project-chip"))) === "Done" && (await T("project-close").count()) === 0);
     ck("and says nothing is moving, all tickets merged", (await txt(T("moving-empty"))) === "Nothing is moving. All 2 tickets are merged.", await txt(T("moving-empty")));
 
     // an old ticket or doc link, a project that is not a factory project and an address with no
@@ -750,21 +757,28 @@ async function waitFor(url, tries = 100) {
                && (await txt(q("moving-more"))).startsWith("4 more tickets are moving.") && (await txt(q("summary-milestones"))).includes("All 3 milestones"),
                `${await txt(q("moving-more"))} | ${await txt(q("summary-milestones"))}`);
             ck("building: the tracker link opens the tracker", (await q("tracker-link").getAttribute("href")) === "https://example.com/tickets" && (await txt(q("tracker-link"))).startsWith("Tickets in GitHub"));
-            ck("building: no Close button", (await q("project-close").count()) === 0);
+            ck("building: no Close button on Overview", (await q("project-close").count()) === 0);
           } else if (name === "spec") {
             ck("spec: Not started at the Spec stage, with no tickets", (await raw(q("project-chip"))) === "Not started" && (await q("moving-empty").count()) === 1 && (await q("terminal-open").count()) === 0);
           } else if (name === "ready" || name === "dialog" || name === "fail") {
-            ck(`${name}: Ready to close, with the Close button`, (await raw(q("project-chip"))) === "Ready to close" && (await q("project-close").count()) === 1
-               && (await raw(q("waiting-row").and(p.locator("[data-kind=signoff]")))).includes("Close the project?"));
+            ck(`${name}: Ready to close in the chip, nothing on Overview asks to close it`, (await raw(q("project-chip"))) === "Ready to close"
+               && (await q("project-close").count()) === 0 && (await q("waiting-row").and(p.locator("[data-kind=signoff]")).count()) === 0);
+            // Close is on Settings (TR-1832): the same sample, there
+            await p.goto(`${BASE}/projects/uc_sample/settings?sample=${name}`, { waitUntil: "load" });
+            await q("settings-page").waitFor();
+            await settle(p);
+            ck(`${name} settings: no sideways scroll`, (await overflow(p)) <= 0, String(await overflow(p)));
+            await checkWords(p, ck, `${name} settings`);
             if (name === "ready") {
               await q("project-close").click();
               await q("close-confirm").click();
               await p.getByText("project-z is closed. It moved to Done.").first().waitFor();
-              ck("ready: Close moves the sample to Done", (await raw(q("project-chip"))) === "Done" && (await q("project-close").count()) === 0);
+              ck("ready: Close moves the sample to Done", (await q("project-close").count()) === 0
+                 && (await txt(q("close-project-text"))).startsWith("It is closed"));
             } else if (name === "dialog") {
               ck("dialog: asks to close project-z", (await p.getByRole("dialog").innerText()).includes("Close project-z?"));
             } else {
-              ck("fail: the refusal is under the heading", (await txt(q("close-error"))) === `The project was not closed. ${SERVER_WORDS}`);
+              ck("fail: the refusal is shown", (await txt(q("close-error"))) === `The project was not closed. ${SERVER_WORDS}`);
               await q("project-close").click();
               await q("close-confirm").click();
               await q("close-error").waitFor();

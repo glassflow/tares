@@ -161,7 +161,6 @@ export interface FactoryProjectData {
   /** The repos handed over to the crew, by name. */
   repos?: string[];
   linked: { tickets_in: "Linear" | "GitHub" | null; url: string | null };
-  can_close: boolean;
   /** Kept for later: off the home until someone starts it. `can_later` when it may be kept for later now. */
   later?: boolean;
   can_later?: boolean;

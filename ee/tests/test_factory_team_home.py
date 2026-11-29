@@ -213,8 +213,8 @@ async def main():
         seen = []
         real_items = th.HomeRead.items
 
-        def watching_items(self):
-            got = real_items(self)
+        def watching_items(self, only=None):
+            got = real_items(self, only)
             if not seen:
                 seen.append((got, [(i, i.get("actions")) for i in got]))
             return got
@@ -345,11 +345,9 @@ async def main():
                                 "head": "aaaaaaa1111"})
         store.add_review(shop, pr_t, None, "aaaaaaa1111", "pass", "ran the tests", None,
                          "crew-reviewer", [], {}, factory_mod.finding_kind, now_utc())
-        k = by_kind(await home("kim"))
-        pr = (k.get("prs_to_review") or [{}])[0]
-        ck("it is in Kim's list, Kim leads Shop", len(k.get("prs_to_review", [])) == 1
-           and pr["project"] == {"id": shop, "name": "Shop"}, k)
-        ck("not in Lee's, who is not in Shop", "prs_to_review" not in by_kind(await home("lee")))
+        lists = [by_kind(await home(who)) for who in ("alex", "kim", "lee")]
+        ck("nobody's list has it until the merge queue asks for the merge (TR-1832)",
+           all("prs_to_review" not in k for k in lists))
 
         print("== the merge asked of someone else, then of the PR's own person (TR-1450) ==")
         from tares import merge_queue as mq
@@ -359,13 +357,15 @@ async def main():
                            person_id=pid["alex"])
         row = store.merge_queue_add("acme/api", "main", 7, "aaaaaaa1111", pr_t, shop)
         mq._ask(store, row, store.get_ticket(shop, pr_t))
-        k = by_kind(await home("kim"))
-        pr = (k.get("prs_to_review") or [{}])[0]
-        ck("the queue asks Alex: Kim's PR item keeps Review, no Merge",
-           [a.get("do") for a in pr.get("actions", [])] == [None], pr.get("actions"))
+        ck("the queue asks Alex: not in Kim's list", "prs_to_review" not in by_kind(await home("kim")))
         asked = store.get_desk_item(store.merge_queue_get(row["id"])["desk_item"])
-        ck("and Alex has the queue's question", f"desk:{asked['label']}" in [
-            i["id"] for i in (await home("alex"))["waiting_for_you"]])
+        wa = (await home("alex"))["waiting_for_you"]
+        pa = next((i for i in wa if i["kind"] == "prs_to_review"), {})
+        ck("Alex has it, the PR and the queue's question as one item that merges in one tap",
+           pa.get("project") == {"id": shop, "name": "Shop"}
+           and (pa.get("actions") or [{}])[0].get("do") == "approve_merge"
+           and f"desk:{asked['label']}" not in [i["id"] for i in wa], (pa, [i["id"] for i in wa]))
+        ck("not in Lee's, who is not in Shop", "prs_to_review" not in by_kind(await home("lee")))
         mq._withdraw(store, row, "asked again")
         store.merge_queue_update(row["id"], state="queued", desk_item=None)
         store.set_handover(shop, [{"path": "/w/shop", "name": "acme/api"}], None, None, now_utc(),
@@ -883,21 +883,24 @@ async def main():
         mine = await make_project("alex", "Alex Spec")
         store.create_doc(mine, "spec", "Spec", "What to build.")
         await ticket("alex", mine, "Alex page", "acme/web")
+        # the starting prompt is the last thing a spec writes: Orbit and Alex Spec leave draft (TR-1832)
+        for who, uid in (("kim", orbit), ("alex", mine)):
+            r = await call(who, "POST", f"/api/projects/{uid}/docs", {"kind": "start", "title": "Start", "body": "Build it."})
+            ck(f"{store.get_project(uid)['name']}: its starting prompt makes it active", r.status_code < 300
+               and store.get_project(uid)["status"] == "active", r.text[:200])
+        ck("Finished has no starting prompt: still a draft", store.get_project(fin)["status"] == "draft")
         k = by_kind(await home("kim"))
         ck("Kim leads Orbit: the spec is ready to hand to a crew", [i["title"] for i in k.get("ready_to_start", [])]
            == ["Orbit"], k.get("ready_to_start"))
-        ck("and the call the crew made on it is hers to confirm", [i["title"] for i in k.get("calls_to_confirm", [])]
-           == ["Orbit"], k.get("calls_to_confirm"))
-        ck("and Finished is ready to close", [i["title"] for i in k.get("signoff", [])
-                                              if i["id"] == f"signoff:{fin}"] == ["Finished"], k.get("signoff"))
+        ck("the crew's open call on it is no item of its own: it reaches her as a desk question (TR-1832)",
+           "calls_to_confirm" not in k, k.get("calls_to_confirm"))
+        ck("and nothing asks to close Finished: closing is on its Settings", "signoff" not in k, k.get("signoff"))
         ck("not Alex Spec, which Alex leads", "Alex Spec" not in {i["title"] for i in k.get("ready_to_start", [])})
         a = by_kind(await home("alex"))
         ck("Alex has Alex Spec to hand over, and only that", [i["title"] for i in a.get("ready_to_start", [])]
-           == ["Alex Spec"] and "calls_to_confirm" not in a and f"signoff:{fin}" not in {
-               i["id"] for i in a.get("signoff", [])}, a)
+           == ["Alex Spec"], a)
         l = by_kind(await home("lee"))
-        ck("Lee leads none of them: none of the three", not ({"ready_to_start", "calls_to_confirm"} & set(l))
-           and f"signoff:{fin}" not in {i["id"] for i in l.get("signoff", [])}, l)
+        ck("Lee leads none of them: no project to start", "ready_to_start" not in l, l)
 
         print("== a batch of calls on the desk: one step keeps them all ==")
         mk_call = lambda q, c: store.add_assumption(orbit, q, c, "a default", "", [], "orbit-build-m1", "builder", ago(hours=2))["label"]
@@ -912,9 +915,7 @@ async def main():
         ck("it keeps them in one step, or opens the calls page, and offers no free answer", row["actions"] == [
             {"label": "Change some", "primary": False, "href": f"/projects/{orbit}/calls"},
             {"label": "Keep both", "primary": True, "do": "keep_batch", "desk": kims["label"], "kept": [c1, c2]}], row["actions"])
-        lines = next(i for i in k["calls_to_confirm"] if i["title"] == "Orbit")["lines"]
-        ck("a call on a desk shows once, there, whoever's desk it is: not again in the lead's calls",
-           "8080" not in lines and "eu" not in lines and "a" not in lines, lines)
+        ck("a call on a desk shows once, there, whoever's desk it is", "calls_to_confirm" not in k)
         l = by_kind(await home("lee"))
         ck("someone who is not the lead still gets a batch addressed to them", any(i["id"] == f"desk:{lees['label']}" for i in l.get("desk", [])), l)
         r = await call("kim", "POST", f"/api/desk/{kims['label']}/reply", {"words": "Keep both", "choice": "Keep both", "standing": False, "kept": [c1]})
@@ -1051,7 +1052,7 @@ async def main():
         print("== kinds, actions and words ==")
         items = [i for i in SEEN.values() if "kind" in i]
         ck("the run saw items of every team kind", {i["kind"] for i in items} >= {
-            "question", "signoff", "grant", "desk", "milestone_to_check", "prs_to_review", "terminal"},
+            "question", "ready_to_start", "grant", "desk", "milestone_to_check", "prs_to_review", "terminal"},
            sorted({i["kind"] for i in items}))
         for i in items:
             ck(f"{i['id']} has a known kind", i["kind"] in fh.KINDS, i["kind"])

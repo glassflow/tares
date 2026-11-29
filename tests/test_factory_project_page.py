@@ -210,6 +210,8 @@ async def main():
         a2 = store.add_assumption(px, "Which logger?", "the standard one", "no new package", "", [],
                                   "crew-reviewer", "reviewer", ago(days=1))
         store.decide_assumption(a2["id"], "kept", None, None, now_utc())
+        store.add_desk_item(px, "Which colour for the links?", "", ["blue", "green"], "blue", "it reads best",
+                            "", [], False, "crew-orchestrator", [], ago(hours=3))
         store.add_decision(px, "", "Use tabs or spaces?", f"Tabs, as in {PATH}/style.md", "tabs", False, "project",
                            False, None, False, [], ago(days=3))
         store.add_decision(px, "", "Which licence?", "MIT", "MIT", False, "project", False, None, False, [],
@@ -226,6 +228,8 @@ async def main():
         ticket(py, "Import the posts", depends_on=[ty1])
         store.add_assumption(py, "Which export format?", "JSON", "it is simple", "", [], "project-y-build-m1",
                              "builder", ago(hours=5))
+        store.add_desk_item(py, "Keep the JSON export?", "", [], "keep it", "it is simple", "", [], False,
+                            "crew-orchestrator", ["A1"], ago(hours=4))
         pz = project("project-z")
         tz1 = ticket(pz, "Old idea", status="canceled")
         ticket(pz, "Replace it", depends_on=[tz1])
@@ -298,7 +302,7 @@ async def main():
                             ("agents", "Rules"), ("plan", "Plan"), ("spec", "Spec"), ("start", "Start")):
             store.create_doc(pt, kind, title, "text", by="Lee")
         fh_kind = fh.KINDS[0]
-        fh.WAITING_BUILDERS.append(lambda st, fx, now: [fh.home_item(
+        fh.WAITING_BUILDERS.append(lambda st, fx, now, only=None: [fh.home_item(
             fh_kind, label=f"Look at {PATH_T}", title=f"Check {PATH_T}src", detail=f"See {PATH_T[:-1]}/notes",
             meta=f"in {PATH_T}", since=now, now=now, project={"id": pt, "name": "project-t"},
             actions=[{"label": f"Open {PATH_T}", "href": f"/projects/{pt}", "primary": True}])])
@@ -311,7 +315,7 @@ async def main():
             ck("the top level has exactly the fields of the page",
                set(a) == {"id", "name", "icon", "can_edit_icon", "goal", "stage", "stage_label", "state", "state_label", "waiting",
                           "counts", "moving", "moving_total", "tickets_href", "next", "milestones",
-                          "calls_open", "calls_first", "decisions_total", "decisions_first", "docs", "linked", "can_close", "now",
+                          "calls_open", "calls_first", "decisions_total", "decisions_first", "docs", "linked", "now",
                           "people_count", "can_join", "docs_total", "later", "can_later", "prs_total", "prs_recent", "waiting_others",
                           "prs_counts", "repos"}, sorted(a))
             ck("the repos handed over, by name only", a["repos"] == [REPO], a["repos"])
@@ -454,12 +458,12 @@ async def main():
             ck("the project page, the ticket page and the Tickets board read no crew sessions (TR-1837)",
                got == [200] * 4 and asked == [], [got, len(asked)])
             ck("linked: tickets live in Tares", a["linked"] == {"tickets_in": None, "url": None}, a["linked"])
-            ck("can_close is false while work is open", a["can_close"] is False)
+            ck("the page no longer says whether it can close: closing is on Settings (TR-1832)", "can_close" not in a)
             ck("now is a time", bool(re.match(r"^\d{4}-\d\d-\d\dT", a["now"])), a["now"])
 
             print("== waiting holds this project only ==")
             kinds = {w["kind"] for w in a["waiting"]}
-            ck("project-x has its own item (open calls)", "calls_to_confirm" in kinds, kinds)
+            ck("project-x has its own item (a question on the desk)", "question" in kinds, kinds)
             ck("every item names project-x", a["waiting"]
                and all((w["project"] or {}).get("id") == px for w in a["waiting"]), a["waiting"])
             ry = (await cx.get(f"/api/factory/projects/{py}")).json()
@@ -517,24 +521,21 @@ async def main():
             store.update_project(pw, status="draft")
             store.set_project_kind(pw, "software_factory")
             e = (await cx.get(f"/api/factory/projects/{pw}"))
-            ck("a draft factory project is 404 too, it opens at its setup", e.status_code == 404, e.status_code)
+            ck("a draft factory project opens like any other (TR-1832)", e.status_code == 200, e.status_code)
             store.update_project(pw, status="active")
-            ck("and the same project is answered once it is past its setup", (await cx.get(f"/api/factory/projects/{pw}")).status_code == 200)
+            ck("and so does the same project once its spec is complete", (await cx.get(f"/api/factory/projects/{pw}")).status_code == 200)
             store.set_project_kind(pw, None)
 
-            print("== can_close ==")
-            ck("a fully merged project can close", (await cx.get(f"/api/factory/projects/{pm}")).json()["can_close"] is True)
-            ck("a project with work open cannot", a["can_close"] is False and ry["can_close"] is False)
-            ck("a project with every ticket canceled cannot",
-               (await cx.get(f"/api/factory/projects/{pc}")).json()["can_close"] is False)
+            print("== closing ==")
             m = (await cx.get(f"/api/factory/projects/{pm}")).json()
             ck("it is done, finished and not yet closed: state ready to close", m["stage"] == "done"
                and m["state"] == "ready_to_close" and m["state_label"] == "Ready to close", [m["stage"], m["state"]])
             r = await cx.post(f"/api/projects/{pm}/finish", json={"words": "done"})
             m = (await cx.get(f"/api/factory/projects/{pm}")).json()
-            ck("once closed it is finished and can no longer close", r.status_code == 200 and m["can_close"] is False
+            ck("once closed it is finished", r.status_code == 200
                and m["state"] == "finished" and m["state_label"] == "Done" and m["stage"] == "done",
-               [r.status_code, m["state"], m["can_close"]])
+               [r.status_code, m["state"]])
+            ck("and nothing on it asks to close it", all(w["kind"] != "signoff" for w in m["waiting"]), m["waiting"])
             ck("a milestone with an open ticket is not done",
                (await cx.get(f"/api/factory/projects/{px}")).json()["milestones"][0]["done"] is False)
 

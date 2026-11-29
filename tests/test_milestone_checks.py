@@ -7,8 +7,8 @@ accept it as it is; a crew pass with no person checks accepts it without asking;
 waits until the person says it works; "something's wrong" needs a sentence, opens a fix ticket in
 the milestone on a project whose tickets are Tares's, and the milestone leaves the person's list
 (it is the crew's work now); a crew fail never reaches the person; a station cannot record a
-person check or accept a milestone, a person cannot record a crew check; a project ready to close
-folds its milestone items into its Ready to close item, naming the ones not accepted.
+person check or accept a milestone, a person cannot record a crew check; a project whose work is
+all merged still lists its milestones to check: nothing asks to close it any more (TR-1832).
 
 Run: .venv/bin/python tests/test_milestone_checks.py
 """
@@ -160,15 +160,15 @@ async def main():
         ck("a crew fail is recorded and listed for the crew", r.json()["crew_failed"] == [1] and not r.json()["accepted"], r.json())
         ck("and never reaches the person", "project-f, M1 red" not in {i["title"] for i in await waiting()})
 
-        print("== ready to close folds the milestone items ==")
+        print("== a project whose work is all merged still lists its milestones (TR-1832) ==")
         pr = project("project-r")
         milestone(pr, "M1 a", [{"check": "pytest"}])
         milestone(pr, "M2 b", [{"check": "pytest"}, {"check": "Look at it", "for": "person"}])
         w = await waiting()
         titles = [i["title"] for i in w]
-        ck("no milestone items for a project ready to close", not any(t.startswith("project-r, ") for t in titles), titles)
-        rc = next((i for i in w if i["title"] == "project-r"), None)
-        ck("its Ready to close names the milestones not accepted", rc and "M1 and M2 are not accepted yet." in rc["detail"], rc)
+        ck("its milestones to check are listed, one item each",
+           "project-r, M1 a" in titles and "project-r, M2 b" in titles, titles)
+        ck("and nothing asks to close it", all(i["kind"] != "signoff" for i in w), [i["kind"] for i in w])
 
         print("== bad input ==")
         r = await call("POST", f"/api/projects/{px}/milestones/{m_crew}/checks/9", {"result": "pass"}, crew)

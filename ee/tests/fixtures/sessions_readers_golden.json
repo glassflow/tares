@@ -1158,7 +1158,6 @@
  "project": {
   "calls_first": null,
   "calls_open": 0,
-  "can_close": false,
   "can_edit_icon": true,
   "can_join": true,
   "can_later": false,
