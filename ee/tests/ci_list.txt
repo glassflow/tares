@@ -78,3 +78,4 @@ test_state_indexes
 test_teams_e2e
 test_ticket_assignee
 test_ticket_check_runs
+test_waiting_home_and_project_agree
