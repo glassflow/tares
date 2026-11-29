@@ -880,9 +880,13 @@ def open_pr_rows(cell: Cell, drop: set | None = None) -> list[dict]:
         if drop and project in drop:
             continue
         pr = _obj(raw)
-        name = str(pr.get("repo") or "").strip()
+        name = str(pr.get("repo") or "")          # as 2.0's pr_columns reads it: no strip
         number = pr.get("number")
-        if (not name or "\x00" in name or len(name.lower().encode("utf-8", "surrogatepass")) > 1000
+        try:
+            too_long = len(name.lower().encode("utf-8")) > 1000
+        except UnicodeEncodeError:
+            continue
+        if (not name or "\x00" in name or too_long
                 or type(number) not in (int, float) or not 0 < number <= 2**63 - 1
                 or number != int(number)):
             continue
@@ -1579,17 +1583,16 @@ def verify(cell: Cell, out: Out, args, expected: dict | None, rebuilt: set) -> l
                 col = "id" if name == "projects" else project_column(cell.t(src))
                 w = (lambda c: lambda t: t.c[c].is_(None) | t.c[c].not_in(drop))(col) if col and drop else None
                 expected[name] = cell.count(src, w)
-    # pull requests: every open one a ticket links has its row, naming that ticket and its head
-    want = sorted((r["repo"], r["number"], r["repo_name"], r["project"], r["ticket"], r["head"] or "",
-                   r["branch"] or "") for r in open_pr_rows(cell, set(drop)))
+    # pull requests: every open one a ticket links has its row. Only that it is there: a 2.0 cell
+    # started on the output before --verify may have merged one, linked it to another ticket or
+    # added others since
+    want = {(r["repo"], r["number"]) for r in open_pr_rows(cell, set(drop))}
     pt_ = out.t("pull_requests")
     with out.engine.connect() as c:
-        got = sorted((r[0], int(r[1]), r[2], r[3], r[4], r[5] or "", r[6] or "") for r in c.execute(select(
-            pt_.c.repo, pt_.c.number, pt_.c.repo_name, pt_.c.project, pt_.c.ticket, pt_.c.head,
-            pt_.c.branch).where(pt_.c.state == "open")))
-    if got != want:
-        fails.append(f"pull_requests: {len(got)} open rows, not the {len(want)} open pull requests "
-                     "the tickets link")
+        got = {(r[0], int(r[1])) for r in c.execute(select(pt_.c.repo, pt_.c.number))}
+    if want - got:
+        fails.append(f"pull_requests: {len(want - got)} of the {len(want)} open pull requests the "
+                     f"tickets link have no row (first {sorted(want - got)[0]})")
     for name in sorted(expected):
         got = out.count(name)
         if got != expected[name]:

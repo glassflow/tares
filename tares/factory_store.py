@@ -3138,18 +3138,27 @@ class FactoryStore:
             return None
         return got if got is None or got.tzinfo else got.replace(tzinfo=timezone.utc)
 
+    @classmethod
+    def _pr_fact_time(cls, pr: dict):
+        """When a snapshot's facts were true, on GitHub's clock: its `updated_at` (whole seconds, the
+        time a delivery carries too), else when Tares read it (`checked_at`, the cell's clock), for a
+        snapshot from before `updated_at` was kept."""
+        return cls._pr_time(pr.get("updated_at")) or cls._pr_time(pr.get("checked_at"))
+
     def _pr_write(self, conn, repo: str, number: int, link: dict, facts: dict, at,
-                  create: bool = True) -> bool:
+                  create: bool = True, relink: dict | None = None) -> bool:
         """Write one pull request's row in the caller's transaction, in one statement: `link`
         (repo_name, project, ticket: a value or a subquery) always, `facts` when `at` is not older
         than the row's `synced_at` (or `at` is None, which leaves `synced_at` as it was). A row is
         made when there is none and `create` (a new one is open until a fact says otherwise).
+        `relink`, when given, is what an existing row's link columns take instead of `link`.
         Returns whether a row was written."""
         p = prs_table
         now = now_utc()
-        values = {**link, "updated_at": now}
+        values = {**(link if relink is None else relink), "updated_at": now}
         if link.get("ticket"):
-            values["linked_at"] = now
+            values["linked_at"] = now if relink is None else case(
+                (relink["ticket"] == p.c.ticket, p.c.linked_at), else_=now)
         newer = None if at is None else or_(p.c.synced_at.is_(None), p.c.synced_at <= literal(at, UTCDateTime()))
         for k, v in facts.items():
             values[k] = v if newer is None else case((newer, literal(v, p.c[k].type)), else_=p.c[k])
@@ -3173,14 +3182,26 @@ class FactoryStore:
         repo, number = pr_columns(pr)
         if repo is None or number is None:
             return
-        project = select(tickets_table.c.project).where(tickets_table.c.id == tid).scalar_subquery()
-        link = {"repo_name": str(pr.get("repo")).strip(), "project": project, "ticket": tid}
+        t, p = tickets_table, prs_table
+        project = select(t.c.project).where(t.c.id == tid).scalar_subquery()
+        link = {"repo_name": str(pr.get("repo")), "project": project, "ticket": tid}
+        # the link stays on the ticket that holds it while that one is still in the work and still
+        # links this pull request (ticket_for_pr's rule): a finished ticket's re-read never takes it
+        cur = t.alias("held")
+        holds = (select(cur.c.id).where(
+            cur.c.id == p.c.ticket, cur.c.id != tid, cur.c.pr_repo == p.c.repo,
+            cur.c.pr_number == p.c.number,
+            or_(cur.c.stage.is_(None), cur.c.stage.not_in(("merged", "shipped"))),
+            or_(cur.c.status.is_(None), cur.c.status.not_in(("done", "canceled"))))
+            .correlate(p).exists())
+        relink = {"repo_name": link["repo_name"], "ticket": case((holds, p.c.ticket), else_=tid),
+                  "project": case((holds, p.c.project), else_=project)}
         facts = {} if pr.get("error") else self.pr_facts(pr)
-        self._pr_write(conn, repo, number, link, facts, self._pr_time(pr.get("checked_at")))
+        self._pr_write(conn, repo, number, link, facts, self._pr_fact_time(pr), relink=relink)
 
     def pull_request(self, repo: str, number: int) -> dict | None:
         """The row of `repo`#`number` (any case of the repo), or None."""
-        key, n = pr_columns({"repo": str(repo or "").strip(), "number": number})
+        key, n = pr_columns({"repo": repo, "number": number})
         if key is None or n is None:
             return None
         with self.sessions_db.read() as conn:
@@ -3193,7 +3214,7 @@ class FactoryStore:
         """Write what was learned of a pull request: GitHub facts (PR_FACTS) as of `at`, and the
         review verdict (`review` on `review_head`) or the CI state (`ci` on `ci_head`), each stamped
         now. Only an existing row is written unless `create`. Returns whether a row was written."""
-        key, n = pr_columns({"repo": str(repo or "").strip(), "number": number})
+        key, n = pr_columns({"repo": repo, "number": number})
         if key is None or n is None:
             return False
         facts = {k: v for k, v in cols.items() if k in self.PR_FACTS and v is not None}
@@ -3216,7 +3237,7 @@ class FactoryStore:
         k = 0
         with self._swrite, self.sessions_db.begin() as conn:
             for e in seen:
-                key, n = pr_columns({"repo": str(e.get("repo") or "").strip(), "number": e.get("number")})
+                key, n = pr_columns({"repo": e.get("repo"), "number": e.get("number")})
                 if key is None or n is None:
                     continue
                 facts = {c: e[c] for c in self.PR_FACTS if e.get(c) is not None}
@@ -3236,32 +3257,45 @@ class FactoryStore:
             review_at=at, updated_at=now_utc()))
 
     def pull_requests_to_enter(self, projects: list[str]) -> list[dict]:
-        """The merge queue's entry step (TR-1833), in one statement: the open pull requests of these
-        projects whose ticket is in review with this pull request as its own, and that have no open
-        queue row. In the projects' order of `projects`, then the ticket list's order. Each row
-        carries `project_uid` and `ticket` as the queue names them. Finished tickets are never read:
-        their pull requests are merged or closed, and the filter is on the pull request's state."""
+        """The merge queue's entry step (TR-1833), in one statement: for each ticket of these
+        projects in review, its pull request when that is open and the ticket has no open queue
+        row. The ticket comes from the tickets' own link (pr_repo, pr_number), not from the row's
+        `ticket`, so a pull request two tickets link enters for the one in review whichever wrote
+        it last. In the projects' order of `projects`, then the ticket list's order. Each row carries
+        `project_uid` and `ticket` as the queue names them. Finished tickets are never read: the
+        filter is on the stage, and their pull requests are merged or closed."""
         if not projects:
             return []
         p, t, q = prs_table, tickets_table, queue_table
-        mine = (select(p, t.c.position.label("t_position"), t.c.created_at.label("t_created"),
+        mine = (select(p, t.c.id.label("t_id"), t.c.project.label("t_project"),
+                       t.c.position.label("t_position"), t.c.created_at.label("t_created"),
                        t.c.number.label("t_number"))
-                .join(t, and_(t.c.id == p.c.ticket, t.c.project == p.c.project,
-                              t.c.pr_repo == p.c.repo, t.c.pr_number == p.c.number))
-                .where(p.c.project.in_(list(projects)), p.c.state == "open", t.c.stage == "review",
-                       ~select(q.c.id).where(q.c.ticket == p.c.ticket,
+                .join(t, and_(t.c.pr_repo == p.c.repo, t.c.pr_number == p.c.number))
+                .where(t.c.project.in_(list(projects)), t.c.stage == "review", p.c.state == "open",
+                       ~select(q.c.id).where(q.c.ticket == t.c.id,
                                              q.c.state.in_(self.MERGE_OPEN)).exists())
-                .order_by(p.c.project, t.c.position.nulls_last(), t.c.created_at.nulls_last(),
+                .order_by(t.c.project, t.c.position.nulls_last(), t.c.created_at.nulls_last(),
                           t.c.number.nulls_last(), t.c.id))
         with self.sessions_db.read() as conn:
             rows = [reads.own(dict(r._mapping)) for r in conn.execute(mine)]
-        where = {uid: i for i, uid in enumerate(projects)}
-        rows.sort(key=lambda r: where.get(r["project"], len(where)))     # stable: list order kept
         for r in rows:
+            r["ticket"], r["project"] = r.pop("t_id"), r.pop("t_project")
             for k in ("t_position", "t_created", "t_number"):
                 r.pop(k, None)
             r["project_uid"] = r["project"]
+        where = {uid: i for i, uid in enumerate(projects)}
+        rows.sort(key=lambda r: where.get(r["project"], len(where)))     # stable: list order kept
         return rows
+
+    def tickets_by_ids(self, ids) -> list[dict]:
+        """The tickets with these ids, as list_tickets gives them, in one statement (none: none)."""
+        want = sorted({x for x in ids if x})
+        if not want:
+            return []
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            return [self._ticket_row(r) for r in conn.execute(
+                select(t).where(t.c.id.in_(want)).order_by(*self._ticket_order()))]
 
     # ── merge queue (TR-856) ──────────────────────────────────────────────────
     MERGE_METHODS = ("squash", "merge", "rebase")

@@ -283,6 +283,76 @@ async def writers(app, store, person):
     del t4
 
 
+async def review_fixes(store, person):
+    print("== a pull request entered this tick waits for the ticket it depends on ==")
+    uid = setup_project(store, person, "deps")
+    repo = "o/Deps"
+    first = store.create_ticket(uid, "tares", "A goes first", repo=repo)
+    store.update_ticket(first, stage="doing")
+    after = linked(store, uid, repo, 20)
+    store.update_ticket(after, depends_on=[first])
+    CALLS.clear()
+    await merge_queue.tick(store)
+    rows = {r["pr"]: r for r in store.merge_queue_list(repo, "main")}
+    merges = [c for c in CALLS if c[0] == "PUT" and c[1].endswith("/pulls/20/merge")]
+    ck("B enters and waits for A: no merge call", 20 in rows and not merges
+       and "Waiting for" in (rows[20]["reason"] or "") and rows[20]["state"] == "queued",
+       (rows.get(20), merges))
+
+    print("== two tickets on one pull request ==")
+    uid = setup_project(store, person, "shared")
+    repo = "o/Shared"
+    b = linked(store, uid, repo, 7)
+    a = store.create_ticket(uid, "tares", "A, canceled", repo=repo)
+    store.update_ticket(a, status="canceled", pr={**store.get_ticket(uid, b)["pr"],
+                                                 "checked_at": now_utc().isoformat()})
+    ck("a finished ticket's re-read leaves the link on the ticket still in the work",
+       store.pull_request(repo, 7)["ticket"] == b, store.pull_request(repo, 7))
+    repo2 = "o/Shared2"
+    a2 = store.create_ticket(uid, "tares", "A, doing", repo=repo2)
+    PRS[(repo2, 8)] = {"head": sha(8), "branch": "factory/x8", "base": "main", "state": "open",
+                       "merged": False, "draft": False}
+    snap = {"url": f"https://github.com/{repo2}/pull/8", "number": 8, "repo": repo2, "head": sha(8),
+            "branch": "factory/x8"}
+    store.update_ticket(a2, stage="doing", pr=snap)
+    b2 = store.create_ticket(uid, "tares", "B, review", repo=repo2)
+    store.update_ticket(b2, stage="review", pr=snap)
+    await merge_queue.tick(store)
+    ck("B enters whichever ticket wrote the pull request last",
+       {r["pr"]: r["ticket"] for r in store.merge_queue_list(repo, "main")}.get(7) == b
+       and {r["pr"]: r["ticket"] for r in store.merge_queue_list(repo2, "main")}.get(8) == b2,
+       (store.merge_queue_list(repo, "main"), store.merge_queue_list(repo2, "main")))
+
+    print("== a delivery and a read in the same second ==")
+    uid = setup_project(store, person, "clock")
+    repo = "o/Clock"
+    t = linked(store, uid, repo, 30)
+    store.update_ticket(t, pr={**store.get_ticket(uid, t)["pr"], "head": sha(30, 1),
+                               "updated_at": "2026-11-29T10:00:00Z",
+                               "checked_at": "2026-11-29T10:00:00.900000+00:00"})
+    from datetime import datetime, timezone
+    sec = datetime(2026, 11, 29, 10, 0, 0, tzinfo=timezone.utc)
+    deliver(store, repo, 30, "synchronize", sha(30, 2), PRS[(repo, 30)]["branch"], at=sec)
+    ck("a delivery GitHub stamped in the same second as the read is taken",
+       store.pull_request(repo, 30)["head"] == sha(30, 2), store.pull_request(repo, 30))
+    deliver(store, repo, 30, "synchronize", sha(30, 3), PRS[(repo, 30)]["branch"],
+            at=sec - timedelta(seconds=1))
+    ck("one a second older is not", store.pull_request(repo, 30)["head"] == sha(30, 2))
+
+    print("== one key rule ==")
+    from sqlalchemy import select as sel
+    from tares.session_store.tables import tickets as tt
+    with store.sessions_db.read() as c:
+        keys = {(r[0], r[1]) for r in c.execute(sel(tt.c.pr_repo, tt.c.pr_number).where(
+            tt.c.pr_repo.is_not(None)))}
+    from tares.session_store.tables import pull_requests as pt
+    with store.sessions_db.read() as c:
+        rows = {(r[0], r[1]) for r in c.execute(sel(pt.c.repo, pt.c.number))}
+    ck("every row's key is a ticket's pr_repo and pr_number", rows <= keys, rows - keys)
+    ck("a lookup keys as the tickets do", store.pull_request("O/CLOCK", 30) is not None
+       and store.pull_request(" o/Clock", 30) is None)
+
+
 async def entry(store, person):
     uid = setup_project(store, person, "entry")
     repo = "o/Entry"
@@ -413,6 +483,7 @@ async def main():
     async with app.router.lifespan_context(app):
         await writers(app, store, person)
         await entry(store, person)
+        await review_fixes(store, person)
 
     def person_of(s):
         s.upsert_github_credential("main", "tok-main")

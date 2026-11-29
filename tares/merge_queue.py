@@ -642,6 +642,25 @@ def _gather(store) -> dict:
             "level": {uid: autonomy_of(store, uid) for uid in ids}}
 
 
+def _load_needed(store, g: dict) -> None:
+    """The tickets of the open rows, and the tickets they depend on, that `g` has not read: a row
+    `_enter` added this tick names a ticket whose dependencies `_gather` never looked for, and a
+    dependency left unread would read as met. One statement, only when something is missing."""
+    have = g["by_id"]
+    missing = {r["ticket"] for r in g["rows"] if r.get("ticket") and r["ticket"] not in have}
+    missing |= {d for r in g["rows"] for d in (have.get(r.get("ticket")) or {}).get("depends_on") or []
+                if d not in have}
+    if not missing:
+        return
+    got = store.tickets_by_ids(missing)
+    for t in got:
+        have[t["id"]] = t
+    deps = {d for r in g["rows"] for d in (have.get(r.get("ticket")) or {}).get("depends_on") or []
+            if d not in have}
+    for t in (store.tickets_by_ids(deps) if deps else []):
+        have[t["id"]] = t
+
+
 def _key(g: dict, row: dict):
     """The queue's order: milestone position, then ticket position, then when it entered."""
     t = g["by_id"].get(row["ticket"]) or {}
@@ -860,7 +879,8 @@ def _note(store, p: dict, ans: dict) -> None:
         cols.update(ci=ci, ci_head=head)
     if all(p.get(k) == v for k, v in cols.items()):
         return
-    store.pull_request_seen(p["repo"], int(p["number"]), at=now_utc(), **cols)
+    # read from GitHub just now: taken as it is (no time of GitHub's own to compare with)
+    store.pull_request_seen(p["repo"], int(p["number"]), at=None, **cols)
 
 
 async def _enter(store, g: dict, fresh: dict[str, dict]) -> None:
@@ -881,7 +901,7 @@ async def _enter(store, g: dict, fresh: dict[str, dict]) -> None:
                     continue        # unread: whether it is a milestone branch is not known
                 await asyncio.to_thread(
                     store.pull_request_seen, repo, number,
-                    at=store._pr_time(got.get("checked_at")) or now_utc(),
+                    at=store._pr_fact_time(got) or now_utc(),
                     **store.pr_facts(got))
             if is_milestone_branch(branch):
                 continue
@@ -1211,5 +1231,6 @@ async def tick(store) -> None:
     await _enter(store, g, fresh)
     # what changed above is in `g["rows"]` (the same dicts); re-read states the walkers wrote
     g["rows"] = await asyncio.to_thread(store.merge_queue_open)
+    await asyncio.to_thread(_load_needed, store, g)
     await _run_queue(store, g, fresh)
     await asyncio.to_thread(climb_ladder, store, g)

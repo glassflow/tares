@@ -432,7 +432,7 @@ def _reread_only(cur: dict, fields: dict) -> bool:
     not ticket activity, and the Projects list's Updated column must not move for it."""
     if set(fields) != {"pr"} or not cur["pr"]:
         return False
-    volatile = {"checked_at": None, "error": None}
+    volatile = {"checked_at": None, "error": None, "updated_at": None}
     return {**cur["pr"], **volatile} == {**fields["pr"], **volatile}
 
 
