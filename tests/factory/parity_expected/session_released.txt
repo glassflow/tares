@@ -185,6 +185,7 @@ POST /mcp key=no {
 GET /api/crew/projects?crew=crew key=no 
 GET /api/projects key=no 
 GET /api/crew/projects key=no 
+POST /api/projects/p_notes/session key=no {}
 GET /api/projects/p_notes/crew key=no 
 GET /health key=no 
 POST /mcp key=no {

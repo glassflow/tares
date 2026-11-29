@@ -435,7 +435,9 @@ def desk_items(store, fx, now, only: str | None = None) -> list[dict]:
     """The open desk: a question for the person, a batch of the crew's answers to confirm (it
     names assumptions), or a permission request (it has a command). `only` (a project's page)
     reads that project's items alone."""
-    rows = store.open_desk(only)
+    # a batch of crew answers of no project that holds nothing up waits on no page: the Crew page
+    # leaves it out (it lists only what holds something up), so Home sends nobody there for it
+    rows = [d for d in store.open_desk(only) if d.get("blocking") or not d.get("assumptions") or d["project"]]
     if not rows:
         return []
     projects = {p["id"]: p for p in store.list_projects()}

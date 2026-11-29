@@ -28,6 +28,8 @@ from __future__ import annotations
 import time
 from collections import OrderedDict
 
+from .session_store.pr_columns import card_facts
+
 from .envelope import Envelope
 from . import github_events as gh
 
@@ -108,7 +110,8 @@ def pr_rows(envelopes: list) -> list[dict]:
 
 def pr_states(envelopes: list) -> list[dict]:
     """What the batch's pull_request events say a pull request is now (TR-1833), as
-    `store.pull_requests_seen` takes it: {repo, number, at, head, branch, base, state, draft, url}.
+    `store.pull_requests_seen` takes it: {repo, number, at, head, branch, base, state, draft, url},
+    and what a card shows when the delivery has it (title, author, times, who merged, size: TR-1838).
     state: merged for a closed pull request that merged, else GitHub's open or closed."""
     out = []
     for e in envelopes or ():
@@ -123,10 +126,22 @@ def pr_states(envelopes: list) -> list[dict]:
             continue
         state = "merged" if lab.get("action") == "merged" else lab.get("state")
         draft = lab.get("draft")
+        # what a card shows (TR-1838): the delivery's pull request, in read_pr's keys
+        pr = (e.payload if isinstance(e.payload, dict) else {}).get("pull_request")
+        pr = pr if isinstance(pr, dict) else {}
+
+        def login(k):
+            who = pr.get(k)
+            return who.get("login") if isinstance(who, dict) else None
+        card = card_facts({**{k: pr.get(k) for k in ("created_at", "merged_at", "closed_at", "additions",
+                                                      "deletions", "changed_files", "commits")},
+                           "title": pr.get("title") or lab.get("title"),
+                           "author": login("user") or lab.get("author"), "merged_by": login("merged_by")})
         out.append({"repo": str(lab["repo"]), "number": number, "at": e.event_time,
                     "head": lab.get("sha"), "branch": lab.get("branch"), "base": lab.get("base"),
                     "state": state if state in ("open", "closed", "merged") else None,
-                    "draft": None if draft is None else str(draft) == "true", "url": lab.get("url")})
+                    "draft": None if draft is None else str(draft) == "true", "url": lab.get("url"),
+                    **card})
     return out
 
 
