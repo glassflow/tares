@@ -97,15 +97,13 @@ const DOCS = [
   { id: "d4", title: "Memory", kind_label: "Memory", updated: "1 day ago", href: "/docs?doc=d4" },
 ];
 
-const COMMAND = "tares factory crew attach project-y-build-m2";
-const TERMINAL = [{ label: "Open the builder's session", command: COMMAND }];
 
 interface Parts {
   name: string; goal: string; stage?: FactoryProjectData["stage"]; state?: FactoryProjectData["state"];
   state_label?: string; waiting?: HomeItem[]; moving?: MovingTicket[]; moving_total?: number;
   merged?: number; canceled?: number; total?: number; next?: FactoryProjectData["next"];
   milestones?: ProjectMilestone[]; decisions?: FactoryProjectData["decisions"]; calls?: ProjectCall[];
-  docs?: typeof DOCS; terminal?: typeof TERMINAL; tracker?: "Linear" | "GitHub" | null; can_close?: boolean;
+  docs?: typeof DOCS; tracker?: "Linear" | "GitHub" | null; can_close?: boolean;
 }
 
 function make(p: Parts): FactoryProjectData {
@@ -122,7 +120,7 @@ function make(p: Parts): FactoryProjectData {
       ready_to_close: "Ready to close", later: "Later", finished: "Done" }[state],
     waiting: p.waiting ?? [], counts, moving, moving_total: p.moving_total ?? moving.length, tickets_href: TICKETS,
     next: p.next ?? null, milestones: p.milestones ?? [], decisions: p.decisions ?? [], calls: p.calls ?? [],
-    docs: p.docs ?? DOCS, terminal: p.terminal ?? TERMINAL,
+    docs: p.docs ?? DOCS,
     linked: { tickets_in: p.tracker ?? null, url: p.tracker ? "https://example.com/tickets" : null },
     can_close: p.can_close ?? false, now: NOW,
   };
@@ -158,7 +156,7 @@ const BUILDING = make({
 
 const SPEC = make({
   name: "project-x", goal: "Let customers connect their own tools, with a setup page for each.", stage: "spec",
-  state: "not_started", total: 0, docs: DOCS.slice(0, 1), terminal: [], decisions: [],
+  state: "not_started", total: 0, docs: DOCS.slice(0, 1), decisions: [],
 });
 
 const READY = make({
@@ -166,18 +164,18 @@ const READY = make({
   total: 12, merged: 12, can_close: true, tracker: "GitHub",
   milestones: [ms(1, "M1: The export", "A customer can ask for an export and get a zip file.", 6, 6, CHECKS_M1),
                ms(2, "M2: The schedule", "An export can be set to repeat.", 6, 6)],
-  decisions: decisions(2), terminal: [],
+  decisions: decisions(2),
 });
 
 const FINISHED = make({
   name: "project-z", goal: "Prepare the workshop for the whole team.", stage: "done", state: "finished",
-  total: 12, merged: 12, tracker: "GitHub", decisions: decisions(2), terminal: [],
+  total: 12, merged: 12, tracker: "GitHub", decisions: decisions(2),
   milestones: [ms(1, "M1: The export", "A customer can ask for an export and get a zip file.", 6, 6),
                ms(2, "M2: The schedule", "An export can be set to repeat.", 6, 6)],
 });
 
 const EMPTY = make({ name: "project-w", goal: "A project the crew has not planned yet.", stage: "build", state: "not_started",
-  docs: [], terminal: [] });
+  docs: [], });
 
 const LONG_TEXT = "Move every answer article off the old docs template, check each against the fact sheet, rewrite the " +
   "ones that fail, and keep the whole library under review so that a new reader finds the same answer in the docs, in " +
@@ -196,7 +194,6 @@ const LONG = make({
   calls: [{ ref: "A1", question: LONG_TEXT, choice: LONG_TEXT, why: LONG_TEXT, made: "by the builder, 2 days ago", tickets: ["T1"] }],
   docs: [{ id: "d1", title: "A document title that is much too long to fit on one line of the list and wraps", kind_label: "Spec",
            updated: "5 days ago", href: "/docs?doc=d1" }],
-  terminal: [{ label: "Open the builder's session", command: "tares factory crew attach project-with-a-very-long-name-build-m1-and-more" }],
 });
 
 const MANY = make({
@@ -210,8 +207,6 @@ const MANY = make({
     i < 2 ? CHECKS_M1 : [])),
   decisions: decisions(40), calls: [CALL_LIST[0], CALL_LIST[1], { ...CALL_LIST[0], ref: "A3" }, { ...CALL_LIST[1], ref: "A4" }],
   tracker: "Linear",
-  terminal: [TERMINAL[0], { label: "Open the builder's session", command: "tares factory crew attach project-y-build-m3" },
-             { label: "Open the builder's session", command: "tares factory crew attach project-y-build-m4" }],
 });
 
 // a team cell: a question the crew asked Adam shows apart from the viewer's own (TR-1223 follow-up)

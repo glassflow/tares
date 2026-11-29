@@ -3,8 +3,8 @@
 One read answers the whole page: the stage, what waits on this project (and only this project),
 the counts of tickets by state, the few that move now, the next ticket, the milestones as
 compact rows (counts, checks, a link to their tickets), the decisions, the open calls, the
-documents, the command that opens a builder's session and where the tickets live. Nothing in
-the answer may name a station, a session or a folder of the crew's machine, and every shown word
+documents and where the tickets live. Nothing in the answer may name a station, a session or a
+folder of the crew's machine, and no crew session is read to say who holds a ticket (TR-1837), and every shown word
 passes the edition words list. `stage_of` is checked against every branch it has (phaseOf() in the
 console's deleted platform pages had the same branches).
 
@@ -126,16 +126,16 @@ def pull_requests():
 
 
 def holders():
-    print("== who_words ==")
-    roles = {"project-x-build-m1": "builder", "crew-reviewer": "reviewer", "crew-orchestrator": "orchestrator",
-             "crew-releaser": "releaser", "project-x-helper": "helper"}
+    print("== who_words: the role from the station's name (TR-1837) ==")
     cases = [(("project-x-build-m1", "M1"), "Builder for M1"), (("project-x-build-m1", None), "Builder"),
              (("crew-reviewer", "M1"), "Reviewer"), (("crew-orchestrator", None), "Lead"),
-             (("crew-releaser", None), "Releaser"), (("project-x-helper", None), "Helper"),
+             (("crew-releaser", None), "Releaser"), (("crew-helper", None), "Helper"),
+             (("crew-builder-2", "M3"), "Builder for M3"),
              (("crew-reviewer-lint", None), "Reviewer"), (("project-y-build-m2", "M2"), "Builder for M2"),
+             (("project-x-helper", None), "The crew"),     # a name that names no role, whatever its session says
              (("some-session", None), "The crew"), (("", None), None), ((None, None), None)]
     for (holder, m), want in cases:
-        got = fp.who_words(holder, roles, m)
+        got = fp.who_words(holder, m)
         ck(f"who_words({holder!r}, {m!r}) is {want!r}", got == want, got)
 
 
@@ -306,7 +306,7 @@ async def main():
             ck("the top level has exactly the fields of the page",
                set(a) == {"id", "name", "icon", "can_edit_icon", "goal", "stage", "stage_label", "state", "state_label", "waiting",
                           "counts", "moving", "moving_total", "tickets_href", "next", "milestones",
-                          "decisions", "calls", "calls_past", "docs", "terminal", "linked", "can_close", "now",
+                          "decisions", "calls", "calls_past", "docs", "linked", "can_close", "now",
                           "people", "docs_total", "later", "can_later", "prs_total", "prs_recent", "secrets", "waiting_others",
                           "prs_counts", "repos"}, sorted(a))
             ck("the repos handed over, by name only", a["repos"] == [REPO], a["repos"])
@@ -409,10 +409,20 @@ async def main():
             other = next(d["id"] for d in store.list_docs(pt) if d["kind"] == "spec")
             ck("a document of another project is 404 here",
                (await cx.get(f"/api/factory/projects/{px}/docs", params={"doc": other})).status_code == 404)
-            ck("terminal: one command per live builder, no folder in it",
-               sorted(t["command"] for t in a["terminal"]) ==
-               [f"tares factory crew attach {STATIONS[0]}", f"tares factory crew attach {STATIONS[1]}"]
-               and all(t["label"] == "Open the builder's session" for t in a["terminal"]), a["terminal"])
+            ck("no command that opens a builder's session (TR-1837)", "terminal" not in a
+               and "crew attach" not in json.dumps(a), sorted(a))
+            # who holds a ticket comes from the station's name: no page reads every crew session for it
+            asked = []
+            real_sessions = store.station_sessions
+            store.station_sessions = lambda *a_, **k_: asked.append(1) or real_sessions(*a_, **k_)
+            try:
+                got = [(await cx.get(u)).status_code for u in (
+                    f"/api/factory/projects/{px}", f"/api/factory/projects/{px}/tickets/T2",
+                    f"/api/factory/tickets?project={px}", "/api/factory/tickets")]
+            finally:
+                store.station_sessions = real_sessions
+            ck("the project page, the ticket page and the Tickets board read no crew sessions (TR-1837)",
+               got == [200] * 4 and asked == [], [got, len(asked)])
             ck("linked: tickets live in Tares", a["linked"] == {"tickets_in": None, "url": None}, a["linked"])
             ck("can_close is false while work is open", a["can_close"] is False)
             ck("now is a time", bool(re.match(r"^\d{4}-\d\d-\d\dT", a["now"])), a["now"])
@@ -446,9 +456,8 @@ async def main():
             bad = [(p, k, s) for p, k, s in strings(a)
                    if s[:1] in ("/", "~") and k not in ("url", "href", "tickets_href", "ticket_href")]
             ck("no value starts with / or ~ except a link", bad == [], bad)
-            shown = {k: v for k, v in a.items() if k != "terminal"}
-            hits = [n for n in STATIONS + SESSIONS if n in json.dumps(shown)]
-            ck("no station name and no session id, outside the command that opens a session", hits == [], hits)
+            hits = [n for n in STATIONS + SESSIONS if n in json.dumps(a)]
+            ck("no station name and no session id", hits == [], hits)
             raw = [(p, s) for p, k, s in strings(a) if k not in ("state", "stage", "id", "kind", "do")
                    and re.search(r"\b(in_progress|ready_to_close|waiting_on_you|not_started|software_factory)\b", s)]
             ck("no raw stage or state key in a shown string", raw == [], raw)
@@ -504,16 +513,8 @@ async def main():
             ck("a ticket title shows the repo, not the folder",
                [t["title"] for t in b["moving"]] == ["Fix the build in example-org/project-p/src"]
                and PATH_P not in json.dumps(b), [t["title"] for t in b["moving"]])
-            ck("the newest session of each builder station decides: working and quiet ones are offered, "
-               "an ended one is not, an older working session does not bring it back, two sessions are one command",
-               sorted(t["command"] for t in b["terminal"]) ==
-               ["tares factory crew attach project-p-build-m1", "tares factory crew attach project-p-build-m3"],
-               b["terminal"])
-            ck("a reviewer is not offered", "crew-reviewer-p" not in json.dumps(b["terminal"]))
-            by = (await cx.get(f"/api/factory/projects/{py}")).json()
-            ck("another project's builder is that project's only",
-               [t["command"] for t in by["terminal"]] == ["tares factory crew attach project-y-build-m1"]
-               and "project-y-build-m1" not in json.dumps(b["terminal"]), [by["terminal"], b["terminal"]])
+            ck("the builders' sessions offer no command any more (TR-1837)", "terminal" not in b
+               and "crew attach" not in json.dumps(b), sorted(b))
 
             print("== moving is capped, counts cover every ticket ==")
             n = (await cx.get(f"/api/factory/projects/{pn}")).json()

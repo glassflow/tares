@@ -1,6 +1,6 @@
 // The body of GET /api/factory/projects/{id} on a factory cell (tares/screens/factory_project.py). Every
 // string is worded for people and shown as it is. `name`, `goal`, ticket and milestone titles, call
-// text, decisions and doc titles carry a person's own text. The one raw string is a terminal command.
+// text, decisions and doc titles carry a person's own text.
 
 import { ApiError, request } from "../../api";
 import type { HomeItem } from "./home.types";
@@ -140,7 +140,6 @@ export interface FactoryProjectData {
   docs: ProjectDoc[];
   /** How many documents the project has, working notes and notes too (its docs page lists them). */
   docs_total?: number;
-  terminal: { label: string; command: string }[];
   /** Pull requests by state: open counts drafts too. */
   prs_counts?: { open: number; merged: number; closed: number };
   /** The repos handed over to the crew, by name. */

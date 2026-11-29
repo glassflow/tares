@@ -412,12 +412,6 @@
   "stage_label": "Spec",
   "state": "building",
   "state_label": "Building",
-  "terminal": [
-   {
-    "command": "tares factory crew attach budget00-build-m1",
-    "label": "Open the builder's session"
-   }
-  ],
   "tickets_href": "/projects/uc_budget00/tickets",
   "waiting": [],
   "waiting_others": []
@@ -1769,7 +1763,6 @@
   "reviews": [],
   "state": "in_review",
   "state_label": "In review",
-  "terminal": [],
   "title": "Ticket 01 of project 00",
   "url": null,
   "who": null

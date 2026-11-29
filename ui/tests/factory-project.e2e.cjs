@@ -7,7 +7,7 @@
  * waits for you on it, three cards (pull requests, milestones, decisions), the few tickets moving now
  * (at most 3, with a link to all of them). Milestones has a compact row per milestone with its counts,
  * Calls the calls the crew made (Keep or Overturn), Decisions your decisions, Settings the icon, the
- * plan, the repos and Delete; the sidebar opens the command for a builder's session. A button
+ * plan, the repos and Delete; no page offers the command for a builder's session (TR-1837). A button
  * that opens another page uses the address the cell sends. Close asks first. A project with every
  * ticket merged says "Ready to close" and can be closed from the header or from the Waiting list.
  * An old ticket or doc link, a project that is not a factory project and an address with no project
@@ -244,7 +244,7 @@ async function waitFor(url, tries = 100) {
        JSON.parse(kept[kept.length - 1].body).state === "kept" && (await txt(T("calls-empty"))) === "Nothing to confirm. When the crew decides something without you, it shows here.");
     await page.unroute(`**/api/projects/${y}/assumptions/A2/state`);
 
-    // decisions, docs, terminal
+    // decisions, docs
     await T("tab-decisions").click();
     await T("decisions-page").waitFor();
     ck("decisions: all five, newest first", (await T("decision-row").count()) === 5
@@ -288,18 +288,8 @@ async function waitFor(url, tries = 100) {
        && await T("project-doc-picker-button").evaluate((e) => e === document.activeElement));
     await checkWords(page, ck, "project-y docs page");
     await open(page, y);
-    ck("Work on it yourself sits in the project sidebar", (await T("project-nav").getByTestId("terminal-open").count()) === 1);
-    await T("terminal-open").click();
-    await T("terminal").waitFor();
-    ck("it opens the commands that open each builder's session",
-       (await T("command-text").first().innerText()) === "tares factory crew attach project-y-build-m2" && (await T("command").count()) === 2
-       && (await txt(T("terminal"))).includes("Open the builder's session"));
-    await checkWords(page, ck, "project-y terminal");
-    await T("command-copy").first().click();
-    await page.waitForFunction(() => document.querySelector("[data-testid=command-copy]").textContent.trim() === "Copied");
-    ck("Copy puts the command on the clipboard and says Copied",
-       (await page.evaluate(() => navigator.clipboard.readText())) === "tares factory crew attach project-y-build-m2");
-    await T("terminal-done").click();
+    ck("no Work on it yourself in the sidebar, though builders work on the project (TR-1837)",
+       (await T("project-nav").getByTestId("terminal-open").count()) === 0 && !(await txt(T("project-nav"))).includes("Work on it yourself"));
 
     // the other pages: each is one click from the sidebar, has its own address and keeps the frame
     for (const [k, sub, words] of [["tickets", "tickets", "Tickets"], ["prs", "github", "Pull requests"], ["people", "people", "People and access"], ["settings", "settings", "Settings"]]) {
@@ -732,10 +722,7 @@ async function waitFor(url, tries = 100) {
             ck("many: five waiting (three shown), three of eighteen moving, six milestones",
                (await txt(q("waiting-count"))) === "5 things" && (await q("moving-row").count()) === 3 && (await txt(q("moving-more"))).startsWith("15 more tickets are moving.")
                && (await txt(q("summary-milestones"))).includes("All 6 milestones"), `${await txt(q("moving-more"))} | ${await txt(q("summary-milestones"))}`);
-            await q("terminal-open").click();
-            await q("terminal").waitFor();
-            ck("many: three commands in Work on it yourself", (await q("command").count()) === 3);
-            await q("terminal-done").click();
+            ck("many: no Work on it yourself (TR-1837)", (await q("terminal-open").count()) === 0);
           } else if (name === "team") {
             ck("team: Waiting for others is one line, the list behind Show", (await txt(q("waiting-others-line"))).startsWith("Waiting for others: 1 thing.") && (await q("waiting-others").count()) === 0);
             await q("waiting-others-toggle").click();

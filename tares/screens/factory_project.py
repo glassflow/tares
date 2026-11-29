@@ -5,16 +5,16 @@ waits for the person on this project, how many tickets are in each state (`count
 that move now (`moving`: changes asked, in review, in progress, blocked, at most 5, with
 `moving_total` for how many there are), the ticket that goes next, the milestones as compact
 rows (a number, a bar's worth of counts, the acceptance checks and a link to their tickets, no
-ticket lists), the decisions and the open calls the crew made, the project's documents, the
-command that opens a builder's session, and where the tickets live. The full ticket list is the
+ticket lists), the decisions and the open calls the crew made, the project's documents, and where the tickets
+live. The full ticket list is the
 project's Tickets page, which `tickets_href` and each milestone's `tickets_href` open. The tickets are
 read once.
 
 Every string is worded for people: a builder is "Builder for M1", never the name of its
 station; a time is "3 days ago"; a ticket is "in review", never a stage key. The only folder
 path that could reach the answer is the crew's hand-over repo path, and it is kept out: free
-text that names one shows the repo instead. The one place a station name appears is the
-terminal command that opens a builder's session, because `tares factory crew attach` takes it.
+text that names one shows the repo instead. Who holds a ticket comes from its station's name
+(`role_of`): no page reads the crew's sessions to say it (TR-1837).
 
 `stage_of` and `who_words` are used by the ticket page (TR-760) as well.
 
@@ -67,8 +67,6 @@ _MOVING_CAP = 5
 # a count group (factory.count_of) as the page's counts key it; work under way splits by its state
 _COUNT_KEY = {"todo": "to_do", "in progress": "in_progress", "in review": "in_review",
               "changes asked": "changes_asked"}
-# a station whose newest session shows one of these plays no part now
-_GONE = ("ended", "stopped", "replaced")
 
 
 def stage_of(has_start: bool, tickets: list[dict], finished: bool = False) -> str:
@@ -93,29 +91,25 @@ def stage_of(has_start: bool, tickets: list[dict], finished: bool = False) -> st
     return "build"
 
 
-def station_roles(rows: list[dict]) -> dict[str, str]:
-    """{station name: role} from store.station_sessions(...), the newest session's role when a
-    station has had several."""
-    out: dict[str, str] = {}
-    for r in rows:
-        if r.get("station") and r.get("role"):
-            out.setdefault(r["station"], r["role"])
-    return out
+def role_of(station: str | None) -> str | None:
+    """A station's role from its name (TR-1837): crew-reviewer is the reviewer, crew-builder-2 and
+    any -build station a builder, crew-orchestrator the lead. None for a name that names no role."""
+    name = str(station or "").strip()
+    if name.startswith("crew-"):
+        return name[len("crew-"):].split("-", 1)[0] or None
+    if "-build" in name:
+        return "builder"
+    return None
 
 
-def who_words(holder: str | None, roles: dict[str, str], milestone: str | None = None) -> str | None:
+def who_words(holder: str | None, milestone: str | None = None) -> str | None:
     """Who holds a ticket in plain words: "Builder for M1" (`milestone` is the ticket's own, "M1"),
-    "Reviewer", "Lead". The role comes from the station's session (`roles`, station_roles()), else
-    from its name (crew-reviewer, a project's -build station). None without a holder. Never the
-    station's name."""
+    "Reviewer", "Lead", from the station's name (role_of); "The crew" for a name that names no
+    role. None without a holder. Never the station's name."""
     name = str(holder or "").strip()
     if not name:
         return None
-    role = roles.get(name)
-    if not role and name.startswith("crew-"):
-        role = name[len("crew-"):].split("-", 1)[0]
-    if not role and "-build" in name:
-        role = "builder"
+    role = role_of(name)
     word = _ROLE_WHO.get(role or "")
     if word is None:
         return "The crew"
@@ -155,10 +149,6 @@ class Turns:
         if key == "queued" and blocked_by:
             label += " after " + ", ".join(blocked_by)
         return {"turn": key, "turn_label": label, "whose": status_words.TURN_WHOSE[key]}
-
-
-def _stamp(v) -> float:
-    return v.timestamp() if hasattr(v, "timestamp") else 0.0
 
 
 def _pr_out(t: dict) -> dict | None:
@@ -286,12 +276,6 @@ def _review_out(last: dict | None, t: dict) -> str | None:
 
 def register(app, h: Deps):
     store = h.store
-    def read_roles() -> tuple[dict[str, str], list[dict]]:
-        try:
-            rows = store.station_sessions(h.cc_source())
-        except Exception:
-            rows = []
-        return station_roles(rows), rows
 
     def project_people(p: dict, tickets: list[dict], request: Request) -> dict:
         """Who is on the project (top right of the page): its lead and its members, each {id,
@@ -359,7 +343,6 @@ def register(app, h: Deps):
         tickets = store.list_tickets(uid)
         milestones = store.list_milestones(uid)
         handover = store.get_handover(uid)
-        roles, station_rows = read_roles()
         rd = factory_mod.readiness(tickets)
         reviews = store.last_reviews([t["id"] for t in tickets])
         turns = Turns(store, {uid: handover} if handover else {})
@@ -374,8 +357,7 @@ def register(app, h: Deps):
             blocked_by = [] if done else rd[t["id"]]["blocked_by"]
             ref = refs[t["id"]]
             return {"ref": ref, "title": clean(t["title"]), "state": ticket_state(t, blocked_by),
-                    "who": None if done else who_words(t.get("holder"), roles,
-                                                       number.get(t.get("milestone"))),
+                    "who": None if done else who_words(t.get("holder"), number.get(t.get("milestone"))),
                     "pr": _pr_out(t), "review": _review_out(reviews.get(t["id"]), t),
                     "blocked_by": blocked_by, "href": f"/projects/{uid}/tickets/{ref}",
                     **turns.of(uid, t, blocked_by, reviews.get(t["id"]))}
@@ -495,21 +477,6 @@ def register(app, h: Deps):
                 for k in ("spec", "plan", "agents", "memory") if k in first]
         docs_total = sum(1 for d in own if d["kind"] in _DOC_LABEL)
 
-        # a builder's station plays by its newest session, shown as the crew page shows it
-        # (factory_api.stations): an older session that is still working does not bring it back
-        newest: dict[str, dict] = {}
-        for r in station_rows:
-            name, cur = r.get("station"), newest.get(r.get("station"))
-            if name and (cur is None or _stamp(r.get("last_at")) > _stamp(cur.get("last_at"))):
-                newest[name] = r
-        terminal = [{"label": "Open the builder's session",
-                     "command": factory_mod.attach_command(name)}
-                    for name, s in newest.items()
-                    if s.get("role") == "builder" and s.get("project") == uid
-                    and factory_mod.shown_state(s.get("state") or "working", s.get("last_at"), now)
-                    not in _GONE]
-        terminal = list({t["command"]: t for t in terminal}.values())
-
         people = project_people(p, tickets, request)
         home = store.project_ticket_home(uid)
         link = (store.get_project_linear(uid) if home == "linear"
@@ -529,7 +496,7 @@ def register(app, h: Deps):
                                "closed": sum(pr_state(t) == "closed" for t in tickets)},
                 # the three newest pull requests, as the GitHub page words them
                 "prs_recent": recent_prs(tickets, uid, reviews, now, clean), "milestones": out_ms,
-                "decisions": decisions, "calls": calls, "calls_past": calls_past, "docs": docs, "docs_total": docs_total, "terminal": terminal,
+                "decisions": decisions, "calls": calls, "calls_past": calls_past, "docs": docs, "docs_total": docs_total,
                 "linked": {"tickets_in": {"linear": "Linear", "github": "GitHub"}.get(home or ""),
                            "url": (link or {}).get("url")},
                 # Close is for whoever owns the project's work (factory_owners)
