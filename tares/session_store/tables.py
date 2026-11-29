@@ -10,7 +10,7 @@ Every table of the cell: the session tables, `settings`, the accounts (`people`,
 `signoffs`, `handover_overrides`, `answers`, `waiting_told`) and the merge queue, integration,
 secret and guardrail tables (`merge_queue`, `project_merge_method`, `project_required_checks`,
 `integration_choices`, `integration_connections`, `integration_keys`, `project_integrations`,
-`pending_writeback`, `pr_events`, `project_secrets`, `guardrail_rules`, `guardrail_pairs`) and the
+`pending_writeback`, `pr_events`, `pull_requests`, `project_secrets`, `guardrail_rules`, `guardrail_pairs`) and the
 repo map and brain tables (`repo_maps`, `repo_map_history`, `brain_repos`, `brain_repo_folders`,
 `brain_repo_updates`, `brain_calls`). The column types are TEXT, BIGINT, DOUBLE PRECISION and
 TIMESTAMPTZ on Postgres; JSON that callers read as text is `Text`.
@@ -354,6 +354,41 @@ pr_events = Table(
 )
 Index("pr_events_repo_branch", pr_events.c.repo, pr_events.c.branch)
 Index("pr_events_at", pr_events.c.at)
+
+# A pull request Tares knows of (TR-1833): one row per pull request, marked with the project and the
+# ticket it belongs to. `repo` is the repo in lower case (the key, as tickets.pr_repo holds it) and
+# `repo_name` as the ticket names it. `state` is open, merged or closed. `review` is the review
+# verdict on `review_head` (approved, changes, pending, none) and `ci` the CI state on `ci_head`
+# (success, failure, pending, none): each counts for the pull request only while its head is `head`.
+# `synced_at` is when the GitHub facts (branch, base, head, state, draft) were last taken, so an older
+# delivery or read never overwrites a newer one. The writers: a ticket's pull request written
+# (store.update_ticket), GitHub's pull_request deliveries, the reviews, the recorded checks of a
+# project on local CI and the merge queue's own reads.
+pull_requests = Table(
+    "pull_requests", metadata,
+    Column("repo", Text, primary_key=True),
+    Column("number", BigInteger, primary_key=True),
+    Column("repo_name", Text),
+    Column("project", Text),
+    Column("ticket", Text),
+    Column("url", Text),
+    Column("branch", Text),
+    Column("base", Text),
+    Column("head", Text),
+    Column("state", Text),
+    Column("draft", Boolean),
+    Column("review", Text),
+    Column("review_head", Text),
+    Column("review_at", UTCDateTime),
+    Column("ci", Text),
+    Column("ci_head", Text),
+    Column("ci_at", UTCDateTime),
+    Column("synced_at", UTCDateTime),
+    Column("linked_at", UTCDateTime),
+    Column("updated_at", UTCDateTime),
+)
+Index("pull_requests_project_state", pull_requests.c.project, pull_requests.c.state)
+Index("pull_requests_ticket", pull_requests.c.ticket)
 
 # The instance's settings (store.py get_setting / set_setting), the first table moved into the
 # session store (TR-1480). `value` is the text the caller stored (often JSON it parses itself).

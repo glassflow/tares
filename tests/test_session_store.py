@@ -258,7 +258,8 @@ ALL_TABLES = SESSION_TABLES + ["settings"] + ACCOUNT_TABLES + ["sessions",
                                "session_files", "session_lines", "session_archive_parts",
                                "session_usage_hourly", "session_rollup_state",     # TR-1632
                                "report_weeks", "report_texts", "merge_records",
-                               "integration_keys", "pr_events"]                     # TR-1807
+                               "integration_keys", "pr_events",                     # TR-1807
+                               "pull_requests"]                                     # TR-1833
 
 
 def shape(engine, names=ALL_TABLES):

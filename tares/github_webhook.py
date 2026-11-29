@@ -5,7 +5,8 @@ route stores the events under the key's `source` name and then calls `after_stor
 
 What happens to a stored delivery:
 - a `pull_request` event is kept in `pr_events` (repo, number, branch, action, when), 30 days, which
-  the factory reads to link a ticket's pull request by its `factory/<ref>` branch;
+  the factory reads to link a ticket's pull request by its `factory/<ref>` branch, and what it says
+  (head, branch, base, state, draft) goes on the pull request's `pull_requests` row when it has one;
 - every event is handed to the subscribers of `HUB` (the brain sync takes pushes there).
 
 All repositories of all the App's installations arrive on the one key: pull requests, pushes,
@@ -105,10 +106,35 @@ def pr_rows(envelopes: list) -> list[dict]:
     return out
 
 
+def pr_states(envelopes: list) -> list[dict]:
+    """What the batch's pull_request events say a pull request is now (TR-1833), as
+    `store.pull_requests_seen` takes it: {repo, number, at, head, branch, base, state, draft, url}.
+    state: merged for a closed pull request that merged, else GitHub's open or closed."""
+    out = []
+    for e in envelopes or ():
+        if getattr(e, "event_type", "") != "pull_request":
+            continue
+        lab = e.labels or {}
+        try:
+            number = int(lab.get("number"))
+        except (TypeError, ValueError):
+            continue
+        if not lab.get("repo"):
+            continue
+        state = "merged" if lab.get("action") == "merged" else lab.get("state")
+        draft = lab.get("draft")
+        out.append({"repo": str(lab["repo"]), "number": number, "at": e.event_time,
+                    "head": lab.get("sha"), "branch": lab.get("branch"), "base": lab.get("base"),
+                    "state": state if state in ("open", "closed", "merged") else None,
+                    "draft": None if draft is None else str(draft) == "true", "url": lab.get("url")})
+    return out
+
+
 def after_store(store, source: str, envelopes: list) -> None:
     """What every stored batch of a GitHub App's webhook goes through: its pull requests kept in
-    pr_events, then the batch told to HUB. A pr_events write that fails is
-    logged and never fails the batch (the delivery is already counted as seen)."""
+    pr_events, what they say now written to their pull_requests rows (a new commit, merged,
+    closed), then the batch told to HUB. A write that fails is logged and never fails the batch
+    (the delivery is already counted as seen)."""
     if not envelopes:
         return
     rows = pr_rows(envelopes)
@@ -117,6 +143,13 @@ def after_store(store, source: str, envelopes: list) -> None:
             store.record_pr_events(rows)
         except Exception as e:   # noqa: BLE001
             print(f"taresd: could not keep {len(rows)} pull request event(s) of {source!r}: "
+                  f"{type(e).__name__}")
+    seen = pr_states(envelopes)
+    if seen:
+        try:
+            store.pull_requests_seen(seen)
+        except Exception as e:   # noqa: BLE001
+            print(f"taresd: could not write {len(seen)} pull request state(s) of {source!r}: "
                   f"{type(e).__name__}")
     HUB.tell(source, envelopes)
 

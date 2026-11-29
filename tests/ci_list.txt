@@ -225,6 +225,7 @@ test_project_icon
 test_project_keys
 test_project_later
 test_projects_activity
+test_pull_requests
 test_reads
 test_recording_person
 test_recurring_reads

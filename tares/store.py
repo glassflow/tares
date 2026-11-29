@@ -1159,6 +1159,8 @@ class Store(FactoryStore, ClaudeUsageStore):
                                           .returning(t.c.milestone)).scalar()
                 elif values:
                     conn.execute(update(t).where(t.c.id == tid).values(values))
+                if values.get("pr"):        # the pull request's own row follows (TR-1833)
+                    self._pr_from_ticket(conn, tid, values["pr"])
                 if moves:
                     self._keep_milestones_done(conn, [was_in, fields.get("milestone", was_in)])
         if was and was[1] in OPEN_STAGES:
@@ -1200,6 +1202,32 @@ class Store(FactoryStore, ClaudeUsageStore):
             return {}
         by = self._rows("tickets", reads.ids(projects)).by("project")
         return {p: [self._ticket_row(r) for r in by.get(p, [])] for p in projects}
+
+    def tickets_in_work(self, projects: list[str], also=()) -> dict[str, list[dict]]:
+        """{project: its tickets in review or changes, and the tickets `also` names, as list_tickets
+        gives them}, plus the tickets those named ones depend on, under their own project. What the
+        merge queue's tick works on (TR-1833): one statement for the tickets, a second only when a
+        named ticket depends on one not read yet, so a cell's finished tickets are never read."""
+        if not projects:
+            return {}
+        t = tickets_table
+        want = list(dict.fromkeys(x for x in also if x))
+        cond = t.c.stage.in_(("review", "changes"))
+        if want:
+            cond = or_(cond, t.c.id.in_(want))
+        with self.sessions_db.read() as conn:
+            rows = [self._ticket_row(r) for r in conn.execute(
+                select(t).where(t.c.project.in_(list(projects)), cond).order_by(*self._ticket_order()))]
+            have = {r["id"] for r in rows}
+            named = set(want)
+            deps = sorted({d for r in rows if r["id"] in named for d in r["depends_on"] if d not in have})
+            if deps:
+                rows += [self._ticket_row(r) for r in conn.execute(
+                    select(t).where(t.c.id.in_(deps)).order_by(*self._ticket_order()))]
+        out: dict[str, list[dict]] = {p: [] for p in projects}
+        for r in rows:
+            out.setdefault(r["project"], []).append(r)
+        return out
 
     def done_ticket_facts(self, project_ids: list[str]) -> dict[str, dict]:
         """{project: {merged, closed, queued, stuck, total, repos, repo_from_pr, assignees, exact}}
