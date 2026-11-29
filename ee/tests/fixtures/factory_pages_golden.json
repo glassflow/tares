@@ -159,6 +159,7 @@
   "calls_past": [],
   "can_close": false,
   "can_edit_icon": true,
+  "can_join": true,
   "can_later": false,
   "counts": {
    "canceled": 0,
@@ -323,22 +324,7 @@
    "why": "ready, nothing it depends on is open"
   },
   "now": "2026-11-19T12:00:00+00:00",
-  "people": {
-   "ask_lead": false,
-   "can_add": false,
-   "can_join": true,
-   "can_set_lead": true,
-   "lead": null,
-   "members": [],
-   "people": [
-    {
-     "id": "p_1",
-     "name": "Sam",
-     "picture": null
-    }
-   ],
-   "you": "p_1"
-  },
+  "people_count": 0,
   "prs_counts": {
    "closed": 0,
    "merged": 1,
@@ -407,7 +393,6 @@
   "repos": [
    "example-org/budget-00"
   ],
-  "secrets": null,
   "stage": "spec",
   "stage_label": "Spec",
   "state": "building",

@@ -107,10 +107,13 @@ async def main():
     app.state.store.set_project_kind(uid, "software_factory")
     pg = await call("bob", "GET", f"/api/factory/projects/{uid}")
     ck("the project page's read has no secrets for someone not on it",
-       pg.status_code == 200 and pg.json().get("secrets") is None and VALUE not in pg.text, pg.text[:200])
+       pg.status_code == 200 and "secrets" not in pg.json() and VALUE not in pg.text, pg.text[:200])
     pg = await call("ann", "GET", f"/api/factory/projects/{uid}")
-    ck("and the names for a member, never a value",
-       pg.json()["secrets"]["secrets"][0]["name"] == "CELL_KEY" and VALUE not in pg.text, pg.text[:200])
+    ck("nor for a member: the People and access tab reads them itself (TR-1843)",
+       pg.status_code == 200 and "secrets" not in pg.json() and VALUE not in pg.text, pg.text[:200])
+    pg = await call("ann", "GET", base)
+    ck("the tab's read: the names for a member, never a value",
+       pg.json()["secrets"][0]["name"] == "CELL_KEY" and VALUE not in pg.text, pg.text[:200])
     app.state.store.add_project_member(uid, pid["bob"], added_by="ann") if hasattr(app.state, "store") else None
     r = await call("bob", "GET", base)
     ck("once bob is a member he sees the list", r.status_code == 200 and r.json()["secrets"][0]["name"] == "CELL_KEY", r.text)

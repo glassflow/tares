@@ -149,11 +149,6 @@ def listing(store, uid: str) -> dict:
                          "readable": unseal(r["value"]) is not None} for r in rows]}
 
 
-def page_listing(store, h, p: dict, request) -> dict | None:
-    """For the project page's one read: the listing for a member, None for anyone else."""
-    return listing(store, p["id"]) if is_member(store, h, p, request) else None
-
-
 # ---------- the routes ----------
 
 

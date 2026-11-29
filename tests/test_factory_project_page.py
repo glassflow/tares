@@ -307,7 +307,7 @@ async def main():
                set(a) == {"id", "name", "icon", "can_edit_icon", "goal", "stage", "stage_label", "state", "state_label", "waiting",
                           "counts", "moving", "moving_total", "tickets_href", "next", "milestones",
                           "decisions", "calls", "calls_past", "docs", "linked", "can_close", "now",
-                          "people", "docs_total", "later", "can_later", "prs_total", "prs_recent", "secrets", "waiting_others",
+                          "people_count", "can_join", "docs_total", "later", "can_later", "prs_total", "prs_recent", "waiting_others",
                           "prs_counts", "repos"}, sorted(a))
             ck("the repos handed over, by name only", a["repos"] == [REPO], a["repos"])
             ck("pull requests counted by state", set(a["prs_counts"]) == {"open", "merged", "closed"}
@@ -609,7 +609,7 @@ async def main():
             listen = lambda conn, cur, statement, *a_: seen_sql.append(statement)
             sa_event.listen(store.sessions_db.engine, "before_cursor_execute", listen)
             try:
-                pe = (await cx.get(f"/api/factory/projects/{pg_}")).json()["people"]
+                pe = (await cx.get(f"/api/factory/projects/{pg_}/people")).json()["people"]
             finally:
                 sa_event.remove(store.sessions_db.engine, "before_cursor_execute", listen)
             line = lambda x: (x["name"], x["tickets"])
@@ -623,9 +623,35 @@ async def main():
                any("GROUP BY" in s_.upper() or "OVER (PARTITION BY" in s_.upper() for s_ in seen_sql
                    if "assignee_person_id" in s_), len(seen_sql))
 
+            print("== People and access reads its own data; the Overview only counts (TR-1843) ==")
+            from tares import project_secrets as ps_mod
+            opened = []
+            real_unseal, real_rows = ps_mod.unseal, store.secret_rows
+            ps_mod.unseal = lambda *a_, **k_: opened.append("unseal") or real_unseal(*a_, **k_)
+            store.secret_rows = lambda *a_, **k_: opened.append("rows") or real_rows(*a_, **k_)
+            store.set_secret(pg_, "CELL_KEY", ps_mod.seal("v") if ps_mod.enabled() else "x", "Alex Pe")
+            try:
+                ov = (await cx.get(f"/api/factory/projects/{pg_}")).json()
+            finally:
+                ps_mod.unseal, store.secret_rows = real_unseal, real_rows
+            ck("the Overview has no people and no secrets, and reads and opens no secret",
+               "people" not in ov and "secrets" not in ov and opened == [], [sorted(ov), opened])
+            ck("its sidebar count is the lead and the added members, not the ticket holders",
+               ov["people_count"] == 3, ov["people_count"])     # Alex, Kim and Ova; Lee and Bea hold tickets only
+            sec = await cx.get(f"/api/projects/{pg_}/secrets")
+            ck("the tab's secrets come from the secrets route", sec.status_code == 200
+               and [x["name"] for x in sec.json()["secrets"]] == ["CELL_KEY"], sec.text[:200])
+            store.set_project_lead(pg_, None)
+            ck("no lead: the added members only", (await cx.get(f"/api/factory/projects/{pg_}")).json()["people_count"] == 2)
+            store.set_project_lead(pg_, kim)              # a member made the lead is counted once
+            ck("a lead who is also on the member list counts once",
+               (await cx.get(f"/api/factory/projects/{pg_}")).json()["people_count"] == 2)
+            ck("the people route is 404 for a project that is not a factory project",
+               (await cx.get(f"/api/factory/projects/{pw}/people")).status_code == 404)
+
             print("== the lead and member controls need a licence ==")
             store.set_project_lead(px, "local")     # the caller leads it and holds an admin key
-            pe = (await cx.get(f"/api/factory/projects/{px}")).json()["people"]
+            pe = (await cx.get(f"/api/factory/projects/{px}/people")).json()["people"]
             ck("no licence: an admin who leads the project is offered neither control",
                pe["lead"] is not None and pe["can_set_lead"] is False and pe["can_add"] is False,
                {k: pe[k] for k in ("can_set_lead", "can_add")})

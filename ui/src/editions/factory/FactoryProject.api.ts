@@ -149,10 +149,11 @@ export interface FactoryProjectData {
   /** Kept for later: off the home until someone starts it. `can_later` when it may be kept for later now. */
   later?: boolean;
   can_later?: boolean;
-  /** Who is on the project (TR-1023). */
-  people?: ProjectPeople;
-  /** The project's secrets, names only (TR-775); null for someone not on the project. */
-  secrets?: SecretsDoc | null;
+  /** How many people the sidebar counts on the project: its lead and the people added to it
+   *  (TR-1843). The People and access page reads who they are itself, with the ticket holders. */
+  people_count?: number;
+  /** A team project the caller is not on and may join (the Overview's Join button). */
+  can_join?: boolean;
   now: string;
 }
 
@@ -189,6 +190,19 @@ function askLead(message: string): string | null {
 
 export const factoryProject = (id: string) =>
   request<FactoryProjectData>(`/api/factory/projects/${encodeURIComponent(id)}`);
+
+/** The People and access page's own read (TR-1843): the lead, the members with their ticket counts,
+ *  what the caller may change, and the people to pick from. */
+export const factoryProjectPeople = (id: string) =>
+  request<{ id: string; people: ProjectPeople }>(`/api/factory/projects/${encodeURIComponent(id)}/people`);
+
+/** The project's secrets, names only (TR-775); null for someone who is not a member, whom the cell
+ *  answers 403. */
+export const projectSecrets = (id: string): Promise<SecretsDoc | null> =>
+  request<SecretsDoc>(`/api/projects/${encodeURIComponent(id)}/secrets`).catch((e) => {
+    if (e instanceof ApiError && e.status === 403) return null;
+    throw e;
+  });
 
 /** Keep a call the crew made, or overturn it with the person's own words. */
 export const decideCall = (id: string, ref: string, state: "kept" | "overturned", words?: string) =>

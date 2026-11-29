@@ -338,8 +338,27 @@ async function waitFor(url, tries = 100) {
        (await txt(T("settings-tickets"))).includes("The tickets live in Tares.") && JSON.stringify(await T("repo-name").allInnerTexts()) === JSON.stringify(["example-org/docs-site"]));
     ck("Settings: a project the crew works on cannot be kept for later", (await T("later-not-now").count()) === 1 && (await T("project-later").count()) === 0);
     ck("Settings ends with Delete", (await T("delete-project").count()) === 1);
-    await open(page, y, "", "people");
-    ck("People and access: the people and the secrets, side by side", (await T("project-people").count()) === 1 && (await T("project-secrets").count()) === 1);
+    {
+      const asked = [];
+      const seen = (r) => { const u = new URL(r.url()).pathname; if (u.startsWith("/api/")) asked.push(u); };
+      page.on("request", seen);
+      await open(page, y, "", "people");
+      await T("project-people").waitFor();
+      await T("project-secrets").waitFor();
+      page.off("request", seen);
+      ck("People and access: the people and the secrets, side by side", (await T("project-people").count()) === 1 && (await T("project-secrets").count()) === 1);
+      ck("People and access reads its own people and secrets (TR-1843)",
+         asked.includes(`/api/factory/projects/${y}/people`) && asked.includes(`/api/projects/${y}/secrets`), JSON.stringify(asked));
+      const ov = await (await page.request.get(`${BASE}/api/factory/projects/${y}`)).json();
+      const pe = (await (await page.request.get(`${BASE}/api/factory/projects/${y}/people`)).json()).people;
+      const listed = (pe.lead ? 1 : 0) + pe.members.length;   // the page lists the ticket holders too
+      ck("the Overview's answer has no people and no secrets, only the sidebar's count",
+         !("people" in ov) && !("secrets" in ov) && typeof ov.people_count === "number", Object.keys(ov).join(","));
+      const span = T("project-page-people").getByTestId("project-page-count");
+      const count = (await span.count()) ? Number(await span.innerText()) : 0;
+      ck("the sidebar counts the lead and the added members", count === ov.people_count && ov.people_count <= listed,
+         `${count} ${ov.people_count} ${listed}`);
+    }
 
     // TR-1318: every link inside the console on the project's pages opens a page, never "This page does not exist"
     {

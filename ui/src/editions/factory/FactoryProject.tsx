@@ -842,7 +842,7 @@ function Overview({ ctx, start }: { ctx: ProjectCtx; start?: { open: boolean; er
   const [allowing, setAllowing] = React.useState<{ item: HomeItem; desk: string; mayLimit: boolean } | null>(null);
   const [moving, setMoving] = React.useState(false);
   const finished = d.state === "finished";
-  const canJoin = !sample && d.people?.can_join === true;
+  const canJoin = !sample && d.can_join === true;
   const target = deskTarget(useLocation().hash);
   // a finished project lists nothing as waiting; the desk item the address names still shows
   const named = (list: HomeItem[]) => list.filter((w) => standsFor(w, target));

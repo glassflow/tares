@@ -84,7 +84,8 @@ function countOf(d: FactoryProjectData, page: ProjectPage): number {
     case "milestones": return d.milestones.length;
     case "decisions": return d.decisions.length + d.calls.length;
     case "docs": return d.docs_total ?? d.docs.length;
-    case "people": return d.people ? (d.people.lead ? 1 : 0) + d.people.members.length : 0;
+    // the lead and the people added: a ticket holder who was not added is listed on the page, not counted (TR-1843)
+    case "people": return d.people_count ?? 0;
     default: return 0;
   }
 }

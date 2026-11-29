@@ -34,7 +34,6 @@ from .. import factory_github
 from .. import factory_home as fh
 from .. import factory_waiting as fw
 from .. import licence
-from .. import project_secrets
 from .. import read_sets as reads
 from .. import status_words
 from .. import team as team_mod
@@ -277,6 +276,27 @@ def _review_out(last: dict | None, t: dict) -> str | None:
 def register(app, h: Deps):
     store = h.store
 
+    def join_flags(p: dict, request: Request, added: list[str]) -> tuple[bool, bool]:
+        """(can_join, ask_lead) for the caller: someone who is neither the project's lead nor on its
+        member list may join a team project with a key that writes, and asks the lead of a private
+        one. Both false without the ee team (the routes behind them answer 402)."""
+        me = h.current_person(request) or {}
+        scopes = getattr(request.state, "scopes", None)
+        admin = scopes is None or "admin" in scopes
+        team = team_mod.enabled()
+        outside = bool(team and me.get("id") and me["id"] != p.get("lead_person_id") and me["id"] not in added)
+        private = p.get("scope") == "private"
+        return outside and not private and (admin or "ingest" in scopes), outside and private
+
+    def page_project(uid: str) -> dict:
+        """The project a page of it is about: 404 for a project that is not a software factory
+        project, for a draft, which opens at its setup, and for a private project the caller is not on."""
+        p = store.get_project(uid)
+        if (p is None or p.get("kind") != "software_factory" or p.get("status") == "draft"
+                or not h.can_see(p)):
+            raise HTTPException(404, f"no factory project {uid!r}")
+        return p
+
     def project_people(p: dict, request: Request) -> dict:
         """Who is on the project (top right of the page): its lead and its members, each {id,
         name, picture, tickets}. A member is anyone added to the project or holding an open ticket
@@ -319,24 +339,27 @@ def register(app, h: Deps):
         everyone = [card(x) for x in store.list_people()
                     if not (x["id"] == "local" and not x.get("email"))]
         team = team_mod.enabled()   # the ee team loaded and the licence allows it; a key alone is not enough
-        outside = bool(team and me.get("id") and not is_lead and me["id"] not in added)
-        private = p.get("scope") == "private"
-        return {"lead": lead, "members": members,
-                "can_join": outside and not private and (admin or "ingest" in scopes),
-                "ask_lead": outside and private,
+        can_join, ask_lead = join_flags(p, request, added)
+        return {"lead": lead, "members": members, "can_join": can_join, "ask_lead": ask_lead,
                 "can_set_lead": team and (admin or is_lead),
                 "can_add": team and (is_lead or h.is_system(request)),
                 "you": me.get("id"), "people": everyone if (team and (admin or is_lead)) else []}
 
+    @app.get("/api/factory/projects/{uid}/people")
+    @reads.route(reads.PROJECT, "uid")
+    def factory_project_people(uid: str, request: Request):
+        """The People and access page's own read (TR-1843): the lead, the members with their ticket
+        counts, what the caller may change, and the people to pick from (project_people). Its
+        secrets come from GET /api/projects/{id}/secrets, for a member only."""
+        p = page_project(uid)
+        return {"id": p["id"], "people": project_people(p, request)}
+
     @app.get("/api/factory/projects/{uid}")
     @reads.route(reads.PROJECT, "uid")
     def factory_project(uid: str, request: Request):
-        """The whole project page in one read (404 for a project that is not a software factory
+        """The whole Overview in one read (404 for a project that is not a software factory
         project, and for a draft, which opens at its setup on today's page)."""
-        p = store.get_project(uid)
-        if (p is None or p.get("kind") != "software_factory" or p.get("status") == "draft"
-                or not h.can_see(p)):   # a private project the caller is not on is not there
-            raise HTTPException(404, f"no factory project {uid!r}")
+        p = page_project(uid)
         now = now_utc()
         tickets = store.list_tickets(uid)
         milestones = store.list_milestones(uid)
@@ -475,7 +498,12 @@ def register(app, h: Deps):
                 for k in ("spec", "plan", "agents", "memory") if k in first]
         docs_total = sum(1 for d in own if d["kind"] in _DOC_LABEL)
 
-        people = project_people(p, request)
+        # the sidebar's count of People and access: the lead and the people added, no ticket read;
+        # who holds a ticket without being added is listed on that page, not counted here (TR-1843)
+        added = [m["person_id"] for m in store.list_project_members(uid)]
+        lead_id = p.get("lead_person_id")
+        people_count = (1 if lead_id else 0) + sum(1 for x in added if x != lead_id)
+        can_join, _ = join_flags(p, request, added)
         home = store.project_ticket_home(uid)
         link = (store.get_project_linear(uid) if home == "linear"
                 else store.get_project_github(uid) if home == "github" else None)
@@ -500,10 +528,9 @@ def register(app, h: Deps):
                 # Close is for whoever owns the project's work (factory_owners)
                 "can_close": factory_mod.ready_to_close(p, tickets) and yours,
                 "later": later, "can_later": not later and not closed and not with_crew,
-                "people": people,
+                "people_count": people_count, "can_join": can_join,
                 # the repos handed over to the crew, by name only: their folders stay on the crew's machine
                 "repos": repo_names(handover),
-                "secrets": project_secrets.page_listing(store, h, p, request),   # TR-775: None when not a member
                 "now": fh._iso(now)}
 
     @app.get("/api/factory/projects/{uid}/github")
