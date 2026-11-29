@@ -450,6 +450,13 @@ def pull_request_fill():
     rc, text = run("--verify", d, "--to", out, "--pr-events-since", SINCE, expect=0)
     ck("--verify passes on it", rc == 0, text[-1500:])
     e = engine_of(out)
+    with e.begin() as c:            # what a 2.0 cell started on it may do before --verify
+        c.execute(sa.text("UPDATE pull_requests SET state = 'merged', ticket = 'tk_other' WHERE number = 7"))
+        c.execute(sa.text("INSERT INTO pull_requests (repo, number, state) VALUES ('example-org/new', 1, 'open')"))
+    e.dispose()
+    rc, text = run("--verify", d, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("--verify passes after the cell merged one, moved its link and added another", rc == 0, text[-1500:])
+    e = engine_of(out)
     with e.begin() as c:
         c.execute(sa.text("DELETE FROM pull_requests WHERE number = 9"))
     e.dispose()
