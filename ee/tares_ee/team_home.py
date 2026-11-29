@@ -204,18 +204,17 @@ def grant_items(t: HomeRead, only: str | None = None) -> list[dict]:
 
 # ── a desk item ──────────────────────────────────────────────────────────────
 
-def _desk_from(t: HomeRead, d: dict, crews: dict[str, list[str]]) -> dict | None:
-    """The person's own crew when the crew that asked is theirs, else the person whose crew
-    asked; an item no crew is known for comes from the person who put it on the desk, else from
-    the person's crew. `crews` is {station name: the people of the crews with a station of that
-    name} (store.station_people), read once for the desk."""
-    name = d.get("station") or d.get("asked_by") or ""
-    people = crews.get(name) or []
-    if t.me["id"] in people:
-        return YOUR_CREW
-    for pid in people:
-        return _ref(t.store.get_person(pid) or {"id": pid})
-    # no station known for it: a crew asked it (asked_by names a station) of this person, so it is
+def _desk_from(t: HomeRead, d: dict) -> dict | None:
+    """Whom a desk item comes from, from its own columns (TR-1835): the person's own crew when
+    the crew that asked is theirs, else the person whose crew asked (`crew_person_id`, written
+    when it was asked); an item no crew is known for comes from the person who put it on the
+    desk, else from the person's crew. No read of the Crew page's roll-up."""
+    crew_person = d.get("crew_person_id")
+    if crew_person:
+        if crew_person == t.me["id"]:
+            return YOUR_CREW
+        return _ref(t.store.get_person(crew_person) or {"id": crew_person})
+    # no crew known for it: a crew asked it (asked_by names a station) of this person, so it is
     # their crew's, never "from" themselves (TR-1021); else the person who put it on the desk
     who = _ref(d.get("person"))
     if who is None or who["id"] == t.me["id"]:
@@ -228,25 +227,10 @@ def _desk(t: HomeRead, only: str | None = None) -> list[dict]:
     return t._read(("desk", only), lambda: [d for d in t.store.open_desk(only) if d["project"] not in t.hidden])
 
 
-def _station_crews(t: HomeRead, desk: list[dict], only: str | None = None) -> dict[str, list[str]]:
-    """{station name: the people of the crews with a station of that name, in the Crew page's
-    order}: from the stations the route has read already (Home reads them for its crew rows), else
-    one read of the stations the desk names (store.station_people, a project's page its own and
-    the crew's), never the Crew page's roll-up."""
-    if "stations" in t._reads:
-        out: dict[str, list[str]] = {}
-        for s in t._reads["stations"]:
-            pid = (s.get("person") or {}).get("id")
-            if pid:
-                out.setdefault(s["name"], []).append(pid)
-        return out
-    return t.store.station_people((d.get("station") or d.get("asked_by") for d in desk), only)
-
-
 def desk_items(t: HomeRead, only: str | None = None) -> list[dict]:
     out = []
     desk = _desk(t, only)
-    crews = _station_crews(t, desk, only) if desk else {}
+    calls = fw.batch_calls(t.store, desk)
     for d in desk:
         project = _project(t, d["project"])
         ids = t.owners.desk(d, t.projects().get(d["project"]))
@@ -255,22 +239,22 @@ def desk_items(t: HomeRead, only: str | None = None) -> list[dict]:
         # the grant may hold in its project alone unless a crew station asked (as the single-person
         # home decides it)
         may_limit = bool(project) and not str(d.get("station") or "the station").startswith("crew-")
-        base = dict(since=since, now=t.now, project=project, from_=_desk_from(t, d, crews),
+        base = dict(since=since, now=t.now, project=project, from_=_desk_from(t, d),
                     id=f"desk:{d['label']}", meta="Asked " + fh.plain_ago(since, t.now),
                     title=project["name"] if project else "Every project",
                     blocking=fw.desk_blocks(d))
         if d.get("assumptions"):
             # A batch of calls: a free answer can never name them all, so the row keeps them all
             # in one step or sends the person to the page where one can be overturned.
-            calls = fw.open_calls(t.store, d)
-            n = len(calls)
+            batch = calls.get(d["id"], [])
+            n = len(batch)
             actions = ([{"label": "Change some", "primary": False, "href": f"/projects/{d['project']}/calls"}]
                        if project else [])
             actions.append({"label": "Keep it" if n == 1 else "Keep both" if n == 2 else "Keep all",
                             "primary": True, "do": "keep_batch", "desk": d["label"],
-                            "kept": [a["label"] for a in calls]})
+                            "kept": [a["label"] for a in batch]})
             item = fh.home_item("desk", label="1 crew answer to confirm" if n == 1 else f"{n} crew answers to confirm",
-                                detail=d["question"], lines=fw.call_lines(calls), **base, actions=actions,
+                                detail=d["question"], lines=fw.call_lines(batch), **base, actions=actions,
                                 ask=fw.ask_calls(n, project["name"] if project else "every project"))
         elif d.get("command"):
             who = fw._role_of_station(d.get("station"))
@@ -290,17 +274,6 @@ def desk_items(t: HomeRead, only: str | None = None) -> list[dict]:
                           "desk": d["label"], "options": list(d.get("options") or [])}])
         out.append(_owned(t, item, ids, d["project"], fell))
     return out
-
-
-# ── milestones whose tickets all merged (factory_waiting, tagged for the project's owner) ──
-
-def milestone_items(t: HomeRead, only: str | None = None) -> list[dict]:
-    """The single-person rule (factory_waiting.milestones_to_check, TR-1017 and TR-1021): only
-    what truly needs a person, and the crew's unrecorded checks stay the crew's on a project it
-    works on."""
-    return [{**i, "from": YOUR_CREW}
-            for i in fw.milestones_to_check(t.store, None, t.now, t.handovers(), only=only)
-            if (i.get("project") or {}).get("id") not in t.hidden]
 
 
 # ── pull requests the merge queue asks a person to merge ──────────────────────
@@ -330,7 +303,7 @@ def station_items(t: HomeRead, only: str | None = None) -> list[dict]:
     return fw.station_items(rows, t.owners, t.now, t.hidden, t.projects())
 
 
-BUILDERS = [question_items, grant_items, desk_items, milestone_items, pr_items,
+BUILDERS = [question_items, grant_items, desk_items, pr_items,
             lead_items, station_items]
 
 
@@ -353,6 +326,9 @@ def waiting_on(t: HomeRead) -> list[dict]:
     later is left out."""
     handed = set(t.store.handed_over_projects())
     everything = bool(t.c.h.is_system(t.request))   # the cell's own credential waits on every project
+    open_by: dict[str, list[dict]] = {}              # the open questions, one read (TR-1835)
+    for q in t.store.open_spec_questions():
+        open_by.setdefault(q["project"], []).append(q)
     out = []
     for p in t.store.list_projects(kind="software_factory", status_not_in=("done", "later"),
                                    exclude_ids=handed | t.hidden):
@@ -361,7 +337,7 @@ def waiting_on(t: HomeRead) -> list[dict]:
         questions = [{"id": q["id"], "to": _ref(q["to_person"]) or t.person(q["to_person_id"]),
                       "asked_at": fh._iso(fh._dt(q["asked_at"])),
                       "waited": fh.plain_wait(fh._minutes(q["asked_at"], t.now))}
-                     for q in t.store.list_spec_questions(p["id"], state="open")
+                     for q in open_by.get(p["id"], [])
                      if q["to_person_id"] != t.me["id"]]
         if not questions:
             continue

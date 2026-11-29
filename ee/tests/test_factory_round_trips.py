@@ -119,10 +119,10 @@ def group_of(name: str) -> str:
 
 # The project page's waiting list (factory_home.project_waiting, TR-1832): the routes it is measured
 # in, and how many statements it may run there. Each builder reads its own project's rows: the open
-# spec questions, the grants waiting, the open desk, the stations stopped at a prompt, the merge
-# queue's asks, and the crews of the stations that asked on the desk.
+# spec questions, the grants waiting, the open desk (whom an item is from is on the item, TR-1835),
+# the stations stopped at a prompt and the merge queue's asks.
 WAITING = {"project": "p", "project_big": "bp"}
-WAITING_BUDGET = {"project": 6, "project_big": 6}
+WAITING_BUDGET = {"project": 5, "project_big": 5}
 
 # Routes allowed to make more round trips on the grown cell, each with why. Empty since TR-1830: every
 # route reads each table once, whatever the size of the cell.
@@ -170,23 +170,23 @@ BUDGET: dict = {
     "capabilities": (2, 2),
     "brain": (5, 5),
     "setup_progress": (10, 10),
-    "home": (20, 20),
+    "home": (18, 18),
     "answers": (5, 5),
     "answer_item": (5, 5),
-    "projects": (19, 21),
-    "project": (24, 24),
-    "project_big": (24, 24),
+    "projects": (17, 19),
+    "project": (23, 23),
+    "project_big": (23, 23),
     "milestone_summary": (12, 12),
     "other_project_summary": (7, 7),
     "project_github": (7, 7),
     "project_merge_queue": (16, 16),
     "project_docs": (7, 7),
     "project_doc_open": (7, 7),
-    "project_tickets": (19, 19),
+    "project_tickets": (17, 17),
     "ticket": (15, 15),
     "ticket_big": (19, 19),
-    "tickets": (19, 19),
-    "tickets_list": (19, 19),
+    "tickets": (17, 17),
+    "tickets_list": (17, 17),
     "reviews": (13, 13),
     "report": (12, 16),
     "crew": (15, 15),
@@ -217,8 +217,8 @@ BUDGET: dict = {
     "me_slack": (3, 3),
     "slack_bot_token": (2, 2),
     "slack_signing_secret": (2, 2),
-    "home_team": (20, 20),
-    "project_tickets_list": (19, 19),
+    "home_team": (18, 18),
+    "project_tickets_list": (17, 17),
     "reviews_project": (13, 13),
     "report_plain": (12, 16),
     "factory_integrations": (4, 4),

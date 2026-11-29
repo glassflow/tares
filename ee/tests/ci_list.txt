@@ -27,6 +27,7 @@ test_crew_split
 test_crew_text_and_rule_tickets
 test_crewname_team
 test_crews
+test_desk_crew
 test_desk_person
 test_desk_unaddressed_login
 test_ee_smoke
