@@ -638,6 +638,81 @@ def milestones_done():
        rc == 1 and "FAIL  milestones: done_at disagrees" in text, text[-1500:])
 
 
+def bounces_and_handovers():
+    """TR-1847: 2.0 keeps who got each project on its hand-over row and each ticket's bounce state
+    on the ticket; the move marks every 1.61.0 hand-over as the crew's and fills the bounce state
+    once from the reviews and history, and its verification catches a ticket that disagrees."""
+    print("== hand-overs say who got the project, tickets keep their bounce state ==")
+    p = "uc_lantern01"
+    tk = lambda tid: (f"INSERT INTO tickets (id, project, owner, title, status, stage) VALUES "
+                      f"('{tid}', '{p}', 'tares', 'A ticket', 'in_progress', 'review')")
+    n = iter(range(1, 100))
+
+    def rv(tid, verdict, at, by="crew-reviewer", finding=None, blocking=1):
+        rid = f"rv_b{next(n):03d}"
+        out = [f"INSERT INTO reviews (id, project, ticket, round, verdict, by_station, reviewed_at) VALUES "
+               f"('{rid}', '{p}', '{tid}', {next(n)}, '{verdict}', '{by}', '{at}')"]
+        if finding:
+            out.append(f"INSERT INTO review_findings (id, project, ticket, review, number, blocking, text, state) "
+                       f"VALUES ('rf_{rid}', '{p}', '{tid}', '{rid}', 1, {blocking}, '{finding}', 'open')")
+        return out
+
+    def hist(tid, field, value, reason, at):
+        return (f"INSERT INTO ticket_history (ticket, project, changed_at, field, value, reason, by_station) "
+                f"VALUES ('{tid}', '{p}', '{at}', '{field}', '{value}', '{reason}', 'merge-queue')")
+
+    edits = [tk("tk_b3"), tk("tk_bpass"), tk("tk_bqueue"), tk("tk_bnone"),
+             f"INSERT INTO handovers (project, repo, handed_by, handed_at, repos) VALUES "
+             f"('{p}', '/w/lantern', 'Ada', '2026-11-19 10:00:00.000000', '[]')",
+             # three bounces: two reviews and a send-back, and the ladder row of the third
+             *rv("tk_b3", "changes", "2026-11-20 10:00:00.000000", finding="Fix the parser"),
+             *rv("tk_b3", "block", "2026-11-20 11:00:00.000000", finding="Do not touch payments"),
+             hist("tk_b3", "send_back", "conflict:abc", "Conflicts with main", "2026-11-20 12:00:00.000000"),
+             hist("tk_b3", "ladder", "3", "Conflicts with main", "2026-11-20 12:00:01.000000"),
+             # three bounces, then a pass, then one more: the count starts again
+             *rv("tk_bpass", "changes", "2026-11-20 10:00:00.000000", finding="One"),
+             *rv("tk_bpass", "changes", "2026-11-20 11:00:00.000000", finding="Two"),
+             *rv("tk_bpass", "changes", "2026-11-20 12:00:00.000000", finding="Three"),
+             hist("tk_bpass", "ladder", "3", "Three", "2026-11-20 12:00:01.000000"),
+             *rv("tk_bpass", "pass", "2026-11-21 10:00:00.000000"),
+             *rv("tk_bpass", "changes", "2026-11-22 10:00:00.000000", finding="Four"),
+             # the merge queue's own pass clears nothing
+             *rv("tk_bqueue", "changes", "2026-11-20 10:00:00.000000", finding="Once"),
+             *rv("tk_bqueue", "pass", "2026-11-21 10:00:00.000000", by="merge-queue"),
+             *rv("tk_bnone", "pass", "2026-11-21 10:00:00.000000")]
+    src = variant(edits)
+    out = os.path.join(SCRATCH, "out-bounces")
+    rc, text = run("--apply", src, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("bounces: --apply passes with the hand-overs marked and the bounce state filled",
+       rc == 0 and "marked" in text and "filled the bounce state of" in text, text[-1500:])
+    e = engine_of(out)
+    hs = q(e, "SELECT handed_to FROM handovers")
+    ck("every hand-over of the 1.61.0 cell is the crew's", hs and all(r[0] == "crew" for r in hs), hs)
+    got = {r[0]: (r[1], r[2], r[3]) for r in q(e, "SELECT id, bounce_count, bounce_reason, ladder_step "
+                                                  "FROM tickets WHERE id LIKE 'tk_b%'")}
+    ck("three bounces: count 3, the last reason, step 3", got.get("tk_b3") == (3, "Conflicts with main", 3), got)
+    ck("a pass clears what came before: one bounce since, step 0", got.get("tk_bpass") == (1, "Four", 0), got)
+    ck("the merge queue's own pass is no pass", got.get("tk_bqueue") == (1, "Once", 0), got)
+    ck("a ticket that never bounced has none", got.get("tk_bnone") == (0, None, 0), got)
+    others = q(e, "SELECT count(*) FROM tickets WHERE bounce_count IS NULL OR ladder_step IS NULL")
+    ck("no ticket is left without a bounce state", others[0][0] == 0, others)
+    e.dispose()
+    rc, text = run("--verify", src, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("bounces: --verify passes on that output", rc == 0 and "Verified" in text, text[-1500:])
+
+    for name, fill, fail in (("fill_bounces", lambda o: 0, "FAIL  tickets: the bounce state disagrees"),
+                             ("fill_handed_to", lambda o: 0, "FAIL  handovers:")):
+        mod = load_script()
+        setattr(mod, name, fill)            # a move that forgot to fill them
+        out = os.path.join(SCRATCH, f"out-{name}")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = mod.main(["--apply", variant(edits), "--to", out, "--pr-events-since", SINCE])
+        text = buf.getvalue()
+        ck(f"bounces: a move without {name} fails the verification, naming the table",
+           rc == 1 and fail in text, text[-1500:])
+
+
 def duck_edit(d: str, stmts: list[tuple]) -> None:
     import duckdb
     c = duckdb.connect(os.path.join(d, "tares.duckdb"))
@@ -772,6 +847,7 @@ def main() -> int:
         review_fixes()
         broken()
         milestones_done()
+        bounces_and_handovers()
     finally:
         drop_schemas()
         shutil.rmtree(SCRATCH, ignore_errors=True)
