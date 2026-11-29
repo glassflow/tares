@@ -89,9 +89,6 @@ class Team(SingleTeam):
     def waiting_for_person(self, c, person, hidden, now):
         return home.waiting_for_person(c, person, hidden, now)
 
-    def team_projects(self, c, request, open_ps, tickets, rows, which, now, waiting):
-        return home.team_projects(c, request, open_ps, tickets, rows, which, now, waiting)
-
     def register_routes(self, app, deps):
         areas.register_routes(app, deps)
         access.register_routes(app, deps)

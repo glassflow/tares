@@ -45,8 +45,9 @@ from ..deps import Deps
 # ── words ─────────────────────────────────────────────────────────────────────
 
 STAGE_LABEL = {"spec": "Spec", "build": "Build", "review": "Review", "done": "Done"}
-STATE_LABEL = {**fh.STATE_LABEL, "finished": status_words.PROJECT_DONE,
-               "later": status_words.PROJECT_LATER}
+# the project's own status, nothing worked out from its tickets (TR-1831): an open one has no tag
+STATE_LABEL = {"open": "", "draft": status_words.PROJECT_DRAFT, "later": status_words.PROJECT_LATER,
+               "finished": status_words.PROJECT_DONE}
 
 # a ticket's state in words, by its stage key
 _STAGE_WORD = factory_mod.STAGE_WORD
@@ -459,7 +460,7 @@ def register(app, h: Deps):
         stage = stage_of(has_start, tickets, closed)
         later = p.get("status") == "later"
         state = ("finished" if closed else "later" if later
-                 else fh.project_state(p, tickets, handover, waiting))
+                 else "draft" if p.get("status") == "draft" else "open")
         # Later is for a project nobody has handed to the crew yet (or the crew finished)
         with_crew = bool(handover) and not (handover or {}).get("finished")
 

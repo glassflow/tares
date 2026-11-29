@@ -348,12 +348,15 @@ async def main():
             people, projects = people_of(t), projects_of(t)
             ck("a joiner gets the team beside the other four keys",
                set(j) == {"joining", "team_settings", "team_crews", "own_crew_up", "team"}
-               and set(t) == {"people", "projects"}, j)
+               and set(t) == {"people", "projects", "private"}, j)
             ck("each person has these six fields",
                bool(people) and all(set(r) == {"id", "name", "is_admin", "you", "crew_running", "last_heard"}
                                     for r in people.values()), t)
-            ck("each project has these four fields",
-               bool(projects) and all(set(r) == {"id", "name", "lead", "members"} for r in projects.values()), t)
+            ck("each project has these seven fields (its icon, goal and scope for the start steps, TR-1831)",
+               bool(projects) and all(set(r) == {"id", "name", "icon", "goal", "scope", "lead", "members"}
+                                      for r in projects.values()), t)
+            ck("a private project the person is not on stands as its lead alone",
+               t["private"] == [{"lead": {"name": "Ben Example"}}], t["private"])
             ck("everyone on the cell is listed, a removed person is not",
                set(people) == {"local", ada, ana, ben, abe, cy, dee}, t)
             ck("the unclaimed owner with a crew is listed as Local, an admin",
@@ -413,8 +416,9 @@ async def main():
             t = j.get("team") or {}
             ck("a person on the private project, also joining, sees it",
                j.get("joining") is True and projects_of(t).get("secret-plan") ==
-               {"id": "uc_secret", "name": "secret-plan", "lead": {"id": ben, "name": "Ben Example"},
-                "members": [{"id": dee, "name": "Dee Quiet"}]}, t)
+               {"id": "uc_secret", "name": "secret-plan", "icon": None, "goal": "", "scope": "private",
+                "lead": {"id": ben, "name": "Ben Example"},
+                "members": [{"id": dee, "name": "Dee Quiet"}]} and t["private"] == [], t)
             ck("and their own row is the one that says you",
                [i for i, r in people_of(t).items() if r["you"]] == [dee], t)
 

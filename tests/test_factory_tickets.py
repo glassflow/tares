@@ -267,8 +267,8 @@ async def main():
             ck("the projects, the ones with tickets, with their counts",
                {p["name"]: p["count"] for p in a["projects"]} == {"project-x": 9, "project-y": 2, "project-z": 0},
                a["projects"])
-            ck("the projects in the Projects page order: by state, then the latest change",
-               [p["name"] for p in a["projects"]] == ["project-x", "project-z", "project-y"],
+            ck("the projects in the Projects page order: by status, then the latest change (all open, made z last)",
+               [p["name"] for p in a["projects"]] == ["project-z", "project-y", "project-x"],
                [p["name"] for p in a["projects"]])
             ck("the milestones of every project, numbered", [(m["number"], m["name"]) for m in a["milestones"]]
                == [("M1", "M1: pages"), ("M2", "M2: search"), ("M3", f"M3: the docs under {REPO}")], a["milestones"])

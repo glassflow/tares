@@ -94,10 +94,10 @@ async def main():
         BODIES.append(r.json())
         return r.json()
 
-    async def home_of(who, view=None):
-        """The home with the projects view asked for (mine is the default)."""
+    async def home_of(who):
+        """The home, read afresh."""
         fh._cache.clear()
-        r = await call(who, "GET", "/api/home", **({"projects": view} if view else {}))
+        r = await call(who, "GET", "/api/home")
         assert r.status_code == 200, r.text
         BODIES.append(r.json())
         return r.json()
@@ -161,9 +161,9 @@ async def main():
            == one["waiting_total"])
 
         solo_list = await projects_of("root")
-        ck("Projects on a cell of one: no team key, and no row has a lead, scope or mine",
+        ck("Projects on a cell of one: no team key, and no row has a lead, members or scope",
            "team" not in solo_list and solo_list["projects"]
-           and not any(k in p for p in solo_list["projects"] for k in ("lead", "members", "scope", "mine")),
+           and not any(k in p for p in solo_list["projects"] for k in ("lead", "members", "scope")),
            sorted(solo_list))
 
         print("== a cell of three people ==")
@@ -204,10 +204,6 @@ async def main():
            q.get("actions"))
         ck("not in Kim's or Lee's", "question" not in by_kind(await home("kim"))
            and "question" not in by_kind(await home("lee")))
-        row = lambda h: next(p for p in h["projects"] if p["id"] == shop)
-        ck("Shop's row reads 'waiting on you' for Alex and not for Kim", row(await home("alex"))["state"]
-           == "waiting_on_you" and row(await home("kim"))["state"] != "waiting_on_you",
-           (row(await home("alex"))["state"], row(await home("kim"))["state"]))
         # the project page cleans the waiting items it gets in place; they must not be the request's
         # own cached items (TR-1472), which its home and tickets parts read after it
         seen = []
@@ -455,9 +451,6 @@ async def main():
            (await home("alex"))["you_are_waiting_on"] == [] and (await home("lee"))["you_are_waiting_on"] == []
            and "waiting on" not in (await home("alex"))["summary"])
         ck("the cell's one-person home never has the key", "you_are_waiting_on" not in one)
-        ck("Atlas has not started, but a question waits for Alex in it: in his mine view, "
-           "not in Lee's", atlas in [p["id"] for p in (await home_of("alex"))["projects"]]
-           and atlas not in [p["id"] for p in (await home_of("lee"))["projects"]])
 
         r = await call("alex", "POST", f"/api/projects/{atlas}/questions/{aq}/answer", {"answer": "Yes"})
         ck("Alex answers", r.status_code == 200, r.text)
@@ -505,66 +498,36 @@ async def main():
         ck("Alex answers them all", not store.list_spec_questions(atlas, state="open")
            and not store.list_spec_questions(solo2, state="open"))
 
-        print("== part two: the project list, lead, members, scope, mine and team ==")
+        print("== part two: Home lists no project; Projects names the lead and the members ==")
         store.update_ticket(t_web, assignee_person_id=pid["alex"])
         r = await call("kim", "POST", f"/api/projects/{atlas}/members", {"person_id": pid["lee"]})
         ck("Kim puts Lee on Atlas", r.status_code < 300, r.text)
-        h = await home_of("kim")
-        a = next(p for p in h["projects"] if p["id"] == atlas)
-        ck("Atlas for Kim: lead, members besides the lead, scope, her tickets in words",
+        for who in ("alex", "kim", "lee"):
+            h = await home_of(who)
+            ck(f"{who.capitalize()}: Home builds no project row, only how many are open (TR-1831)",
+               not any(k in h for k in ("projects", "counts", "hidden_summary"))
+               and h["project_count"] >= 2, sorted(h))
+        a = next(p for p in (await projects_of("kim"))["projects"] if p["id"] == atlas)
+        ck("Atlas on Projects: its lead, the members besides the lead, its scope; no tickets in words",
            a["lead"] == {"id": pid["kim"], "name": "Kim"} and a["members"] == [{"id": pid["lee"], "name": "Lee"}]
-           and a["scope"] == "team" and a["yours"] == 2 and a["yours_text"] == "2 tickets yours, 1 Alex's"
-           and a["mine"] is True, a)
-        ck("the rows keep the single-person fields too", a["name"] == "Atlas" and a["state"]
-           and "tickets" in a and "repos" in a and a["can_close"] in (True, False), sorted(a))
-        h = await home_of("alex", "mine")
-        a = next((p for p in h["projects"] if p["id"] == atlas), {})
-        ck("Atlas for Alex (one ticket assigned to him): mine, '1 ticket yours, 2 Kim's'",
-           a.get("mine") is True and a["yours"] == 1 and a["yours_text"] == "1 ticket yours, 2 Kim's", a)
-        h = await home_of("lee")
-        ck("Lee is on Atlas but holds no ticket: not in his mine view, in his team view and counts",
-           atlas not in [p["id"] for p in h["projects"]]
-           and atlas in [p["id"] for p in (await home_of("lee", "team"))["projects"]]
-           and h["counts"]["mine"] == 0 and h["counts"]["team"] >= 2, h["counts"])
-        hk, ht = await home_of("kim"), await home_of("kim", "team")
-        am, at = await home_of("alex", "mine"), await home_of("alex", "team")
-        ck("an unknown view reads as mine (Alex's two views differ)",
-           [p["id"] for p in am["projects"]] != [p["id"] for p in at["projects"]]
-           and [p["id"] for p in (await home_of("alex", "everything"))["projects"]]
-           == [p["id"] for p in am["projects"]], (len(am["projects"]), len(at["projects"])))
-        ck("Kim's counts are the same in both views and mine is a part of team",
-           hk["counts"] == ht["counts"] and hk["counts"]["mine"] <= hk["counts"]["team"]
-           and len(hk["projects"]) == hk["counts"]["mine"] and len(ht["projects"]) == hk["counts"]["team"],
-           (hk["counts"], len(hk["projects"]), len(ht["projects"])))
-        ck("every row of Kim's mine view is in her team view", {p["id"] for p in hk["projects"]} <= {p["id"] for p in ht["projects"]})
-        fh._cache.clear()
-        r1 = (await call("kim", "GET", "/api/home")).json()
-        r2 = (await call("kim", "GET", "/api/home", projects="team")).json()
-        r3 = (await call("kim", "GET", "/api/home")).json()
-        ck("the home cache is kept per view: team, then mine again, is mine",
-           len(r1["projects"]) == r1["counts"]["mine"] and len(r2["projects"]) == r2["counts"]["team"]
-           and len(r3["projects"]) == r1["counts"]["mine"])
+           and a["scope"] == "team" and not any(k in a for k in ("yours", "yours_text", "mine")), a)
+        a2 = next(p for p in (await projects_of("lee"))["projects"] if p["id"] == atlas)
+        ck("every person reads the same row", a2 == a, (a2, a))
         req = SimpleNamespace(state=SimpleNamespace(credential={"name": "k", "person": {"id": "p"}}),
                               query_params={})
-        req_team = SimpleNamespace(state=req.state, query_params={"projects": "team"})
         fh._cache.clear()
-        fh._cache[fh._cache_key(store, req)] = (0, {})
-        fh._cache[fh._cache_key(store, req_team)] = (0, {})
-        fh._cache[fh._cache_key(store, SimpleNamespace(
-            state=SimpleNamespace(credential={"name": "x", "person": {"id": "q"}}), query_params={}))] = (0, {})
+        fh._cache[(*fh._cache_key(store, req), frozenset())] = (0, {})
+        fh._cache[(*fh._cache_key(store, req), frozenset({"x"}))] = (0, {})
+        fh._cache[(*fh._cache_key(store, SimpleNamespace(
+            state=SimpleNamespace(credential={"name": "x", "person": {"id": "q"}}), query_params={})),
+            frozenset())] = (0, {})
         fh.drop_cache(store, req)
-        ck("dropping a credential's kept home drops its mine and team views, not another person's",
+        ck("dropping a credential's kept home drops each of its views, not another person's",
            len(fh._cache) == 1 and next(iter(fh._cache))[1] == "x", list(fh._cache))
         fh._cache.clear()
-        empty = await make_project("kim", "Fresh idea")
-        ck("a project Kim leads with no ticket and nothing asked is still hers",
-           empty in [p["id"] for p in (await home_of("kim"))["projects"]])
         store.add_project_member(atlas, pid["kim"])   # the lead on the member list too
-        dropped = await ticket("kim", atlas, "Dropped work", "acme/api", status="canceled")
-        a = next(p for p in (await home_of("kim"))["projects"] if p["id"] == atlas)
-        ck("the lead is not listed among the members, and a canceled ticket is not counted",
-           a["members"] == [{"id": pid["lee"], "name": "Lee"}] and a["yours"] == 2
-           and a["yours_text"] == "2 tickets yours, 1 Alex's", a)
+        a = next(p for p in (await projects_of("kim"))["projects"] if p["id"] == atlas)
+        ck("the lead is not listed among the members", a["members"] == [{"id": pid["lee"], "name": "Lee"}], a)
 
         print("== part two: a private project the person is not on ==")
         r = await call("lee", "POST", "/api/projects", {"template": "custom", "name": "Vault",
@@ -579,55 +542,23 @@ async def main():
                                                                          "text": "Who holds the codes?"})
         ck("Lee cannot ask Alex, who is not on his private project", r.status_code >= 400, r.text)
         for who in ("alex", "kim"):
-            for view in ("mine", "team"):
-                h = await home_of(who, view)
-                dump = json.dumps(h)
-                ck(f"{who.capitalize()} / {view}: nothing of Vault is anywhere in the body",
-                   not any(w in dump for w in ("Vault", "launch codes", "secret keys", "vault keys", vault)),
-                   [w for w in ("Vault", "launch codes", "secret keys", "vault keys", vault) if w in dump])
-        h = await home_of("alex", "team")
-        ck("the team view ends with one stub: hidden, and its lead's name only",
-           h["projects"][-1] == {"hidden": True, "lead": {"name": "Lee"}}
-           and sum(1 for p in h["projects"] if p.get("hidden")) == 1, h["projects"][-1])
-        ck("hidden_summary says how many and whose", h["hidden_summary"]
-           == "1 private project you are not on, led by Lee", h.get("hidden_summary"))
-        ck("counts.team leaves the hidden one out", h["counts"]["team"] == len(h["projects"]) - 1, h["counts"])
-        h = await home_of("alex", "mine")
-        ck("the mine view has no stub, only the summary", not any(p.get("hidden") for p in h["projects"])
-           and h["hidden_summary"] == "1 private project you are not on, led by Lee")
-        h = await home_of("lee", "team")
-        ck("Lee leads it: his own row, no stub, no summary", next(p for p in h["projects"] if p["id"] == vault)
-           ["scope"] == "private" and not any(p.get("hidden") for p in h["projects"])
-           and "hidden_summary" not in h)
-        print("== part two: the Projects page carries the same team keys (TR-1277) ==")
-        for who in ("alex", "kim"):
+            h = await home_of(who)
+            dump = json.dumps(h)
+            ck(f"{who.capitalize()}: nothing of Vault is anywhere in the home",
+               not any(w in dump for w in ("Vault", "launch codes", "secret keys", "vault keys", vault)),
+               [w for w in ("Vault", "launch codes", "secret keys", "vault keys", vault) if w in dump])
             dump = json.dumps(await projects_of(who))
             ck(f"{who.capitalize()} / Projects: nothing of Vault is anywhere in the body",
                not any(w in dump for w in ("Vault", "launch codes", "secret keys", vault)),
                [w for w in ("Vault", "launch codes", "secret keys", vault) if w in dump])
-        pl, ht = await projects_of("alex"), await home_of("alex", "team")
-        open_rows = [p for p in pl["projects"] if p["state"] not in ("done", "later")]
-        ck("Alex / Projects: one stub, its lead's name only, apart from the rows",
-           pl["team"]["hidden"] == [{"hidden": True, "lead": {"name": "Lee"}}]
+        pl = await projects_of("alex")
+        ck("Alex / Projects: no row for it, one line that says how many and whose",
+           pl["team"] == {"hidden_summary": "1 private project you are not on, led by Lee"}
            and not any(p.get("hidden") for p in pl["projects"]), pl["team"])
-        ck("... the same line about it as Home's",
-           pl["team"]["hidden_summary"] == "1 private project you are not on, led by Lee", pl["team"])
-        ck("... counts.team is every row, counts.mine the rows marked mine",
-           pl["team"]["counts"] == {"team": len(pl["projects"]),
-                                    "mine": sum(1 for p in pl["projects"] if p["mine"])}, pl["team"]["counts"])
-        home_rows = {p["id"]: p for p in ht["projects"] if not p.get("hidden")}
-        same = lambda p, q: all(p[k] == q[k] for k in ("lead", "members", "scope", "yours", "yours_text", "mine"))
-        ck("... an open project reads the same lead, members, scope, yours and mine as on Home",
-           {p["id"] for p in open_rows} == set(home_rows)
-           and all(same(p, home_rows[p["id"]]) for p in open_rows),
-           [(p["id"], p.get("mine"), home_rows.get(p["id"], {}).get("mine")) for p in open_rows])
-        ck("... Atlas says Kim leads it", next(p for p in pl["projects"] if p["id"] == atlas)["lead"]
-           == {"id": pid["kim"], "name": "Kim"})
         lee_list = await projects_of("lee")
-        ck("Lee / Projects: his own Vault row, private and his, no stub and no line",
+        ck("Lee / Projects: his own Vault row, private, and no line",
            next(p for p in lee_list["projects"] if p["id"] == vault)["scope"] == "private"
-           and next(p for p in lee_list["projects"] if p["id"] == vault)["mine"]
-           and lee_list["team"]["hidden"] == [] and "hidden_summary" not in lee_list["team"], lee_list["team"])
+           and lee_list["team"] == {}, lee_list["team"])
 
         store.add_desk_item(vault, "Rotate the vault keys?", "", [], "yes", "why", "", [], False,
                             "crew-orchestrator", [], ago(minutes=3), to_person_id=pid["alex"])
@@ -653,8 +584,6 @@ async def main():
         ck("two people of one name are two entries in the waiting counts",
            th.waiting_counts(two) == [("Sam", 2), ("Sam", 1)],
            th.waiting_counts(two))
-        ck("the stub has the same shape in two homes with no other key", all(
-            set(p) == {"hidden", "lead"} for p in (await home_of("kim", "team"))["projects"] if p.get("hidden")))
 
         print("== part two: the crews ==")
 
@@ -851,7 +780,7 @@ async def main():
         print("== part two: the new keys pass the same checks ==")
         for who in ("alex", "kim", "lee"):
             body = await home_of(who)
-            for k_ in ("you_are_waiting_on", "crews", "crews_quiet", "crew_limit", "areas", "counts"):
+            for k_ in ("you_are_waiting_on", "crews", "crews_quiet", "crew_limit", "areas", "project_count"):
                 ck(f"{who.capitalize()}: {k_} is in the body", k_ in body)
             for e in body["you_are_waiting_on"]:
                 for a in e["actions"]:
@@ -859,12 +788,10 @@ async def main():
                        (("href" in a) != ("do" in a)) and ("do" not in a or a["do"] in fh.ACTIONS), a)
         part2 = []
         for body in BODIES:
-            for k_ in ("you_are_waiting_on", "crews", "crews_quiet", "crew_limit", "areas", "summary",
-                       "counts", "hidden_summary"):
+            for k_ in ("you_are_waiting_on", "crews", "crews_quiet", "crew_limit", "areas", "summary"):
                 if k_ in body:
                     part2.append(body[k_])
-            for p in body.get("projects", []):
-                part2.append(p.get("yours_text") or "")
+            part2.append((body.get("team") or {}).get("hidden_summary") or "")
         text2 = list(strings(part2))
         bad2 = [(s, words.offenders(s)) for s in text2 if words.offenders(s)]
         ck("every new string passes the words check, names and all", not bad2, bad2[:3])
@@ -949,15 +876,6 @@ async def main():
             (i["project"] or {}).get("id") == second for i in (await home("alex"))["waiting_for_you"]))
         store.set_handover(second, [{"path": None, "name": "acme/web"}], None, "kim", now_utc(),
                            person_id=pid["kim"])
-        busy = await make_project("kim", "Busy")
-        await ticket("kim", busy, "In flight", "acme/api", stage="doing", status="started")
-        mark = lambda kind: [{"project": {"id": busy}, "kind": kind}]
-        ck("a desk item holds a project that is building: it waits on you",
-           fh.project_state(store.get_project(busy), store.list_tickets(busy), None, mark("desk"))
-           == "waiting_on_you")
-        ck("a pull request to review does not hold it",
-           fh.project_state(store.get_project(busy), store.list_tickets(busy), None, mark("prs_to_review"))
-           == "building")
         nobody = type("C", (), {
             "store": type("S", (), {"only_local_person": lambda self: False})(),
             "h": type("H", (), {"current_person": lambda self, r: None,
