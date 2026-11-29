@@ -722,8 +722,8 @@ async def main():
            hidden.status_code == 404 and "unknown project" in hidden.text and uid in hidden.text, hidden.text)
         drafted = project("A draft", status="draft")
         t1, r1 = pull(drafted, API, 321, "ORD-89", "Draft work", "ord-89")
-        ck("a draft project is 404 though it has rows and is a software factory",
-           (await read(drafted)).status_code == 404)
+        ck("a draft project's merge queue opens like any other (TR-1832)",
+           (await read(drafted)).status_code == 200)
         store.update_project(drafted, status="active")
         ck("the same project is read once it is no longer a draft", (await read(drafted)).status_code == 200)
         other = project("Not a factory", kind="custom")

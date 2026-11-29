@@ -71,6 +71,10 @@ async def main():
         ck("a ticket", r.status_code == 201, r.text)
         r = await call("POST", f"/api/projects/{uid}/docs", {"kind": "spec", "title": "Spec", "body": "the idea"})
         ck("a spec", r.status_code < 300, r.text)
+        ck("still a draft: no starting prompt yet (TR-1832)", store.get_project(uid)["status"] == "draft")
+        r = await call("POST", f"/api/projects/{uid}/docs", {"kind": "start", "title": "Start", "body": "build it"})
+        ck("the starting prompt finishes the spec: active", r.status_code < 300
+           and store.get_project(uid)["status"] == "active", r.text)
 
         print("== a specced project is Ready to start, with Later on its card ==")
         h = await home()

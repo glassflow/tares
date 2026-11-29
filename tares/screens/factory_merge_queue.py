@@ -279,9 +279,9 @@ def register(app, h: Deps):
     @reads.route(reads.PROJECT, "uid")
     def merge_queue_page(uid: str, request: Request):
         """The merge queue page in one read (404 for a project that is not a software factory
-        project, for a draft, and for a private project the caller is not on)."""
+        project, and for a private project the caller is not on). A draft opens too (TR-1832)."""
         p = store.get_project(uid)
-        if (p is None or p.get("kind") != "software_factory" or p.get("status") == "draft"
+        if (p is None or p.get("kind") != "software_factory"
                 or not h.can_see(p)):
             raise HTTPException(404, f"unknown project {uid!r}")
         now = now_utc()

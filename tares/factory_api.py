@@ -3631,8 +3631,9 @@ def register(app, h: Deps) -> SimpleNamespace:
         def record():
             store.set_handover(uid, repos, autonomy, by_of(request, body), now_utc(),
                                person_of(request), crew)
-            # more work on a finished project opens it again; one kept for later starts now
-            if old.get("finished") or p.get("status") == "later":
+            # more work on a finished project opens it again; one kept for later starts now, and
+            # so does a draft (TR-1832): it is being built
+            if old.get("finished") or p.get("status") in ("later", "draft"):
                 store.update_project(uid, status="active")
             include_shared_grants(uid)   # a crew-built project shows the grants it is built under
             return store.get_handover(uid)
@@ -3662,6 +3663,28 @@ def register(app, h: Deps) -> SimpleNamespace:
             store.update_project(uid, status="active")
             factory_home.clear_cache()
         return {"later": later}
+
+    @app.post("/api/projects/{uid}/session")
+    def start_session_build(uid: str, request: Request, body: dict = Body(default={})):
+        """The person starts building the project in their own session (`tares factory session
+        <project>`, TR-1832): its hand-over row is written as one the person holds (taken over
+        and released to their session at once), so it is no longer "Ready to start" and the crew
+        never picks it up. A project already handed over, to the crew or to a session, is left as
+        it is. Only the person, never a station."""
+        deny(request, "takeover")
+        p = h.project_or_404(uid)
+        if store.get_handover(uid) is None and p.get("status") != "done":
+            at = now_utc()
+            by, _ = who(request, body)
+            words = " ".join(str(body.get("words") or "").split())[:500] or \
+                "Built in the person's own session with tares factory session"
+            store.set_handover(uid, [], None, by, at, person_of(request))
+            store.take_over(uid, words, by, at, person_of(request))
+            store.release_takeover(uid, at)
+            if p.get("status") in ("draft", "later"):
+                store.update_project(uid, status="active")
+            factory_home.clear_cache()
+        return {"project": uid, "name": p["name"], "handover": store.get_handover(uid)}
 
     @app.post("/api/projects/{uid}/takeover")
     def take_over(uid: str, request: Request, body: dict = Body(default={})):
@@ -3780,9 +3803,11 @@ def register(app, h: Deps) -> SimpleNamespace:
         """{decision} or {words}: the person said the project is done. A station names the desk
         item (`decision`, D<n>) that asked them, answered in the orchestrator's session: its words,
         matched against what they typed, are what is kept. The person's own session (no station:
-        `tares factory finish` in their terminal) may give `words` instead. Refused while a ticket
-        is still open. The project's status becomes done and it leaves the crew's work list; a
-        later hand-over opens it again."""
+        `tares factory finish` in their terminal, or Close project on the project's Settings) may
+        give `words` instead. Refused while a ticket is still open, unless the person (never a
+        station) says `with_open_tickets: true`: the Settings button closes the project whatever
+        its tickets say (TR-1832). The project's status becomes done and it leaves the crew's work
+        list; a later hand-over opens it again."""
         deny(request, "finish")
         p = h.project_or_404(uid)
         # a person closes a project whose work is theirs (factory_owners: its lead, else the
@@ -3802,6 +3827,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         open_ = [factory_mod.label(t) for t in store.list_tickets(uid)
                  if not (t["stage"] in ("merged", "shipped")
                          or t["status"] in factory_mod.DONE_STATUSES)]
+        if body.get("with_open_tickets") is True and not caller(request)["station"]:
+            open_ = []
         if open_:
             h.err(ValueError(f"{p['name']} still has open tickets: {', '.join(open_)}. Finish or "
                              "cancel them first"), 409)

@@ -20,6 +20,34 @@ class ProjectError(ValueError):
     """A change the caller asked for that cannot be made; the routes answer it with 400."""
 
 
+# A new project is a draft until its spec is complete (TR-1832): its starting prompt (a doc of
+# kind `start`, the last thing the spec writes) is there and no spec question on it is open. Then
+# it is active, and "Ready to start" until someone starts building it (a hand-over row: the crew's
+# hand-over, or a one-session build). A question asked on an active project nobody has started
+# makes it a draft again until it is answered. Once it is handed over, a question changes nothing.
+DRAFT = "draft"
+
+
+def settle_spec(store, uid: str, opened: bool = False) -> str | None:
+    """Move the project between `draft` and `active` after its spec changed: a starting prompt
+    written, a spec question answered, or (`opened`) a spec question asked. Returns the status it
+    moved to, or None when it stays as it is. A project handed over, kept for later or finished
+    never moves here."""
+    p = store.get_project(uid)
+    if p is None or p.get("status") not in (DRAFT, "active") or store.get_handover(uid):
+        return None
+    asking = bool(store.list_spec_questions(uid, "open"))
+    if p["status"] == "active":
+        if opened and asking:
+            store.update_project(uid, status=DRAFT)
+            return DRAFT
+        return None
+    if not asking and any(d["kind"] == "start" for d in store.list_docs(uid, "start")):
+        store.update_project(uid, status="active")
+        return "active"
+    return None
+
+
 def normalize_goal(goal) -> str | None:
     """A goal is one line: whitespace (new lines included) folds to single spaces and the ends
     are trimmed. Empty is None. Raises ValueError past GOAL_MAX characters."""
@@ -100,8 +128,9 @@ class Projects:
     # ── write ──
     def create(self, name: str, goal: str | None = None, icon: str | None = None,
                kind: str | None = None, lead_person_id: str | None = None) -> dict:
-        """A new active project. `name` is its handle, unique on the cell; `goal` one line; `icon`
-        one emoji or none; `kind` "software_factory" for a project the factory works in."""
+        """A new project, a draft until its spec is complete (settle_spec). `name` is its handle,
+        unique on the cell; `goal` one line; `icon` one emoji or none; `kind` "software_factory"
+        for a project the factory works in."""
         if kind not in (None, "", "software_factory"):
             raise ProjectError(f"unknown project kind {kind!r}; the one there is: software_factory")
         goal, icon = _goal(goal), _icon(icon)
@@ -111,7 +140,7 @@ class Projects:
         if self.store.get_project_by_name(name) is not None:
             raise ProjectError(f"a project named {name!r} already exists")
         uid = "uc_" + uuid.uuid4().hex[:10]
-        self.store.create_project(uid, name, status="active", goal=goal, icon=icon,
+        self.store.create_project(uid, name, status=DRAFT, goal=goal, icon=icon,
                                   lead_person_id=lead_person_id)
         if kind:
             self.store.set_project_kind(uid, kind)
