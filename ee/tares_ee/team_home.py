@@ -228,10 +228,25 @@ def _desk(t: HomeRead, only: str | None = None) -> list[dict]:
     return t._read(("desk", only), lambda: [d for d in t.store.open_desk(only) if d["project"] not in t.hidden])
 
 
+def _station_crews(t: HomeRead, desk: list[dict], only: str | None = None) -> dict[str, list[str]]:
+    """{station name: the people of the crews with a station of that name, in the Crew page's
+    order}: from the stations the route has read already (Home reads them for its crew rows), else
+    one read of the stations the desk names (store.station_people, a project's page its own and
+    the crew's), never the Crew page's roll-up."""
+    if "stations" in t._reads:
+        out: dict[str, list[str]] = {}
+        for s in t._reads["stations"]:
+            pid = (s.get("person") or {}).get("id")
+            if pid:
+                out.setdefault(s["name"], []).append(pid)
+        return out
+    return t.store.station_people((d.get("station") or d.get("asked_by") for d in desk), only)
+
+
 def desk_items(t: HomeRead, only: str | None = None) -> list[dict]:
     out = []
     desk = _desk(t, only)
-    crews = t.store.station_people(d.get("station") or d.get("asked_by") for d in desk)
+    crews = _station_crews(t, desk, only) if desk else {}
     for d in desk:
         project = _project(t, d["project"])
         ids = t.owners.desk(d, t.projects().get(d["project"]))

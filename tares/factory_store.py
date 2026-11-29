@@ -278,8 +278,6 @@ reads.define("waiting_grants_of", _waiting_set(
     "waiting_grants_of", grants_table, select(grants_table).where(
         grants_table.c.state == "waiting", grants_table.c.kind == "project"), grants_table.c.id),
     column="project")
-reads.define("waiting_merges", lambda scope: select(queue_table).where(
-    queue_table.c.state == "waiting_approval").order_by(*FactoryStore._mq_order()))
 reads.define("waiting_merges_of", lambda scope: reads.where(select(queue_table).where(
     queue_table.c.state == "waiting_approval"), "waiting_merges_of", scope, queue_table).order_by(
     *FactoryStore._mq_order()), column="project_uid")
@@ -859,9 +857,11 @@ class FactoryStore:
                  if r["person_id"] else None}
                 for r in rows]
 
-    def station_people(self, names) -> dict[str, list[str]]:
+    def station_people(self, names, project: str | None = None) -> dict[str, list[str]]:
         """{station name: the people of the crews that have a station of that name}, each crew's
-        once, by crew id: who asked a desk question a station put there."""
+        once, by crew id: who asked a desk question a station put there. `project` (a project's
+        page) keeps the stations of that project and those of none (the orchestrator, the
+        reviewer)."""
         names = sorted({n for n in names if n})
         if not names:
             return {}
@@ -869,6 +869,8 @@ class FactoryStore:
         q = (select(ss.c.station, cr.c.id, cr.c.person_id).distinct()
              .select_from(cr.join(ss, ss.c.crew_id == cr.c.id)).where(ss.c.station.in_(names))
              .order_by(ss.c.station, cr.c.id))
+        if project:
+            q = q.where(or_(ss.c.project == project, ss.c.project.is_(None)))
         with self.sessions_db.read() as conn:
             rows = conn.execute(q).all()
         out: dict[str, list[str]] = {}
@@ -3284,10 +3286,11 @@ class FactoryStore:
 
     def merge_queue_waiting(self, project: str | None = None) -> list[dict]:
         """The rows waiting for a person's yes (L3-review, `waiting_approval`), in the queue's order
-        (TR-1832): `project`'s alone, read for it (a project's page), else every project's."""
-        rows = (self._rows("waiting_merges_of", reads.PROJECT(project)) if project
-                else self._rows("waiting_merges"))
-        return [self._mq_row(reads.Row(r)) for r in rows]
+        (TR-1832): `project`'s alone, read for it (a project's page), else every project's, from
+        the open rows the request reads anyway (merge_queue_open)."""
+        if not project:
+            return [r for r in self.merge_queue_open() if r["state"] == "waiting_approval"]
+        return [self._mq_row(reads.Row(r)) for r in self._rows("waiting_merges_of", reads.PROJECT(project))]
 
     def merge_queue_sent_back(self) -> list[dict]:
         """Every row that was sent back to its builder (or ended with the ticket's review)."""

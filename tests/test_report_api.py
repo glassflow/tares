@@ -925,8 +925,9 @@ async def stuck_rows():
         ck("each has a row on the project page that names it", bool(listed) and not missing,
            (missing, [(i["id"], i.get("desk_labels")) for i in shown]))
         took_in = {i["kind"]: i.get("desk_labels") for i in shown if i.get("desk_labels")}
-        ck("the pull request row names the merge ask it took in, the calls row its batch",
-           took_in == {"prs_to_review": [merge_ask], "calls_to_confirm": [batch]}, took_in)
+        ck("the pull request row names the merge ask it took in; the batch is its own row (TR-1832)",
+           took_in == {"prs_to_review": [merge_ask]}
+           and any(i["id"] == f"question:{batch}" for i in shown), (took_in, [i["id"] for i in shown]))
 
 
 _NUMBERS = itertools.count(1)
