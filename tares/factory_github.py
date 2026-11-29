@@ -363,6 +363,7 @@ async def read_pr(store, repo: str, number: int, prev: dict | None = None) -> di
                 "ci_partial": partial,
                 # what the change was, for the project's GitHub page: the same read, no extra call
                 "created_at": pr.get("created_at"), "closed_at": pr.get("closed_at"),
+                "updated_at": pr.get("updated_at"),
                 "author": (pr.get("user") or {}).get("login"),
                 "merged_by": (pr.get("merged_by") or {}).get("login"),
                 "base": (pr.get("base") or {}).get("ref"), "draft": bool(pr.get("draft")),
