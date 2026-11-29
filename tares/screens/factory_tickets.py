@@ -90,10 +90,9 @@ def register(app, h: Deps):
         now = now_utc()
         fx = h.fx
         hidden = h.hidden_ids()
-        all_p = [p for p in store.list_projects()
-                 if p.get("kind") == "software_factory" and p["id"] not in hidden]
-        # a draft opens at its setup, not at a page with tickets
-        projects = [p for p in all_p if p.get("status") != "draft"]
+        # a draft, a project being specced, lists its tickets like any other (TR-1832)
+        projects = [p for p in store.list_projects()
+                    if p.get("kind") == "software_factory" and p["id"] not in hidden]
         if project is not None and project not in {p["id"] for p in projects}:
             raise HTTPException(404, f"no factory project {project!r}")
         ids = [p["id"] for p in projects]

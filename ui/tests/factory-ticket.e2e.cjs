@@ -257,8 +257,14 @@ async function waitFor(url, tries = 100) {
     ck("dark: the fade over the cut-off notes ends in the paper's colour", fadeBg.includes(notesBg), `${fadeBg} / ${notesBg}`);
     await setTheme(page, "light");
 
+    // a draft, a project being specced, opens like any other (TR-1832): an old ticket address lands on its ticket page
+    await page.goto(`${BASE}/projects/${ids["project-z"]}?view=ticket:T1`, { waitUntil: "load" });
+    await page.waitForFunction(() => location.pathname.endsWith("/tickets/T1"), null, { timeout: 15000 }).catch(() => {});
+    await T("factory-ticket").waitFor({ timeout: 15000 }).catch(() => {});
+    ck("?view=ticket:T1 on a draft factory project opens its ticket page (TR-1832)",
+       new URL(page.url()).pathname === `/projects/${ids["project-z"]}/tickets/T1` && (await T("factory-ticket").count()) === 1, page.url());
     // an old ticket address stays on today's project page for a project the ticket page does not answer for
-    for (const [what, pid] of [["a draft factory project", ids["project-z"]], ["a project that is not a factory project", ids["project-w"]]]) {
+    for (const [what, pid] of [["a project that is not a factory project", ids["project-w"]]]) {
       await page.goto(`${BASE}/projects/${pid}?view=ticket:T1`, { waitUntil: "load" });
       await page.waitForLoadState("networkidle");
       await page.getByTestId("route-probe").waitFor({ state: "detached" });

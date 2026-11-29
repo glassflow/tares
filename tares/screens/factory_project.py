@@ -406,9 +406,9 @@ def register(app, h: Deps):
     @reads.route(reads.PROJECT, "uid")
     def factory_project(uid: str, request: Request):
         """The whole project page in one read (404 for a project that is not a software factory
-        project, and for a draft, which opens at its setup on today's page)."""
+        project). A draft, a project being specced, opens like any other (TR-1832)."""
         p = store.get_project(uid)
-        if (p is None or p.get("kind") != "software_factory" or p.get("status") == "draft"
+        if (p is None or p.get("kind") != "software_factory"
                 or not h.can_see(p)):   # a private project the caller is not on is not there
             raise HTTPException(404, f"no factory project {uid!r}")
         now = now_utc()
@@ -591,8 +591,6 @@ def register(app, h: Deps):
                 "decisions": decisions, "calls": calls, "calls_past": calls_past, "docs": docs, "docs_total": docs_total, "terminal": terminal,
                 "linked": {"tickets_in": {"linear": "Linear", "github": "GitHub"}.get(home or ""),
                            "url": (link or {}).get("url")},
-                # Close is for whoever owns the project's work (factory_owners)
-                "can_close": factory_mod.ready_to_close(p, tickets) and yours,
                 "later": later, "can_later": not later and not closed and not with_crew,
                 "people": people,
                 # the repos handed over to the crew, by name only: their folders stay on the crew's machine
@@ -608,8 +606,7 @@ def register(app, h: Deps):
         far: the page makes no GitHub call, the background sync and a ticket's own read keep it
         current (TR-1474)."""
         p = store.get_project(uid)
-        if (p is None or p.get("kind") != "software_factory" or p.get("status") == "draft"
-                or not h.can_see(p)):
+        if p is None or p.get("kind") != "software_factory" or not h.can_see(p):
             raise HTTPException(404, f"no factory project {uid!r}")
         now = now_utc()
         # one read: the project's rows of the pull request table, each with its ticket's ref, title

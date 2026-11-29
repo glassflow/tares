@@ -157,7 +157,6 @@
  "project": {
   "calls": [],
   "calls_past": [],
-  "can_close": false,
   "can_edit_icon": true,
   "can_later": false,
   "counts": {

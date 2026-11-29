@@ -11,7 +11,8 @@ from fastapi import APIRouter, Body, Request
 
 from .. import docs as docs_mod
 from .. import factory as factory_mod
-from .. import factory_api, memory_route
+from .. import factory_api, factory_home, memory_route
+from ..factory_projects import settle_spec
 from ..deps import Deps
 from ..integrations.builtin import memory_tares
 
@@ -27,6 +28,11 @@ def router(deps: Deps) -> APIRouter:
     _by = deps.by
     _global_ids = deps.global_ids
     _ensure_globals = deps.ensure_globals
+
+    def _settle(uid: str, kinds) -> None:
+        """A starting prompt written may finish the project's spec: draft becomes active (TR-1832)."""
+        if "start" in kinds and settle_spec(store, uid):
+            factory_home.clear_cache()
 
     # ── a project's docs and tickets (TR-403): what a spec session leaves for the session that
     # builds it. Docs belong to the cell and projects include them; tickets are owned by Linear
@@ -162,6 +168,7 @@ def router(deps: Deps) -> APIRouter:
                             "add_grant (POST /api/grants)"))
         doc_id = store.create_doc(uid, kind, title, text, by=_by(request, body))
         _ensure_globals(uid)
+        _settle(uid, (kind,))
         return _doc_or_404(uid, doc_id)
 
     @r.get("/api/projects/{uid}/docs/{doc_id}")
@@ -191,6 +198,7 @@ def router(deps: Deps) -> APIRouter:
             if why:
                 _err(PermissionError(why), 403)
         store.update_doc(doc_id, kind=kind, title=title, body=text, by=_by(request, body))
+        _settle(uid, (kind,))
         return _doc_or_404(uid, doc_id)
 
     @r.delete("/api/projects/{uid}/docs/{doc_id}")
@@ -211,7 +219,9 @@ def router(deps: Deps) -> APIRouter:
         _project_or_404(uid)
         if _owned_by_hidden("doc", doc_id, _hidden_ids()) or not store.use_doc(uid, doc_id):
             _err(KeyError(f"there is no doc {doc_id!r} on Tares"), 404)
-        return _doc_or_404(uid, doc_id)
+        d = _doc_or_404(uid, doc_id)
+        _settle(uid, (d["kind"],))
+        return d
 
     @r.get("/api/docs")
     def list_cell_docs(request: Request):

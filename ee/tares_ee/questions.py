@@ -15,10 +15,12 @@ from fastapi import Body, Request
 
 from tares import answers as answers_mod
 from tares import factory as factory_mod
+from tares import factory_home
 from tares import factory_waiting as fw
 from tares import licence
 from tares.envelope import now_utc
 from tares.factory_api import caller
+from tares.factory_projects import settle_spec
 
 __all__ = ["NEEDS_LICENCE", "QUESTION_STATES", "open_questions_for", "register_routes"]
 
@@ -73,7 +75,11 @@ def register_routes(app, deps) -> None:
         if project.get("scope") == "private" and not store.is_project_member(uid, owner["id"]):
             deps.err(PermissionError(f"{owner['name']} owns {repo} but is not on this private "
                                      "project: ask the project lead to add them"), 403)
-        return store.add_spec_question(uid, owner["id"], repo, text, me["id"], now_utc())
+        q = store.add_spec_question(uid, owner["id"], repo, text, me["id"], now_utc())
+        # a question on a project nobody has started building makes it a draft again (TR-1832)
+        if settle_spec(store, uid, opened=True):
+            factory_home.clear_cache()
+        return q
 
     @app.get("/api/projects/{uid}/questions")
     def list_questions(uid: str, state: str = ""):
@@ -108,6 +114,9 @@ def register_routes(app, deps) -> None:
         if not store.answer_spec_question(uid, q["id"], answer, me["id"], now_utc(),
                                           via=console_via(request)):
             deps.err(ValueError(f"{q['id']} is already answered"), 409)
+        # the last open question answered, with the starting prompt written: the spec is complete
+        if settle_spec(store, uid):
+            factory_home.clear_cache()
         answers_mod.record(store, request, item=f"question:{uid}:{q['id']}", kind="question",
                            project=uid, ask=fw.ask_question(q["text"]), said=answer,
                            via=None if console_via(request) else "session", person_id=me["id"])

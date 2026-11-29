@@ -9,14 +9,14 @@
  * Toast, goals clamped to two lines with the full goal in the title, no horizontal scroll at 390, the
  * words check in every state, and that without the flag ?sample=busy shows no sample.
  * Run:  npm run test:factory-home     (builds first: the daemon serves ui/dist; tares installed in ../.venv or on PATH)
- * Live mode (TR-732) comes last: tests/seed-factory-home.py fills the same daemon through its API (crew answers to confirm,
- * permission requests, a spec not handed over, a project ready to close, one that is not, one finished), and the page
- * is opened without the sample flag. Checks: the one read call, the rows and links from the server, Copy, Keep (its
- * calls, the busy button, the row gone at once and for good), the Allow dialog (words, scope, Cancel, a refusal), the
- * Close dialog (confirm, a refusal), a failed read that keeps the old data under a warning, a first read that fails,
- * and the words check in each state. The daemon offers the Close row of Link counter itself; the script adds one
- * more to the answer of GET /api/home, for Retry uploads, which the daemon would not offer, to prove a refusal shows the
- * daemon's sentence. Closing itself is the daemon's real POST /api/projects/<id>/finish. Needs python3 for the seed
+ * Live mode (TR-732) comes last: tests/seed-factory-home.py fills the same daemon through its API (the crew's answers
+ * on the desk to confirm, permission requests, a spec not handed over, a project whose tickets all merged, one that is
+ * not, one finished), and the page is opened without the sample flag. Checks: the one read call, the rows and links
+ * from the server, Copy, Keep (one reply, the busy button, the row gone at once and for good), the Allow dialog (words,
+ * scope, Cancel, a refusal), the Close dialog (confirm, a refusal), a failed read that keeps the old data under a
+ * warning, a first read that fails, and the words check in each state. The daemon offers no Close row any more
+ * (TR-1832: a project is closed from its Settings); the script adds two to the answer of GET /api/home, for Link counter
+ * and for Retry uploads, so the page's Close is still proven, and a refusal shows the daemon's sentence. Closing itself is the daemon's real POST /api/projects/<id>/finish. Needs python3 for the seed
  * (TARES_E2E_PYTHON to choose another). Shots: factory-home-live-<state>-<width>.png.
  * Set SHOTS_DIR to keep screenshots. TARES_E2E_CHROME points Playwright at another Chrome binary.
  */
@@ -274,7 +274,7 @@ function cleanEnv(extra) {
         const res = await route.fetch();
         const data = await res.json();
         const close = [];
-        for (const name of ["Retry uploads"]) {
+        for (const name of ["Retry uploads", "Link counter"]) {
           const p = data.projects.find((x) => x.name === name);
           if (!p) continue;
           close.push({ id: `close:${p.id}`, kind: "signoff", label: "Ready to close", title: name, detail: "Every ticket of this project is finished.",
@@ -282,14 +282,15 @@ function cleanEnv(extra) {
                        actions: [{ label: "Open project", primary: false, href: `/projects/${p.id}` },
                                  { label: "Close project", primary: true, do: "close", project: p.id }] });
         }
-        data.waiting_for_you = [...close, ...ctl.extra, ...data.waiting_for_you];
+        // Retry uploads first and Link counter last, where the daemon put a project ready to close
+        data.waiting_for_you = [...close.slice(0, 1), ...ctl.extra, ...data.waiting_for_you, ...close.slice(1)];
         await route.fulfill({ response: res, json: data });
       });
       page.on("request", (req) => {
         const u = new URL(req.url());
         if (req.method() !== "POST") return;
         if (/\/finish$/.test(u.pathname)) ctl.finishes.push(u.pathname);
-        if (/\/assumptions\/[^/]+\/state$/.test(u.pathname)) ctl.keeps.push({ path: u.pathname, body: req.postDataJSON() });
+        if (/\/api\/desk\/[^/]+\/reply$/.test(u.pathname)) ctl.keeps.push({ path: u.pathname, body: req.postDataJSON() });
         if (/\/api\/desk\/[^/]+\/allow$/.test(u.pathname)) ctl.allows.push({ path: u.pathname, body: req.postDataJSON() });
       });
       return { ctx, page, ctl };
@@ -357,20 +358,20 @@ function cleanEnv(extra) {
         await liveShot(page, "start", width);
         await checkWords(page, ck, t("page"));
         ck(t("no horizontal scroll"), (await overflow(page)) <= 0, `${await overflow(page)}px over`);
-        ck(t("the headline is the daemon's"), /^The crew is not running\. 6 things wait for you/.test(await page.getByTestId("home-headline").innerText()), await page.getByTestId("home-headline").innerText());
+        ck(t("the headline is the daemon's"), /^The crew is not running\. 5 things wait for you/.test(await page.getByTestId("home-headline").innerText()), await page.getByTestId("home-headline").innerText());
         // what holds the crew up (the three permissions) always shows; the rest shows its first 5 (TR-1021)
         const nowRows = await page.getByTestId("waiting-now").count() ? 3 : 0;
         const moreBtn = page.getByRole("button", { name: /^\d+ more$/ });
         ck(t("the three permissions under The crew is waiting on you, then the rest"), nowRows === 3
            && (await rows.count()) === 7 && (await moreBtn.count()) === 0, `${await rows.count()} rows, ${await moreBtn.count()} more`);
         if (await moreBtn.count()) await moreBtn.click();
-        ck(t("7 waiting rows: two Close, a call, a spec, three permissions"), (await rows.count()) === 7, String(await rows.count()));
+        ck(t("7 waiting rows: two Close, the crew's answers, a spec, three permissions"), (await rows.count()) === 7, String(await rows.count()));
         ck(t("no Projects section (TR-1275)"), (await page.getByRole("region", { name: "Projects" }).count()) === 0);
         const lead = await filledButtons(page);
         ck(t("one filled primary, the top row's main action (TR-1275)"), lead.length === 1
            && (await rows.first().locator("[data-primary]").count()) === 1, JSON.stringify(lead));
         ck(t("a link action keeps the daemon's address"),
-           (await row(page, "2 crew answers to confirm").getByRole("link", { name: "Read them" }).getAttribute("href")) === `/projects/${ids["Billing export"]}/calls`
+           (await row(page, "2 crew answers to confirm").getByRole("link", { name: "Change some" }).getAttribute("href")) === `/projects/${ids["Billing export"]}/calls`
            && (await row(page, "Docs search").getByRole("link", { name: "Read the spec" }).getAttribute("href")) === `/projects/${ids["Docs search"]}`
            && (await row(page, "reviewer").getByRole("link", { name: "Answer" }).getAttribute("href")) === `/crew#desk-${ids["allow-crew"]}`);
         ck(t("the permission names its command in a monospace span"), (await row(page, "npm run test").locator("code").innerText()) === "npm run test -- --watch=false");
@@ -387,13 +388,13 @@ function cleanEnv(extra) {
 
         // Keep: a refusal first, then the real thing, slowed so the busy button can be seen
         const calls = row(page, "2 crew answers to confirm");
-        await page.route("**/assumptions/*/state", (r) => r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: "A1 is gone." }) }));
+        await page.route("**/api/desk/*/reply", (r) => r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: "A1 is gone." }) }));
         await calls.getByRole("button", { name: "Keep both" }).click();
         await calls.getByTestId("row-error").waitFor();
         ck(t("Keep refused: the row says why and stays"), (await calls.getByTestId("row-error").innerText()) === "A1 is gone."
            && (await calls.getByRole("button", { name: "Keep both" }).isEnabled()));
-        await page.unroute("**/assumptions/*/state");
-        await page.route("**/assumptions/*/state", async (r) => { await new Promise((res) => setTimeout(res, 800)); await r.continue(); });
+        await page.unroute("**/api/desk/*/reply");
+        await page.route("**/api/desk/*/reply", async (r) => { await new Promise((res) => setTimeout(res, 800)); await r.continue(); });
         ctl.keeps.length = 0;
         // let the daemon's 5 second answer expire, then read the page: that answer is new, so the read right after Keep
         // gets the old one and only the later read shows the change
@@ -406,15 +407,15 @@ function cleanEnv(extra) {
         await calls.getByRole("button", { name: "Keep both" }).click();
         ck(t("Keep: the button says Keeping... and is off"), (await calls.getByRole("button", { name: "Keeping..." }).isDisabled()));
         await calls.waitFor({ state: "detached" });
-        ck(t("Keep: one call per call of the crew, kept"), ctl.keeps.length === 2 && ctl.keeps.every((k) => k.body.state === "kept")
-           && ctl.keeps.map((k) => k.path).join() === `/api/projects/${ids["Billing export"]}/assumptions/A1/state,/api/projects/${ids["Billing export"]}/assumptions/A2/state`, JSON.stringify(ctl.keeps));
-        await page.getByText("Kept both. The crew carries on.", { exact: true }).waitFor();
+        ck(t("Keep: one reply to the desk keeps both calls of the crew"), ctl.keeps.length === 1
+           && JSON.stringify(ctl.keeps[0].body.kept) === JSON.stringify(["A1", "A2"]), JSON.stringify(ctl.keeps));
+        await page.getByText("Kept. The crew carries on.", { exact: true }).waitFor();
         ck(t("Keep: the home page is read again at once"), ctl.reads > before, `${ctl.reads} vs ${before}`);
-        await page.unroute("**/assumptions/*/state");
-        await page.waitForFunction(() => /^The crew is not running\. 5 things wait for you/.test(document.querySelector('[data-testid="home-headline"]')?.textContent || ""), null, { timeout: 9000 });
+        await page.unroute("**/api/desk/*/reply");
+        await page.waitForFunction(() => /^The crew is not running\. 4 things wait for you/.test(document.querySelector('[data-testid="home-headline"]')?.textContent || ""), null, { timeout: 9000 });
         ck(t("Keep: and again once the daemon's own answer has moved on, the row is still gone"), (await calls.count()) === 0 && (await api("GET", `/api/projects/${ids["Billing export"]}/assumptions?state=open`)).body.assumptions.length === 0);
 
-        // Answered today: the Keep just answered two calls, from here; the section appears with the next read, folded
+        // Answered today: the Keep just answered the crew's desk question, from here; the section appears with the next read, folded
         const todaySection = page.getByTestId("home-answered-section");
         await todaySection.waitFor({ timeout: 9000 });
         const fold = page.getByTestId("home-answered-fold");
@@ -425,8 +426,8 @@ function cleanEnv(extra) {
         await fold.click();
         const today = page.getByTestId("home-answered");
         ck("answered today: an answer on Home moves to Answered today, on Home", (await fold.getAttribute("aria-expanded")) === "true"
-           && (await today.count()) === recorded && recorded > 0 && (await today.first().getAttribute("data-choice")) === "yes"
-           && /Kept: .+, by you, on Home, \d{4}-\d\d-\d\d \d\d:\d\dZ/.test((await today.first().innerText()).replace(/\s+/g, " "))
+           && (await today.count()) === recorded && recorded > 0 && (await today.first().getAttribute("data-choice")) === "answered"
+           && /answered ?Keep both, by you, on Home, \d{4}-\d\d-\d\d \d\d:\d\dZ/i.test((await today.first().innerText()).replace(/\s+/g, " "))
            && /ago$|just now$/.test((await today.first().locator("[title]").first().getAttribute("title")) || ""),
            (await today.allInnerTexts()).join(" | "));
         await checkWords(page, ck, t("answered today, open"));
