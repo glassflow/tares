@@ -886,11 +886,11 @@ class _Gen:
                          [{"path": f"/work/{p['repo'].split('/')[1]}", "name": p["repo"]}], "L3",
                          p["updated"] if done else None, "All tickets merged." if done else None,
                          "done" if done else None, "crew" if done else None, None, None, None, None, p["lead"],
-                         None, None, c["name"], None, None, None])
+                         None, None, c["name"], None, None, None, "crew"])
         self.put_t("handovers", "project, repo, handed_by, handed_at, repos, autonomy, finished_at, finished_words, "
                               "finished_decision, finished_by, taken_at, taken_words, taken_by, released_at, "
                               "person_id, finished_person_id, taken_person_id, crew, override_reason, override_at, "
-                              "override_person_id", rows)
+                              "override_person_id, handed_to", rows)
         n = self.need("grants")
         top = _have(st, "grants")
         rows = [[f"G{k + 1 + top}", "project" if k < n - 1 else "personal", self.ticket_projects[k]["uid"] if k < n - 1 else None,

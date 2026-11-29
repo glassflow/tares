@@ -358,6 +358,7 @@ def upgrade() -> None:
         sa.Column("override_reason", sa.Text(), nullable=True),
         sa.Column("override_at", _TS, nullable=True),
         sa.Column("override_person_id", sa.Text(), nullable=True),
+        sa.Column("handed_to", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("project")
         )
     op.create_table("integration_choices",

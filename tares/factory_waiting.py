@@ -392,7 +392,7 @@ def ready_to_start(store, fx, now, only: str | None = None) -> list[dict]:
     projects = [p for p in _in_scope(store.list_projects(kind="software_factory", status_in=("active",)), only)]
     if not projects:
         return []
-    handed = set(store.handed_over_projects())
+    handed = set(store.handed_over_projects(to=None))     # the crew's or a session's: either started it
     o = owners_mod.Owners(store)
     out = []
     for p in projects:
@@ -503,8 +503,8 @@ def crew_has(store, project: dict, handovers: dict | None = None) -> bool:
     if project.get("status") == "done":
         return False
     ho = handover_of(store, project["id"], handovers)
-    if not ho or ho.get("finished"):
-        return False
+    if not ho or ho.get("finished") or ho.get("handed_to") != "crew":
+        return False      # a project one person builds in their own session is not the crew's (TR-1847)
     return not (ho.get("takeover") and not ho["takeover"].get("released_at"))
 
 

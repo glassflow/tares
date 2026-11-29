@@ -3717,7 +3717,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             by, _ = who(request, body)
             words = " ".join(str(body.get("words") or "").split())[:500] or \
                 "Built in the person's own session with tares factory session"
-            store.set_handover(uid, [], None, by, at, person_of(request))
+            store.set_handover(uid, [], None, by, at, person_of(request), to="session")
             store.take_over(uid, words, by, at, person_of(request))
             store.release_takeover(uid, at)
             if p.get("status") in ("draft", "later"):

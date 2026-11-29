@@ -2305,13 +2305,18 @@ class FactoryStore:
     # ── hand-over to the crew (TR-425) ────────────────────────────────────────
     def set_handover(self, project: str, repos: list[dict], autonomy: str | None,
                      by: str | None, at, person_id: str | None = None,
-                     crew: str | None = None, override_reason: str | None = None) -> None:
+                     crew: str | None = None, override_reason: str | None = None,
+                     to: str = "crew") -> None:
         """Record the hand-over: `repos` is the whole list (the caller merges it with the one
         already kept); `repo` keeps the first path for older readers. `crew` is the name of the
         crew of whoever handed it over (TR-633). `override_reason` is why the project lead handed
         it over without every area owner's sign-off (TR-636); a later hand-over with none keeps it, and
         stays attributed to `person_id` of the hand-over that gave it. Every override is also
-        appended to a log (`list_handover_overrides`), so a later one does not replace it."""
+        appended to a log (`list_handover_overrides`), so a later one does not replace it. `to`
+        says who got the project (TR-1847): `crew`, or `session` for a build in one person's own
+        session; a later hand-over to the crew makes it the crew's."""
+        if to not in ("crew", "session"):
+            raise ValueError("a project is handed to the crew or to a session")
         first = next((r["path"] for r in repos if r.get("path")), None)
         t = handovers_table
         ins = self.sessions_db.upsert(t).values(
@@ -2319,11 +2324,11 @@ class FactoryStore:
             autonomy=autonomy or None, person_id=person_id or None, crew=crew or None,
             override_reason=override_reason or None,
             override_at=at if override_reason else None,
-            override_person_id=(person_id or None) if override_reason else None)
+            override_person_id=(person_id or None) if override_reason else None, handed_to=to)
         new = ins.excluded
         ins = ins.on_conflict_do_update(index_elements=["project"], set_={
             "repo": new.repo, "handed_by": new.handed_by, "person_id": new.person_id,
-            "crew": new.crew,
+            "crew": new.crew, "handed_to": new.handed_to,
             "override_reason": func.coalesce(new.override_reason, t.c.override_reason),
             "override_at": func.coalesce(new.override_at, t.c.override_at),
             "override_person_id": func.coalesce(new.override_person_id, t.c.override_person_id),
@@ -2360,12 +2365,14 @@ class FactoryStore:
         return out
 
     def handed_over_projects(self, finished: bool | None = None,
-                             taken: bool | None = None) -> list[str]:
+                             taken: bool | None = None, to: str | None = "crew") -> list[str]:
         """The projects handed to the crew; `finished` False: only the open ones, True: only the
         ones the person said are done. `taken` False: only the ones the crew still has, True: only
-        the ones the person took over (TR-520)."""
+        the ones the person took over (TR-520). `to` None also gives the projects a person builds
+        in their own session (TR-1847), which a hand-over row records too."""
         return [r["project"] for r in self._rows("handovers")
-                if (finished is None or (r["finished_at"] is not None) == finished)
+                if (to is None or r["handed_to"] == to)
+                and (finished is None or (r["finished_at"] is not None) == finished)
                 and (taken is None or (r["taken_at"] is not None) == taken)]
 
     def _set_handover_fields(self, project: str, **values) -> None:
@@ -2424,7 +2431,7 @@ class FactoryStore:
             out[project] = {
                 "repo": repo, "repos": repos, "autonomy": autonomy, "by": handed_by, "at": handed_at,
                 "person": refs.get(person_id), "by_label": by_label(refs.get(person_id), handed_by),
-                "handed_by_person": refs.get(person_id), "crew": crew,
+                "handed_by_person": refs.get(person_id), "crew": crew, "handed_to": r.handed_to,
                 "override": ({"reason": o_reason, "at": o_at, "person": refs.get(op),
                               "by_label": by_label(refs.get(op), oby)} if o_reason else None),
                 # true only when the latest hand-over itself carried the override: a later clean

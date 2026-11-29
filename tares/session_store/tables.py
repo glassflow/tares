@@ -836,7 +836,7 @@ decisions = Table(
 )
 Index("decisions_project_decided_at", decisions.c.project, decisions.c.decided_at)
 
-# A project handed to the crew, and what became of it; `repos` is [{path, name}]
+# A project handed to the crew or to one session, and what became of it; `repos` is [{path, name}]
 handovers = Table(
     "handovers", metadata,
     Column("project", Text, primary_key=True),
@@ -860,6 +860,9 @@ handovers = Table(
     Column("override_reason", Text),
     Column("override_at", UTCDateTime),
     Column("override_person_id", Text),
+    # who got the project (TR-1847): `crew` (hand_over) or `session` (one person's own session,
+    # `tares factory session`); the crew's routes and the merge queue keep only the crew's
+    Column("handed_to", Text),
 )
 
 # Standing permissions; `areas` and `consents` are lists. `needs_lead` keeps the default the old DDL

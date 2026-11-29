@@ -116,9 +116,11 @@ def open_projects():
 
 
 def handed_projects():
+    """The ids of the projects HANDED covers, as a subquery: every project handed to a crew, not
+    the ones a person builds in their own session (TR-1847)."""
     from sqlalchemy import select
     from .session_store.tables import handovers
-    return select(handovers.c.project)
+    return select(handovers.c.project).where(handovers.c.handed_to == "crew")
 
 
 # ── sets ───────────────────────────────────────────────────────────────────────────────────────
@@ -403,7 +405,7 @@ class Reads:
             return ({p["id"] for p in self.rows(db, "projects", CELL) if is_open(p)}
                     | {t["project"] for t in self.rows(db, "tickets", OPEN) if in_review(t)})
         if self.scope.kind == "handed":
-            return {h["project"] for h in self.rows(db, "handovers", CELL)}
+            return {h["project"] for h in self.rows(db, "handovers", CELL) if h["handed_to"] == "crew"}
         return set()
 
     @staticmethod
