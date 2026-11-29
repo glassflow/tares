@@ -4,8 +4,8 @@
  *
  * A project with no kind (made over the API, or before the cell became a factory cell) gets one kit page:
  * its name and status, what it is for, what it holds, and no word of an edition,
- * Pause or Turn back on, and Delete behind a dialog. A draft opens this page too, an address with no project
- * says so. An old ?view= address on a factory project lands on the factory page that holds the same thing.
+ * Pause or Turn back on, and Delete behind a dialog. A draft factory project opens the factory page, like any
+ * other (TR-1832); an address with no project says so. An old ?view= address on a factory project lands on the factory page that holds the same thing.
  * The factory edition no longer reaches the old project page (pages/ProjectShell) at all.
  *
  * Seeds a scratch factory cell (tests/seed-factory-ticket.py: project-y a factory project, project-w with no
@@ -167,15 +167,14 @@ async function waitFor(url, tries = 100) {
       await ctx.close();
     }
 
-    // ── 3. a draft, and an address with no project ────────────────────────────────────────────────
+    // ── 3. a draft factory project, and an address with no project ────────────────────────────────────────────────
     {
       const { ctx, page } = await newPage(1440);
       await page.goto(`${BASE}/projects/${z}`, { waitUntil: "load" });
-      await page.getByTestId("other-project").waitFor({ timeout: 10000 }).catch(() => {});
-      ck("a draft opens its own page, being planned, not a missing setup page",
-         new URL(page.url()).pathname === `/projects/${z}`
-         && (await raw(page.getByTestId("other-status"))) === "Being planned"
-         && (await page.getByTestId("not-found").count()) === 0, `${page.url()} | ${await raw(page.getByTestId("other-status")).catch(() => "no status")}`);
+      await page.getByTestId("factory-project").waitFor({ timeout: 10000 }).catch(() => {});
+      ck("a draft factory project opens the factory page, like any other (TR-1832)",
+         new URL(page.url()).pathname === `/projects/${z}` && (await page.getByTestId("factory-project").count()) === 1
+         && (await page.getByTestId("other-project").count()) === 0 && (await page.getByTestId("not-found").count()) === 0, page.url());
       await page.goto(`${BASE}/projects/uc_nosuchthing`, { waitUntil: "load" });
       await page.getByTestId("other-missing").waitFor();
       ck("an address with no project says so, with a way to every project",

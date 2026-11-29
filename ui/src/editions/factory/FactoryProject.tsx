@@ -16,10 +16,10 @@ import {
 } from "./FactoryProject.api";
 import type { HomeAction, HomeItem } from "./home.types";
 import { AllowDialog } from "./FactoryHome";
+import { deskReply } from "./FactoryHome.api";
 import { looksLikeCommand } from "./checkText";
 import { DetailLines } from "./HomeDetail";
 import { actionName, deskLabels, deskTarget, GroupHead, groupWaiting, OlderFold, QuestionChoices, standsFor } from "./waitingGroups";
-import { sampleClose } from "./projectSamples";
 import { PageHead, pageHref, ProjectShell, waitingItems, type ProjectCtx, type ProjectPage } from "./ProjectShell";
 import { formatDistance, formatStampUTC } from "../../lib/time";
 import { usePagePolling } from "../usePagePolling";
@@ -35,7 +35,6 @@ import { usePagePolling } from "../usePagePolling";
 // text and marked data-user-text.
 
 const SHOW_WAITING = 3;
-const NOT_CLOSED = "Try again in a moment.";
 const NOT_SAVED = "That was not saved. Try again in a moment.";
 const STEPS = ["Spec", "Build", "Review", "Done"];
 
@@ -103,22 +102,18 @@ function Detail({ text }: { text: string }) {
   );
 }
 
-function ActionButton({ action, item, onClose, onKeep, onAllow }: { action: HomeAction; item?: HomeItem; onClose?: () => void; onKeep?: (refs: string[]) => Promise<void>; onAllow?: (a: HomeAction) => void }) {
+function ActionButton({ action, item, onKeep, onAllow }: { action: HomeAction; item?: HomeItem; onKeep?: (a: HomeAction) => Promise<void>; onAllow?: (a: HomeAction) => void }) {
   const named = actionName(action, item);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
   const cls = "h-auto min-h-8 whitespace-normal py-1 text-left text-[13px] max-sm:flex-1 max-sm:justify-center max-sm:text-center";
-  const variant = action.do === "close" ? "primary" : "secondary";
-  const strong = action.primary && action.do !== "close" ? "border-foreground" : "";
-  if (action.do === "close") {
-    return <Button variant={variant} className={cn(cls, strong)} onClick={onClose} data-testid="waiting-close">{action.label}</Button>;
-  }
-  if (action.do === "keep_assumptions" && onKeep) {
-    // kept here, on the project page: no trip to Home
-    const refs = Array.isArray(action.refs) ? action.refs.map(String) : [];
+  const variant = "secondary";
+  const strong = action.primary ? "border-foreground" : "";
+  if (action.do === "keep_batch" && onKeep) {
+    // the crew's answers on the desk, kept here in one reply: no trip to Home
     const keep = async () => {
       setBusy(true); setError("");
-      try { await onKeep(refs); } catch (e) { setError(e instanceof ApiError ? e.message : NOT_SAVED); setBusy(false); }
+      try { await onKeep(action); } catch (e) { setError(e instanceof ApiError ? e.message : NOT_SAVED); setBusy(false); }
     };
     return (
       <span className="grid gap-1">
@@ -146,7 +141,7 @@ function ActionButton({ action, item, onClose, onKeep, onAllow }: { action: Home
   );
 }
 
-function WaitingRow({ item, onClose, onKeep, onAllow }: { item: HomeItem; onClose: () => void; onKeep?: (refs: string[]) => Promise<void>; onAllow?: (item: HomeItem, a: HomeAction) => void }) {
+function WaitingRow({ item, onKeep, onAllow }: { item: HomeItem; onKeep?: (item: HomeItem, a: HomeAction) => Promise<void>; onAllow?: (item: HomeItem, a: HomeAction) => void }) {
   const actions = [...item.actions].sort((a, b) => Number(a.primary) - Number(b.primary));
   return (
     <div className={cn(ROW, "flex scroll-mt-16 flex-wrap items-center justify-between gap-x-4 gap-y-3 hover:bg-row-hover")}
@@ -165,7 +160,7 @@ function WaitingRow({ item, onClose, onKeep, onAllow }: { item: HomeItem; onClos
       </div>
       {actions.length > 0 && (
         <div className="flex max-w-full flex-none flex-wrap gap-2 max-sm:w-full">
-          {actions.map((a) => <ActionButton key={a.label} action={a} item={item} onClose={onClose} onKeep={onKeep} onAllow={onAllow && ((x) => onAllow(item, x))} />)}
+          {actions.map((a) => <ActionButton key={a.label} action={a} item={item} onKeep={onKeep && ((x) => onKeep(item, x))} onAllow={onAllow && ((x) => onAllow(item, x))} />)}
         </div>
       )}
     </div>
@@ -197,8 +192,8 @@ function WaitingOthers({ items }: { items: HomeItem[] }) {
 }
 
 /** `target` is the desk item the address names: a fold that holds its row starts open. */
-function Waiting({ items, target, onClose, onKeep, onAllow }: {
-  items: HomeItem[]; target?: string; onClose: () => void; onKeep?: (refs: string[]) => Promise<void>; onAllow?: (item: HomeItem, a: HomeAction) => void;
+function Waiting({ items, target, onKeep, onAllow }: {
+  items: HomeItem[]; target?: string; onKeep?: (item: HomeItem, a: HomeAction) => Promise<void>; onAllow?: (item: HomeItem, a: HomeAction) => void;
 }) {
   const [all, setAll] = React.useState(false);
   const g = groupWaiting(items);
@@ -206,8 +201,8 @@ function Waiting({ items, target, onClose, onKeep, onAllow }: {
   const named = (i: HomeItem) => standsFor(i, target);
   const rest = all || g.rest.slice(SHOW_WAITING).some(named) ? g.rest : g.rest.slice(0, SHOW_WAITING);
   const more = g.rest.length - rest.length;
-  const arrows = items.some((i) => i.question || i.actions.some((a) => a.do && a.do !== "close" && !(a.do === "keep_assumptions" && onKeep) && !(a.do === "allow" && onAllow)));
-  const row = (it: HomeItem) => <WaitingRow key={it.id} item={it} onClose={onClose} onKeep={onKeep} onAllow={onAllow} />;
+  const arrows = items.some((i) => i.question || i.actions.some((a) => a.do && !(a.do === "keep_batch" && onKeep) && !(a.do === "allow" && onAllow)));
+  const row = (it: HomeItem) => <WaitingRow key={it.id} item={it} onKeep={onKeep} onAllow={onAllow} />;
   return (
     <section id="waiting" aria-label="Waiting for you" className="min-w-0 scroll-mt-4" data-testid="waiting">
       <SectionHead title="Waiting for you"
@@ -728,7 +723,61 @@ export function DecisionRow({ x, wide }: { x: FactoryProjectData["decisions"][nu
   );
 }
 
-// ── Delete ────────────────────────────────────────────────────────────────────
+// ── Close and Delete ──────────────────────────────────────────────────────────
+
+const NOT_CLOSED = "Try again in a moment.";
+
+/** Closing the project (TR-1832), behind a dialog: it moves to Done whatever its tickets say. The
+ *  cell refuses it to anyone who does not own the project's work, and says why. `start` is a Close
+ *  part way, for a sample: the dialog open, or the cell's refusal shown. */
+export function CloseProject({ name, finished, onClose, start }: {
+  name: string; finished: boolean; onClose: () => Promise<void>; start?: { open: boolean; error: string };
+}) {
+  const { toast } = useToast();
+  const [open, setOpen] = React.useState(Boolean(start?.open));
+  const [busy, setBusy] = React.useState(false);
+  const [error, setError] = React.useState(start?.error ?? "");
+  const confirm = async () => {
+    setBusy(true);
+    try {
+      await onClose();
+      setError("");
+      toast(`${name} is closed. It moved to Done.`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : NOT_CLOSED);
+    } finally {
+      setBusy(false);
+      setOpen(false);
+    }
+  };
+  return (
+    <section aria-label="Close project" className="min-w-0 border-t border-border pt-5" data-testid="close-project">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0 flex-[1_1_320px]">
+          <h2 className="m-0 text-base">Close this project</h2>
+          <p className="m-0 mt-0.5 text-[13px] text-muted-foreground" data-testid="close-project-text">
+            {finished ? "It is closed and listed under Done. Handing it to the crew again opens it."
+              : "It moves to Done, whatever its tickets say. Handing it to the crew again opens it."}
+          </p>
+        </div>
+        {!finished && <Button variant="secondary" onClick={() => setOpen(true)} data-testid="project-close">Close project</Button>}
+      </div>
+      <Collapse>{error && (
+        <Banner tone="error" className="mt-3" data-testid="close-error">
+          <b>The project was not closed.</b> <span className="text-foreground" data-user-text>{error}</span>
+        </Banner>
+      )}</Collapse>
+      <Dialog open={open} onOpenChange={(o) => { if (!o && !busy) setOpen(false); }} data-testid="close-dialog"
+              title={`Close ${name}?`}
+              description="It moves to Done. Handing it to the crew again opens it."
+              footer={<>
+                <Button variant="secondary" disabled={busy} onClick={() => setOpen(false)} data-testid="close-cancel">Cancel</Button>
+                <Button busy={busy} onClick={() => void confirm()} data-testid="close-confirm">Close project</Button>
+              </>} />
+    </section>
+  );
+}
+
 
 /** Deleting the project, behind a dialog that asks for its name. */
 export function DeleteProject({ name, onDelete }: { name: string; onDelete: () => Promise<void> }) {
@@ -831,13 +880,10 @@ function Summary({ d }: { d: FactoryProjectData }) {
   );
 }
 
-/** Overview, for a project that was read. `start` is a Close part way, for a sample. */
-function Overview({ ctx, start }: { ctx: ProjectCtx; start?: { open: boolean; error: string } }) {
+/** Overview, for a project that was read. Closing it is on Settings (TR-1832). */
+function Overview({ ctx }: { ctx: ProjectCtx }) {
   const { d, act, sample, reload } = ctx;
   const { toast } = useToast();
-  const [asking, setAsking] = React.useState(Boolean(start?.open));
-  const [busy, setBusy] = React.useState(false);
-  const [closeError, setCloseError] = React.useState(start?.error ?? "");
   const [kept, setKept] = React.useState<string[]>([]);
   const [allowing, setAllowing] = React.useState<{ item: HomeItem; desk: string; mayLimit: boolean } | null>(null);
   const [moving, setMoving] = React.useState(false);
@@ -860,65 +906,34 @@ function Overview({ ctx, start }: { ctx: ProjectCtx; start?: { open: boolean; er
       setMoving(false);
     }
   };
-  const confirm = async () => {
-    setBusy(true);
-    try {
-      await act.close();
-      setCloseError("");
-      toast(`${d.name} is closed. It moved to Done.`);
-    } catch (err) {
-      setCloseError(err instanceof ApiError ? err.message : NOT_CLOSED);
-    } finally {
-      setBusy(false);
-      setAsking(false);
-    }
-  };
-
-  // "Keep both" on a calls item keeps each call here; the item leaves the list once they are kept
-  const onKeep = async (refs: string[]) => {
-    for (const ref of refs) {
-      const c = d.calls.find((x) => x.ref === ref) ?? { ref, question: "", choice: "", why: "", made: "", tickets: [] };
-      await act.decide(c, "kept");
-    }
-    const item = d.waiting.find((w) => w.actions.some((a) => a.do === "keep_assumptions" && Array.isArray(a.refs) && a.refs.join() === refs.join()));
-    if (item) setKept((k) => [...k, item.id]);
-    toast(refs.length === 1 ? "Kept it. The crew carries on." : refs.length === 2 ? "Kept both. The crew carries on." : `Kept all ${refs.length}. The crew carries on.`);
+  // "Keep both" on the crew's answers the crew put on the desk: one reply keeps them all (TR-1832)
+  const onKeep = async (item: HomeItem, a: HomeAction) => {
+    const kept = Array.isArray(a.kept) ? a.kept.map(String) : [];
+    if (!sample && typeof a.desk === "string") await deskReply(a.desk, a.label, false, a.label, kept);
+    setKept((k) => [...k, item.id]);
+    if (!sample) reload();
+    toast(kept.length === 1 ? "Kept it. The crew carries on." : kept.length === 2 ? "Kept both. The crew carries on." : `Kept all ${kept.length}. The crew carries on.`);
   };
 
   return (
     <div className="grid min-w-0 gap-6" data-testid="factory-project" data-state={d.state}>
-      <PageHead title="Overview" actions={(canJoin || d.later || (d.can_close && !finished)) && (
+      <PageHead title="Overview" actions={(canJoin || d.later) && (
         <>
           {canJoin && <JoinButton onJoin={act.join} />}
           {d.later && <Button busy={moving} onClick={() => void startNow()} data-testid="project-start-now">Start now</Button>}
-          {d.can_close && !finished && <Button onClick={() => setAsking(true)} data-testid="project-close">Close</Button>}
         </>
       )}>
         {d.goal && <p className="m-0 max-w-[760px] text-[15px] [overflow-wrap:anywhere]" data-user-text data-testid="project-goal">{d.goal}</p>}
         <Steps stage={d.stage} finished={finished} />
       </PageHead>
-      <Collapse>{closeError && (
-        <Banner tone="error" data-testid="close-error">
-          <b>The project was not closed.</b> <span className="text-foreground" data-user-text>{closeError}</span>
-        </Banner>
-      )}</Collapse>
       <div className="grid min-w-0 gap-3">
-        <Waiting items={items} target={target} onClose={() => setAsking(true)} onKeep={onKeep}
+        <Waiting items={items} target={target} onKeep={onKeep}
                  onAllow={sample ? undefined : (item, a) => { if (typeof a.desk === "string") setAllowing({ item, desk: a.desk, mayLimit: a.may_limit === true }); }} />
         <OthersLine items={others} target={target} />
       </div>
       <Summary d={d} />
       <Moving d={d} />
 
-      <Dialog open={asking} onOpenChange={(o) => { if (!o && !busy) setAsking(false); }} data-testid="close-dialog"
-              title={`Close ${d.name}?`}
-              description="It moves to Done. Handing it to the crew again opens it."
-              footer={
-                <>
-                  <Button variant="secondary" disabled={busy} onClick={() => setAsking(false)} data-testid="close-cancel">Cancel</Button>
-                  <Button busy={busy} onClick={confirm} data-testid="close-confirm">Close</Button>
-                </>
-              } />
       {allowing && (
         <AllowDialog key={allowing.item.id} item={allowing.item} desk={allowing.desk} mayLimit={allowing.mayLimit} onClose={() => setAllowing(null)}
           onDone={(r) => {
@@ -956,7 +971,7 @@ export default function FactoryProject({ onOther }: { onOther?: () => void } = {
   }
   return (
     <ProjectShell page="overview" onOther={onOther}>
-      {(ctx) => <Overview ctx={ctx} start={ctx.sample ? sampleClose(ctx.sample) : undefined} />}
+      {(ctx) => <Overview ctx={ctx} />}
     </ProjectShell>
   );
 }

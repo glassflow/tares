@@ -56,9 +56,11 @@ const REVIEW = { ...item("prs_to_review", "PR to review", "project-y, Show a las
   "T6, Show a last checked date, PR 17. It holds up a milestone.",
   "Waiting 3 hours · example-org/docs-site", [act("Review", true, { href: `/reviews?project=${PID}` })]),
   checks: { ci: "passing" as const, behind_by: 0, line: "Checks pass. Up to date with main." } };
-const CALLS = item("calls_to_confirm", "2 crew answers to confirm", "project-y",
-  "The crew decided without you: ISO dates, the standard logger. Keep both?", "Made by the builder and the reviewer",
-  [act("Read them", false, { href: `/projects/${PID}/calls` }), act("Keep both", true, { do: "keep_assumptions" })]);
+// the crew's answers it bundled into one desk question (TR-1832): kept on Home, or changed on the calls page
+const CALLS = { ...item("question", "2 crew answers to confirm", "project-y",
+  "Keep the date format and the logger the crew chose?", "Asked by the crew, 3 hours ago",
+  [act("Change some", false, { href: `/projects/${PID}/calls` }), act("Keep both", true, { do: "keep_batch" })]),
+  id: "question:D3", lines: ["ISO dates", "the standard logger"] };
 const PERMISSION = item("permission", "Permission", "project-y",
   "The builder wants to use: `gh pr merge 17 --squash`", "Asked by the crew, 3 hours ago",
   [act("Open request", false, { href: `/projects/${PID}#desk-D2` }), act("Allow", true, { do: "allow" })]);
@@ -105,7 +107,7 @@ interface Parts {
   state_label?: string; waiting?: HomeItem[]; moving?: MovingTicket[]; moving_total?: number;
   merged?: number; canceled?: number; total?: number; next?: FactoryProjectData["next"];
   milestones?: ProjectMilestone[]; decisions?: FactoryProjectData["decisions"]; calls?: ProjectCall[];
-  docs?: typeof DOCS; terminal?: typeof TERMINAL; tracker?: "Linear" | "GitHub" | null; can_close?: boolean;
+  docs?: typeof DOCS; terminal?: typeof TERMINAL; tracker?: "Linear" | "GitHub" | null;
 }
 
 function make(p: Parts): FactoryProjectData {
@@ -124,7 +126,7 @@ function make(p: Parts): FactoryProjectData {
     next: p.next ?? null, milestones: p.milestones ?? [], decisions: p.decisions ?? [], calls: p.calls ?? [],
     docs: p.docs ?? DOCS, terminal: p.terminal ?? TERMINAL,
     linked: { tickets_in: p.tracker ?? null, url: p.tracker ? "https://example.com/tickets" : null },
-    can_close: p.can_close ?? false, now: NOW,
+    now: NOW,
   };
 }
 
@@ -163,7 +165,7 @@ const SPEC = make({
 
 const READY = make({
   name: "project-z", goal: "Prepare the workshop for the whole team.", stage: "done", state: "ready_to_close",
-  total: 12, merged: 12, can_close: true, tracker: "GitHub",
+  total: 12, merged: 12, tracker: "GitHub",
   milestones: [ms(1, "M1: The export", "A customer can ask for an export and get a zip file.", 6, 6, CHECKS_M1),
                ms(2, "M2: The schedule", "An export can be set to repeat.", 6, 6)],
   decisions: decisions(2), terminal: [],
@@ -240,7 +242,7 @@ export function sampleClose(name: string): { open: boolean; error: string } {
 
 /** The sample after its project was closed here: finished, nothing left to close. */
 export const sampleClosed = (d: FactoryProjectData): FactoryProjectData => ({
-  ...d, stage: "done", stage_label: "Done", state: "finished", state_label: "Done", can_close: false,
+  ...d, stage: "done", stage_label: "Done", state: "finished", state_label: "Done",
 });
 
 // The Pull requests page's merge queue samples (`queue-*`, see mergeQueueSamples.ts) borrow the ready project for the frame.

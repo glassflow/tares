@@ -1,9 +1,10 @@
 """Seed a scratch factory Tares for factory-project.e2e.cjs (TR-734): the project page as a cell with some
 history shows it. Invented names only. Writes straight to the cell's database, so no daemon runs here.
   project-y (building, waiting on you): seven tickets moving, two merged, a milestone to check, a pull
-      request to review, a question and a permission request on the desk, two open calls, decisions, docs
+      request the merge queue asks to merge, a question and a permission request on the desk, two open
+      calls the crew put on the desk as one question, decisions, docs
       and two builders (so two commands to open their sessions);
-  project-z (ready to close): every ticket merged, no builder, one decision;
+  project-z (every ticket merged): no builder, one decision; closed from its Settings;
   project-x (not started): a starting prompt and no tickets;
   project-p (building, no milestones): two tickets, one moving;
   project-d (done): finished, every ticket merged;
@@ -80,10 +81,10 @@ for sid, station in (("sess-y1", "project-y-build-m1"), ("sess-y2", "project-y-b
     store.set_session_station(sid, station, "builder", "crew-orchestrator", y, now_utc())
 for kind, title in (("start", "Start"), ("spec", "Spec"), ("plan", "Plan"), ("agents", "Rules"), ("memory", "Memory")):
     store.create_doc(y, kind, title, f"# {title}\n\nText.", by="Alex")
-store.add_assumption(y, "Which date format?", "ISO dates", "It sorts as text.", "", [t_rev1], "project-y-build-m1",
-                     "builder", ago(days=2))
-store.add_assumption(y, "Which title length?", "Sixty characters", "It fits a result row.", "", [], "project-y-build-m2",
-                     "builder", ago(days=1))
+a1 = store.add_assumption(y, "Which date format?", "ISO dates", "It sorts as text.", "", [t_rev1], "project-y-build-m1",
+                          "builder", ago(days=2))
+a2 = store.add_assumption(y, "Which title length?", "Sixty characters", "It fits a result row.", "", [], "project-y-build-m2",
+                          "builder", ago(days=1))
 for q, w, when in (("Use tabs or spaces?", "Tabs", ago(days=3)), ("Which licence?", "MIT", ago(days=2)),
                    ("Which host?", "The docs site", ago(days=1)), ("Which theme?", "The light one", ago(hours=2))):
     store.add_decision(y, "", q, w, w, False, "project", False, None, False, [], when)
@@ -94,6 +95,13 @@ store.add_desk_item(y, "Which gateway should the crew use?", "", [], "The first"
                     False, "crew-orchestrator", [], ago(hours=3), "crew-orchestrator", None)
 store.add_desk_item(y, "Permission", "", [], "", "", "", [], False, "project-y-build-m1", [], ago(hours=1),
                     "project-y-build-m1", "gh pr merge 13 --squash")
+# the merge queue's tick asks for the merge of the passed pull request (TR-1832), and the crew puts
+# its two calls on the desk as one question
+from tares import merge_queue as mq  # noqa: E402
+row = store.merge_queue_add(REPO, "main", 13, "aaaaaaa1111", t_rev1, y)
+mq._ask(store, row, store.get_ticket(y, t_rev1))
+store.add_desk_item(y, "Keep the two calls the builders made?", "", [], "keep both", "They are the defaults.", "", [],
+                    False, "crew-orchestrator", [a1["label"], a2["label"]], ago(hours=2))
 
 # project-z: every ticket merged
 z = project("project-z", "Prepare the workshop for the whole team.")

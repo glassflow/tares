@@ -52,28 +52,13 @@ const PAGES: { key: ProjectPage; label: string; to: string }[] = [
 export const pageHref = (id: string, page: ProjectPage) =>
   `/projects/${encodeURIComponent(id)}${PAGES.find((p) => p.key === page)?.to ?? ""}`;
 
-/** The row the cell does not send: every ticket merged and the project still open. */
-function readyRow(d: FactoryProjectData): HomeItem {
-  const { merged, closed } = d.counts;
-  const n = merged + closed;
-  return {
-    id: "ready_to_close", kind: "signoff", label: "Close the project?",
-    title: `All ${n} ${n === 1 ? "ticket is" : "tickets are"} ${closed ? "finished" : "merged"}`,
-    detail: "Close the project when you have checked the result.", meta: "",
-    project: { id: d.id, name: d.name }, repo: null, from: null, since: null, waited: "", actions: [
-      { label: "Close project", primary: true, do: "close" },
-    ],
-  };
-}
-
 /** What waits for the person on this project, as Overview lists it, leaving out the ids in `kept`. */
 export function waitingItems(d: FactoryProjectData, kept: string[] = []): HomeItem[] {
   if (d.state === "finished") return [];
   // a button that opens this very page has no place on it
   const here = `/projects/${d.id}`;
   const own = d.waiting.map((w) => ({ ...w, actions: w.actions.filter((a) => a.href !== here) }));
-  const listed = own.filter((w) => !kept.includes(w.id));
-  return d.can_close && !listed.some((w) => w.actions.some((a) => a.do === "close")) ? [...listed, readyRow(d)] : listed;
+  return own.filter((w) => !kept.includes(w.id));
 }
 
 function countOf(d: FactoryProjectData, page: ProjectPage): number {
@@ -141,7 +126,8 @@ function useProject(id: string, onOther?: () => void) {
         setClosedHere(true);
         return;
       }
-      await api.finishProject(id, CLOSE_WORDS);
+      // Close on Settings closes the project whatever its tickets say (TR-1832)
+      await api.finishProject(id, CLOSE_WORDS, true);
       reload();
     },
     decide: (c, state, words) => live(() => decideCall(id, c.ref, state, words))(),
