@@ -121,11 +121,7 @@ async def main():
 
         w = await home()
         pr = next((i for i in w if i["id"] == pid), None)
-        ck("the PR item carries its checks", pr and pr["checks"] == {
-            "ci": "passing", "behind_by": 3, "line": "Checks pass. main has 3 commits this branch lacks."},
-           pr)
-        ck("no merge asked yet: Review is its one action", pr and pr["actions"] == [
-            {"label": "Review", "primary": True, "href": f"/reviews?project={uid}"}], pr and pr["actions"])
+        ck("no merge asked yet: no PR item, the merge queue asks first (TR-1832)", pr is None, pr)
 
         async def fails(*a, **k):
             return {"ok": False, "behind_by": 0, "ahead_by": 0, "files": [], "error": "boom"}
@@ -150,6 +146,8 @@ async def main():
         ck("the queue's own question shows no more: the decision shows once",
            [i["id"] for i in w] == [pid], [i["id"] for i in w])
         ck("absorbs is not part of the item", pr and "absorbs" not in pr)
+        ck("the queue asks once checks pass: the item says so", pr and pr["checks"] == {
+            "ci": "passing", "behind_by": None, "line": "Checks pass."}, pr and pr["checks"])
         ck("the question is still open on the desk", store.get_desk_item(d["id"])["state"] == "open")
 
         async with cx_(**{"X-Tares-Via": "feed"}) as cx:
@@ -163,7 +161,10 @@ async def main():
         store.update_ticket(tid, pr={**snap, "head": "bbbbbbb2222"})
         store.add_review(uid, tid, None, "bbbbbbb2222", "pass", "ran the tests", None,
                          "crew-reviewer", [], {}, factory_mod.finding_kind, now_utc())
-        ck("a new commit waits again: the approval was for the old one",
+        store.merge_queue_delete(row["id"])
+        again = store.merge_queue_add(REPO, "main", 12, "bbbbbbb2222", tid, uid)
+        mq._ask(store, again, store.get_ticket(uid, tid))
+        ck("a new commit waits again once the queue asks: the approval was for the old one",
            any(i["id"] == pid for i in await home()))
 
         print("== a milestone accepted in one tap (TR-1450) ==")

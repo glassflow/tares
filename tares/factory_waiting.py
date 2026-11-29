@@ -1,12 +1,14 @@
 """What waits for the person on a factory cell (TR-769): the builders of `waiting_for_you`.
 
-One function per kind of item, each `(store, fx, now) -> [home_item(...)]`. They are listed in
-`factory_home.WAITING_BUILDERS` when this module is imported, which factory_home does at its end.
-Every builder reads its table once for all projects (never once per project), because they run
-inside GET /api/home, which has to answer in well under 300 ms.
+One function per kind of item, each `(store, fx, now, only=None) -> [home_item(...)]`. They are
+listed in `factory_home.WAITING_BUILDERS` when this module is imported, which factory_home does at
+its end. Each builder asks for its own rows and nothing else (TR-1832): Home reads them for the
+whole cell, once per builder; a project's page passes `only`, its project, and each builder reads
+that project's rows alone, so the list costs the same however big the cell is.
 
-Everything is built from what the cell already stores: the review queue, the specs and the
-hand-overs, the open assumptions, the desk and the milestones. Nothing is kept for them.
+Everything is built from what the cell already stores: the merge queue, the projects and their
+hand-overs, the desk, the spec questions, the milestones and the stations stopped at a prompt.
+Nothing is kept for them.
 """
 from __future__ import annotations
 
@@ -17,7 +19,6 @@ from . import factory as factory_mod
 from . import read_sets as reads
 from . import factory_home as fh
 from . import factory_owners as owners_mod
-from . import status_words
 
 # the role words a person reads ("The reviewer wants to use ..."), by the role the crew keeps
 _ROLE_WORD = {"orchestrator": "the orchestrator", "reviewer": "the reviewer",
@@ -26,18 +27,18 @@ _TRACKER = {"linear": " in Linear", "github": " in GitHub"}
 _SHOWN_CHOICES = 3
 
 
-def _open_projects(store) -> list[dict]:
+def _open_projects(store, only: str | None = None) -> list[dict]:
     """The open software-factory projects; one kept for later waits for nobody until it starts.
-    A request about one project (a project's page, TR-1828) reads that project's alone: the
-    page shows only its items, and each item is built from its own project's rows."""
-    return _in_scope(store.list_projects(kind="software_factory", status_not_in=("done", "later")))
+    `only` (a project's page) keeps that project alone; so does a request about one project
+    (TR-1828): the page shows only its items, each built from its own project's rows."""
+    return _in_scope(store.list_projects(kind="software_factory", status_not_in=("done", "later")), only)
 
 
-def _in_scope(projects: list[dict]) -> list[dict]:
-    ctx = reads.current()
-    if ctx is not None and ctx.scope.kind == "project":
-        return [p for p in projects if p["id"] == ctx.scope.project]
-    return projects
+def _in_scope(projects: list[dict], only: str | None = None) -> list[dict]:
+    if only is None:
+        ctx = reads.current()
+        only = ctx.scope.project if ctx is not None and ctx.scope.kind == "project" else None
+    return projects if only is None else [p for p in projects if p["id"] == only]
 
 
 def _for(waited: str) -> str:
@@ -312,28 +313,6 @@ def pr_owners(store, rows: list[dict], o=None) -> dict[tuple[str, str], tuple[st
             for q in rows}
 
 
-def waits_for_person(store, fx, handovers: dict | None = None) -> list[dict]:
-    """The queue rows that wait for the person to merge: the first half of review_split."""
-    return review_split(store, fx, handovers=handovers)[0]
-
-
-def holds_prs(rows: list[dict], tickets: list[dict], milestones: list[dict]) -> str | None:
-    """What merging these pull requests unblocks (TR-1448): the open tickets that depend on
-    theirs, else the milestone one of them is the last open ticket of, else nothing."""
-    by_label = {factory_mod.label(t): t for t in tickets}
-    mine = {by_label[r["ticket"]]["id"] for r in rows if r["ticket"] in by_label}
-    after = [factory_mod.label(t) for t in tickets
-             if t["id"] not in mine and not factory_mod.finished(t)
-             and mine.intersection(t.get("depends_on") or ())]
-    if after:
-        return holds_tickets(after)
-    for r in rows:
-        named = milestone_name(milestones, r.get("milestone")) if r.get("blocks_milestone") else None
-        if named:
-            return named
-    return None
-
-
 CI_WORD = {"success": "passing", "failure": "failing", "pending": "running", "none": "none"}
 
 
@@ -351,106 +330,80 @@ def pr_checks(q: dict) -> dict:
     return {"ci": ci, "behind_by": behind if isinstance(behind, int) else None, "line": said}
 
 
-def _merge_asks(store) -> tuple[dict[tuple[str, int], tuple[dict, dict]], set]:
-    """({(repo, PR number): (queue row, its open desk question)} for the merges the merge queue
-    asks a person for, {(repo, PR number, head)} approved and on their way) (TR-1450)."""
-    out, approved = {}, set()
-    for r in store.merge_queue_open():
-        if r.get("approved_head"):
-            approved.add((r["repo"], int(r["pr"]), r["approved_head"].lower()))
-        if r["state"] != "waiting_approval" or not r.get("desk_item"):
-            continue
-        d = store.get_desk_item(r["desk_item"])
-        if d and d["state"] == "open":
-            out[(r["repo"], int(r["pr"]))] = (r, d)
-    return out, approved
+# the merge queue's question (merge_queue._ask): "Merge PR #12 (Add search) at 1a2b3c4?"
+_MERGE_ASK = re.compile(r"^Merge PR #\d+ \((?P<title>.*)\) at [0-9a-fA-F]+\?$", re.S)
 
 
-def prs_to_review(store, fx, now, handovers: dict | None = None) -> list[dict]:
-    """Each pull request that waits for the person (waits_for_person), one item each: the
-    reviewer passed it on its current commit and the project's autonomy leaves the merge to the
-    person. The others wait for the reviewer, the builder or the crew. An item carries its CI
-    and drift (`checks`, TR-1449). When the merge queue asks the same people to approve it, the
-    item's Merge approves it in one tap and the queue's own desk question shows no more
-    (`absorbs`, read by order_waiting, TR-1450); when it asks someone else, both stay. A merge
-    approved for the PR's commit no longer waits: the queue has it."""
-    if fx is None:
+def merge_title(d: dict) -> str:
+    """The pull request's title as the merge queue's question names it, else the question."""
+    m = _MERGE_ASK.match(str(d.get("question") or ""))
+    return m.group("title") if m else str(d.get("question") or "")
+
+
+def prs_to_review(store, fx, now, only: str | None = None) -> list[dict]:
+    """Each pull request the merge queue asks a person to merge (TR-1832): its row waits for
+    approval (`waiting_approval`, L3-review) with its question open on the desk. The tick
+    (`merge_queue._enter`) already decided it is ready: the reviewer passed it on its current
+    commit, CI is green and the project merges at L3-review. The item and the queue's question
+    are one item: its Merge approves the row in one tap, and the question shows no more
+    (`absorbs`, read by order_waiting). It waits for whoever the question is for. `only` (a
+    project's page) reads that project's rows alone; the desk rows are the ones desk_items reads."""
+    rows = store.merge_queue_waiting(only)
+    if not rows:
         return []
-    o = owners_mod.Owners(store)
-    rows_in = waits_for_person(store, fx, handovers)
-    owners = pr_owners(store, rows_in, o)
+    desk = {d["id"]: d for d in store.open_desk(only)}
     projects = {p["id"]: p for p in store.list_projects()}
-    pids = sorted({q["project"] for q in rows_in})
-    tickets, milestones = store.tickets_by_project(pids), store.milestones_by_project(pids)
-    asks, approved = _merge_asks(store) if rows_in else ({}, set())
+    o = owners_mod.Owners(store)
     out = []
-    for q in rows_in:
-        if q.get("number") and (q.get("repo"), int(q["number"]), (q.get("head") or "").lower()) in approved:
-            continue     # the person said yes to this commit; the queue merges it
-        pid, p = q["project"], projects.get(q["project"])
-        ids = owners[(pid, q["ticket"])]
-        since = q.get("waiting_since") or now
-        detail = f"{q['ticket']}, {_trim(q['title'], 80)}" + (
-            f", PR {q['number']}." if q.get("number") else ".") + (
-            " It holds up a milestone." if q.get("blocks_milestone") else "")
-        acts = [{"label": "Review", "primary": True, "href": f"/reviews?project={pid}"}]
-        absorbs = []
-        ask = asks.get((q.get("repo"), int(q["number"]))) if q.get("number") else None
-        if ask and o.desk(ask[1], p) == ids:
-            acts = [{"label": "Merge", "primary": True, "do": "approve_merge", "queue": ask[0]["id"]},
-                    {**acts[0], "primary": False}]
-            absorbs = [ask[1]["label"]]
+    for r in rows:
+        d, p = desk.get(r.get("desk_item")), projects.get(r.get("project_uid"))
+        if d is None or p is None:
+            continue
+        pid, name = p["id"], p["name"]
+        ref = next((str(x) for x in d.get("tickets") or () if str(x).strip()), None) or r.get("ticket") or ""
+        title = merge_title(d)
+        since = d.get("created_at") or r.get("updated_at") or now
+        ids = o.desk(d, p)
+        fell = o.here(d.get("to_person_id")) is None
         item = owners_mod.tag(fh.home_item(
-            "prs_to_review", label="PR to review", title=f"{q['project_name']}, {_trim(q['title'], 80)}",
-            detail=detail,
-            meta="Waiting " + _for(fh.plain_wait(fh._minutes(since, now)))
-                 + (" · " + q["repo"] if q.get("repo") else ""),
-            since=since, now=now, project={"id": pid, "name": q["project_name"]},
-            repo=q.get("repo"), id=f"prs_to_review:{pid}:{q['ticket']}",
-            ask=ask_prs([q], q["project_name"]),
-            holds_up=holds_prs([q], tickets.get(pid) or [], milestones.get(pid) or []),
-            checks=pr_checks(q), actions=acts, blocking=True,
-            # whose merge waits for the person: not in the crew's hands (project_state)
-            tickets=[q["ticket"]]), o, ids, p if ids == o.project(p) else None)
-        if absorbs:
-            item["absorbs"] = absorbs
-            # the desk question this row stands for, so a link to it (#desk-Dn) finds the row
-            item["desk_labels"] = list(absorbs)
+            "prs_to_review", label="PR to review", title=f"{name}, {_trim(title, 80)}",
+            detail=f"{ref}, {_trim(title, 80)}, PR {r['pr']}.",
+            meta="Waiting " + _for(fh.plain_wait(fh._minutes(since, now))) + (" · " + r["repo"] if r.get("repo") else ""),
+            since=since, now=now, project=_ref(p), repo=r.get("repo"), id=f"prs_to_review:{pid}:{ref}",
+            ask=f"Merge PR {r['pr']}", checks=pr_checks({"ci": "success", "base": r.get("base")}),
+            actions=[{"label": "Merge", "primary": True, "do": "approve_merge", "queue": r["id"]},
+                     {"label": "Review", "primary": False, "href": f"/reviews?project={pid}"}],
+            blocking=True, tickets=[ref]), o, ids, p if fell else None)
+        item["absorbs"] = [d["label"]]
+        # the desk question this row stands for, so a link to it (#desk-Dn) finds the row
+        item["desk_labels"] = [d["label"]]
         out.append(item)
     return out
 
 
 # ── projects ready to hand to the crew ────────────────────────────────────────
 
-def ready_to_start(store, fx, now) -> list[dict]:
-    """Open projects with a spec and tickets that the crew has not been handed, and no question
-    still open: a project waiting on an answer is in "You are waiting on" instead."""
-    projects = _open_projects(store)
+def ready_to_start(store, fx, now, only: str | None = None) -> list[dict]:
+    """The projects whose spec is complete and that nobody has started building (TR-1832): status
+    `active` and no hand-over row. A project leaves `draft` when its starting prompt is written
+    and no spec question on it is open (factory_projects.settle_spec), so the status says it all:
+    no docs, tickets or questions are read. A crew's hand-over and a one-session build
+    (`tares factory session`) both write the hand-over row, so either takes it off the list."""
+    projects = [p for p in _in_scope(store.list_projects(kind="software_factory", status_in=("active",)), only)]
     if not projects:
         return []
-    o = owners_mod.Owners(store)
-    tickets = store.tickets_by_project([p["id"] for p in projects])
     handed = set(store.handed_over_projects())
-    asking = {q["project"] for q in store.list_spec_questions(state="open")}   # one read, every project
-    specs: dict[str, list] = {}
-    for d in store.list_cell_docs():
-        if d["kind"] == "spec":
-            for pid in d["projects"]:
-                specs.setdefault(pid, []).append(d["created_at"])
+    o = owners_mod.Owners(store)
     out = []
     for p in projects:
-        ts = tickets.get(p["id"]) or []
-        if not ts or p["id"] in handed or not specs.get(p["id"]) or p["id"] in asking:
+        if p["id"] in handed:
             continue
-        since = min(specs[p["id"]], key=lambda t: fh._dt(t) or now)
-        where = next((_TRACKER[t["owner"]] for t in ts if t.get("owner") in _TRACKER), "")
+        since = p.get("updated_at") or p.get("created_at") or now
         out.append(owners_mod.tag(fh.home_item(
             "ready_to_start", label="Ready to start", title=p["name"],
-            detail=f"Spec and plan written, {fh._count(len(ts), 'ticket')}{where}. "
-                   "The crew has not picked it up.",
-            meta="Spec written " + fh.plain_ago(since, now), since=since, now=now,
+            detail="Its spec and plan are written. Nobody has started building it.",
+            meta="Spec finished " + fh.plain_ago(since, now), since=since, now=now,
             project=_ref(p), id=f"ready_to_start:{p['id']}", ask=f"Hand {p['name']} to the crew",
-            holds_up=fh._count(len(ts), "ticket"),
             actions=[{"label": "Read the spec", "primary": False, "href": f"/projects/{p['id']}"},
                      {"label": "Later", "primary": False, "do": "later", "project": p["id"]},
                      {"label": "Copy the hand-over command", "primary": True, "do": "copy",
@@ -458,7 +411,7 @@ def ready_to_start(store, fx, now) -> list[dict]:
     return out
 
 
-# ── calls the crew made without the person ────────────────────────────────────
+# ── the calls of a desk batch ──────────────────────────────────────────────────
 
 def call_lines(calls: list[dict]) -> list[str]:
     """The choices a row shows of its calls, and how many more there are."""
@@ -469,63 +422,20 @@ def call_lines(calls: list[dict]) -> list[str]:
     return shown
 
 
-def calls_to_confirm(store, fx, now, skip: set | None = None) -> list[dict]:
-    """Per project and owner, its open assumptions: a call a desk batch holds waits for whoever the
-    batch is for, the rest for the project's owner (factory_owners). `skip` holds (project, label)
-    pairs a team home already shows as a batch on someone's desk."""
-    rows = [a for a in store.open_assumptions() if (a["project"], a["label"]) not in (skip or ())]
-    if not rows:
-        return []
-    open_ps = {p["id"]: p for p in _open_projects(store)}
-    names = {pid: p["name"] for pid, p in open_ps.items()}
-    o = owners_mod.Owners(store)
-    # a call in a batch on the desk waits for whoever the batch is for (its addressee, else the
-    # project's owner); any other call, for the project's owner. One item per project and owners.
-    batched: dict[tuple[str, str], tuple[str, ...]] = {}
-    held: dict[tuple[str, str], list[str]] = {}      # the batches that hold each call
-    for d in store.list_desk("open", None):
-        for x in d.get("assumptions") or ():
-            batched[(d["project"], x)] = o.desk(d, open_ps.get(d["project"]))
-            held.setdefault((d["project"], x), []).append(d["label"])
-    by: dict[tuple, list[dict]] = {}
-    for a in rows:
-        if a["project"] in names:
-            ids = batched.get((a["project"], a["label"])) or o.project(open_ps[a["project"]])
-            by.setdefault((a["project"], ids), []).append(a)
-    groups: dict[str, int] = {}
-    for pid, _ in by:
-        groups[pid] = groups.get(pid, 0) + 1
-    out = []
-    for (pid, ids), items in by.items():
-        n = len(items)
-        shown = call_lines(items)
-        keep = "both" if n == 2 else "it" if n == 1 else "them"
-        roles = list(dict.fromkeys(_ROLE_WORD.get(a["made_role"] or "", "the crew") for a in items))
-        since = min((a["made_at"] for a in items), key=lambda t: fh._dt(t) or now)
-        item = owners_mod.tag(fh.home_item(
-            "calls_to_confirm", label="1 crew answer to confirm" if n == 1 else f"{n} crew answers to confirm",
-            title=names[pid], detail="The crew decided without you:", lines=shown,
-            meta="Made by " + _and(roles), since=since, now=now,
-            project={"id": pid, "name": names[pid]}, ask=ask_calls(n, names[pid]),
-            id=f"calls_to_confirm:{pid}" + (f":{'+'.join(ids)}" if groups[pid] > 1 else ""),
-            actions=[{"label": "Read them", "primary": False, "href": f"/projects/{pid}/calls"},
-                     {"label": {"both": "Keep both", "it": "Keep it", "them": "Keep all"}[keep],
-                      "primary": True, "do": "keep_assumptions", "project": pid,
-                      "refs": [a["label"] for a in items]}]), o, ids,
-            open_ps[pid] if ids == o.project(open_ps[pid]) else None)
-        desks = list(dict.fromkeys(d for a in items for d in held.get((pid, a["label"]), ())))
-        if desks:
-            item["desk_labels"] = desks    # as above: the batches this row stands for
-        out.append(item)
-    return out
+def open_calls(store, d: dict) -> list[dict]:
+    """The assumptions of a desk batch nobody has decided yet, from the project's assumptions
+    (read once for the request: a project's page reads its own anyway)."""
+    found = (store.get_assumption(d["project"], x) for x in d.get("assumptions") or ())
+    return [a for a in found if a and a["state"] == "open"]
 
 
 # ── questions and permission requests on the desk ─────────────────────────────
 
-def desk_items(store, fx, now) -> list[dict]:
-    """The open desk: a question for the person, or a permission request (it has a command). A
-    batch of assumptions is not here: calls_to_confirm shows those."""
-    rows = [d for d in store.list_desk("open", None) if not d.get("assumptions")]
+def desk_items(store, fx, now, only: str | None = None) -> list[dict]:
+    """The open desk: a question for the person, a batch of the crew's answers to confirm (it
+    names assumptions), or a permission request (it has a command). `only` (a project's page)
+    reads that project's items alone."""
+    rows = store.open_desk(only)
     if not rows:
         return []
     projects = {p["id"]: p for p in store.list_projects()}
@@ -557,6 +467,21 @@ def desk_items(store, fx, now) -> list[dict]:
                 actions=[{**answer, "primary": False},
                          {"label": "Allow", "primary": True, "do": "allow", "desk": d["label"], "station": d.get("station"),
                           "may_limit": may_limit}]), o, ids, fell))
+        elif d.get("assumptions") and pid:
+            # the crew's answers it bundled into one question: kept in one step, or changed on
+            # the project's Crew questions page
+            calls = open_calls(store, d)
+            n = len(calls)
+            out.append(owners_mod.tag(fh.home_item(
+                "question", label="1 crew answer to confirm" if n == 1 else f"{n} crew answers to confirm",
+                title=names[pid], detail=d["question"], lines=call_lines(calls),
+                meta="Asked by the crew, " + fh.plain_ago(d["created_at"], now),
+                since=d["created_at"], now=now, project=project, id=f"question:{d['label']}",
+                blocking=desk_blocks(d), ask=ask_calls(n, names[pid]), holds_up=holds_desk(d),
+                actions=[{"label": "Change some", "primary": False, "href": f"/projects/{pid}/calls"},
+                         {"label": "Keep it" if n == 1 else "Keep both" if n == 2 else "Keep all",
+                          "primary": True, "do": "keep_batch", "desk": d["label"],
+                          "kept": [a["label"] for a in calls]}]), o, ids, fell))
         else:
             out.append(owners_mod.tag(fh.home_item(
                 "question", label="Question for you", title=names[pid] if pid else "Every project",
@@ -601,22 +526,19 @@ def _milestone_states(store, projects: list[dict], handovers: dict | None = None
     return out
 
 
-def milestones_to_check(store, fx, now, handovers: dict | None = None) -> list[dict]:
+def milestones_to_check(store, fx, now, handovers: dict | None = None, only: str | None = None) -> list[dict]:
     """Per open project, each milestone that needs the person (TR-1017): every ticket merged,
     not accepted, nothing failed, and a check marked for a person still open, or crew checks the
     crew never recorded (a milestone from before results were kept), which the person may accept
     as it is. A milestone whose checks passed is accepted without asking; a failed check is the
-    crew's work. A project ready to close shows none: its Ready to close item names them."""
-    projects = [p for p in _open_projects(store)]
+    crew's work. `only` (a project's page) reads that project's rows alone."""
+    projects = _open_projects(store, only)
     if not projects:
         return []
     states = _milestone_states(store, projects, handovers)
-    tickets = store.tickets_by_project([p["id"] for p in projects])
     o = owners_mod.Owners(store)
     out = []
     for p in projects:
-        if factory_mod.ready_to_close(p, tickets.get(p["id"]) or []):
-            continue
         rows = states.get(p["id"]) or []
         for i, m, st, mine in rows:
             if not st["needs_person"]:
@@ -648,55 +570,16 @@ def milestones_to_check(store, fx, now, handovers: dict | None = None) -> list[d
     return out
 
 
-# ── projects whose work is all merged ─────────────────────────────────────────
-
-def _ready_for(since, now) -> str:
-    """How long the project has been ready: Ready for 3 days, or Ready just now."""
-    w = fh.plain_wait(fh._minutes(since, now))
-    return "Ready just now" if w == "just now" else f"Ready for {w}"
-
-
-def projects_to_close(store, fx, now, handovers: dict | None = None) -> list[dict]:
-    """Open projects whose every ticket is finished and at least one merged: the console offers
-    Close. Closing runs the project's own finish route, so the item ends with the project."""
-    projects = _open_projects(store)
-    if not projects:
-        return []
-    tickets = store.tickets_by_project([p["id"] for p in projects])
-    ready = [p for p in projects if factory_mod.ready_to_close(p, tickets.get(p["id"]) or [])]
-    states = _milestone_states(store, ready, handovers) if ready else {}
-    o = owners_mod.Owners(store)
-    out = []
-    for p in ready:
-        ts = tickets.get(p["id"]) or []
-        n = sum(1 for t in ts if factory_mod.delivered(t))
-        since = max((t["updated_at"] for t in ts if t.get("updated_at")),
-                    key=lambda t: fh._dt(t) or now, default=p.get("updated_at") or now)
-        # the milestone items fold in here (TR-1017): say which are not accepted yet
-        open_ms = [f"M{i}" for i, _, st, _ in states.get(p["id"]) or [] if st["delivered"] and not st["accepted"]]
-        note = ("" if not open_ms else
-                f" {_and(open_ms)} {'is' if len(open_ms) == 1 else 'are'} not accepted yet.")
-        out.append(owners_mod.tag(fh.home_item(
-            "signoff", label=status_words.SIGNOFF, title=p["name"],
-            detail=(f"All {n} tickets are merged" if n > 1 else "Its ticket is merged")
-                   + "." + note + " Close the project when you have checked the result.",
-            meta=_ready_for(since, now), since=since, now=now, project=_ref(p),
-            id=f"signoff:{p['id']}", ask=f"Close {p['name']}",
-            actions=[{"label": "Open project", "primary": False, "href": f"/projects/{p['id']}"},
-                     {"label": "Close project", "primary": True, "do": "close"}]), o, o.project(p), p))
-    return out
-
-
 # ── rules the crew proposes ───────────────────────────────────────────────────
 
-def rules_to_decide(store, fx, now) -> list[dict]:
+def rules_to_decide(store, fx, now, only: str | None = None) -> list[dict]:
     """Each open rule proposal (TR-443): a finding that kept coming back in review, offered as a
     rule. Accept and Reject live on the Crew page; Home says one waits (TR-1275). A proposal about
     one project carries it, so a private project's proposal stays with that project's people, and
     one about a private project that was deleted is left out (TR-1713). The tickets it came from
     are not named here: the Crew page leaves out the ones a caller may not see."""
     names = {p["id"]: p["name"] for p in store.list_projects()}
-    offers = store.list_rule_proposals("open")
+    offers = store.list_rule_proposals("open", only)
     gone = set()
     if any(rp.get("project") and rp["project"] not in names for rp in offers):
         gone = store.private_and_deleted()[1]
@@ -717,6 +600,24 @@ def rules_to_decide(store, fx, now) -> list[dict]:
 
 # ── a station stuck on a prompt in its terminal ───────────────────────────────
 
+def stuck_rows(store, now, only: str | None = None) -> list[dict]:
+    """The stations stopped at a prompt in their terminal (store.stuck_stations: each one's newest
+    session, read directly, never the Crew page's roll-up), as station_items reads them. A prompt
+    left unanswered past the Crew page's window shows as quiet there, so it is not here either.
+    Each names its own project and the one its session last named (`projects`): station_items
+    says nothing of the project or the reason to a reader who cannot see one of them. `only` (a
+    project's page) reads the stations of that project alone; a station with no project (the
+    orchestrator, the reviewer) then never shows, as before."""
+    names = {p["id"]: p["name"] for p in store.list_projects()}
+    out = []
+    for st in store.stuck_stations(only):
+        if factory_mod.shown_state("waiting", st.get("last_at"), now) != "waiting":
+            continue
+        st["project_name"] = names.get(st.get("project"))
+        out.append(st)
+    return out
+
+
 def station_items(stations: list[dict], owners, now, hidden=frozenset(),
                   projects: dict | None = None) -> list[dict]:
     """Each station that waits on its person in its terminal (TR-1461): a permission prompt, a
@@ -725,9 +626,9 @@ def station_items(stations: list[dict], owners, now, hidden=frozenset(),
     the answer is typed where the prompt is. It is the crew's person's, and it goes when the
     station works again. Its id names the waiting spell (its start), so a new prompt is a new item.
 
-    `stations` are rows of factory_api's stations(); `hidden` the projects the reader may not see:
-    a station on one of them says nothing of its reason or project. `projects` ({id: row}) lets a
-    station whose crew has nobody here fall to its project's owner."""
+    `stations` are stuck_rows(); `hidden` the projects the reader may not see: a station on one of
+    them says nothing of its reason or project. `projects` ({id: row}) lets a station whose crew
+    has nobody here fall to its project's owner."""
     out = []
     for st in stations:
         if st.get("state") != "waiting":
@@ -756,17 +657,16 @@ def station_items(stations: list[dict], owners, now, hidden=frozenset(),
     return out
 
 
-def stations_waiting(store, fx, now) -> list[dict]:
-    """station_items over the caller's stations (fx.stations already leaves out what the caller
-    may not see)."""
-    read = getattr(fx, "stations", None)
-    rows = read() if read else []
-    if not any(st.get("state") == "waiting" for st in rows):
+def stations_waiting(store, fx, now, only: str | None = None) -> list[dict]:
+    """station_items over the stations stopped at a prompt (stuck_rows), as the caller may see
+    them."""
+    rows = stuck_rows(store, now, only)
+    if not rows:
         return []
+    hidden = fx.hidden_ids() if fx is not None and hasattr(fx, "hidden_ids") else set()
     projects = {p["id"]: p for p in store.list_projects()}
-    return station_items(rows, owners_mod.Owners(store), now, projects=projects)
+    return station_items(rows, owners_mod.Owners(store), now, hidden, projects)
 
 
-fh.WAITING_BUILDERS.extend([prs_to_review, ready_to_start, calls_to_confirm, desk_items,
-                            milestones_to_check, projects_to_close, rules_to_decide,
-                            stations_waiting])
+fh.WAITING_BUILDERS.extend([prs_to_review, ready_to_start, desk_items, milestones_to_check,
+                            rules_to_decide, stations_waiting])

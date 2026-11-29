@@ -166,10 +166,13 @@ def order_waiting(items: list[dict], now) -> list[dict]:
     return items
 
 
-def waiting_items(store, fx, now, hidden=()) -> list[dict]:
+def waiting_items(store, fx, now, hidden=(), only: str | None = None) -> list[dict]:
     """Every builder's items in the order of order_waiting. `hidden` is the ids of the projects
-    the caller may not see (private ones they are not on): their items are left out."""
-    items = [i for build in WAITING_BUILDERS for i in build(store, fx, now)
+    the caller may not see (private ones they are not on): their items are left out. `only` is a
+    project's page: each builder reads that project's rows alone and makes its items only
+    (TR-1832)."""
+    items = [i for build in WAITING_BUILDERS
+             for i in (build(store, fx, now) if only is None else build(store, fx, now, only=only))
              if not hidden or ((i.get("project") or {}).get("id") not in hidden)]
     return order_waiting(items, now)
 
@@ -559,7 +562,7 @@ def project_waiting(store, fx, now, request, project: str) -> tuple[list[dict], 
     if got is not None:
         return got["mine"], got["others"]
     hidden = fx.hidden_ids() if fx is not None and hasattr(fx, "hidden_ids") else set()
-    items = [w for w in waiting_items(store, fx, now, hidden)
+    items = [w for w in waiting_items(store, fx, now, hidden, only=project)
              if (w.get("project") or {}).get("id") == project]
     return split_waiting(store, items, _caller(store, fx, request), now)
 

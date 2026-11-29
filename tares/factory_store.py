@@ -259,6 +259,68 @@ reads.define("brain_folders", lambda scope: select(
 reads.define("open_merges", lambda scope: select(queue_table).where(
     queue_table.c.state.in_(FactoryStore.MERGE_OPEN)).order_by(*FactoryStore._mq_order()))
 
+# ── what waits for a person (TR-1832) ──
+# Home reads the waiting list's rows of the whole cell (the small sets above); a project's page reads
+# only its project's, from these, so its waiting list costs the same however big the cell is.
+def _waiting_set(name: str, table, base, *order):
+    return lambda scope: reads.where(base, name, scope, table).order_by(*order)
+
+
+reads.define("open_desk_of", _waiting_set(
+    "open_desk_of", desk_table, select(desk_table).where(desk_table.c.state == "open"),
+    desk_table.c.blocking.desc().nulls_last(), desk_table.c.created_at.asc().nulls_last(),
+    desk_table.c.number.asc().nulls_last()), column="project")
+reads.define("open_questions_of", _waiting_set(
+    "open_questions_of", questions_table, select(questions_table).where(questions_table.c.state == "open"),
+    questions_table.c.asked_at.asc().nulls_last(), questions_table.c.project,
+    cast(func.substr(questions_table.c.id, 2), Integer)), column="project")
+reads.define("waiting_grants_of", _waiting_set(
+    "waiting_grants_of", grants_table, select(grants_table).where(
+        grants_table.c.state == "waiting", grants_table.c.kind == "project"), grants_table.c.id),
+    column="project")
+reads.define("waiting_merges", lambda scope: select(queue_table).where(
+    queue_table.c.state == "waiting_approval").order_by(*FactoryStore._mq_order()))
+reads.define("waiting_merges_of", lambda scope: reads.where(select(queue_table).where(
+    queue_table.c.state == "waiting_approval"), "waiting_merges_of", scope, queue_table).order_by(
+    *FactoryStore._mq_order()), column="project_uid")
+
+
+def _stuck_stations(name: str):
+    """The sessions stopped at a prompt in their terminal (`waiting`, TR-1461) that are their
+    station's newest session, by the order the Crew page's roll-up keeps (its newest line, else
+    when it was first seen, then the session id): an old session left waiting, whose station has
+    started a new one since, is not stuck. Each with its station, crew, crew's person and when it
+    last wrote. One statement; the project's page names its project (session_stations.project)."""
+    def make(scope):
+        from .session_map import SOURCE
+        ss, st, sx, cr, ps = session_stations, session_states, sessions_table, crews_table, project_sessions
+        s2, x2 = ss.alias("newer"), sx.alias("newer_lines")
+        # the project the session last named (project_sessions): a station with none of its own
+        # says nothing of its reason to a reader who cannot see that project
+        named = (select(ps.c.project).where(ps.c.session == ss.c.session)
+                 .order_by(ps.c.linked_at.desc()).limit(1).scalar_subquery())
+
+        def lines(t, s):
+            return and_(t.c.session == s.c.session, t.c.source == SOURCE, t.c.line_count > 0)
+        last = func.coalesce(sx.c.last_line_at, ss.c.seen_at)
+        last2 = func.coalesce(x2.c.last_line_at, s2.c.seen_at)
+        newer = (select(s2.c.session).select_from(s2.outerjoin(x2, lines(x2, s2)))
+                 .where(s2.c.station == ss.c.station, s2.c.session != ss.c.session,
+                        or_(s2.c.crew_id == ss.c.crew_id, and_(s2.c.crew_id.is_(None), ss.c.crew_id.is_(None))),
+                        or_(last2 > last, and_(last2 == last, s2.c.session > ss.c.session),
+                            and_(last.is_(None), last2.is_not(None)))))
+        q = (select(ss.c.session, ss.c.station, ss.c.role, ss.c.project, ss.c.crew_id, st.c.reason,
+                    st.c.state_at, last.label("last_at"), cr.c.person_id, named.label("named"))
+             .select_from(st.join(ss, ss.c.session == st.c.session).outerjoin(sx, lines(sx, ss))
+                          .outerjoin(cr, cr.c.id == ss.c.crew_id))
+             .where(st.c.state == "waiting", ~newer.exists()))
+        return reads.where(q, name, scope, ss).order_by(st.c.state_at.asc().nulls_last(), ss.c.session)
+    return make
+
+
+reads.define("stuck_stations", _stuck_stations("stuck_stations"))
+reads.define("stuck_stations_of", _stuck_stations("stuck_stations_of"), column="project")
+
 reads.define("project_sessions", _work_set("project_sessions", project_sessions,
                                            project_sessions.c.linked_at, project_sessions.c.session),
              column="project")
@@ -779,6 +841,40 @@ class FactoryStore:
                         "runtime": r[14], "model": r[15]})
         out.sort(key=lambda s: s["last_at"].timestamp() if s["last_at"] else float("-inf"),
                  reverse=True)
+        return out
+
+    def stuck_stations(self, project: str | None = None) -> list[dict]:
+        """The stations stopped at a prompt in their terminal, one row each (its newest session,
+        `_stuck_stations`): {session, name, role, project, crew_id, state, state_reason, state_at,
+        last_at, projects (its own and the one its session last named), person}. `project` keeps those whose station works on it (a project's page);
+        None reads the whole cell (Home)."""
+        rows = (self._rows("stuck_stations_of", reads.PROJECT(project)) if project
+                else self._rows("stuck_stations"))
+        refs = self._person_refs(r["person_id"] for r in rows)
+        return [{"session": r["session"], "name": r["station"], "role": r["role"],
+                 "project": r["project"], "crew_id": r["crew_id"], "state": "waiting",
+                 "state_reason": r["reason"], "state_at": r["state_at"], "last_at": r["last_at"],
+                 "projects": sorted({x for x in (r["project"], r["named"]) if x}),
+                 "person": (refs.get(r["person_id"]) or {"id": r["person_id"], "name": None})
+                 if r["person_id"] else None}
+                for r in rows]
+
+    def station_people(self, names) -> dict[str, list[str]]:
+        """{station name: the people of the crews that have a station of that name}, each crew's
+        once, by crew id: who asked a desk question a station put there."""
+        names = sorted({n for n in names if n})
+        if not names:
+            return {}
+        ss, cr = session_stations, crews_table
+        q = (select(ss.c.station, cr.c.id, cr.c.person_id).distinct()
+             .select_from(cr.join(ss, ss.c.crew_id == cr.c.id)).where(ss.c.station.in_(names))
+             .order_by(ss.c.station, cr.c.id))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        out: dict[str, list[str]] = {}
+        for name, _, person in rows:
+            if person:
+                out.setdefault(name, []).append(person)
         return out
 
     @staticmethod
@@ -1764,11 +1860,14 @@ class FactoryStore:
             r = conn.execute(select(t).where(t.c.id == pid)).first()
         return self._proposal_row(r) if r else None
 
-    def list_rule_proposals(self, state: str | None = "open") -> list[dict]:
+    def list_rule_proposals(self, state: str | None = "open", project: str | None = None) -> list[dict]:
+        """The rule proposals in `state`, oldest first; `project` keeps that project's alone."""
         t = proposals_table
         q = select(t).order_by(t.c.created_at.asc().nulls_last(), t.c.id)
         if state:
             q = q.where(t.c.state == state)
+        if project:
+            q = q.where(t.c.project == project)
         with self.sessions_db.read() as conn:
             rows = conn.execute(q).fetchall()
         return [self._proposal_row(r) for r in rows]
@@ -1843,6 +1942,14 @@ class FactoryStore:
             r = conn.execute(select(t).where(
                 or_(t.c.id == ref, t.c.number == (int(m.group(1)) if m else -1)))).first()
         return self._dk_people([self._dk_row(r)])[0] if r else None
+
+    def open_desk(self, project: str | None = None) -> list[dict]:
+        """The open desk items for the waiting list (TR-1832): `project`'s alone, read for it (a
+        project's page), else every project's (list_desk's set)."""
+        if not project:
+            return self.list_desk("open", None)
+        return self._dk_people([self._dk_row(reads.Row(r))
+                                for r in self._rows("open_desk_of", reads.PROJECT(project))])
 
     def list_desk(self, state: str | None = "open", project: str | None = None,
                   closed_since=None) -> list[dict]:
@@ -2239,6 +2346,13 @@ class FactoryStore:
         r = next((x for x in self._rows("questions").where("project", project) if x["id"] == qid), None)
         return self._sq_rows([reads.Row(r)])[0] if r else None
 
+    def open_spec_questions(self, project: str | None = None) -> list[dict]:
+        """The open spec questions for the waiting list (TR-1832): `project`'s alone, read for it
+        (a project's page), else every project's."""
+        if not project:
+            return self.list_spec_questions(state="open")
+        return self._sq_rows([reads.Row(r) for r in self._rows("open_questions_of", reads.PROJECT(project))])
+
     def list_spec_questions(self, project: str | None = None, state: str | None = None,
                             to_person_id: str | None = None) -> list[dict]:
         rows = [reads.Row(r) for r in self._rows("questions")
@@ -2532,6 +2646,14 @@ class FactoryStore:
     def get_grant_row(self, gid: str) -> dict | None:
         r = self._rows("grants").one("id", str(gid or "").strip().upper())
         return self._grant_row(reads.Row(r)) if r else None
+
+    def waiting_grant_rows(self, project: str | None = None) -> list[dict]:
+        """The project grants waiting for someone to agree, oldest first (TR-1832): `project`'s
+        alone, read for it (a project's page), else every project's."""
+        if not project:
+            return [g for g in self.all_grant_rows() if g["state"] == "waiting" and g["kind"] == "project"]
+        return sorted((self._grant_row(reads.Row(r)) for r in self._rows("waiting_grants_of", reads.PROJECT(project))),
+                      key=lambda g: int(g["id"][1:]))
 
     def all_grant_rows(self) -> list[dict]:
         """Every grant of every kind and state, oldest first."""
@@ -3159,6 +3281,13 @@ class FactoryStore:
     def merge_queue_open(self) -> list[dict]:
         """Every row that is not finished: queued, waiting_ci, waiting_approval, merging, blocked."""
         return [self._mq_row(reads.Row(r)) for r in self._rows("open_merges")]
+
+    def merge_queue_waiting(self, project: str | None = None) -> list[dict]:
+        """The rows waiting for a person's yes (L3-review, `waiting_approval`), in the queue's order
+        (TR-1832): `project`'s alone, read for it (a project's page), else every project's."""
+        rows = (self._rows("waiting_merges_of", reads.PROJECT(project)) if project
+                else self._rows("waiting_merges"))
+        return [self._mq_row(reads.Row(r)) for r in rows]
 
     def merge_queue_sent_back(self) -> list[dict]:
         """Every row that was sent back to its builder (or ended with the ticket's review)."""
