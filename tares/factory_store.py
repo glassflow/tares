@@ -1375,23 +1375,23 @@ class FactoryStore:
 
     def factory_ref_elsewhere(self, uid: str, repo: str, ref: str) -> bool:
         """Another project has a ticket called `ref` in the work whose PRs live in `repo`: a
-        branch named after the ref could be either's, so it is not linked by name."""
+        branch named after the ref could be either's, so it is not linked by name. One statement
+        that answers only the other projects' tickets in the work (TR-1848), never their finished
+        ones; a project's PRs live in `repo` when one of its tickets links a pull request there
+        (any case of the repo, as tickets.pr_repo keeps it)."""
         if repo is None:                 # a pull request with no `repo` is not in "no repo"
             return False
-        t = tickets_table
-        with self.sessions_db.consistent_read() as conn:
-            # the stored text is searched for the name, then each hit's `repo` is compared
-            there = {r.project for r in conn.execute(select(t.c.project, t.c.pr).where(
-                t.c.project != uid,
-                type_coerce(t.c.pr, Text).contains(json.dumps(repo), autoescape=True)))
-                if (r.pr or {}).get("repo") == repo}
-            rows = conn.execute(select(t.c.project, t.c.number, t.c.identifier, t.c.stage).where(
-                t.c.project.in_(sorted(there)))).all() if there else []
-        for project, number, ident, stage in rows:
-            lab = ident or (f"T{number}" if number else "")
-            if lab.upper() == ref.upper() and stage in ("doing", "review", "changes", "blocked"):
-                return True
-        return False
+        key, _ = pr_columns({"repo": repo, "number": 1})
+        if key is None:
+            return False
+        t, t2 = tickets_table, tickets_table.alias("in_repo")
+        q = select(t.c.number, t.c.identifier).where(
+            t.c.project != uid, t.c.stage.in_(self.IN_THE_WORK),
+            select(literal(1)).where(t2.c.project == t.c.project, t2.c.pr_repo == key).exists())
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        return any((ident or (f"T{number}" if number else "")).upper() == ref.upper()
+                   for number, ident in rows)
 
     def _station_of(self, sessions: set) -> dict:
         """{session: station} for the sessions among `sessions` that played one."""
@@ -3496,6 +3496,89 @@ class FactoryStore:
         where = {uid: i for i, uid in enumerate(projects)}
         rows.sort(key=lambda r: where.get(r["project"], len(where)))     # stable: list order kept
         return rows
+
+    # ── the background pull request sync (TR-1848) ────────────────────────────
+    # What the sync reads to choose its projects and, for each, the pull requests it refreshes and
+    # the tickets it links by branch: small statements on the pull request table and the tickets'
+    # stage and link columns, never every ticket of a project. A finished ticket is one whose stage
+    # is merged or shipped or whose status is done or canceled (factory.state_of).
+    IN_THE_WORK = ("doing", "review", "changes", "blocked")
+
+    @staticmethod
+    def _unfinished(t):
+        return and_(or_(t.c.stage.is_(None), t.c.stage.not_in(("merged", "shipped"))),
+                    or_(t.c.status.is_(None), t.c.status.not_in(("done", "canceled"))))
+
+    @staticmethod
+    def _pr_newer_than_read(p):
+        """GitHub said something of the pull request (a delivery, the merge queue's read) after the
+        ticket's last read of it: the ticket's own `pr` does not show it yet."""
+        return and_(p.c.synced_at.is_not(None), or_(p.c.read_at.is_(None), p.c.synced_at > p.c.read_at))
+
+    def _no_pr(self, t):
+        """A ticket with no pull request linked at all (no `pr`, not even a link by URL)."""
+        return and_(t.c.pr_repo.is_(None), or_(t.c.pr.is_(None), type_coerce(t.c.pr, Text) == "{}"))
+
+    def pr_sync_projects(self) -> list[str]:
+        """The factory projects the sync refreshes, oldest first, in one statement that answers
+        project ids only:
+         - a ticket not finished links a pull request that is open, or that GitHub said more of
+           since the ticket's last read (merged or closed outside Tares, seen by a delivery), or
+           that has no row yet;
+         - a ticket in the work has no pull request linked and the project has a pull request repo
+           (the sync looks for its `factory/<ref>` branch).
+        A finished project drops out by itself: its pull requests are merged or closed and read,
+        and nothing of it is in the work."""
+        from .session_store.tables import projects as projects_t
+        pj, t, p = projects_t, tickets_table, prs_table
+        t2 = tickets_table.alias("with_pr")
+        linked = (select(literal(1)).select_from(t.outerjoin(p, and_(
+            p.c.repo == t.c.pr_repo, p.c.number == t.c.pr_number)))
+            .where(t.c.project == pj.c.id, t.c.pr_repo.is_not(None), self._unfinished(t),
+                   or_(p.c.repo.is_(None), p.c.state == "open", self._pr_newer_than_read(p)))
+            .exists())
+        to_link = and_(
+            select(literal(1)).where(t.c.project == pj.c.id, t.c.stage.in_(self.IN_THE_WORK),
+                                     self._no_pr(t)).exists(),
+            select(literal(1)).where(t2.c.project == pj.c.id, t2.c.pr_repo.is_not(None)).exists())
+        q = (select(pj.c.id).where(pj.c.kind == "software_factory", or_(linked, to_link))
+             .order_by(pj.c.created_at, pj.c.id))
+        with self.sessions_db.read() as conn:
+            return list(conn.execute(q).scalars())
+
+    def tickets_to_link(self, uid: str) -> list[dict]:
+        """The project's tickets in the work with no pull request linked: the ones the sync looks
+        for a `factory/<ref>` branch for. In the list's order."""
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            return [self._ticket_row(r) for r in conn.execute(
+                select(t).where(t.c.project == uid, t.c.stage.in_(self.IN_THE_WORK), self._no_pr(t))
+                .order_by(*self._ticket_order()))]
+
+    def project_pr_repos(self, uid: str) -> set[str]:
+        """The repos, as the tickets name them, of the project's pull requests: where the sync
+        looks for a ticket's branch."""
+        p = prs_table
+        with self.sessions_db.read() as conn:
+            return {r for r in conn.execute(select(p.c.repo_name).distinct().where(
+                p.c.project == uid, p.c.repo_name.is_not(None))).scalars() if r}
+
+    def tickets_to_refresh(self, uid: str) -> list[dict]:
+        """The project's tickets whose pull request the sync reads again, as list_tickets gives
+        them, in one statement: each ticket not finished that links one; and a finished ticket's
+        whose pull request is still open, merged with its size never read, or said more of on
+        GitHub since the ticket's last read. A finished ticket whose pull request is merged or
+        closed, and read, is not looked at. In the list's order."""
+        t, p = tickets_table, prs_table
+        q = (select(t).select_from(t.outerjoin(p, and_(p.c.repo == t.c.pr_repo,
+                                                        p.c.number == t.c.pr_number)))
+             .where(t.c.project == uid, t.c.pr_repo.is_not(None),
+                    or_(self._unfinished(t), p.c.state == "open",
+                        and_(p.c.state == "merged", p.c.changed_files.is_(None)),
+                        self._pr_newer_than_read(p)))
+             .order_by(*self._ticket_order()))
+        with self.sessions_db.read() as conn:
+            return [self._ticket_row(r) for r in conn.execute(q)]
 
     def tickets_by_ids(self, ids) -> list[dict]:
         """The tickets with these ids, as list_tickets gives them, in one statement (none: none)."""

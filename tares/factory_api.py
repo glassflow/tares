@@ -160,21 +160,10 @@ def projects_with_open_prs(store) -> list[str]:
     """The factory projects with a ticket still open whose pull request is linked and neither
     merged nor closed: the ones the background sync keeps current (TR-1010). Also a project that
     has a ticket in the work with no pull request linked yet and a repo to look in, since only
-    the sync links a `factory/<ref>` branch now (a ticket read no longer does, TR-1474)."""
-    out = []
-    ids = [p["id"] for p in store.list_projects(kind="software_factory")]
-    for uid, tickets in store.tickets_by_project(ids).items():
-        has_repo = any((t.get("pr") or {}).get("repo") for t in tickets)
-        for t in tickets:
-            pr = t.get("pr") or {}
-            if (pr.get("repo") and not pr.get("merged") and pr.get("state") != "closed"
-                    and factory_mod.state_of(t) not in ("merged", "canceled")):
-                out.append(uid)
-                break
-            if has_repo and not pr and t.get("stage") in ("doing", "review", "changes", "blocked"):
-                out.append(uid)
-                break
-    return out
+    the sync links a `factory/<ref>` branch now (a ticket read no longer does, TR-1474). One
+    statement on the pull request table and the tickets' stage and link columns, which answers
+    project ids only, however many finished tickets the cell has (TR-1848)."""
+    return store.pr_sync_projects()
 
 
 async def sync_prs(store, stop: asyncio.Event) -> None:
@@ -538,21 +527,20 @@ async def _refresh(store, uid: str) -> None:
     in the work with that ref in that repo; a merge seen on GitHub marks the ticket merged even
     when the builder did not."""
     def prelude():
-        # the store's part, in a worker thread: the sync runs on the event loop (TR-1830)
-        tickets = store.list_tickets(uid)
-        repos = {t["pr"]["repo"] for t in tickets if t["pr"] and t["pr"].get("repo")}
+        # the store's part, in a worker thread: the sync runs on the event loop (TR-1830). It reads
+        # the tickets in the work with no pull request and the ones whose pull request is read
+        # again, never every ticket of the project (TR-1848)
+        loose = [t for t in store.tickets_to_link(uid) if not t["pr"]]
+        repos = store.project_pr_repos(uid) if loose else set()
         if repos:
             seen = store.factory_branch_prs(repos)
-            for t in tickets:
-                if t["pr"] or t["stage"] not in ("doing", "review", "changes", "blocked"):
-                    continue
+            for t in loose:
                 lab = factory_mod.label(t).upper()
                 hit = next(((r, n) for (r, ref), (_, n) in seen.items() if ref == lab), None)
                 if hit and not store.factory_ref_elsewhere(uid, hit[0], factory_mod.label(t)):
-                    t["pr"] = {"repo": hit[0], "number": hit[1], "checked_at": None,
-                               "linked_by": "branch"}
-                    store.update_ticket(t["id"], pr=t["pr"])
-        linked = [t for t in tickets if t["pr"] and t["pr"].get("repo")]
+                    store.update_ticket(t["id"], pr={"repo": hit[0], "number": hit[1],
+                                                     "checked_at": None, "linked_by": "branch"})
+        linked = [t for t in store.tickets_to_refresh(uid) if t["pr"] and t["pr"].get("repo")]
         lasts = store.last_reviews([t["id"] for t in linked])
         gate = outside_gate(store, uid)    # an outside review tool: its verdict is read (TR-857)
         return linked, lasts, gate
