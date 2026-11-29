@@ -122,7 +122,9 @@ def group_of(name: str) -> str:
 # spec questions, the grants waiting, the open desk, the stations stopped at a prompt, the merge
 # queue's asks, and the crews of the stations that asked on the desk.
 WAITING = {"project": "p", "project_big": "bp"}
-WAITING_BUDGET = {"project": 6, "project_big": 6}
+# TR-1839: the Overview no longer reads milestone check results and acceptances, so the waiting list's
+# "Milestone to check" item reads them itself (two more); TR-1835 removes that item.
+WAITING_BUDGET = {"project": 8, "project_big": 8}
 
 # Routes allowed to make more round trips on the grown cell, each with why. Empty since TR-1830: every
 # route reads each table once, whatever the size of the cell.
@@ -136,8 +138,10 @@ REPEATS: dict = {
     "crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "crew_crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "projects": {"tickets": (3, "the tickets, their progress counted in SQL (a GROUP BY), and the repos of each project")},
-    "project": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)")},
-    "project_big": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)")},
+    "project": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
+                "tickets": (2, "the project's tickets (a set), and the Milestones box's current milestone's own tickets, by milestone (TR-1839)")},
+    "project_big": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
+                    "tickets": (2, "the project's tickets (a set), and the Milestones box's current milestone's own tickets, by milestone (TR-1839)")},
     "project_merge_queue": {"merge_queue": (3, "the open rows (a set), the rows sent back and the merged rows: three filters, of every project")},
     "project_docs": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
     "project_doc_open": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
@@ -170,9 +174,10 @@ BUDGET: dict = {
     "answers": (5, 5),
     "answer_item": (5, 5),
     "projects": (19, 21),
-    # TR-1838: the Pull requests box reads the project's rows of the pull request table (one more)
-    "project": (25, 25),
-    "project_big": (25, 25),
+    # TR-1838: the Pull requests box reads the project's rows of the pull request table (one more);
+    # TR-1839: the Milestones box reads its current milestone's own tickets (one more)
+    "project": (26, 26),
+    "project_big": (26, 26),
     "milestone_summary": (12, 12),
     "other_project_summary": (7, 7),
     # TR-1838: the tab reads its pull requests with their tickets in one statement, no ticket list
@@ -181,6 +186,7 @@ BUDGET: dict = {
     "project_people": (5, 5),
     "project_secrets": (4, 4),
     "project_calls": (7, 7),
+    "project_milestones": (8, 8),
     "project_merge_queue": (16, 16),
     "project_docs": (7, 7),
     "project_doc_open": (7, 7),

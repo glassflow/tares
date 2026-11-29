@@ -1186,38 +1186,19 @@
    "tickets_in": null,
    "url": null
   },
-  "milestones": [
-   {
-    "accepted": false,
-    "can_accept": false,
-    "checks": [
-     {
-      "by": null,
-      "check": "open the home page",
-      "expect": "it loads",
-      "for": "crew",
-      "n": 1,
-      "note": null,
-      "result": null
-     }
-    ],
-    "checks_for": [],
-    "counts": {
-     "closed": 0,
-     "label": "0 merged of 4",
-     "merged": 0,
-     "total": 4
-    },
-    "done": false,
-    "goal": "The pages are live.",
-    "id": "ms_1",
-    "name": "M1: first pages",
-    "needs_person": false,
-    "number": "M1",
-    "tickets_href": "/projects/uc_readers00/tickets?milestone=ms_1",
-    "yours": false
-   }
-  ],
+  "milestones_now": {
+   "counts": {
+    "closed": 0,
+    "label": "0 merged of 4",
+    "merged": 0,
+    "total": 4
+   },
+   "done": false,
+   "id": "ms_1",
+   "name": "M1: first pages",
+   "number": "M1"
+  },
+  "milestones_total": 1,
   "moving": [
    {
     "blocked_by": [],

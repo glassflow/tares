@@ -214,8 +214,21 @@ async function waitFor(url, tries = 100) {
     await shot(page, "live-building-1440.png");
 
     // milestones: their own page, compact, with counts and a link, no tickets listed
-    await T("project-page-milestones").click();
-    await T("milestones").waitFor();
+    {
+      const asked = [];
+      const seen = (r) => { const u = new URL(r.url()).pathname; if (u.startsWith("/api/")) asked.push(u); };
+      page.on("request", seen);
+      await T("project-page-milestones").click();
+      await T("milestones").waitFor();
+      page.off("request", seen);
+      ck("Milestones reads its own milestones, checks and states (TR-1839)", asked.includes(`/api/factory/projects/${y}/milestones`), JSON.stringify(asked));
+      const ov = await (await page.request.get(`${BASE}/api/factory/projects/${y}`)).json();
+      const own = (await (await page.request.get(`${BASE}/api/factory/projects/${y}/milestones`)).json()).milestones;
+      const now = own.find((m) => !m.done) ?? own[own.length - 1];
+      ck("the Overview's answer has the current milestone and the total only, matching the tab's read",
+         !("milestones" in ov) && ov.milestones_total === own.length && ov.milestones_now.id === now.id
+         && ov.milestones_now.counts.label === now.counts.label, JSON.stringify(ov.milestones_now));
+    }
     ck("Milestones opens at its own address, in the project's frame", new URL(page.url()).pathname === `/projects/${y}/milestones`
        && (await T("project-page-milestones").getAttribute("aria-current")) === "page" && (await txt(T("page-title"))) === "Milestones", page.url());
     const mrows = T("milestone-row");
@@ -493,7 +506,7 @@ async function waitFor(url, tries = 100) {
       await open(p, zid, "", "milestones");
       const block = p.locator('[data-testid="milestone-row"][data-ms="M1"]').getByTestId("milestone-summary");
       const read = () => p.evaluate(async ([id]) => {
-        const d = await (await fetch(`/api/factory/projects/${id}`)).json();
+        const d = await (await fetch(`/api/factory/projects/${id}/milestones`)).json();   // the tab's own read (TR-1839)
         return (await fetch(`/api/projects/${id}/milestones/${d.milestones[0].id}/summary`)).json();
       }, [zid]);
       await block.getByTestId("summary-text").waitFor();

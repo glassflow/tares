@@ -114,6 +114,8 @@ ROUTES = [
     # People and access reads its own (FactoryProjectPeople.tsx, TR-1843): its people, and its secrets
     ("project_people", "/api/factory/projects/{p}/people", lambda d: d["people"]["members"]),
     ("project_secrets", "/api/projects/{p}/secrets", lambda d: isinstance(d["secrets"], list)),
+    # the Milestones tab reads its own (FactoryProjectMilestones.tsx, TR-1839)
+    ("project_milestones", "/api/factory/projects/{p}/milestones", lambda d: d["milestones"] and d["milestones"][0]["checks"]),
     # Crew questions reads its own (FactoryDecisions.tsx, FactoryCalls.tsx, TR-1844)
     ("project_calls", "/api/factory/projects/{p}/calls", lambda d: d["decisions"] and (d["calls"] or d["calls_past"])),
     ("project_merge_queue", "/api/projects/{p}/merge-queue", lambda d: d["groups"]),

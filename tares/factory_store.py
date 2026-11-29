@@ -580,6 +580,45 @@ class FactoryStore:
         return {**m, "goal": m["goal"] or "", "checks": m["checks"] or []}
 
     @staticmethod
+    def _keep_milestones_done(conn, milestones) -> None:
+        """Set or clear `done_at` of `milestones` from their tickets, in the caller's write
+        transaction (TR-1839): the one place a milestone's done state is worked out. Done is
+        factory.milestone_done (every ticket that is not canceled merged or closed); a milestone
+        that becomes done keeps the moment it first did until it stops being done. Every ticket
+        write that can change it calls this for the milestones it touched: a ticket made in one, a
+        stage, status or pull request that changed, a ticket moved in or out, one deleted."""
+        from .factory import milestone_done
+        ids = sorted({m for m in milestones if m})
+        if not ids:
+            return
+        t, m = tickets_table, milestones_table
+        # the milestones with their done_at and their tickets, in one statement; a write only when
+        # one of them changes
+        was: dict[str, object] = {}
+        by: dict[str, list[dict]] = {}
+        for r in conn.execute(select(m.c.id, m.c.done_at, t.c.id.label("ticket"), t.c.stage, t.c.status, t.c.pr)
+                              .select_from(m.outerjoin(t, t.c.milestone == m.c.id)).where(m.c.id.in_(ids))).all():
+            was[r.id] = r.done_at
+            if r.ticket is not None:
+                by.setdefault(r.id, []).append({"stage": r.stage, "status": r.status, "pr": r.pr})
+        done = [i for i in was if milestone_done(by.get(i, [])) and was[i] is None]
+        undone = [i for i in was if not milestone_done(by.get(i, [])) and was[i] is not None]
+        if done:
+            conn.execute(update(m).where(m.c.id.in_(done)).values(done_at=now_utc()))
+        if undone:
+            conn.execute(update(m).where(m.c.id.in_(undone)).values(done_at=None))
+
+    def milestone_ticket_states(self, milestone: str) -> list[dict]:
+        """The tickets of one milestone with only what counts them (id, stage, status, pull
+        request), in one statement of that milestone's rows: the Overview's Milestones box counts
+        its current milestone from these, not from a walk over the project's tickets (TR-1839)."""
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(t.c.id, t.c.stage, t.c.status, t.c.pr)
+                                .where(t.c.milestone == milestone)).all()
+        return [{"id": r.id, "stage": r.stage, "status": r.status, "pr": r.pr} for r in rows]
+
+    @staticmethod
     def _ms_order():
         t = milestones_table
         return (t.c.position.asc().nulls_last(), t.c.created_at.asc().nulls_last(), t.c.id)

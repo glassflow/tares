@@ -3,16 +3,16 @@
 One answer for the whole page: where the project stands (spec, build, review or done), what
 waits for the person on this project, how many tickets are in each state (`counts`), the few
 that move now (`moving`: changes asked, in review, in progress, blocked, at most 5, with
-`moving_total` for how many there are), the ticket that goes next, the milestones as compact
-rows (a number, a bar's worth of counts, the acceptance checks and a link to their tickets, no
-ticket lists), how many crew answers wait and how many decisions there are (with the first of
-each), the project's documents, and where the tickets live. The full ticket list is the project's
-Tickets page, which `tickets_href` and each milestone's `tickets_href` open. The tickets are read
-once.
+`moving_total` for how many there are), the ticket that goes next, the current milestone (the
+first not done, by its `done_at`) with its count line and how many milestones there are, how many
+crew answers wait and how many decisions there are (with the first of each), the project's
+documents, and where the tickets live. The full ticket list is the project's Tickets page, which
+`tickets_href` opens. The tickets are read once.
 
-Two tabs read their own (they are not in the Overview's answer): GET .../{uid}/people, People and
-access (TR-1843), and GET .../{uid}/calls, Crew questions: the decisions and the crew answers with
-their full text (TR-1844).
+Three tabs read their own (they are not in the Overview's answer): GET .../{uid}/people, People and
+access (TR-1843); GET .../{uid}/calls, Crew questions: the decisions and the crew answers with their
+full text (TR-1844); and GET .../{uid}/milestones, each milestone as a compact row (a number, a
+bar's worth of counts, the acceptance checks and a link to its tickets, no ticket lists) (TR-1839).
 
 Every string is worded for people: a builder is "Builder for M1", never the name of its
 station; a time is "3 days ago"; a ticket is "in review", never a stage key. The only folder
@@ -405,6 +405,61 @@ def register(app, h: Deps):
                 "can_add": team and (is_lead or h.is_system(request)),
                 "you": me.get("id"), "people": everyone if (team and (admin or is_lead)) else []}
 
+    @app.get("/api/factory/projects/{uid}/milestones")
+    @reads.route(reads.PROJECT, "uid")
+    def factory_project_milestones(uid: str, request: Request):
+        """The Milestones tab's own read (TR-1839): each milestone of the project with its counts,
+        its checks and their latest results, whether it is accepted, needs a person or can be
+        accepted, and whom its person checks wait for. Done is the milestone's own `done_at`."""
+        p = page_project(uid)
+        clean = cleaner(store.get_handover(uid))
+        tickets = store.list_tickets(uid)
+        milestones = store.list_milestones(uid)
+        rd = factory_mod.readiness(tickets)
+        group = {t["id"]: factory_mod.count_of(t, rd[t["id"]]["blocked_by"]) for t in tickets}
+        of: dict[str, list[dict]] = {}
+        for t in tickets:
+            of.setdefault(t.get("milestone"), []).append(t)
+        # whom the project's checks wait for, by the one rule (factory_owners): its lead, else the
+        # admins; the caller answers them only when they are among them
+        owners = fh.owners_mod.Owners(store)
+        check_for = owners.who(owners.project(p))
+        yours = fh.caller_owns(store, fh.for_caller(h.fx, request), request, p, owners)
+        results = store.milestone_check_results([m["id"] for m in milestones])
+        crew_with_it = fw.crew_has(store, p)
+        accepted = store.milestone_acceptances([m["id"] for m in milestones])
+        out_ms = []
+        for i, m in enumerate(milestones):
+            ts = [t for t in of.get(m["id"], []) if group[t["id"]] != "canceled"]
+            merged = sum(1 for t in ts if group[t["id"]] == "merged")
+            closed = sum(1 for t in ts if group[t["id"]] == "closed")
+            mc = {"total": len(ts), "merged": merged, "closed": closed,
+                  **{k: sum(1 for t in ts if group[t["id"]] == k) for k in ("queued", "stuck")}}
+            res = results.get(m["id"]) or {}
+            st = factory_mod.milestone_state(m, of.get(m["id"], []), res, accepted.get(m["id"]), crew_with_it)
+            out_ms.append({"id": m["id"], "number": f"M{i + 1}", "name": m["name"],
+                           "goal": clean(m["goal"]),
+                           # done: every ticket finished, merged or closed without a merge, as the
+                           # milestone recorded it when its last open ticket finished
+                           "done": bool(m.get("done_at")),
+                           "counts": {"total": len(ts), "merged": merged, "closed": closed,
+                                      "label": status_words.count_line(mc)},
+                           # each check with who it is for and its latest result (TR-1017)
+                           "checks": [{"n": j + 1, "check": clean(c.get("check")),
+                                       "expect": clean(c.get("expect")),
+                                       "for": c.get("for") or "crew",
+                                       "result": (res.get(j) or {}).get("result"),
+                                       "note": clean((res.get(j) or {}).get("note")) or None,
+                                       "by": clean((res.get(j) or {}).get("by_name")) or None}
+                                      for j, c in enumerate(m["checks"])],
+                           "accepted": st["accepted"], "needs_person": st["needs_person"],
+                           # accept as it is: the crew never recorded its checks and none is for you
+                           "can_accept": st["needs_person"] and not st["person_open"] and yours,
+                           # the person checks wait for these people; `yours` when the caller is one
+                           "checks_for": check_for, "yours": yours,
+                           "tickets_href": f"/projects/{uid}/tickets?milestone={m['id']}"})
+        return {"id": p["id"], "milestones": out_ms}
+
     @app.get("/api/factory/projects/{uid}/calls")
     @reads.route(reads.PROJECT, "uid")
     def factory_project_calls(uid: str, request: Request):
@@ -492,44 +547,24 @@ def register(app, h: Deps):
                         key=lambda t: _MOVING.index(states[t["id"]]))
         moving = [ticket_out(t) for t in movers[:_MOVING_CAP]]
 
-        # whom the project's checks wait for, by the one rule (factory_owners): its lead, else the
-        # admins; the caller answers them only when they are among them
-        owners = fh.owners_mod.Owners(store)
-        check_for = owners.who(owners.project(p))
-        yours = fh.caller_owns(store, fh.for_caller(h.fx, request), request, p, owners)
-        out_ms = []
-        results = store.milestone_check_results([m["id"] for m in milestones])
-        crew_with_it = fw.crew_has(store, p)
-        accepted = store.milestone_acceptances([m["id"] for m in milestones])
-        for i, m in enumerate(milestones):
-            ts = [t for t in tickets if t.get("milestone") == m["id"] and group[t["id"]] != "canceled"]
-            merged = sum(1 for t in ts if group[t["id"]] == "merged")
-            closed = sum(1 for t in ts if group[t["id"]] == "closed")
-            mc = {"total": len(ts), "merged": merged, "closed": closed,
-                  **{k: sum(1 for t in ts if group[t["id"]] == k) for k in ("queued", "stuck")}}
-            res = results.get(m["id"]) or {}
-            st = factory_mod.milestone_state(m, [t for t in tickets if t.get("milestone") == m["id"]],
-                                             res, accepted.get(m["id"]), crew_with_it)
-            out_ms.append({"id": m["id"], "number": f"M{i + 1}", "name": m["name"],
-                           "goal": clean(m["goal"]),
-                           # done: every ticket finished, merged or closed without a merge
-                           "done": bool(ts) and merged + closed == len(ts),
-                           "counts": {"total": len(ts), "merged": merged, "closed": closed,
-                                      "label": status_words.count_line(mc)},
-                           # each check with who it is for and its latest result (TR-1017)
-                           "checks": [{"n": j + 1, "check": clean(c.get("check")),
-                                       "expect": clean(c.get("expect")),
-                                       "for": c.get("for") or "crew",
-                                       "result": (res.get(j) or {}).get("result"),
-                                       "note": clean((res.get(j) or {}).get("note")) or None,
-                                       "by": clean((res.get(j) or {}).get("by_name")) or None}
-                                      for j, c in enumerate(m["checks"])],
-                           "accepted": st["accepted"], "needs_person": st["needs_person"],
-                           # accept as it is: the crew never recorded its checks and none is for you
-                           "can_accept": st["needs_person"] and not st["person_open"] and yours,
-                           # the person checks wait for these people; `yours` when the caller is one
-                           "checks_for": check_for, "yours": yours,
-                           "tickets_href": f"/projects/{uid}/tickets?milestone={m['id']}"})
+        # Close is for whoever owns the project's work (factory_owners)
+        yours = fh.caller_owns(store, fh.for_caller(h.fx, request), request, p, fh.owners_mod.Owners(store))
+        # the Milestones box: the milestones in order with when each was done, and the first not
+        # done (else the last) counted from its own tickets, never a walk over the project's
+        # tickets; no check results, acceptances or states, which are the Milestones tab's (TR-1839)
+        current = next(((i, m) for i, m in enumerate(milestones) if not m.get("done_at")),
+                       (len(milestones) - 1, milestones[-1]) if milestones else None)
+        milestones_now = None
+        if current:
+            i, m = current
+            mine = store.milestone_ticket_states(m["id"])
+            got = [factory_mod.count_of(t, (rd.get(t["id"]) or {}).get("blocked_by") or []) for t in mine]
+            got = [g for g in got if g != "canceled"]
+            mc = {"total": len(got), **{k: got.count(k) for k in ("merged", "closed", "queued", "stuck")}}
+            milestones_now = {"id": m["id"], "number": f"M{i + 1}", "name": m["name"],
+                              "done": bool(m.get("done_at")),
+                              "counts": {"total": mc["total"], "merged": mc["merged"], "closed": mc["closed"],
+                                         "label": status_words.count_line(mc)}}
 
         # the ticket that goes next: the first ready one that has not started. Moving now lists
         # the tickets being worked on and the ones that wait, so next is never one of those.
@@ -603,7 +638,9 @@ def register(app, h: Deps):
                                "merged": sum(pr_state(t) == "merged" for t, _ in prs),
                                "closed": sum(pr_state(t) == "closed" for t, _ in prs)},
                 # the three newest pull requests, as the GitHub page words them
-                "prs_recent": recent_prs(prs, uid, now, clean), "milestones": out_ms,
+                "prs_recent": recent_prs(prs, uid, now, clean),
+                # the Milestones box and the sidebar's count (TR-1839); the tab reads the rest itself
+                "milestones_now": milestones_now, "milestones_total": len(milestones),
                 # Crew questions: how many answers wait, the first one's question, how many decisions
                 # and the newest one's answer (the box's line when nothing waits)
                 "calls_open": calls_open, "calls_first": clean(calls_first) if calls_first else None,

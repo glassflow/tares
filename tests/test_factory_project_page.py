@@ -314,39 +314,47 @@ async def main():
             a = r.json()
             ck("the top level has exactly the fields of the page",
                set(a) == {"id", "name", "icon", "can_edit_icon", "goal", "stage", "stage_label", "state", "state_label", "waiting",
-                          "counts", "moving", "moving_total", "tickets_href", "next", "milestones",
+                          "counts", "moving", "moving_total", "tickets_href", "next", "milestones_now", "milestones_total",
                           "calls_open", "calls_first", "decisions_total", "decisions_first", "docs", "linked", "now",
                           "people_count", "can_join", "docs_total", "later", "can_later", "prs_total", "prs_recent", "waiting_others",
                           "prs_counts", "repos"}, sorted(a))
             ck("the repos handed over, by name only", a["repos"] == [REPO], a["repos"])
             ck("pull requests counted by state", set(a["prs_counts"]) == {"open", "merged", "closed"}
                and sum(a["prs_counts"].values()) == a["prs_total"], a["prs_counts"])
-            ck("no ticket lists under the milestones and no no_milestone", "no_milestone" not in a
-               and all("tickets" not in m for m in a["milestones"]), sorted(a))
+            print("== the Milestones box reads only what it shows; the tab reads its own (TR-1839) ==")
+            ck("the box: the first milestone not done, its count line, and how many there are",
+               a["milestones_now"] == {"id": m1, "number": "M1", "name": "M1: pages", "done": False,
+                                       "counts": {"total": 3, "merged": 1, "closed": 0, "label": "1 merged of 3"}}
+               and a["milestones_total"] == 2 and "milestones" not in a, [a["milestones_now"], a["milestones_total"]])
+            mr = await cx.get(f"/api/factory/projects/{px}/milestones")
+            ck("the tab's route answers", mr.status_code == 200, mr.text[:300])
+            a_ms = mr.json()["milestones"]
+            ck("no ticket lists under the milestones and no no_milestone", "no_milestone" not in mr.json()
+               and all("tickets" not in m for m in a_ms), sorted(mr.json()))
             ck("identity and stage", a["id"] == px and a["name"] == "project-x"
                and a["goal"] == "A project for the test" and a["stage"] == "build"
                and a["stage_label"] == "Build", [a["id"], a["stage"], a["stage_label"]])
             ck("state in words", a["state"] in ("building", "waiting_on_you")
                and a["state_label"] in ("Building", "Waiting for you"), [a["state"], a["state_label"]])
 
-            ms = {m["name"]: m for m in a["milestones"]}
+            ms = {m["name"]: m for m in a_ms}
             ck("two milestones in order with their goals, checks, numbers and done flag",
-               [m["name"] for m in a["milestones"]] == ["M1: pages", "M2: search"]
-               and [m["number"] for m in a["milestones"]] == ["M1", "M2"]
+               [m["name"] for m in a_ms] == ["M1: pages", "M2: search"]
+               and [m["number"] for m in a_ms] == ["M1", "M2"]
                and ms["M1: pages"]["goal"] == "The pages are live."
                and ms["M1: pages"]["checks"] == [{"n": 1, "check": "open the home page", "expect": "it loads",
                                                    "for": "crew", "result": None, "note": None, "by": None}]
                and ms["M1: pages"]["done"] is False and ms["M2: search"]["done"] is False
                and all(set(m) == {"id", "number", "name", "goal", "done", "counts", "checks", "accepted",
                                       "needs_person", "can_accept", "checks_for", "yours", "tickets_href"}
-                       for m in a["milestones"]), ms)
+                       for m in a_ms), ms)
             ck("a milestone counts its tickets and leaves the canceled one out",
                ms["M1: pages"]["counts"] == {"total": 3, "merged": 1, "closed": 0, "label": "1 merged of 3"}
                and ms["M2: search"]["counts"] == {"total": 3, "merged": 0, "closed": 0,
-                                                  "label": "0 merged, 1 queued of 3"}, [m["counts"] for m in a["milestones"]])
+                                                  "label": "0 merged, 1 queued of 3"}, [m["counts"] for m in a_ms])
             ck("a milestone links to its tickets", ms["M1: pages"]["tickets_href"]
                == f"/projects/{px}/tickets?milestone={m1}" and ms["M2: search"]["tickets_href"]
-               == f"/projects/{px}/tickets?milestone={m2}", [m["tickets_href"] for m in a["milestones"]])
+               == f"/projects/{px}/tickets?milestone={m2}", [m["tickets_href"] for m in a_ms])
             ck("the project links to its tickets", a["tickets_href"] == f"/projects/{px}/tickets", a["tickets_href"])
             ck("counts: every ticket by state, canceled in the total; a wait on a ticket is queued, a stop is stuck",
                a["counts"] == {
@@ -537,7 +545,7 @@ async def main():
                [r.status_code, m["state"]])
             ck("and nothing on it asks to close it", all(w["kind"] != "signoff" for w in m["waiting"]), m["waiting"])
             ck("a milestone with an open ticket is not done",
-               (await cx.get(f"/api/factory/projects/{px}")).json()["milestones"][0]["done"] is False)
+               (await cx.get(f"/api/factory/projects/{px}/milestones")).json()["milestones"][0]["done"] is False)
 
             print("== a title that names a folder, and the builders' sessions ==")
             b = (await cx.get(f"/api/factory/projects/{pp}")).json()
@@ -567,6 +575,10 @@ async def main():
 
             print("== merged by stage, and milestones ==")
             c = (await cx.get(f"/api/factory/projects/{ps}")).json()
+            c_ms = (await cx.get(f"/api/factory/projects/{ps}/milestones")).json()["milestones"]
+            ck("the box: with M1 done, M2 is the current one, with no tickets yet",
+               (c["milestones_now"]["number"], c["milestones_now"]["counts"]["label"], c["milestones_total"])
+               == ("M2", "No tickets yet", 2), c["milestones_now"])
             ck("a ticket merged by its stage counts as merged, one done with no merge as closed, and the project is done",
                c["stage"] == "done"
                and c["counts"] == {"total": 3, "merged": 1, "closed": 1, "to_do": 0, "in_progress": 0,
@@ -574,15 +586,16 @@ async def main():
                                    "canceled": 1, "label": "1 merged, 1 closed of 2"}
                and c["moving"] == [] and c["moving_total"] == 0, [c["stage"], c["counts"]])
             ck("a milestone is done when every ticket but the canceled ones is merged or closed; an empty one is not",
-               [(m["number"], m["done"], m["counts"]) for m in c["milestones"]]
+               [(m["number"], m["done"], m["counts"]) for m in c_ms]
                == [("M1", True, {"total": 2, "merged": 1, "closed": 1, "label": "1 merged, 1 closed of 2"}),
                    ("M2", False, {"total": 0, "merged": 0, "closed": 0, "label": "No tickets yet"})],
-               c["milestones"])
-            ck("tickets_href of the milestones", [m["tickets_href"] for m in c["milestones"]]
+               c_ms)
+            ck("tickets_href of the milestones", [m["tickets_href"] for m in c_ms]
                == [f"/projects/{ps}/tickets?milestone={ms_a}", f"/projects/{ps}/tickets?milestone={ms_b}"])
 
             print("== the hand-over path with a trailing slash, in every text ==")
             t = (await cx.get(f"/api/factory/projects/{pt}")).json()
+            t["milestones"] = (await cx.get(f"/api/factory/projects/{pt}/milestones")).json()["milestones"]
             ck("a ticket shows the repo whether the text ends the folder with a slash or not",
                [x["title"] for x in t["moving"]] == [f"Fix links in {REPO}/src and {REPO}"], t["moving"])
             ck("a milestone's goal and checks show the repo", t["milestones"][0]["goal"]

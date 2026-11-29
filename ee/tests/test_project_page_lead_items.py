@@ -191,12 +191,13 @@ async def main():
         ck("and it is Kiran's own", any(w["kind"] == "prs_to_review" for w in k["waiting"]),
            [w["kind"] for w in k["waiting"]])
 
-        print("== the milestone's checks say whom they wait for ==")
-        a = await page("ashish", desktop)
+        print("== the milestone's checks say whom they wait for (the Milestones tab's read, TR-1839) ==")
+        tab = lambda who: get(who, f"/api/factory/projects/{desktop}/milestones")
+        a = await tab("ashish")
         m1 = next(m for m in a["milestones"] if m["name"].startswith("M1"))
         ck("for Ashish the checks are Kiran's, not his to answer",
            m1["yours"] is False and [w["name"] for w in m1["checks_for"]] == ["Kiran"] and m1["can_accept"] is False, m1)
-        k = await page("kiran", desktop)
+        k = await tab("kiran")
         ck("for Kiran they are his", next(m for m in k["milestones"] if m["name"].startswith("M1"))["yours"] is True)
 
         print("== Reviews: another person's pull request is under Waiting for others ==")

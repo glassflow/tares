@@ -856,8 +856,9 @@ function Summary({ d }: { d: FactoryProjectData }) {
   const prs = d.prs_counts ?? { open: 0, merged: 0, closed: 0 };
   const prTotal = d.prs_total ?? 0;
   const pr = d.prs_recent?.[0];
-  const ms = d.milestones;
-  const now = ms.find((m) => !m.done) ?? ms[ms.length - 1];
+  // the current milestone, the first not done (else the last), as the cell picks it (TR-1839)
+  const now = d.milestones_now;
+  const total = d.milestones_total;
   const open = d.calls_open;
   return (
     <div className="grid gap-4 md:grid-cols-3" data-testid="summary">
@@ -869,7 +870,7 @@ function Summary({ d }: { d: FactoryProjectData }) {
       <SummaryCard testid="summary-milestones" to={pageHref(d.id, "milestones")} title="Milestones"
                    big={now ? now.counts.label : "None yet"}
                    line={now ? <span data-user-text>{now.name}</span> : "The crew adds them when it plans the build."}
-                   more={ms.length > 0 ? `All ${plural(ms.length, "milestone", "milestones")}` : "Milestones"} />
+                   more={total > 0 ? `All ${plural(total, "milestone", "milestones")}` : "Milestones"} />
       <SummaryCard testid="summary-decisions" to={open > 0 ? pageHref(d.id, "decisions") : `/projects/${encodeURIComponent(d.id)}/decisions`}
                    title="Crew questions"
                    big={open > 0 ? `${open} to confirm` : d.decisions_total > 0 ? plural(d.decisions_total, "answer", "answers") : "None yet"}

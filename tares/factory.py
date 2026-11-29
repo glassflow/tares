@@ -510,6 +510,15 @@ def count_of(t: dict, blocked_by: list[str] | None = None) -> str:
     return COUNT_OF_TURN.get(turn_of(t, blocked_by), "doing")
 
 
+def milestone_done(tickets: list[dict]) -> bool:
+    """A milestone is done when it has a ticket that is not canceled and every such ticket is
+    merged or closed (count_of): the project page's rule, which `milestones.done_at` keeps
+    (TR-1839). `tickets` are the milestone's own, each with its stage, status and pull request."""
+    live = [count_of(t) for t in tickets]
+    live = [g for g in live if g != "canceled"]
+    return bool(live) and all(g in ("merged", "closed") for g in live)
+
+
 def progress(tickets: list[dict]) -> dict:
     """{merged, closed, doing, stuck, queued, todo, canceled, total}: a project's tickets as its
     progress ring and its count line show them (count_of). Canceled ones stay out of the total;
