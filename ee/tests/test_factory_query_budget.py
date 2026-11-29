@@ -84,14 +84,16 @@ NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 # TR-1837: the project and ticket pages no longer read every crew session to say who holds a ticket.
 # TR-1842: the project page's People counts are one grouped statement of their own; TR-1843 moves
 # them, and the secrets, to the People and access tab's own reads. TR-1839: the Milestones box counts
-# its current milestone from that milestone's own tickets, one statement.
-_TODAY = {"home": 27, "projects": 24, "project": 27, "ticket": 22, "raw_tickets": 6, "raw_ticket": 13}
+# its current milestone from that milestone's own tickets, one statement. The ticket page's pull
+# request refresh writes the ticket's pr, and a pr write checks whether its milestone is now done
+# (a merged pull request can finish it): one more statement there.
+_TODAY = {"home": 27, "projects": 24, "project": 27, "ticket": 23, "raw_tickets": 6, "raw_ticket": 13}
 # The Projects list with 12 finished projects added to the cell (the team path, TR-1503: a finished
 # project's row and its "tickets yours" line come from grouped counts, not its tickets): at most
 # DONE_EXTRA more statements than the same page without them, so the count does not grow per project.
 DONE_PROJECTS = 12
 DONE_EXTRA = 5
-_SQLITE = {**_TODAY, "home": 54, "projects": 47, "project": 54, "ticket": 43, "raw_tickets": 11,
+_SQLITE = {**_TODAY, "home": 54, "projects": 47, "project": 54, "ticket": 44, "raw_tickets": 11,
            "raw_ticket": 25}
 # Setup, its progress and Crew had no entry before TR-1634 and TR-1633; their counts are kept the
 # same way.
