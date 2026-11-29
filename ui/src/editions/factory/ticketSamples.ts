@@ -42,7 +42,7 @@ const BASE: FactoryTicketData = {
   ref: "T5", title: "Publish one article by hand", state: "merged", state_label: "Merged",
   milestone: { id: "ms1", number: "M1", name: "First answers" }, in: "Linear", url: "https://linear.example.com/project-y/T5",
   who: null, blocked_reason: null, depends_on: [], blocks: [], pr: null, reviews: [], checks: [], calls: [], decisions: [], history: [],
-  notes: "", terminal: [], project: PROJECT, now: NOW,
+  notes: "", project: PROJECT, now: NOW,
 };
 
 const MERGED_NOTES = [
@@ -109,7 +109,6 @@ const OPEN: FactoryTicketData = {
     line("Started", "the builder", "3 days ago"),
   ],
   notes: "# Goal\nTen questions people really ask, with the answer each should give.\n## Progress\n- Wrote 10 questions.\n- Waiting on the duplicate in 4 and 7.\n## Next\n- Replace question 7.\n- Make the loader say when it skips one.",
-  terminal: [{ label: "Open the builder's session", command: "tares factory crew attach project-y-build-m1" }],
 };
 
 const BLOCKED: FactoryTicketData = {

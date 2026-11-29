@@ -2,7 +2,7 @@ import * as React from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 
 import { api, ApiError } from "../../api";
-import { Banner, Button, Collapse, Dialog, Loading as KitLoading, Skeleton, STATUS_TONES, StatusLabel, Toaster } from "../../components/edition";
+import { Banner, Button, Collapse, Loading as KitLoading, Skeleton, STATUS_TONES, StatusLabel, Toaster } from "../../components/edition";
 import { cn } from "../../lib/utils";
 import { usePagePolling } from "../usePagePolling";
 import { placeBeforeProject } from "../settingsBack";
@@ -21,7 +21,7 @@ import { isSample, sampleClose, sampleClosed, sampleLoad } from "./projectSample
 // The frame of every page of one factory project (TR-1245): the project sidebar beside the page.
 // On top the project's name, icon and state, then one item per page (Overview, Tickets, Pull
 // requests, Milestones, Crew questions, Docs and memory, People and access, Settings), each
-// with its count, then where the tickets live and the builder's session. At phone width the items
+// with its count, then where the tickets live. At phone width the items
 // become a row of buttons under the name that scrolls on its own.
 //
 // The frame reads the project once (GET /api/factory/projects/{id}) and gives the page it holds the
@@ -29,7 +29,7 @@ import { isSample, sampleClose, sampleClosed, sampleLoad } from "./projectSample
 // next shows at once and reads again in the background. A page with more to show (pull requests,
 // docs, tickets) makes its own read beside this one.
 
-const POLL_MS = 15_000;
+const POLL_MS = 30_000;   // the project page asks again every 30 seconds (TR-1841)
 const CLOSE_WORDS = "Closed from the project page";
 const LINK = "text-foreground underline";
 
@@ -66,10 +66,11 @@ function countOf(d: FactoryProjectData, page: ProjectPage): number {
     case "overview": return waitingItems(d).length;
     case "tickets": return d.counts.total;
     case "prs": return d.prs_total ?? 0;
-    case "milestones": return d.milestones.length;
-    case "decisions": return d.decisions.length + d.calls.length;
+    case "milestones": return d.milestones_total;   // the milestone rows (TR-1839)
+    case "decisions": return d.decisions_total + d.calls_open;   // two counts in the answer (TR-1844)
     case "docs": return d.docs_total ?? d.docs.length;
-    case "people": return d.people ? (d.people.lead ? 1 : 0) + d.people.members.length : 0;
+    // the lead and the people added: a ticket holder who was not added is listed on the page, not counted (TR-1843)
+    case "people": return d.people_count ?? 0;
     default: return 0;
   }
 }
@@ -148,51 +149,6 @@ function useProject(id: string, onOther?: () => void) {
   return { data: shown && closedHere ? sampleClosed(shown) : shown, error, reload, act, sample };
 }
 
-// ── the builder's session ────────────────────────────────────────────────────
-
-function Command({ label, command }: { label: string; command: string }) {
-  const [copied, setCopied] = React.useState<"" | "yes" | "failed">("");
-  React.useEffect(() => {
-    if (!copied) return;
-    const t = setTimeout(() => setCopied(""), 2000);
-    return () => clearTimeout(t);
-  }, [copied]);
-  const copy = () => {
-    // a cell served over plain http has no clipboard: the command stays on the page to select
-    if (!navigator.clipboard) { setCopied("failed"); return; }
-    navigator.clipboard.writeText(command).then(() => setCopied("yes"), () => setCopied("failed"));
-  };
-  return (
-    <div data-testid="command">
-      <div className="mb-1.5 text-[13px]">{label}</div>
-      <div className="flex items-stretch gap-2">
-        <code data-words-exempt data-testid="command-text"
-              className="flex min-w-0 flex-1 items-center border border-border bg-field px-2 py-1.5 font-mono text-[12.5px] [overflow-wrap:anywhere]">{command}</code>
-        <Button variant="secondary" className="h-auto min-h-[30px] text-[13px]" onClick={copy} data-testid="command-copy">{copied === "yes" ? "Copied" : copied === "failed" ? "Select it to copy" : "Copy"}</Button>
-      </div>
-    </div>
-  );
-}
-
-/** "Work on it yourself": the commands that open a builder's session, in a dialog. Only when a builder works on the project. */
-function Terminal({ items }: { items: FactoryProjectData["terminal"] }) {
-  const [open, setOpen] = React.useState(false);
-  if (items.length === 0) return null;
-  return (
-    <>
-      <button type="button" onClick={() => setOpen(true)} data-testid="terminal-open"
-              className={cn("border-0 bg-transparent p-0 text-left text-[13px] font-normal shadow-none", LINK)}>
-        Work on it yourself
-      </button>
-      <Dialog open={open} onOpenChange={setOpen} data-testid="terminal" title="Work on it yourself"
-              description="Open a builder's session in your terminal, to watch it or take over."
-              footer={<Button variant="secondary" onClick={() => setOpen(false)} data-testid="terminal-done">Done</Button>}>
-        <div className="grid gap-4">{items.map((c) => <Command key={c.command} label={c.label} command={c.command} />)}</div>
-      </Dialog>
-    </>
-  );
-}
-
 // ── the frame ────────────────────────────────────────────────────────────────
 
 const BACK_ARROW = (
@@ -247,14 +203,11 @@ function ProjectNav({ d, page, search }: { d: FactoryProjectData; page: ProjectP
           );
         })}
       </ul>
-      {(d.terminal.length > 0 || (d.linked.tickets_in && d.linked.url)) && (
+      {d.linked.tickets_in && d.linked.url && (
         <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-[13px] lg:mt-4 lg:grid lg:border-t lg:border-border lg:px-2.5 lg:pt-3" data-testid="project-nav-links">
-          {d.linked.tickets_in && d.linked.url && (
-            <a href={d.linked.url} target="_blank" rel="noopener noreferrer" className={LINK} data-testid="tracker-link">
-              Tickets in {d.linked.tickets_in} {"↗"}
-            </a>
-          )}
-          <Terminal items={d.terminal} />
+          <a href={d.linked.url} target="_blank" rel="noopener noreferrer" className={LINK} data-testid="tracker-link">
+            Tickets in {d.linked.tickets_in} {"↗"}
+          </a>
         </div>
       )}
     </nav>

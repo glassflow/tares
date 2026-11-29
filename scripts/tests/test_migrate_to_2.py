@@ -420,11 +420,14 @@ def refusals():
 
 
 def pull_request_fill():
-    print("== pull requests: only the open ones, one row each (TR-1833) ==")
+    print("== pull requests: every one a ticket links, one row each, with what a card shows (TR-1833, TR-1838) ==")
     pr = lambda repo, n, **more: json.dumps({"repo": repo, "number": n,
                                              "url": f"https://github.com/{repo}/pull/{n}", **more})
     d = variant([
-        "UPDATE tickets SET pr = '" + pr("example-org/lantern", 5, merged=True, state="closed")
+        "UPDATE tickets SET pr = '" + pr("example-org/lantern", 5, merged=True, state="closed", title="Lamp",
+                                         author="crew-bot", merged_by="kim", merged_at="2026-11-18T09:00:00Z",
+                                         created_at="2026-11-17T09:00:00Z", changed_files=4, additions=50,
+                                         deletions=2, commits=3, checked_at="2026-11-19T09:00:00+00:00")
         + "', pr_repo = 'example-org/lantern', pr_number = 5 WHERE id = 'tk_be2dc2fa66'",
         "UPDATE tickets SET pr = '" + pr("example-org/lantern", 6, state="closed")
         + "', pr_repo = 'example-org/lantern', pr_number = 6 WHERE id = 'tk_0a470d5f97'",
@@ -437,19 +440,56 @@ def pull_request_fill():
         + pr("example-org/lantern", 7) + "', 'example-org/lantern', 7)",
         "INSERT INTO tickets (id, project, owner, title, status, stage, position, pr) "
         "VALUES ('tk_badpr00001', 'uc_lantern01', 'tares', 'Bad', 'todo', 'doing', 9, '"
-        + json.dumps({"repo": "example-org/lantern", "number": "seven"}) + "')"])
+        + json.dumps({"repo": "example-org/lantern", "number": "seven"}) + "')",
+        # a link written by hand with only a URL, and a read that failed, with its reason
+        "INSERT INTO tickets (id, project, owner, title, status, stage, position, pr) "
+        "VALUES ('tk_urlonly001', 'uc_lantern01', 'tares', 'By hand', 'done', 'merged', 10, '"
+        + json.dumps({"url": "https://github.com/example-org/lantern/pull/11"}) + "')",
+        "INSERT INTO tickets (id, project, owner, title, status, stage, position, pr, pr_repo, pr_number) "
+        "VALUES ('tk_failed0012', 'uc_harbor002', 'tares', 'Failed', 'in_progress', 'review', 2, '"
+        + pr("example-org/harbor", 12, state="open", ci="failure", head="c" * 40,
+             error="GitHub answered 404 for example-org/harbor#12") + "', 'example-org/harbor', 12)",
+        # the reviewer asked for changes, then the merge queue passed: the reviewer's round stands
+        "INSERT INTO reviews (id, project, ticket, round, head, verdict, verified, by_station, reviewed_at) "
+        "VALUES ('rv_mig000001', 'uc_harbor002', 'tk_harbor0009', 1, '" + "b" * 40 + "', 'changes', 'ran it', "
+        "'crew-reviewer', '2026-11-19 10:00:00')",
+        "INSERT INTO reviews (id, project, ticket, round, head, verdict, verified, by_station, reviewed_at) "
+        "VALUES ('rv_mig000002', 'uc_harbor002', 'tk_harbor0009', 2, '" + "b" * 40 + "', 'pass', 'base only', "
+        "'merge-queue', '2026-11-19 11:00:00')"])
     out = os.path.join(SCRATCH, "out-prs")
     rc, text = run("--apply", d, "--to", out, "--pr-events-since", SINCE, expect=0)
-    ck("the cell moves and is verified", rc == 0 and "pull_requests 2" in text, text[-1500:])
+    ck("the cell moves and is verified", rc == 0 and "pull_requests 6" in text, text[-1500:])
     e = engine_of(out)
     got = sorted(tuple(r) for r in q(e, "SELECT repo, number, repo_name, project, ticket, head, branch, base, "
                                         "state, synced_at IS NOT NULL FROM pull_requests"))
-    ck("a merged and a closed pull request get no row, a bad number none, one linked twice one row "
-       "naming the ticket still in the work, and the repo is the key in lower case",
+    ck("open, merged and closed pull requests each get a row, a link with only a URL too, a bad number "
+       "none, one linked twice one row naming the ticket still in the work, and the repo is the key in "
+       "lower case",
        got == [("example-org/harbor", 9, "Example-Org/Harbor", "uc_harbor002", "tk_harbor0009", "b" * 40,
                 "factory/T1", "main", "open", True),
+               ("example-org/harbor", 12, "example-org/harbor", "uc_harbor002", "tk_failed0012", "c" * 40,
+                None, None, "open", False),
+               ("example-org/lantern", 5, "example-org/lantern", "uc_lantern01", "tk_be2dc2fa66", None,
+                None, None, "merged", True),
+               ("example-org/lantern", 6, "example-org/lantern", "uc_lantern01", "tk_0a470d5f97", None,
+                None, None, "closed", False),
                ("example-org/lantern", 7, "example-org/lantern", "uc_lantern01", "tk_5c2cda7bbc", "a" * 40,
+                None, None, "open", False),
+               ("example-org/lantern", 11, "example-org/lantern", "uc_lantern01", "tk_urlonly001", None,
                 None, None, "open", False)], got)
+    card = {r[0]: tuple(r[1:]) for r in q(e, "SELECT number, title, author, merged_by, changed_files, additions, "
+                                             "deletions, commits, merged_at IS NOT NULL, created_at IS NOT NULL, "
+                                             "read_at IS NOT NULL, state_seen FROM pull_requests")}
+    ck("a merged one keeps its title, author, who merged it, size, times and when it was read",
+       card[5] == ("Lamp", "crew-bot", "kim", 4, 50, 2, 3, True, True, True, True), card[5])
+    ck("GitHub never said the state of the link with only a URL: its ticket's stage says merged",
+       not card[11][-1], card[11])
+    failed = q(e, "SELECT read_error, ci, ci_head FROM pull_requests WHERE number = 12")[0]
+    ck("a failed read keeps its reason, and the CI it had on its head",
+       tuple(failed) == ("GitHub answered 404 for example-org/harbor#12", "failure", "c" * 40), failed)
+    rnd = q(e, "SELECT review_round, review_round_verdict, review_round_head FROM pull_requests WHERE number = 9")[0]
+    ck("the ticket's standing review round: the reviewer's, over the queue's pass",
+       tuple(rnd) == (1, "changes", "b" * 40), rnd)
     e.dispose()
     rc, text = run("--verify", d, "--to", out, "--pr-events-since", SINCE, expect=0)
     ck("--verify passes on it", rc == 0, text[-1500:])
@@ -467,6 +507,19 @@ def pull_request_fill():
     rc, text = run("--verify", d, "--to", out, "--pr-events-since", SINCE)
     ck("and fails, naming the table, when an open pull request has no row",
        rc != 0 and "pull_requests:" in text, text[-1500:])
+    e = engine_of(out)
+    with e.begin() as c:
+        c.execute(sa.text("INSERT INTO pull_requests (repo, number, state) VALUES ('example-org/harbor', 9, 'open')"))
+        c.execute(sa.text("DELETE FROM pull_requests WHERE number = 5"))
+    e.dispose()
+    rc, text = run("--verify", d, "--to", out, "--pr-events-since", SINCE)
+    ck("and when a merged one has no row", rc != 0 and "pull_requests: 1 of the 6" in text, text[-1500:])
+    e = engine_of(out)
+    with e.begin() as c:
+        c.execute(sa.text("INSERT INTO pull_requests (repo, number, state) VALUES ('example-org/lantern', 5, 'merged')"))
+    e.dispose()
+    rc, text = run("--verify", d, "--to", out, "--pr-events-since", SINCE)
+    ck("and when a row lost the title its ticket gave", rc != 0 and "lost the title or size" in text, text[-1500:])
 
 
 def skills_and_drop():
@@ -561,6 +614,56 @@ def broken():
     mod.Copier.sessions = orig_s
     text = buf.getvalue()
     ck("a changed session line fails the run", rc == 1 and "FAIL  session_lines:" in text, text[-1500:])
+
+
+def milestones_done():
+    """TR-1839: 2.0 keeps milestones.done_at on every ticket write; the move fills it once, from each
+    milestone's tickets, by 2.0's rule, and its verification catches a milestone that disagrees."""
+    print("== milestones record when they are done ==")
+    p = "uc_lantern01"
+    tk = lambda tid, ms, status, stage, at, pr="NULL": (
+        f"INSERT INTO tickets (id, project, owner, title, status, stage, milestone, pr, updated_at) VALUES "
+        f"('{tid}', '{p}', 'tares', 'A ticket', '{status}', {stage}, '{ms}', {pr}, '{at}')")
+    ms = lambda mid: f"INSERT INTO milestones (id, project, owner, name) VALUES ('{mid}', '{p}', 'tares', '{mid}')"
+    merged_pr = "'{\"number\": 9, \"url\": \"https://github.com/example-org/lantern/pull/9\", \"merged\": true}'"
+    edits = [ms("ms_alldone"), ms("ms_oneopen"), ms("ms_empty"), ms("ms_canceled"), ms("ms_bypr"), ms("ms_allcanceled"),
+             tk("tk_d1", "ms_alldone", "done", "'merged'", "2026-11-20 10:00:00.000000"),
+             tk("tk_d2", "ms_alldone", "done", "NULL", "2026-11-21 10:00:00.000000"),          # closed, no merge
+             tk("tk_o1", "ms_oneopen", "done", "'merged'", "2026-11-20 10:00:00.000000"),
+             tk("tk_o2", "ms_oneopen", "in_progress", "'review'", "2026-11-22 10:00:00.000000"),
+             tk("tk_c1", "ms_canceled", "done", "'shipped'", "2026-11-19 10:00:00.000000"),
+             tk("tk_c2", "ms_canceled", "canceled", "NULL", "2026-11-23 10:00:00.000000"),    # left out
+             tk("tk_p1", "ms_bypr", "in_progress", "'review'", "2026-11-18 10:00:00.000000", merged_pr),
+             tk("tk_x1", "ms_allcanceled", "canceled", "NULL", "2026-11-18 10:00:00.000000")]
+    src = variant(edits)
+    out = os.path.join(SCRATCH, "out-milestones")
+    rc, text = run("--apply", src, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("milestones: --apply passes with the done ones filled", rc == 0 and "filled done_at of" in text, text[-1500:])
+    e = engine_of(out)
+    got = {r[0]: r[1] for r in q(e, "SELECT id, done_at FROM milestones WHERE id LIKE 'ms_%'")}
+    done = {k for k, v in got.items() if v is not None}
+    ck("milestones: done when every ticket not canceled is merged, closed or merged by its pull request",
+       {"ms_alldone", "ms_canceled", "ms_bypr"} <= done, sorted(done))
+    ck("milestones: not done with an open ticket, with no ticket, or with only canceled ones",
+       not ({"ms_oneopen", "ms_empty", "ms_allcanceled"} & done), sorted(done))
+    ck("milestones: the fixture's own milestone, with tickets open, is not done", got.get("ms_9fcc25fe4f") is None, got)
+    ck("milestones: done_at is the newest finished ticket's last change (a canceled one does not count)",
+       str(got["ms_alldone"]).startswith("2026-11-21 10:00:00") and str(got["ms_canceled"]).startswith("2026-11-19"), got)
+    e.dispose()
+    rc, text = run("--verify", src, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("milestones: --verify passes on that output", rc == 0 and "Verified" in text, text[-1500:])
+
+    mod = load_script()
+    orig = mod.fill_milestones_done
+    mod.fill_milestones_done = lambda o: 0          # a move that forgot to fill them
+    out = os.path.join(SCRATCH, "out-milestones-unfilled")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = mod.main(["--apply", variant(edits), "--to", out, "--pr-events-since", SINCE])
+    mod.fill_milestones_done = orig
+    text = buf.getvalue()
+    ck("milestones: a done milestone left without done_at fails the verification, naming the table",
+       rc == 1 and "FAIL  milestones: done_at disagrees" in text, text[-1500:])
 
 
 def duck_edit(d: str, stmts: list[tuple]) -> None:
@@ -697,6 +800,7 @@ def main() -> int:
         review_fixes()
         desk_crews()
         broken()
+        milestones_done()
     finally:
         drop_schemas()
         shutil.rmtree(SCRATCH, ignore_errors=True)

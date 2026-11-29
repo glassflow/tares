@@ -39,10 +39,11 @@ by column (the columns both versions have; a 2.0 column with no source keeps its
 that is NOT NULL without a default fails the run); `usecases` becomes `projects`, `usecase_objects`
 `project_docs` (kind doc) and `project_skills` (kind skill), `usecase_log` `project_log`;
 `integration_keys` is made from the github_app catalog sources, `pr_events` from DuckDB's pull
-request events of the last 30 days and `pull_requests` from the tickets' pull requests still open; every session line is stored under the source `claude_code`
+request events of the last 30 days and `pull_requests` from every pull request the tickets link (open, merged and closed, with what a card shows); every session line is stored under the source `claude_code`
 with the default render flags; a session whose lines are not all in `session_lines` and the archive
 gets the missing ones from DuckDB; challenger lines and model replies DuckDB holds and the store
-does not are added; `session_usage_hourly` is built again. The platform tables, the move ledgers,
+does not are added; `session_usage_hourly` is built again; each milestone's `done_at` is filled from its
+tickets (TR-1839: 2.0 keeps it on every ticket write and never fills it at start). The platform tables, the move ledgers,
 `catalog_sources`, `skills` and the DuckDB events are left behind.
 
 The rebuild step. What a 2.0 cell writes as each line is stored (the facts and turns of a session,
@@ -74,6 +75,7 @@ import io
 import json
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
@@ -669,8 +671,8 @@ def plan_tables(cell: Cell, plan: Plan, sources: dict, moves: dict, mk: dict, ar
             plan.rows.append((name, "build", "DuckDB events", k,
                               f"pull_request events since {args.pr_events_since.date().isoformat()}"))
         elif name == "pull_requests":
-            k = len(open_pr_rows(cell, drop_ids))
-            plan.rows.append((name, "build", "tickets", k, "the open pull requests the tickets link"))
+            k = len(pr_rows(cell, drop_ids))
+            plan.rows.append((name, "build", "tickets", k, "the pull requests the tickets link"))
         elif name in REBUILT:
             plan.rows.append((name, "rebuild", "session_usage", cell.count(name),
                               "built again from session_usage (rows not copied)"))
@@ -865,12 +867,69 @@ def pr_event_rows(cell: Cell, since: datetime) -> list[dict]:
     return list(out.values())
 
 
-def open_pr_rows(cell: Cell, drop: set | None = None) -> list[dict]:
-    """The `pull_requests` rows of 1.61.0's tickets (TR-1833): one per pull request a ticket links
-    (`tickets.pr`) that is still open, not merged and not closed, so the 2.0 merge queue finds it.
-    The key is 2.0's: the repo in lower case and the number (tares/session_store/pr_columns.py). A
-    pull request linked by more than one ticket takes the one still in the work, else the first in
-    the list's order. Tickets of a dropped project (`drop`) are left out."""
+_PR_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
+MERGE_QUEUE = "merge-queue"           # tares/factory.py MERGE_QUEUE: the queue's own review rounds
+
+
+def _pr_number_ok(number) -> bool:
+    return type(number) in (int, float) and 0 < number <= 2**63 - 1 and number == int(number)
+
+
+def _pr_key(pr: dict):
+    """(key repo, number, repo as named) of a ticket's `pr`, as 2.0 reads it
+    (tares/session_store/pr_columns.py pr_key): its repo and number, else the ones its URL names."""
+    name = str(pr.get("repo") or "")          # as 2.0's pr_columns reads it: no strip
+    number = pr.get("number")
+    ok = bool(name) and "\x00" not in name and _pr_number_ok(number)
+    if ok:
+        try:
+            ok = len(name.lower().encode("utf-8")) <= 1000
+        except UnicodeEncodeError:
+            ok = False
+    if not ok:
+        m = _PR_URL.search(str(pr.get("url") or ""))
+        if m is None:
+            return None
+        name, number = m.group(1), int(m.group(2))
+    try:
+        if len(name.lower().encode("utf-8")) > 1000:
+            return None
+    except UnicodeEncodeError:
+        return None
+    return name.lower(), int(number), name
+
+
+def _pr_time(v):
+    if isinstance(v, datetime):
+        return utc(v)
+    try:
+        return utc(datetime.fromisoformat(str(v).replace("Z", "+00:00"))) if v else None
+    except ValueError:
+        return None
+
+
+def _standing(rounds: list[dict]):
+    """tares/factory.py standing_round: the newest round, except a merge queue pass over a
+    reviewer whose last verdict is not a pass."""
+    if not rounds:
+        return None
+    last = rounds[-1]
+    if last.get("by") == MERGE_QUEUE:
+        own = next((r for r in reversed(rounds) if r.get("by") != MERGE_QUEUE), None)
+        if own is not None and own["verdict"] != "pass":
+            return own
+    return last
+
+
+def pr_rows(cell: Cell, drop: set | None = None) -> list[dict]:
+    """The `pull_requests` rows of 1.61.0's tickets (TR-1833, TR-1838): one per pull request a ticket
+    links (`tickets.pr`), open, merged or closed, so the 2.0 merge queue finds the open ones and the
+    project page's Pull requests box and tab show every one as 1.61.0 showed it from the ticket. The
+    key is 2.0's: the repo in lower case and the number, or the ones a link with only a URL names.
+    A pull request linked by more than one ticket takes the one still in the work, else the first in
+    the list's order. Tickets of a dropped project (`drop`) are left out. Each row holds what the
+    ticket's snapshot says: the facts GitHub gave, what a card shows, CI on the head, when Tares last
+    read it and why that read failed, and the ticket's standing review round."""
     t = cell.t("tickets")
     q = select(t.c.id, t.c.project, t.c.stage, t.c.pr).where(t.c.pr.is_not(None)).order_by(
         t.c.project, t.c.position, t.c.created_at, t.c.id)
@@ -880,35 +939,52 @@ def open_pr_rows(cell: Cell, drop: set | None = None) -> list[dict]:
         if drop and project in drop:
             continue
         pr = _obj(raw)
-        name = str(pr.get("repo") or "")          # as 2.0's pr_columns reads it: no strip
-        number = pr.get("number")
-        try:
-            too_long = len(name.lower().encode("utf-8")) > 1000
-        except UnicodeEncodeError:
+        got = _pr_key(pr)
+        if got is None:
             continue
-        if (not name or "\x00" in name or too_long
-                or type(number) not in (int, float) or not 0 < number <= 2**63 - 1
-                or number != int(number)):
-            continue
-        if pr.get("merged") or pr.get("state") == "closed":
-            continue
-        key = (name.lower(), int(number))
+        key, name = got[:2], got[2]
         done = stage in ("merged", "shipped")
         have = out.get(key)
         if have is not None and not (have["_done"] and not done):
             continue        # the first stays, unless only this one is still in the work
-        checked = pr.get("checked_at")
-        try:
-            synced = utc(datetime.fromisoformat(str(checked).replace("Z", "+00:00"))) if checked else None
-        except ValueError:
-            synced = None
-        out[key] = {
-            "repo": key[0], "number": key[1], "repo_name": name, "project": project, "ticket": tid,
-            "url": pr.get("url") or None, "branch": pr.get("branch") or None,
-            "base": pr.get("base") or None, "head": pr.get("head") or None, "state": "open",
-            "draft": None if pr.get("draft") is None else bool(pr.get("draft")),
-            "synced_at": synced, "linked_at": now, "updated_at": now,
-            "_done": done}
+        state = ("merged" if pr.get("merged") else pr["state"] if pr.get("state") in ("open", "closed")
+                 else None)
+        row = {"repo": key[0], "number": key[1], "repo_name": name, "project": project, "ticket": tid,
+               "url": pr.get("url") or None, "branch": pr.get("branch") or None,
+               "base": pr.get("base") or None, "head": pr.get("head") or None,
+               "state": state or "open", "state_seen": state is not None,
+               "draft": None if pr.get("draft") is None else bool(pr.get("draft")),
+               "synced_at": _pr_time(pr.get("updated_at")) or _pr_time(pr.get("checked_at")),
+               "linked_at": now, "updated_at": now,
+               "read_at": _pr_time(pr.get("checked_at")),
+               "read_error": str(pr["error"]) if pr.get("error") else None,
+               "ci": None, "ci_head": None, "ci_at": None, "review_round": None,
+               "review_round_verdict": None, "review_round_head": None, "_done": done}
+        for c in ("title", "author", "merged_by"):
+            row[c] = str(pr[c]) if pr.get(c) else None
+        for c in ("created_at", "merged_at", "closed_at"):
+            row[c] = _pr_time(pr.get(c))
+        for c in ("additions", "deletions", "changed_files", "commits"):
+            v = pr.get(c)
+            row[c] = int(v) if type(v) in (int, float) and 0 <= v <= 2**63 - 1 and v == int(v) else None
+        if pr.get("ci"):
+            row.update(ci=str(pr["ci"]), ci_head=row["head"], ci_at=now)
+        out[key] = row
+    # each row's ticket's standing review round
+    if out and "reviews" in cell.tables:
+        r = cell.t("reviews")
+        want = {row["ticket"] for row in out.values()}
+        rounds: dict[str, list[dict]] = defaultdict(list)
+        by = r.c.by_station if "by_station" in r.c else sa.null()
+        for ticket, rnd, verdict, head, who in cell.rows(select(r.c.ticket, r.c["round"], r.c.verdict, r.c.head, by)
+                                                         .order_by(r.c.ticket, r.c["round"], r.c.id)):
+            if ticket in want:
+                rounds[ticket].append({"round": rnd, "verdict": verdict, "head": head, "by": who})
+        for row in out.values():
+            st = _standing(rounds.get(row["ticket"]) or [])
+            if st is not None:
+                row.update(review_round=st["round"], review_round_verdict=st["verdict"],
+                           review_round_head=st["head"] or None)
     return [{k: v for k, v in r.items() if k != "_done"} for r in out.values()]
 
 
@@ -1221,7 +1297,7 @@ class Copier:
             self.expected["pr_events"] = self.insert(conn, "pr_events",
                                                      pr_event_rows(self.cell, self.args.pr_events_since))
             self.expected["pull_requests"] = self.insert(conn, "pull_requests",
-                                                         open_pr_rows(self.cell, self.drop_ids))
+                                                         pr_rows(self.cell, self.drop_ids))
         say(f"  built integration_keys {n(self.expected['integration_keys'])}, "
             f"pr_events {n(self.expected['pr_events'])}, "
             f"pull_requests {n(self.expected['pull_requests'])}")
@@ -1513,6 +1589,11 @@ class Copier:
             self.expected["session_rollup_state"] = self.out.count("session_rollup_state")
             say(f"  built session_usage_hourly for {n(k)} session(s): "
                 f"{n(self.expected['session_usage_hourly'])} rows")
+            # when each milestone was done (TR-1839): 2.0 keeps milestones.done_at on every ticket
+            # write; 1.61.0 worked it out on each read, so it is filled once here, from each
+            # milestone's tickets, and never at a 2.0 start
+            k = fill_milestones_done(self.out)
+            say(f"  filled done_at of {n(k)} done milestone(s) from their tickets")
         finally:
             sdb.close()
 
@@ -1540,6 +1621,33 @@ class Copier:
 
 
 # ── verification ─────────────────────────────────────────────────────────────────────────────
+def milestones_done(out: Out) -> dict[str, object]:
+    """{milestone id: when it was done} for each milestone of the output that is done by 2.0's rule
+    (tares.factory.milestone_done: every ticket that is not canceled merged or closed), the time
+    being its newest such ticket's last change."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from tares.factory import count_of, milestone_done
+    t = out.t("tickets")
+    by: dict[str, list[dict]] = {}
+    with out.engine.connect() as c:
+        for mid, stage, status, pr, at in c.execute(select(t.c.milestone, t.c.stage, t.c.status, t.c.pr,
+                                                           t.c.updated_at).where(t.c.milestone.is_not(None))):
+            by.setdefault(mid, []).append({"stage": stage, "status": status, "pr": _obj(pr), "at": at})
+    return {mid: max((x["at"] for x in ts if x["at"] is not None and count_of(x) != "canceled"), default=None)
+            or datetime.now(timezone.utc) for mid, ts in by.items() if milestone_done(ts)}
+
+
+def fill_milestones_done(out: Out) -> int:
+    """Set milestones.done_at of the output's done milestones (milestones_done), once. Returns how many."""
+    done = milestones_done(out)
+    m = out.t("milestones")
+    with out.engine.begin() as conn:
+        for mid, at in done.items():
+            conn.execute(m.update().where(m.c.id == mid).values(done_at=utc(at)))
+    return len(done)
+
+
 def checksum(engine, dialect, t, keys, ts, where=None) -> tuple[int, str]:
     q = select(*[t.c[k] for k in keys], t.c[ts]).order_by(*[ordered(t.c[k], dialect) for k in keys])
     if where is not None:
@@ -1625,16 +1733,23 @@ def verify(cell: Cell, out: Out, args, expected: dict | None, rebuilt: set) -> l
                 col = "id" if name == "projects" else project_column(cell.t(src))
                 w = (lambda c: lambda t: t.c[c].is_(None) | t.c[c].not_in(drop))(col) if col and drop else None
                 expected[name] = cell.count(src, w)
-    # pull requests: every open one a ticket links has its row. Only that it is there: a 2.0 cell
-    # started on the output before --verify may have merged one, linked it to another ticket or
-    # added others since
-    want = {(r["repo"], r["number"]) for r in open_pr_rows(cell, set(drop))}
+    # pull requests: every one a ticket links (open, merged or closed) has its row, and a row moved
+    # with a title or a size still has one. Only that: a 2.0 cell started on the output before
+    # --verify may have merged one, linked it to another ticket or added others since
+    moved = {(r["repo"], r["number"]): r for r in pr_rows(cell, set(drop))}
     pt_ = out.t("pull_requests")
     with out.engine.connect() as c:
-        got = {(r[0], int(r[1])) for r in c.execute(select(pt_.c.repo, pt_.c.number))}
-    if want - got:
-        fails.append(f"pull_requests: {len(want - got)} of the {len(want)} open pull requests the "
-                     f"tickets link have no row (first {sorted(want - got)[0]})")
+        got = {(r[0], int(r[1])): r for r in c.execute(select(pt_.c.repo, pt_.c.number, pt_.c.title,
+                                                              pt_.c.changed_files))}
+    missing = sorted(set(moved) - set(got))
+    if missing:
+        fails.append(f"pull_requests: {len(missing)} of the {len(moved)} pull requests the "
+                     f"tickets link have no row (first {missing[0]})")
+    lost = sorted(k for k, r in moved.items() if k in got and (
+        (r["title"] and got[k][2] is None) or (r["changed_files"] is not None and got[k][3] is None)))
+    if lost:
+        fails.append(f"pull_requests: {len(lost)} rows lost the title or size their ticket gave "
+                     f"(first {lost[0]})")
     for name in sorted(expected):
         got = out.count(name)
         if got != expected[name]:
@@ -1675,6 +1790,15 @@ def verify(cell: Cell, out: Out, args, expected: dict | None, rebuilt: set) -> l
     if left:
         fails.append(f"desk_items: {len(left)} open item(s) a crew asked, with no crew_id "
                      f"(first {sorted(left)[0]})")
+    # a milestone is done when its tickets say so, and only then (TR-1839)
+    want_done = set(milestones_done(out))
+    mt = out.t("milestones")
+    with out.engine.connect() as c:
+        have_done = {r[0] for r in c.execute(select(mt.c.id).where(mt.c.done_at.is_not(None)))}
+    if want_done != have_done:
+        wrong = sorted(want_done ^ have_done)
+        fails.append(f"milestones: done_at disagrees with the tickets for {len(wrong)} milestone(s) "
+                     f"(first {wrong[0]})")
     # integration keys: byte-equal to the catalog's
     want = sorted((a["ingest_key"], a["config"].get("credential"), a["name"])
                   for a in github_sources(cell) if a["ingest_key"])

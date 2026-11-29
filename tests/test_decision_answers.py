@@ -157,7 +157,7 @@ async def main():
         as_station()
         async with mk() as cx:
             ds = (await cx.get(f"/api/projects/{uid}/decisions")).json()["decisions"]
-            page = (await cx.get(f"/api/factory/projects/{uid}")).json()
+            page = (await cx.get(f"/api/factory/projects/{uid}/calls")).json()   # Crew questions (TR-1844)
         choice = {d["desk_item_label"] if "desk_item_label" in d else d.get("label"): d["choice"] for d in ds}
         ck("the choices stored", choice.get(d1["label"]) == OPTS[0] and choice.get(d3["label"]) == OPTS[1]
            and choice.get(d4["label"]) == "keep all but change A3: the lead decides"

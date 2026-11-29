@@ -197,6 +197,7 @@ test_merge_ready
 test_metrics
 test_migrate_to_2_script
 test_milestone_checks
+test_milestone_done
 test_model_provider
 test_model_providers
 test_monitoring_integration
@@ -224,6 +225,7 @@ test_project_icon
 test_project_keys
 test_project_later
 test_projects_activity
+test_pull_request_cards
 test_pull_requests
 test_reads
 test_recording_person

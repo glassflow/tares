@@ -459,6 +459,7 @@ def upgrade() -> None:
         sa.Column("position", sa.Double(), nullable=True),
         sa.Column("created_at", _TS, nullable=True),
         sa.Column("updated_at", _TS, nullable=True),
+        sa.Column("done_at", _TS, nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
     op.create_index("milestones_project_position", "milestones", ["project", "position"], unique=False)
@@ -544,6 +545,22 @@ def upgrade() -> None:
         sa.Column("synced_at", _TS, nullable=True),
         sa.Column("linked_at", _TS, nullable=True),
         sa.Column("updated_at", _TS, nullable=True),
+        sa.Column("title", sa.Text(), nullable=True),
+        sa.Column("author", sa.Text(), nullable=True),
+        sa.Column("created_at", _TS, nullable=True),
+        sa.Column("merged_at", _TS, nullable=True),
+        sa.Column("closed_at", _TS, nullable=True),
+        sa.Column("merged_by", sa.Text(), nullable=True),
+        sa.Column("additions", sa.BigInteger(), nullable=True),
+        sa.Column("deletions", sa.BigInteger(), nullable=True),
+        sa.Column("changed_files", sa.BigInteger(), nullable=True),
+        sa.Column("commits", sa.BigInteger(), nullable=True),
+        sa.Column("state_seen", sa.Boolean(), nullable=True),
+        sa.Column("review_round", sa.Integer(), nullable=True),
+        sa.Column("review_round_verdict", sa.Text(), nullable=True),
+        sa.Column("review_round_head", sa.Text(), nullable=True),
+        sa.Column("read_at", _TS, nullable=True),
+        sa.Column("read_error", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("repo", "number")
         )
     op.create_index("pull_requests_project_state", "pull_requests", ["project", "state"], unique=False)

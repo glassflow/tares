@@ -3,8 +3,8 @@
 One read answers the whole page: the stage, what waits on this project (and only this project),
 the counts of tickets by state, the few that move now, the next ticket, the milestones as
 compact rows (counts, checks, a link to their tickets), the decisions, the open calls, the
-documents, the command that opens a builder's session and where the tickets live. Nothing in
-the answer may name a station, a session or a folder of the crew's machine, and every shown word
+documents and where the tickets live. Nothing in the answer may name a station, a session or a
+folder of the crew's machine, and no crew session is read to say who holds a ticket (TR-1837), and every shown word
 passes the edition words list. `stage_of` is checked against every branch it has (phaseOf() in the
 console's deleted platform pages had the same branches).
 
@@ -126,16 +126,16 @@ def pull_requests():
 
 
 def holders():
-    print("== who_words ==")
-    roles = {"project-x-build-m1": "builder", "crew-reviewer": "reviewer", "crew-orchestrator": "orchestrator",
-             "crew-releaser": "releaser", "project-x-helper": "helper"}
+    print("== who_words: the role from the station's name (TR-1837) ==")
     cases = [(("project-x-build-m1", "M1"), "Builder for M1"), (("project-x-build-m1", None), "Builder"),
              (("crew-reviewer", "M1"), "Reviewer"), (("crew-orchestrator", None), "Lead"),
-             (("crew-releaser", None), "Releaser"), (("project-x-helper", None), "Helper"),
+             (("crew-releaser", None), "Releaser"), (("crew-helper", None), "Helper"),
+             (("crew-builder-2", "M3"), "Builder for M3"),
              (("crew-reviewer-lint", None), "Reviewer"), (("project-y-build-m2", "M2"), "Builder for M2"),
+             (("project-x-helper", None), "The crew"),     # a name that names no role, whatever its session says
              (("some-session", None), "The crew"), (("", None), None), ((None, None), None)]
     for (holder, m), want in cases:
-        got = fp.who_words(holder, roles, m)
+        got = fp.who_words(holder, m)
         ck(f"who_words({holder!r}, {m!r}) is {want!r}", got == want, got)
 
 
@@ -220,6 +220,11 @@ async def main():
         # ── project-y: its own waiting item and tickets; project-z: nothing ready ───
         py = project("project-y")
         ty1 = ticket(py, "Export the posts")
+        # a crew answer that names a ticket of its own project, one of another project and one gone:
+        # only its own project's ticket is named (TR-1844 reads them by id)
+        a3 = store.add_assumption(px, "Which font?", "the system one", "it loads fast", "", [t9, ty1, "tk_gone"],
+                                  "crew-reviewer", "reviewer", ago(hours=20))
+        store.decide_assumption(a3["id"], "overturned", "Use Inter", None, now_utc())
         ticket(py, "Import the posts", depends_on=[ty1])
         store.add_assumption(py, "Which export format?", "JSON", "it is simple", "", [], "project-y-build-m1",
                              "builder", ago(hours=5))
@@ -309,39 +314,47 @@ async def main():
             a = r.json()
             ck("the top level has exactly the fields of the page",
                set(a) == {"id", "name", "icon", "can_edit_icon", "goal", "stage", "stage_label", "state", "state_label", "waiting",
-                          "counts", "moving", "moving_total", "tickets_href", "next", "milestones",
-                          "decisions", "calls", "calls_past", "docs", "terminal", "linked", "now",
-                          "people", "docs_total", "later", "can_later", "prs_total", "prs_recent", "secrets", "waiting_others",
+                          "counts", "moving", "moving_total", "tickets_href", "next", "milestones_now", "milestones_total",
+                          "calls_open", "calls_first", "decisions_total", "decisions_first", "docs", "linked", "now",
+                          "people_count", "can_join", "docs_total", "later", "can_later", "prs_total", "prs_recent", "waiting_others",
                           "prs_counts", "repos"}, sorted(a))
             ck("the repos handed over, by name only", a["repos"] == [REPO], a["repos"])
             ck("pull requests counted by state", set(a["prs_counts"]) == {"open", "merged", "closed"}
                and sum(a["prs_counts"].values()) == a["prs_total"], a["prs_counts"])
-            ck("no ticket lists under the milestones and no no_milestone", "no_milestone" not in a
-               and all("tickets" not in m for m in a["milestones"]), sorted(a))
+            print("== the Milestones box reads only what it shows; the tab reads its own (TR-1839) ==")
+            ck("the box: the first milestone not done, its count line, and how many there are",
+               a["milestones_now"] == {"id": m1, "number": "M1", "name": "M1: pages", "done": False,
+                                       "counts": {"total": 3, "merged": 1, "closed": 0, "label": "1 merged of 3"}}
+               and a["milestones_total"] == 2 and "milestones" not in a, [a["milestones_now"], a["milestones_total"]])
+            mr = await cx.get(f"/api/factory/projects/{px}/milestones")
+            ck("the tab's route answers", mr.status_code == 200, mr.text[:300])
+            a_ms = mr.json()["milestones"]
+            ck("no ticket lists under the milestones and no no_milestone", "no_milestone" not in mr.json()
+               and all("tickets" not in m for m in a_ms), sorted(mr.json()))
             ck("identity and stage", a["id"] == px and a["name"] == "project-x"
                and a["goal"] == "A project for the test" and a["stage"] == "build"
                and a["stage_label"] == "Build", [a["id"], a["stage"], a["stage_label"]])
             ck("state in words", a["state"] in ("building", "waiting_on_you")
                and a["state_label"] in ("Building", "Waiting for you"), [a["state"], a["state_label"]])
 
-            ms = {m["name"]: m for m in a["milestones"]}
+            ms = {m["name"]: m for m in a_ms}
             ck("two milestones in order with their goals, checks, numbers and done flag",
-               [m["name"] for m in a["milestones"]] == ["M1: pages", "M2: search"]
-               and [m["number"] for m in a["milestones"]] == ["M1", "M2"]
+               [m["name"] for m in a_ms] == ["M1: pages", "M2: search"]
+               and [m["number"] for m in a_ms] == ["M1", "M2"]
                and ms["M1: pages"]["goal"] == "The pages are live."
                and ms["M1: pages"]["checks"] == [{"n": 1, "check": "open the home page", "expect": "it loads",
                                                    "for": "crew", "result": None, "note": None, "by": None}]
                and ms["M1: pages"]["done"] is False and ms["M2: search"]["done"] is False
                and all(set(m) == {"id", "number", "name", "goal", "done", "counts", "checks", "accepted",
                                       "needs_person", "can_accept", "checks_for", "yours", "tickets_href"}
-                       for m in a["milestones"]), ms)
+                       for m in a_ms), ms)
             ck("a milestone counts its tickets and leaves the canceled one out",
                ms["M1: pages"]["counts"] == {"total": 3, "merged": 1, "closed": 0, "label": "1 merged of 3"}
                and ms["M2: search"]["counts"] == {"total": 3, "merged": 0, "closed": 0,
-                                                  "label": "0 merged, 1 queued of 3"}, [m["counts"] for m in a["milestones"]])
+                                                  "label": "0 merged, 1 queued of 3"}, [m["counts"] for m in a_ms])
             ck("a milestone links to its tickets", ms["M1: pages"]["tickets_href"]
                == f"/projects/{px}/tickets?milestone={m1}" and ms["M2: search"]["tickets_href"]
-               == f"/projects/{px}/tickets?milestone={m2}", [m["tickets_href"] for m in a["milestones"]])
+               == f"/projects/{px}/tickets?milestone={m2}", [m["tickets_href"] for m in a_ms])
             ck("the project links to its tickets", a["tickets_href"] == f"/projects/{px}/tickets", a["tickets_href"])
             ck("counts: every ticket by state, canceled in the total; a wait on a ticket is queued, a stop is stuck",
                a["counts"] == {
@@ -388,15 +401,40 @@ async def main():
                 "ticket": "T6", "title": "Add the news page", "why": "ready, nothing it depends on is open"}
                and a["next"]["ticket"] not in {m["ref"] for m in a["moving"]}, a["next"])
 
-            ck("decisions: newest first, all of them", [d["question"] for d in a["decisions"]]
-               == ["Which licence?", "Use tabs or spaces?"] and a["decisions"][0]["when"] == "2 hours ago"
-               and a["decisions"][1]["when"] == "3 days ago"
-               and all(set(d) == {"question", "answer", "said", "when", "at"} and d["at"] for d in a["decisions"]),
-               a["decisions"])
-            ck("calls: the open assumptions only, with who made them and when", a["calls"] == [
+            print("== Crew questions reads its own; the Overview reads two one-row heads (TR-1844) ==")
+            ck("the Overview: one answer to confirm with its question, two decisions with the newest's answer",
+               (a["calls_open"], a["calls_first"], a["decisions_total"], a["decisions_first"])
+               == (1, "Which date format?", 2, "MIT"), [a[k] for k in ("calls_open", "calls_first", "decisions_total", "decisions_first")])
+            heavy = []
+            from sqlalchemy import event as sa_event
+            # the project's own reads; the waiting list's cell-wide read of the open answers is TR-1832's to drop
+            look = lambda conn, cur, statement, *a_: heavy.append(statement) if (
+                ("assumptions.why" in statement and "assumptions.project = " in statement)
+                or "decisions.question" in statement) else None
+            sa_event.listen(store.sessions_db.engine, "before_cursor_execute", look)
+            try:
+                again = (await cx.get(f"/api/factory/projects/{px}")).json()
+            finally:
+                sa_event.remove(store.sessions_db.engine, "before_cursor_execute", look)
+            ck("an Overview load reads no crew answer's or decision's full text", heavy == [] and again["calls_open"] == 1,
+               [" ".join(x.split())[-200:] for x in heavy])
+            cr = await cx.get(f"/api/factory/projects/{px}/calls")
+            ck("the tab's route answers", cr.status_code == 200, cr.text[:300])
+            cl = cr.json()
+            ck("the tab's answer has the decisions and the crew answers, open and past",
+               set(cl) == {"id", "name", "decisions", "calls", "calls_past", "now"}, sorted(cl))
+            ck("past: newest first, with what the person did; a ticket is named only when it is this project's",
+               [(c["ref"], c["state"], c["tickets"], c["words"]) for c in cl["calls_past"]]
+               == [("A3", "overturned", ["T9"], "Use Inter"), ("A2", "kept", [], None)], cl["calls_past"])
+            ck("decisions: newest first, all of them", [d["question"] for d in cl["decisions"]]
+               == ["Which licence?", "Use tabs or spaces?"] and cl["decisions"][0]["when"] == "2 hours ago"
+               and cl["decisions"][1]["when"] == "3 days ago"
+               and all(set(d) == {"question", "answer", "said", "when", "at"} and d["at"] for d in cl["decisions"]),
+               cl["decisions"])
+            ck("calls: the open assumptions only, with who made them and when", cl["calls"] == [
                 {"ref": "A1", "question": "Which date format?", "choice": "ISO dates",
                  "why": f"it sorts, see {REPO}/dates", "made": "by the builder, 2 days ago", "tickets": ["T2"]}],
-               a["calls"])
+               cl["calls"])
             ck("docs: the four the project is about, in reading order, each opening the project's docs page",
                [d["kind_label"] for d in a["docs"]] == ["Spec", "Plan", "Rules", "Memory"]
                and all(d["href"] == f"/projects/{px}/docs?doc={d['id']}" and d["updated"] for d in a["docs"]), a["docs"])
@@ -413,10 +451,20 @@ async def main():
             other = next(d["id"] for d in store.list_docs(pt) if d["kind"] == "spec")
             ck("a document of another project is 404 here",
                (await cx.get(f"/api/factory/projects/{px}/docs", params={"doc": other})).status_code == 404)
-            ck("terminal: one command per live builder, no folder in it",
-               sorted(t["command"] for t in a["terminal"]) ==
-               [f"tares factory crew attach {STATIONS[0]}", f"tares factory crew attach {STATIONS[1]}"]
-               and all(t["label"] == "Open the builder's session" for t in a["terminal"]), a["terminal"])
+            ck("no command that opens a builder's session (TR-1837)", "terminal" not in a
+               and "crew attach" not in json.dumps(a), sorted(a))
+            # who holds a ticket comes from the station's name: no page reads every crew session for it
+            asked = []
+            real_sessions = store.station_sessions
+            store.station_sessions = lambda *a_, **k_: asked.append(1) or real_sessions(*a_, **k_)
+            try:
+                got = [(await cx.get(u)).status_code for u in (
+                    f"/api/factory/projects/{px}", f"/api/factory/projects/{px}/tickets/T2",
+                    f"/api/factory/tickets?project={px}", "/api/factory/tickets")]
+            finally:
+                store.station_sessions = real_sessions
+            ck("the project page, the ticket page and the Tickets board read no crew sessions (TR-1837)",
+               got == [200] * 4 and asked == [], [got, len(asked)])
             ck("linked: tickets live in Tares", a["linked"] == {"tickets_in": None, "url": None}, a["linked"])
             ck("the page no longer says whether it can close: closing is on Settings (TR-1832)", "can_close" not in a)
             ck("now is a time", bool(re.match(r"^\d{4}-\d\d-\d\dT", a["now"])), a["now"])
@@ -437,22 +485,21 @@ async def main():
                 [sorted(w) for w in a["waiting"]][:1])
 
             print("== nothing of the crew's machine ==")
-            text = json.dumps(a)
+            text = json.dumps([a, cl])
             ck("no folder of the crew's machine", "/Users/" not in text and PATH not in text, text[:200])
             hand = (await cx.get(f"/api/projects/{px}/crew")).json()
             ck("the hand-over path is on the crew route (so the check above means something)",
                PATH in json.dumps(hand), hand.get("handover"))
             ck("free text that names the folder shows the repo instead",
-               a["decisions"][1]["said"] == f"Tabs, as in {REPO}/style.md", a["decisions"][1])
+               cl["decisions"][1]["said"] == f"Tabs, as in {REPO}/style.md", cl["decisions"][1])
             ck("a decision reads as the answer chosen, the person's words under it when they add something (TR-1018)",
-               (a["decisions"][1]["answer"], a["decisions"][0]["answer"], a["decisions"][0]["said"]) == ("tabs", "MIT", None),
-               a["decisions"])
+               (cl["decisions"][1]["answer"], cl["decisions"][0]["answer"], cl["decisions"][0]["said"]) == ("tabs", "MIT", None),
+               cl["decisions"])
             bad = [(p, k, s) for p, k, s in strings(a)
                    if s[:1] in ("/", "~") and k not in ("url", "href", "tickets_href", "ticket_href")]
             ck("no value starts with / or ~ except a link", bad == [], bad)
-            shown = {k: v for k, v in a.items() if k != "terminal"}
-            hits = [n for n in STATIONS + SESSIONS if n in json.dumps(shown)]
-            ck("no station name and no session id, outside the command that opens a session", hits == [], hits)
+            hits = [n for n in STATIONS + SESSIONS if n in json.dumps(a)]
+            ck("no station name and no session id", hits == [], hits)
             raw = [(p, s) for p, k, s in strings(a) if k not in ("state", "stage", "id", "kind", "do")
                    and re.search(r"\b(in_progress|ready_to_close|waiting_on_you|not_started|software_factory)\b", s)]
             ck("no raw stage or state key in a shown string", raw == [], raw)
@@ -498,23 +545,15 @@ async def main():
                [r.status_code, m["state"]])
             ck("and nothing on it asks to close it", all(w["kind"] != "signoff" for w in m["waiting"]), m["waiting"])
             ck("a milestone with an open ticket is not done",
-               (await cx.get(f"/api/factory/projects/{px}")).json()["milestones"][0]["done"] is False)
+               (await cx.get(f"/api/factory/projects/{px}/milestones")).json()["milestones"][0]["done"] is False)
 
             print("== a title that names a folder, and the builders' sessions ==")
             b = (await cx.get(f"/api/factory/projects/{pp}")).json()
             ck("a ticket title shows the repo, not the folder",
                [t["title"] for t in b["moving"]] == ["Fix the build in example-org/project-p/src"]
                and PATH_P not in json.dumps(b), [t["title"] for t in b["moving"]])
-            ck("the newest session of each builder station decides: working and quiet ones are offered, "
-               "an ended one is not, an older working session does not bring it back, two sessions are one command",
-               sorted(t["command"] for t in b["terminal"]) ==
-               ["tares factory crew attach project-p-build-m1", "tares factory crew attach project-p-build-m3"],
-               b["terminal"])
-            ck("a reviewer is not offered", "crew-reviewer-p" not in json.dumps(b["terminal"]))
-            by = (await cx.get(f"/api/factory/projects/{py}")).json()
-            ck("another project's builder is that project's only",
-               [t["command"] for t in by["terminal"]] == ["tares factory crew attach project-y-build-m1"]
-               and "project-y-build-m1" not in json.dumps(b["terminal"]), [by["terminal"], b["terminal"]])
+            ck("the builders' sessions offer no command any more (TR-1837)", "terminal" not in b
+               and "crew attach" not in json.dumps(b), sorted(b))
 
             print("== moving is capped, counts cover every ticket ==")
             n = (await cx.get(f"/api/factory/projects/{pn}")).json()
@@ -536,6 +575,10 @@ async def main():
 
             print("== merged by stage, and milestones ==")
             c = (await cx.get(f"/api/factory/projects/{ps}")).json()
+            c_ms = (await cx.get(f"/api/factory/projects/{ps}/milestones")).json()["milestones"]
+            ck("the box: with M1 done, M2 is the current one, with no tickets yet",
+               (c["milestones_now"]["number"], c["milestones_now"]["counts"]["label"], c["milestones_total"])
+               == ("M2", "No tickets yet", 2), c["milestones_now"])
             ck("a ticket merged by its stage counts as merged, one done with no merge as closed, and the project is done",
                c["stage"] == "done"
                and c["counts"] == {"total": 3, "merged": 1, "closed": 1, "to_do": 0, "in_progress": 0,
@@ -543,15 +586,16 @@ async def main():
                                    "canceled": 1, "label": "1 merged, 1 closed of 2"}
                and c["moving"] == [] and c["moving_total"] == 0, [c["stage"], c["counts"]])
             ck("a milestone is done when every ticket but the canceled ones is merged or closed; an empty one is not",
-               [(m["number"], m["done"], m["counts"]) for m in c["milestones"]]
+               [(m["number"], m["done"], m["counts"]) for m in c_ms]
                == [("M1", True, {"total": 2, "merged": 1, "closed": 1, "label": "1 merged, 1 closed of 2"}),
                    ("M2", False, {"total": 0, "merged": 0, "closed": 0, "label": "No tickets yet"})],
-               c["milestones"])
-            ck("tickets_href of the milestones", [m["tickets_href"] for m in c["milestones"]]
+               c_ms)
+            ck("tickets_href of the milestones", [m["tickets_href"] for m in c_ms]
                == [f"/projects/{ps}/tickets?milestone={ms_a}", f"/projects/{ps}/tickets?milestone={ms_b}"])
 
             print("== the hand-over path with a trailing slash, in every text ==")
             t = (await cx.get(f"/api/factory/projects/{pt}")).json()
+            t["milestones"] = (await cx.get(f"/api/factory/projects/{pt}/milestones")).json()["milestones"]
             ck("a ticket shows the repo whether the text ends the folder with a slash or not",
                [x["title"] for x in t["moving"]] == [f"Fix links in {REPO}/src and {REPO}"], t["moving"])
             ck("a milestone's goal and checks show the repo", t["milestones"][0]["goal"]
@@ -587,9 +631,71 @@ async def main():
             ck("tickets in GitHub", l == {"tickets_in": "GitHub", "url": f"https://github.com/{REPO}"}, l)
             store.set_project_github(py, None)
 
+            print("== people and their ticket counts, from one grouped read (TR-1842) ==")
+            pg_ = project("project-pe")
+            alex = store.create_person("Alex Pe", "alex-pe@example.com")["id"]
+            kim = store.create_person("Kim Pe", "kim-pe@example.com")["id"]
+            lee = store.create_person("Lee Pe", "lee-pe@example.com")["id"]
+            dee = store.create_person("Dee Pe", "dee-pe@example.com")["id"]
+            ova = store.create_person("Ova Pe", "ova-pe@example.com")["id"]
+            bea = store.create_person("Bea Pe", "bea-pe@example.com")["id"]
+            store.set_project_lead(pg_, alex)
+            store.add_project_member(pg_, kim, added_by="Alex Pe")
+            store.add_project_member(pg_, ova, added_by="Alex Pe")      # added, holds nothing: 0 tickets
+            for title, who, st in (("Lee first", lee, "todo"), ("Kim one", kim, "todo"), ("Kim two", kim, "done"),
+                                   ("Kim dropped", kim, "canceled"), ("Dee dropped", dee, "canceled"),
+                                   ("Alex one", alex, "in_progress"), ("Lee two", lee, "done"), ("Bea late", bea, "todo")):
+                tid = store.create_ticket(pg_, "tares", title, status=st)
+                store.update_ticket(tid, assignee_person_id=who)
+            ticket(pg_, "Nobody's")
+            seen_sql = []
+            from sqlalchemy import event as sa_event
+            listen = lambda conn, cur, statement, *a_: seen_sql.append(statement)
+            sa_event.listen(store.sessions_db.engine, "before_cursor_execute", listen)
+            try:
+                pe = (await cx.get(f"/api/factory/projects/{pg_}/people")).json()["people"]
+            finally:
+                sa_event.remove(store.sessions_db.engine, "before_cursor_execute", listen)
+            line = lambda x: (x["name"], x["tickets"])
+            ck("the lead with their count, then the added members, then who holds a ticket without being added, in the ticket list's order",
+               line(pe["lead"]) == ("Alex Pe", 1)
+               and [line(m) for m in pe["members"]] == [("Kim Pe", 2), ("Ova Pe", 0), ("Lee Pe", 2), ("Bea Pe", 1)],
+               [pe["lead"], pe["members"]])
+            ck("a canceled ticket counts for nobody: Dee, who holds only that, is not listed",
+               "Dee Pe" not in json.dumps(pe), [m["name"] for m in pe["members"]])
+            ck("the counts come from one grouped statement, not every ticket row",
+               any("GROUP BY" in s_.upper() or "OVER (PARTITION BY" in s_.upper() for s_ in seen_sql
+                   if "assignee_person_id" in s_), len(seen_sql))
+
+            print("== People and access reads its own data; the Overview only counts (TR-1843) ==")
+            from tares import project_secrets as ps_mod
+            opened = []
+            real_unseal, real_rows = ps_mod.unseal, store.secret_rows
+            ps_mod.unseal = lambda *a_, **k_: opened.append("unseal") or real_unseal(*a_, **k_)
+            store.secret_rows = lambda *a_, **k_: opened.append("rows") or real_rows(*a_, **k_)
+            store.set_secret(pg_, "CELL_KEY", ps_mod.seal("v") if ps_mod.enabled() else "x", "Alex Pe")
+            try:
+                ov = (await cx.get(f"/api/factory/projects/{pg_}")).json()
+            finally:
+                ps_mod.unseal, store.secret_rows = real_unseal, real_rows
+            ck("the Overview has no people and no secrets, and reads and opens no secret",
+               "people" not in ov and "secrets" not in ov and opened == [], [sorted(ov), opened])
+            ck("its sidebar count is the lead and the added members, not the ticket holders",
+               ov["people_count"] == 3, ov["people_count"])     # Alex, Kim and Ova; Lee and Bea hold tickets only
+            sec = await cx.get(f"/api/projects/{pg_}/secrets")
+            ck("the tab's secrets come from the secrets route", sec.status_code == 200
+               and [x["name"] for x in sec.json()["secrets"]] == ["CELL_KEY"], sec.text[:200])
+            store.set_project_lead(pg_, None)
+            ck("no lead: the added members only", (await cx.get(f"/api/factory/projects/{pg_}")).json()["people_count"] == 2)
+            store.set_project_lead(pg_, kim)              # a member made the lead is counted once
+            ck("a lead who is also on the member list counts once",
+               (await cx.get(f"/api/factory/projects/{pg_}")).json()["people_count"] == 2)
+            ck("the people route is 404 for a project that is not a factory project",
+               (await cx.get(f"/api/factory/projects/{pw}/people")).status_code == 404)
+
             print("== the lead and member controls need a licence ==")
             store.set_project_lead(px, "local")     # the caller leads it and holds an admin key
-            pe = (await cx.get(f"/api/factory/projects/{px}")).json()["people"]
+            pe = (await cx.get(f"/api/factory/projects/{px}/people")).json()["people"]
             ck("no licence: an admin who leads the project is offered neither control",
                pe["lead"] is not None and pe["can_set_lead"] is False and pe["can_add"] is False,
                {k: pe[k] for k in ("can_set_lead", "can_add")})

@@ -364,6 +364,12 @@ Index("pr_events_at", pr_events.c.at)
 # delivery or read never overwrites a newer one. The writers: a ticket's pull request written
 # (store.update_ticket), GitHub's pull_request deliveries, the reviews, the recorded checks of a
 # project on local CI and the merge queue's own reads.
+# What a card on the project page shows (TR-1838), kept by the same writers: the title, author, times,
+# who merged it and the size, taken with the facts (as new as `synced_at`); `state_seen` once GitHub
+# said the state (a link written by hand has none, and its ticket's stage says merged);
+# `review_round`, `review_round_verdict` and `review_round_head` the ticket's standing review round
+# (factory.standing_round: pass, changes or block, on that commit); `read_at` when Tares last read the
+# pull request from GitHub for its ticket and `read_error` why that read failed (NULL when it worked).
 pull_requests = Table(
     "pull_requests", metadata,
     Column("repo", Text, primary_key=True),
@@ -386,6 +392,22 @@ pull_requests = Table(
     Column("synced_at", UTCDateTime),
     Column("linked_at", UTCDateTime),
     Column("updated_at", UTCDateTime),
+    Column("title", Text),
+    Column("author", Text),
+    Column("created_at", UTCDateTime),
+    Column("merged_at", UTCDateTime),
+    Column("closed_at", UTCDateTime),
+    Column("merged_by", Text),
+    Column("additions", BigInteger),
+    Column("deletions", BigInteger),
+    Column("changed_files", BigInteger),
+    Column("commits", BigInteger),
+    Column("state_seen", Boolean),
+    Column("review_round", Integer),
+    Column("review_round_verdict", Text),
+    Column("review_round_head", Text),
+    Column("read_at", UTCDateTime),
+    Column("read_error", Text),
 )
 Index("pull_requests_project_state", pull_requests.c.project, pull_requests.c.state)
 Index("pull_requests_ticket", pull_requests.c.ticket)
@@ -626,6 +648,9 @@ milestones = Table(
     Column("position", Double),
     Column("created_at", UTCDateTime),
     Column("updated_at", UTCDateTime),
+    # when every ticket of the milestone that is not canceled was merged or closed; cleared when
+    # that stops being true. Kept by the ticket writes that can change it (TR-1839)
+    Column("done_at", UTCDateTime),
 )
 Index("milestones_project_position", milestones.c.project, milestones.c.position)
 

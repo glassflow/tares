@@ -7,7 +7,7 @@
  * waits for you on it, three cards (pull requests, milestones, decisions), the few tickets moving now
  * (at most 3, with a link to all of them). Milestones has a compact row per milestone with its counts,
  * Calls the calls the crew made (Keep or Overturn), Decisions your decisions, Settings the icon, the
- * plan, the repos and Delete; the sidebar opens the command for a builder's session. A button
+ * plan, the repos and Delete; no page offers the command for a builder's session (TR-1837). A button
  * that opens another page uses the address the cell sends. Close is on Settings and asks first; it closes
  * the project whatever its tickets say, and nothing on the page asks to close it (TR-1832).
  * An old ticket or doc link, a project that is not a factory project and an address with no project
@@ -97,8 +97,34 @@ async function waitFor(url, tries = 100) {
       ck(words, (await p.getByTestId("project-icon").innerText()).trim() === emoji);
     };
 
-    // ── 1. project-y at 1440: the rich page ─────────────────────────────────────────────────────
+    // ── 0. an open project page asks for its answer again every 30 seconds (TR-1841) ─────────────
     const y = ids["project-y"];
+    {
+      const { ctx: c0, page: p0 } = await newPage(1440);
+      await p0.clock.install();
+      let reads = 0;
+      p0.on("request", (r) => { if (new URL(r.url()).pathname === `/api/factory/projects/${y}`) reads += 1; });
+      await open(p0, y);
+      await p0.waitForLoadState("networkidle");
+      const first = reads;
+      const goal = (await p0.getByTestId("project-goal").innerText()).trim();
+      const put = (g) => p0.request.put(`${BASE}/api/projects/${y}`, { data: { goal: g } });
+      ck("the goal can be changed on the cell for the check", (await put("A goal changed on the cell.")).ok());
+      await p0.clock.runFor(29_000);
+      await p0.waitForTimeout(300);
+      const at29 = reads;
+      const still = (await p0.getByTestId("project-goal").innerText()).trim();
+      await p0.clock.runFor(1_500);
+      await p0.getByText("A goal changed on the cell.").waitFor({ timeout: 5000 }).catch(() => {});
+      ck("no second read before 30 seconds, one at 30 seconds, and the change shows then",
+         first === 1 && at29 === 1 && reads === 2 && still === goal
+         && (await p0.getByTestId("project-goal").innerText()).trim() === "A goal changed on the cell.",
+         JSON.stringify({ first, at29, reads, still }));
+      ck("the goal is put back", (await put(goal)).ok());
+      await c0.close();
+    }
+
+    // ── 1. project-y at 1440: the rich page ─────────────────────────────────────────────────────
     const { ctx, page } = await newPage(1440);
     const T = (id) => page.getByTestId(id);
     const one = expectOneCall(page, `/api/factory/projects/${y}`);
@@ -188,8 +214,21 @@ async function waitFor(url, tries = 100) {
     await shot(page, "live-building-1440.png");
 
     // milestones: their own page, compact, with counts and a link, no tickets listed
-    await T("project-page-milestones").click();
-    await T("milestones").waitFor();
+    {
+      const asked = [];
+      const seen = (r) => { const u = new URL(r.url()).pathname; if (u.startsWith("/api/")) asked.push(u); };
+      page.on("request", seen);
+      await T("project-page-milestones").click();
+      await T("milestones").waitFor();
+      page.off("request", seen);
+      ck("Milestones reads its own milestones, checks and states (TR-1839)", asked.includes(`/api/factory/projects/${y}/milestones`), JSON.stringify(asked));
+      const ov = await (await page.request.get(`${BASE}/api/factory/projects/${y}`)).json();
+      const own = (await (await page.request.get(`${BASE}/api/factory/projects/${y}/milestones`)).json()).milestones;
+      const now = own.find((m) => !m.done) ?? own[own.length - 1];
+      ck("the Overview's answer has the current milestone and the total only, matching the tab's read",
+         !("milestones" in ov) && ov.milestones_total === own.length && ov.milestones_now.id === now.id
+         && ov.milestones_now.counts.label === now.counts.label, JSON.stringify(ov.milestones_now));
+    }
     ck("Milestones opens at its own address, in the project's frame", new URL(page.url()).pathname === `/projects/${y}/milestones`
        && (await T("project-page-milestones").getAttribute("aria-current")) === "page" && (await txt(T("page-title"))) === "Milestones", page.url());
     const mrows = T("milestone-row");
@@ -208,7 +247,23 @@ async function waitFor(url, tries = 100) {
     await checkWords(page, ck, "project-y milestones page");
 
     // calls: the Answered by the crew tab of Crew questions; keep removes, change needs words
-    await open(page, y, "", "calls");
+    {
+      const asked = [];
+      const seen = (r) => { const u = new URL(r.url()).pathname; if (u.startsWith("/api/")) asked.push(u); };
+      page.on("request", seen);
+      await open(page, y, "", "calls");
+      page.off("request", seen);
+      ck("Crew questions reads its own decisions and crew answers (TR-1844)", asked.includes(`/api/factory/projects/${y}/calls`), JSON.stringify(asked));
+      const ov = await (await page.request.get(`${BASE}/api/factory/projects/${y}`)).json();
+      const own = await (await page.request.get(`${BASE}/api/factory/projects/${y}/calls`)).json();
+      ck("the Overview's answer has the counts and the first open question only, matching the tab's read",
+         !("decisions" in ov) && !("calls" in ov) && !("calls_past" in ov) && ov.calls_open === own.calls.length
+         && ov.calls_first === own.calls[0].question && ov.decisions_total === own.decisions.length
+         && ov.decisions_first === own.decisions[0].answer, JSON.stringify([ov.calls_open, ov.calls_first, ov.decisions_total]));
+      const span = T("project-page-decisions").getByTestId("project-page-count");
+      ck("the sidebar counts the decisions and the open crew answers, as before",
+         Number(await span.innerText()) === own.decisions.length + own.calls.length, await span.innerText());
+    }
     await checkPaper(page, ck, "calls page");
     await shot(page, "calls-1440.png");
     ck("Answered by the crew is the first tab of Crew questions", JSON.stringify(await T("decision-tabs").locator("a").evaluateAll((as) => as.map((a) => a.dataset.testid))) === JSON.stringify(["tab-calls", "tab-decisions"]));
@@ -248,7 +303,7 @@ async function waitFor(url, tries = 100) {
        JSON.parse(kept[kept.length - 1].body).state === "kept" && (await txt(T("calls-empty"))) === "Nothing to confirm. When the crew decides something without you, it shows here.");
     await page.unroute(`**/api/projects/${y}/assumptions/A2/state`);
 
-    // decisions, docs, terminal
+    // decisions, docs
     await T("tab-decisions").click();
     await T("decisions-page").waitFor();
     ck("decisions: all five, newest first", (await T("decision-row").count()) === 5
@@ -292,18 +347,8 @@ async function waitFor(url, tries = 100) {
        && await T("project-doc-picker-button").evaluate((e) => e === document.activeElement));
     await checkWords(page, ck, "project-y docs page");
     await open(page, y);
-    ck("Work on it yourself sits in the project sidebar", (await T("project-nav").getByTestId("terminal-open").count()) === 1);
-    await T("terminal-open").click();
-    await T("terminal").waitFor();
-    ck("it opens the commands that open each builder's session",
-       (await T("command-text").first().innerText()) === "tares factory crew attach project-y-build-m2" && (await T("command").count()) === 2
-       && (await txt(T("terminal"))).includes("Open the builder's session"));
-    await checkWords(page, ck, "project-y terminal");
-    await T("command-copy").first().click();
-    await page.waitForFunction(() => document.querySelector("[data-testid=command-copy]").textContent.trim() === "Copied");
-    ck("Copy puts the command on the clipboard and says Copied",
-       (await page.evaluate(() => navigator.clipboard.readText())) === "tares factory crew attach project-y-build-m2");
-    await T("terminal-done").click();
+    ck("no Work on it yourself in the sidebar, though builders work on the project (TR-1837)",
+       (await T("project-nav").getByTestId("terminal-open").count()) === 0 && !(await txt(T("project-nav"))).includes("Work on it yourself"));
 
     // the other pages: each is one click from the sidebar, has its own address and keeps the frame
     for (const [k, sub, words] of [["tickets", "tickets", "Tickets"], ["prs", "github", "Pull requests"], ["people", "people", "People and access"], ["settings", "settings", "Settings"]]) {
@@ -326,8 +371,27 @@ async function waitFor(url, tries = 100) {
        (await txt(T("settings-tickets"))).includes("The tickets live in Tares.") && JSON.stringify(await T("repo-name").allInnerTexts()) === JSON.stringify(["example-org/docs-site"]));
     ck("Settings: a project the crew works on cannot be kept for later", (await T("later-not-now").count()) === 1 && (await T("project-later").count()) === 0);
     ck("Settings ends with Delete", (await T("delete-project").count()) === 1);
-    await open(page, y, "", "people");
-    ck("People and access: the people and the secrets, side by side", (await T("project-people").count()) === 1 && (await T("project-secrets").count()) === 1);
+    {
+      const asked = [];
+      const seen = (r) => { const u = new URL(r.url()).pathname; if (u.startsWith("/api/")) asked.push(u); };
+      page.on("request", seen);
+      await open(page, y, "", "people");
+      await T("project-people").waitFor();
+      await T("project-secrets").waitFor();
+      page.off("request", seen);
+      ck("People and access: the people and the secrets, side by side", (await T("project-people").count()) === 1 && (await T("project-secrets").count()) === 1);
+      ck("People and access reads its own people and secrets (TR-1843)",
+         asked.includes(`/api/factory/projects/${y}/people`) && asked.includes(`/api/projects/${y}/secrets`), JSON.stringify(asked));
+      const ov = await (await page.request.get(`${BASE}/api/factory/projects/${y}`)).json();
+      const pe = (await (await page.request.get(`${BASE}/api/factory/projects/${y}/people`)).json()).people;
+      const listed = (pe.lead ? 1 : 0) + pe.members.length;   // the page lists the ticket holders too
+      ck("the Overview's answer has no people and no secrets, only the sidebar's count",
+         !("people" in ov) && !("secrets" in ov) && typeof ov.people_count === "number", Object.keys(ov).join(","));
+      const span = T("project-page-people").getByTestId("project-page-count");
+      const count = (await span.count()) ? Number(await span.innerText()) : 0;
+      ck("the sidebar counts the lead and the added members", count === ov.people_count && ov.people_count <= listed,
+         `${count} ${ov.people_count} ${listed}`);
+    }
 
     // TR-1318: every link inside the console on the project's pages opens a page, never "This page does not exist"
     {
@@ -443,7 +507,7 @@ async function waitFor(url, tries = 100) {
       await open(p, zid, "", "milestones");
       const block = p.locator('[data-testid="milestone-row"][data-ms="M1"]').getByTestId("milestone-summary");
       const read = () => p.evaluate(async ([id]) => {
-        const d = await (await fetch(`/api/factory/projects/${id}`)).json();
+        const d = await (await fetch(`/api/factory/projects/${id}/milestones`)).json();   // the tab's own read (TR-1839)
         return (await fetch(`/api/projects/${id}/milestones/${d.milestones[0].id}/summary`)).json();
       }, [zid]);
       await block.getByTestId("summary-text").waitFor();
@@ -747,10 +811,7 @@ async function waitFor(url, tries = 100) {
             ck("many: four waiting, three of eighteen moving, six milestones",
                (await txt(q("waiting-count"))) === "4 things" && (await q("moving-row").count()) === 3 && (await txt(q("moving-more"))).startsWith("15 more tickets are moving.")
                && (await txt(q("summary-milestones"))).includes("All 6 milestones"), `${await txt(q("moving-more"))} | ${await txt(q("summary-milestones"))}`);
-            await q("terminal-open").click();
-            await q("terminal").waitFor();
-            ck("many: three commands in Work on it yourself", (await q("command").count()) === 3);
-            await q("terminal-done").click();
+            ck("many: no Work on it yourself (TR-1837)", (await q("terminal-open").count()) === 0);
           } else if (name === "team") {
             ck("team: Waiting for others is one line, the list behind Show", (await txt(q("waiting-others-line"))).startsWith("Waiting for others: 1 thing.") && (await q("waiting-others").count()) === 0);
             await q("waiting-others-toggle").click();
