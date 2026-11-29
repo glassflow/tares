@@ -152,9 +152,8 @@ async def main():
             rows = (await cx.get("/api/factory/projects")).json()["projects"]
             by = {x["name"]: x for x in rows}
             ck("the Projects list has it", by["project-y"]["icon"] == "🔥" and by["project-a"]["icon"] == "🚀", rows)
-            home = (await cx.get("/api/home")).json()
-            ck("Home's project rows have it, and the name is clean",
-               {x["name"]: x["icon"] for x in home["projects"]} == {"project-y": "🔥", "project-a": "🚀"}, home["projects"])
+            # Home sends no project rows since TR-1831; the Projects list above is where rows are
+            ck("the Projects list's names are clean", {"project-y", "project-a"} <= set(by), sorted(by))
             r = await cx.get(f"/api/factory/projects/{uid}/github")
             ck("the GitHub page has it", r.json().get("icon") == "🔥", r.text[:100])
             r = await cx.get(f"/api/factory/projects/{uid}/docs")

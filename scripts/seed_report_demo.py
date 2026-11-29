@@ -312,10 +312,8 @@ class Seeder:
                 s.record_milestone_check(uid, mid, 1, "fail", "the totals did not add up", "person",
                                          self.name, ME, at - 2 * step)
             s.record_milestone_check(uid, mid, 1, "pass", None, "person", self.name, ME, at - step)
+            # accepting records no Home answer: "Milestone to check" left the waiting list (TR-1835)
             s.accept_milestone(uid, mid, self.name, ME, at)
-            s.add_answer(f"milestone_to_check:{uid}:{mid}", "milestone_to_check", uid,
-                         factory_waiting.milestone_ask(p["name"], n + 1), "yes", "Accepted",
-                         "console", ME, at)
             self.stamp("milestones", mid, updated_at=at)
 
     # ── tickets ───────────────────────────────────────────────────────────────
