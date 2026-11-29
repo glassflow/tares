@@ -298,7 +298,7 @@ async def main() -> int:
     for name, res in (("factory-like", factory), ("stress", stress)):
         worst = max((w for w, _ in res["held"]), default=0.0)
         ck(f"{name}: no store call waited {THREAD_WAIT_MAX} ms or more for a worker thread "
-           (f"(the longest {worst * 1000:.0f} ms)" if worst else "(none waited that long)"), worst * 1000 < THREAD_WAIT_MAX)
+           + (f"(the longest {worst * 1000:.0f} ms)" if worst else "(none waited that long)"), worst * 1000 < THREAD_WAIT_MAX)
     ck(f"stress: pool wait p95 {stress['wait_p95']:.1f} ms under {STRESS_POOL_WAIT_P95} ms",
        stress["wait_p95"] < STRESS_POOL_WAIT_P95)
     ck(f"stress: event loop lag p95 {stress['lag_p95']:.1f} ms under {STRESS_LOOP_LAG_P95} ms",
