@@ -74,7 +74,7 @@ const downThePage = async (...locs) => {
       return { status: r.status, body: await r.json().catch(() => ({})) };
     };
     /** The home the daemon answers a person now, past its own cache. */
-    const answer = async (who) => { await pastCache(); return (await api("GET", "/api/home?projects=team", undefined, ids.keys[who])).body; };
+    const answer = async (who) => { await pastCache(); return (await api("GET", "/api/home", undefined, ids.keys[who])).body; };
     const stepOf = (h, key) => (h.start?.steps || []).find((s) => s.key === key) || {};
 
     browser = await chromium.launch(process.env.TARES_E2E_CHROME ? { executablePath: process.env.TARES_E2E_CHROME } : {});
@@ -148,7 +148,7 @@ const downThePage = async (...locs) => {
       ck(t("the placeholder leaves once the name is read"), await goes(m.id("joiner-welcome-loading")));
       same(t("welcome to the owner's factory"), await flat(m.title()), "Welcome to Robin Owner’s factory");
       await m.page.waitForLoadState("networkidle");
-      same(t("a plain home read, then the one with the team's projects"), m.reads(), ["", "?projects=team"]);
+      same(t("one plain home read: the team's projects come in it (TR-1831)"), m.reads(), [""]);
 
       same(t("team strip: its heading"), await flat(m.id("joiner-team").getByRole("heading")), "Already set up by your team");
       same(t("team strip: the team's choices in words"), await flat(m.id("joiner-team-settings")), TEAM_TEXT);
@@ -248,19 +248,16 @@ const downThePage = async (...locs) => {
       await m.ctx.close();
     }
 
-    // ── the second read fails: the page shows what the first one gave ──
+    // ── a later read fails: the page shows what the first one gave ──
     {
       const m = await open("sam");
-      await m.page.route(/\/api\/home\?projects=team$/,
+      await m.go();
+      await m.page.route(/\/api\/home(\?|$)/,
                          (route) => route.fulfill({ status: 500, contentType: "application/json", body: '{"detail":"down"}' }));
-      await m.page.goto(`${BASE}/`, { waitUntil: "load" });
-      ck("second read fails: the page still renders", await appears(m.id("joiner-start")));
-      same("second read fails: both were asked", m.reads().slice(0, 2), ["", "?projects=team"]);
-      ck("second read fails: with the team on it and no error",
-         (await m.id("your-team").count()) === 1 && (await m.id("stale-banner").count()) === 0);
-      await until(() => m.reads().length >= 4, 40000);
-      same("second read fails: the next poll asks both again", m.reads().slice(2, 4), ["", "?projects=team"]);
-      ck("second read fails: and the page stays", (await m.id("joiner-start").count()) === 1 && (await m.id("stale-banner").count()) === 0);
+      await until(() => m.reads().length >= 2, 40000);
+      ck("a later read fails: the page stays, with the team on it, and says it could not refresh",
+         (await m.id("joiner-start").count()) === 1 && (await m.id("your-team").count()) === 1
+         && await appears(m.id("stale-banner")));
       await m.ctx.close();
     }
 
@@ -291,20 +288,20 @@ const downThePage = async (...locs) => {
       await m.page.evaluate(() => { window.location.hash = "settings"; });
       ck(t("the link opens no form"), (await m.id("choices-form").count()) === 0 && (await m.id("joiner-use-team").count()) === 1);
     });
-    await altered("no project", (h) => { h.projects = []; }, async (m, t) => {
+    await altered("no project", (h) => { h.joiner.team.projects = []; h.joiner.team.private = []; }, async (m, t) => {
       same(t("a plain empty state"), await flat(m.id("joiner-no-projects")), "No team project yet. One shows here once someone on the team starts it.");
       ck(t("nothing to join"), (await m.id("joiner-join").count()) === 0);
     });
-    await altered("a stub with no lead", (h) => { for (const p of h.projects) if (p.hidden) p.lead = null; }, async (m, t) => {
+    await altered("a stub with no lead", (h) => { for (const p of h.joiner.team.private) p.lead = null; }, async (m, t) => {
       same(t("ask its lead"), await flat(m.id("joiner-hidden-project")), "A private project Ask its lead");
     });
     await altered("a project with nobody named", (h) => {
-      for (const p of h.projects) if (!p.hidden) Object.assign(p, { lead: null, members: [], goal: "" });
+      for (const p of h.joiner.team.projects) Object.assign(p, { lead: null, members: [], goal: "" });
     }, async (m, t) => {
       ck(t("no lead line"), !(await flat(m.project("checkout"))).includes("Led by"), await flat(m.project("checkout")));
       same(t("and it still offers to join"), await flat(m.project("checkout").getByTestId("joiner-join")), "Join this project");
     });
-    await altered("a private project sent whole",(h) => { for (const p of h.projects) if (p.name === "Checkout" && h.start) p.scope = "private"; }, async (m, t) => {
+    await altered("a private project sent whole",(h) => { for (const p of h.joiner.team.projects) if (p.name === "Checkout" && h.start) p.scope = "private"; }, async (m, t) => {
       ck(t("says whom to ask and offers no join"), (await m.project("checkout").getByTestId("joiner-join").count()) === 0
          && (await flat(m.project("checkout").getByTestId("joiner-ask"))) === "Ask Robin Owner", await flat(m.project("checkout")));
     });
@@ -349,7 +346,7 @@ const downThePage = async (...locs) => {
       same(t("a plain line for people"), await flat(m.id("your-team-no-people")), "Nobody is listed yet.");
       same(t("and one for projects"), await flat(m.id("your-team-no-projects")), "No open project yet.");
     });
-    const bare = (h) => { delete h.start; h.projects = []; h.finished_count = 0; h.later_count = 0; h.plan_command = "tares factory spec"; };
+    const bare = (h) => { delete h.start; h.project_count = 0; h.finished_count = 0; h.later_count = 0; h.plan_command = "tares factory spec"; };
     await altered("joining, with no project of their own", bare, async (m, t) => {
       ck(t("your team opens the main column of the usual Home"), await opensMain(m.id("your-team")));
       const order = await downThePage(m.id("your-team"), m.page.getByRole("region", { name: "Waiting for you" }), m.id("projects"));
@@ -509,7 +506,7 @@ const downThePage = async (...locs) => {
       ck("the machine reports", said.status === 200, JSON.stringify(said));
       ck("step 2: install ticks on the next read, with no reload",
          await appears(m.page.locator("[data-testid=joiner-command][data-key=install][data-done=true]"), 40000));
-      same("a person joining reads Home once a turn", m.reads().slice(before), ["?projects=team"]);
+      same("a person joining reads Home once a turn", m.reads().slice(before), [""]);
       same("step 2: install and sign-in done, the crew not yet",
            await m.id("joiner-command").evaluateAll((els) => els.map((e) => [e.dataset.key, e.dataset.done])),
            [["install", "true"], ["login", "true"], ["crew", "false"]]);
