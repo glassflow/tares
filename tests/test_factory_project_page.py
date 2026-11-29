@@ -334,8 +334,8 @@ async def main():
             ck("identity and stage", a["id"] == px and a["name"] == "project-x"
                and a["goal"] == "A project for the test" and a["stage"] == "build"
                and a["stage_label"] == "Build", [a["id"], a["stage"], a["stage_label"]])
-            ck("state in words", a["state"] in ("building", "waiting_on_you")
-               and a["state_label"] in ("Building", "Waiting for you"), [a["state"], a["state_label"]])
+            ck("an open project has no state tag: nothing is worked out from its tickets (TR-1831)",
+               a["state"] == "open" and a["state_label"] == "", [a["state"], a["state_label"]])
 
             ms = {m["name"]: m for m in a_ms}
             ck("two milestones in order with their goals, checks, numbers and done flag",
@@ -530,14 +530,16 @@ async def main():
             store.set_project_kind(pw, "software_factory")
             e = (await cx.get(f"/api/factory/projects/{pw}"))
             ck("a draft factory project opens like any other (TR-1832)", e.status_code == 200, e.status_code)
+            ck("and says it is a draft, from its own status", e.json()["state"] == "draft"
+               and e.json()["state_label"] == "Draft", [e.json()["state"], e.json()["state_label"]])
             store.update_project(pw, status="active")
             ck("and so does the same project once its spec is complete", (await cx.get(f"/api/factory/projects/{pw}")).status_code == 200)
             store.set_project_kind(pw, None)
 
             print("== closing ==")
             m = (await cx.get(f"/api/factory/projects/{pm}")).json()
-            ck("it is done, finished and not yet closed: state ready to close", m["stage"] == "done"
-               and m["state"] == "ready_to_close" and m["state_label"] == "Ready to close", [m["stage"], m["state"]])
+            ck("it is done, finished and not yet closed: at the Done stage, still open", m["stage"] == "done"
+               and m["state"] == "open" and m["state_label"] == "", [m["stage"], m["state"]])
             r = await cx.post(f"/api/projects/{pm}/finish", json={"words": "done"})
             m = (await cx.get(f"/api/factory/projects/{pm}")).json()
             ck("once closed it is finished", r.status_code == 200

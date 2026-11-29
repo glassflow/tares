@@ -83,7 +83,7 @@ async def main():
         ck("its Later action names the project", {"label": "Later", "primary": False, "do": "later",
                                                   "project": uid} in card.get("actions", []), card)
         ck("later is a verb the home knows", "later" in fh.ACTIONS)
-        ck("and it is a project row", uid in [p["id"] for p in h["projects"]])
+        ck("and it counts as open", h["project_count"] == 1, h["project_count"])
 
         print("== Later takes it off the home ==")
         r = await call("POST", f"/api/projects/{uid}/later", {"later": True})
@@ -91,7 +91,7 @@ async def main():
         ck("its status is later", store.get_project(uid)["status"] == "later")
         h = await home()
         ck("no Ready to start card", f"ready_to_start:{uid}" not in {i["id"] for i in h["waiting_for_you"]})
-        ck("no project row", uid not in [p["id"] for p in h["projects"]])
+        ck("not counted as open", h["project_count"] == 0, h["project_count"])
         ck("counted apart, not as finished", h["later_count"] == 1 and h["finished_count"] == 0,
            (h["later_count"], h["finished_count"]))
         r = await call("POST", f"/api/projects/{uid}/later", {"later": True})
@@ -100,8 +100,8 @@ async def main():
         print("== it is under Later in All projects, and on its page ==")
         r = await call("GET", "/api/factory/projects")
         row = next(p for p in r.json()["projects"] if p["id"] == uid)
-        ck("state later, labelled Later, kept for later", row["state"] == "later" and row["state_label"] == "Later"
-           and row["meta"].startswith("Kept for later"), row)
+        ck("state later, labelled Later, with when it last moved", row["state"] == "later" and row["state_label"] == "Later"
+           and row["meta"].startswith("Active"), row)
         ck("counted under later", r.json()["counts"]["later"] == 1, r.json()["counts"])
         r = await call("GET", f"/api/factory/projects/{uid}")
         d = r.json()
@@ -112,8 +112,8 @@ async def main():
         r = await call("POST", f"/api/projects/{uid}/later", {"later": False})
         ck("started", r.status_code == 200 and store.get_project(uid)["status"] == "active", r.text)
         h = await home()
-        ck("Ready to start again, and a row", f"ready_to_start:{uid}" in {i["id"] for i in h["waiting_for_you"]}
-           and uid in [p["id"] for p in h["projects"]] and h["later_count"] == 0)
+        ck("Ready to start again, and open", f"ready_to_start:{uid}" in {i["id"] for i in h["waiting_for_you"]}
+           and h["project_count"] == 1 and h["later_count"] == 0)
         d = (await call("GET", f"/api/factory/projects/{uid}")).json()
         ck("its page offers Later again", d["later"] is False and d["can_later"] is True)
 

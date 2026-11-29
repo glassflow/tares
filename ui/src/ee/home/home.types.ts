@@ -3,8 +3,8 @@
 // console (core) owns them, in src/slotProps.ts and editions/factory/home.types.ts, because core
 // renders the slots and may not import this folder; the ee components take them from here.
 export type {
-  HomeAction, HomeArea, HomeCrewLimit, HomeData, HomeHiddenProject, HomeItem, HomeProject, HomeProjectRow, HomeRef,
-  HomeSample, HomeTeamCrew, HomeWaitingOn, ProjectsView, TeamHomeHandler,
+  HomeAction, HomeArea, HomeCrewLimit, HomeData, HomeItem, HomeRef,
+  HomeSample, HomeTeamCrew, HomeWaitingOn, TeamHomeHandler,
   HomeCrewLimitProps, HomeReposProps,
   HomeRun, HomeTeamActionsProps, HomeTeamCrewsProps, HomeWaitingOnProps, HomeWaitingProps,
 } from "@/editions/factory/home.types";

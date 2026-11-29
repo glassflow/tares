@@ -10,7 +10,8 @@ The cell has three people and every kind of item, on two projects:
 
   - Shop (Kim leads, handed over to Kim's crew): a spec question to Alex, a grant waiting for
     Alex, a desk question to Alex, a refused command, a batch of the crew's answers, a milestone
-    whose person check is open, a pull request the merge queue asks Kim to merge, a builder stuck
+    whose person check is open (no item since TR-1835), a pull request the merge queue asks Kim to
+    merge, a builder stuck
     on a prompt in its terminal, and a builder whose old session was left waiting while its new
     one works (not stuck);
   - Atlas (Alex leads): its spec complete and nobody building it (Ready to start), and a question;
@@ -193,8 +194,10 @@ async def main():
         homes = {who: await home(who) for who in PEOPLE}
         kinds = {i["kind"] for w in homes.values() for i in w}
         ck("every kind of item is on someone's Home",
-           kinds >= {"question", "grant", "desk", "milestone_to_check", "prs_to_review", "ready_to_start", "terminal"},
+           kinds >= {"question", "grant", "desk", "prs_to_review", "ready_to_start", "terminal"},
            sorted(kinds))
+        ck("a milestone whose person check is open is no item: the orchestrator brings it (TR-1835)",
+           "milestone_to_check" not in kinds, sorted(kinds))
         terminal = {i["holds_up"]: i for i in homes["kim"] if i["kind"] == "terminal"}
         ck("Kim's Home has her stuck builder on Shop and her orchestrator on every project",
            sorted(terminal) == ["k-orchestrator", "shop-build-m1"]

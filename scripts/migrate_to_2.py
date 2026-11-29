@@ -1493,6 +1493,15 @@ class Copier:
         # coordination_calls, when 1.61.0's sessions table never caught up (its readers scanned
         # DuckDB): counted again by the rebuild step, from every line the output holds
         self.coordination_recount = "sessions_caught_up" not in marks(cell)
+        # the crew that asked each open desk item (TR-1835): 2.0 writes it when a question is asked,
+        # 1.61.0 never did, so an open item is placed here from its station, where one is known
+        placed = desk_crews(self.out)
+        if placed:
+            dk = self.out.t("desk_items")
+            with self.out.engine.begin() as conn:
+                for did, (cid, pid) in placed.items():
+                    conn.execute(sa.update(dk).where(dk.c.id == did).values(crew_id=cid, crew_person_id=pid))
+            self.report.append(f"open desk items placed with the crew that asked them: {len(placed)}")
 
     def coordination_counts(self, is_coordination) -> Counter:
         """{session: coordination calls} over every tool_use line of the output: its table rows and
@@ -1731,6 +1740,39 @@ def lines_checksum(engine, dialect, t, skip: set, nul: bool) -> tuple[int, str]:
     return k, h.hexdigest()
 
 
+def desk_crews(out: "Out") -> dict[str, tuple[str, str | None]]:
+    """{desk item id: (crew id, its person)} for the open desk items of the output with no crew yet
+    whose station (else asked_by) a crew has a station of: the crew of the item's own person first,
+    then the one that saw the station last, as 2.0's store.crew_of_station places a new one. An
+    item no crew has a station of is left out: the console falls back to who put it on the desk."""
+    dk, ss, cr = out.t("desk_items"), out.t("session_stations"), out.t("crews")
+    with out.engine.connect() as c:
+        items = c.execute(select(dk.c.id, dk.c.station, dk.c.asked_by, dk.c.person_id).where(
+            dk.c.state == "open", dk.c.crew_id.is_(None))).all()
+        if not items:
+            return {}
+        rows = c.execute(select(ss.c.station, cr.c.id, cr.c.person_id, func.max(ss.c.seen_at))
+                         .select_from(cr.join(ss, ss.c.crew_id == cr.c.id))
+                         .group_by(ss.c.station, cr.c.id, cr.c.person_id)).all()
+    by: dict[str, list] = defaultdict(list)
+    for station, cid, pid, seen in rows:
+        by[station].append((cid, pid, seen))
+    out_: dict[str, tuple] = {}
+    for did, station, asked_by, person in items:
+        found = by.get(station or "") or by.get(asked_by or "")
+        if not found:
+            continue
+        me = person or "local"
+        def seen(v) -> float:
+            if isinstance(v, str):
+                with contextlib.suppress(ValueError):
+                    v = datetime.fromisoformat(v)
+            return utc(v).timestamp() if isinstance(v, datetime) else 0.0
+        cid, pid, _ = min(found, key=lambda x: (x[1] != me, -seen(x[2]), x[0]))
+        out_[did] = (cid, pid)
+    return out_
+
+
 def verify(cell: Cell, out: Out, args, expected: dict | None, rebuilt: set) -> list[str]:
     """Every difference, each naming its table ([] when the output is what the input gives)."""
     fails = []
@@ -1805,6 +1847,11 @@ def verify(cell: Cell, out: Out, args, expected: dict | None, rebuilt: set) -> l
         fails.append(f"sessions: sources other than claude_code are left: {srcs}")
     if flags:
         fails.append(f"session_lines: {flags} line(s) without the default render flags")
+    # every open desk item a crew can be found for has it (TR-1835)
+    left = desk_crews(out)
+    if left:
+        fails.append(f"desk_items: {len(left)} open item(s) a crew asked, with no crew_id "
+                     f"(first {sorted(left)[0]})")
     # a milestone is done when its tickets say so, and only then (TR-1839)
     want_done = set(milestones_done(out))
     mt = out.t("milestones")

@@ -100,7 +100,7 @@ ROUTES = [
     ("brain", "/api/brain", lambda d: d["configured"] and d["repos"]),
     ("setup_progress", "/api/factory/setup/progress", lambda d: d["total"] > 0 and d["projects"] > 0),
     # Home (editions/factory/FactoryHome.api.ts)
-    ("home", "/api/home", lambda d: d["projects"] and d["waiting_for_you"] and d["crew"]["members"]),
+    ("home", "/api/home", lambda d: d["project_count"] and d["waiting_for_you"] and d["crew"]["members"]),
     ("answers", "/api/answers", lambda d: d["answers"]),
     ("answer_item", "/api/answers?item={item}", lambda d: d["answers"]),
     # Projects and one project (FactoryProjects.api.ts, FactoryProject.api.ts, ProjectRoute.tsx,

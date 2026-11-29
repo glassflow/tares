@@ -18,11 +18,11 @@ import { useSample } from "../sample";
 import { usePagePolling } from "../usePagePolling";
 import { CopyCommand, StartChecklistHidden } from "../StartChecklist";
 import {
-  acceptMilestone, allowDesk, approveMerge, deskReply, finishProject, getAnsweredToday, getAnswerTo, getHome, keepAssumption, keepForLater,
+  allowDesk, approveMerge, deskReply, finishProject, getAnsweredToday, getAnswerTo, getHome, keepAssumption, keepForLater,
   type AllowedGrant,
 } from "./FactoryHome.api";
 import type {
-  HomeAction, HomeAnswered, HomeCrewMember, HomeData, HomeItem, HomeSample, HomeVerb, ProjectsView, TeamHomeHandler,
+  HomeAction, HomeAnswered, HomeCrewMember, HomeData, HomeItem, HomeSample, HomeVerb, TeamHomeHandler,
 } from "./home.types";
 import { CHOICE, FOCUS_ROW, FocusLabel, FocusNote, parseFocus, sameItem, splitFocus, VIA } from "./homeFocus";
 import { HOME_SAMPLES } from "./homeSamples";
@@ -80,7 +80,7 @@ type OnAction = (a: HomeAction, item?: HomeItem) => void;
 const BUSY_LABEL: Partial<Record<HomeVerb, string>> = {
   keep_assumptions: "Keeping...", keep_batch: "Keeping...", allow: "Allowing...", close: "Closing...", agree: "Agreeing...",
   answer: "Sending...", choose: "Sending...", decline: "Declining...", later: "Moving...",
-  approve_merge: "Approving...", accept_milestone: "Accepting...",
+  approve_merge: "Approving...",
 };
 
 function ActionButton({ action, item, onAction, state, top }: {
@@ -389,7 +389,7 @@ export function FactoryHomeView({ data, onAction, rows, notice, panels, focus, f
           <WaitingBlock data={data} onAction={onAction} rows={rows} panels={panels} focus={focus} />
           <AnsweredToday answers={answered} />
           {isTeam(data) && <Slot name="home.waitingOn" entries={data.you_are_waiting_on ?? []} />}
-          {data.plan_command && data.projects.length === 0 && data.finished_count === 0 && !data.later_count && (
+          {data.plan_command && data.project_count === 0 && data.finished_count === 0 && !data.later_count && (
             <PlanFirst command={data.plan_command} />
           )}
         </div>
@@ -662,12 +662,6 @@ export function useHomeActions(live: boolean, changed: (done?: Done) => void) {
       // the merge queue's question, answered on the pull request it is about (TR-1450)
       const queue = typeof a.queue === "string" ? a.queue : "";
       if (queue) void run(item, "approve_merge", () => approveMerge(queue), "Approved. Tares merges it in a moment.", () => {});
-    } else if (a.do === "accept_milestone") {
-      const project = String(a.project ?? item.project?.id ?? "");
-      const milestone = typeof a.milestone === "string" ? a.milestone : "";
-      if (project && milestone) {
-        void run(item, "accept_milestone", () => acceptMilestone(project, milestone), "Accepted. The next milestone can start.", () => {});
-      }
     } else if (a.do === "answer") {
       // a spec question is the team's part: without it there is no box to open, so the row says what is missing
       if (live && typeof a.desk !== "string" && a.project && a.question && !team.current) {
@@ -763,7 +757,7 @@ function SampleHome({ sample, all, focus }: { sample: string; all: Record<string
   else if (sample === "error") {
     body = <FactoryHomeError key={tries} onRetry={() => setTries((n) => n + 1)} />;
   }
-  else body = <FactoryHomeView data={sampleData(all[sample])} onAction={onAction} rows={rows} panels={panels} focus={focus} />;
+  else body = <FactoryHomeView data={all[sample]} onAction={onAction} rows={rows} panels={panels} focus={focus} />;
   return (
     <>
       {body}
@@ -772,8 +766,6 @@ function SampleHome({ sample, all, focus }: { sample: string; all: Record<string
     </>
   );
 }
-
-const sampleData = (s: HomeSample): HomeData => (typeof s === "function" ? s("mine") : s);
 
 /** What the page shows at once after a change, until the daemon's own answer catches up. */
 interface Overlay { items: Set<string>; later: Set<string>; until: number }
@@ -786,23 +778,8 @@ function hhmm(d: Date): string {
 let answeredWarned = false;
 
 function LiveHome({ focus }: { focus?: string }) {
-  // A person joining also needs the team's projects, hidden ones included, so their view asks for the Team
-  // list; everyone else asks what Home always asked. When an answer says the other view applies, that one is
-  // read at once; every read after it is a single call again.
-  const view = React.useRef<ProjectsView>();
-  const { data, error, reload } = usePagePolling(async () => {
-    const asked = view.current;
-    const home = await getHome(asked);
-    const want: ProjectsView | undefined = joinerShows(home) ? "team" : undefined;
-    if (want === asked) return home;
-    try {
-      const again = await getHome(want);
-      view.current = want;
-      return again;
-    } catch {
-      return home;   // the first read worked, so show it; the next poll asks for the other list again
-    }
-  }, POLL_MS);
+  // One read: a person joining gets the team's projects in `joiner.team` of the same answer (TR-1831).
+  const { data, error, reload } = usePagePolling(getHome, POLL_MS);
   // What the record says of the item a link named, read once it is known not to wait: with the first home
   // read, and again when the row leaves the list (it was just answered). Nothing shows before the read lands.
   const [recorded, setRecorded] = React.useState<{ id: string; answer: HomeAnswered | null }>();

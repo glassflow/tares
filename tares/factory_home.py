@@ -33,13 +33,10 @@ CACHE_SECONDS = 5
 # project ready to close; `grant` (a grant waiting for your consent) and `desk` (a desk item
 # addressed to you) come with teams; `rule` is a rule the crew proposes (TR-1275)
 KINDS = ("prs_to_review", "ready_to_start", "calls_to_confirm", "question", "permission",
-         "milestone_to_check", "signoff", "grant", "desk", "rule", "terminal")
+         "signoff", "grant", "desk", "rule", "terminal")
 # what a button does on the page when it is not a link
 ACTIONS = ("copy", "keep_assumptions", "keep_batch", "allow", "answer", "agree", "decline", "close", "later",
-           "approve_merge", "accept_milestone")
-
-STATE_LABEL = status_words.PROJECT_STATE
-_STATE_ORDER = {"waiting_on_you": 0, "building": 1, "not_started": 2, "ready_to_close": 3}
+           "approve_merge")
 
 ROLE_LINE = {"orchestrator": "Hands out work and brings you what needs you.",
              "reviewer": "Reviews every pull request before you see it.",
@@ -185,82 +182,6 @@ def with_icons(store, items: list[dict]) -> list[dict]:
     icons = {p["id"]: p["icon"] for p in store.list_projects() if p.get("icon")}
     return [{**i, "project": {**i["project"], "icon": icons[i["project"]["id"]]}}
             if i.get("project") and i["project"]["id"] in icons else i for i in items]
-
-
-# ── projects ──────────────────────────────────────────────────────────────────
-
-_ASKS = ("permission", "question", "desk")   # the crew is held up until the person answers
-
-
-def project_state(p: dict, tickets: list[dict], handover: dict | None, waiting: list[dict]) -> str:
-    """building, waiting_on_you, not_started or ready_to_close, in this order of precedence."""
-    prog = factory_mod.progress(tickets)
-    if factory_mod.ready_to_close(p, tickets):
-        return "ready_to_close"
-    if prog["merged"] == 0 and prog["closed"] == 0 and prog["doing"] == 0:
-        return "not_started"
-    mine = [w for w in waiting if (w.get("project") or {}).get("id") == p["id"]]
-    # a ticket whose pull request waits for the person's merge is not the crew's work any more
-    yours = {ref for w in mine if w["kind"] == "prs_to_review" for ref in w.get("tickets") or ()}
-    doing = sum(1 for t in tickets if factory_mod.state_of(t) in ("in progress", "in review", "changes asked")
-                and factory_mod.label(t) not in yours)
-    if (mine and doing == 0) or any(w["kind"] in _ASKS for w in mine):
-        return "waiting_on_you"
-    return "building"
-
-
-def _short(repo: str | None) -> str | None:
-    return repo.rsplit("/", 1)[-1] if repo else None
-
-
-def _current_milestone(milestones: list[dict], tickets: list[dict]) -> dict | None:
-    """The first milestone with a ticket not done (canceled counts as done), as the project page
-    reads it."""
-    def done(t):
-        return t["stage"] in ("merged", "shipped") or t["status"] in factory_mod.DONE_STATUSES
-    for m in milestones:
-        if any(not done(t) for t in tickets if t["milestone"] == m["id"]):
-            return m
-    return None
-
-
-def project_row(p: dict, tickets: list[dict], handover: dict | None, waiting: list[dict],
-                stations: list[dict], now, milestones: list[dict] | None = None) -> dict:
-    """A project as the home page and the projects page list it. `milestones` is the project's
-    milestones in order (store.milestones_by_project); without them the row has no milestone line."""
-    state = project_state(p, tickets, handover, waiting)
-    prog = factory_mod.progress(tickets)
-    names = [_short(r.get("name")) for r in (handover or {}).get("repos") or []]
-    names = [n for n in names if n]
-    if not names:
-        names = [_short(t.get("repo") or (t.get("pr") or {}).get("repo")) for t in tickets]
-    repos = list(dict.fromkeys(n for n in names if n))
-    builders = sum(1 for s in stations if s["role"] == "builder" and s["project"] == p["id"]
-                   and s["state"] != "ended")
-    at = _dt(factory_mod.activity_at(p.get("updated_at"), tickets))
-    ago = plain_ago(at, now)
-    milestones = milestones or []
-    if state == "ready_to_close":
-        milestone = "Ready to close"
-    elif state == "not_started" and milestones:
-        milestone = _count(len(milestones), "milestone")
-    else:
-        cur = _current_milestone(milestones, tickets)
-        milestone = (f"Now on {cur['name']}" if cur
-                     else _count(len(milestones), "milestone") if milestones else None)
-    meta = [_count(builders, "builder")] if builders else []
-    meta += [", ".join(repos)] if repos else []
-    meta += ["active " + ago] if ago else []
-    return {"id": p["id"], "name": p["name"], "icon": p.get("icon"), "goal": p.get("goal") or "",
-            "state": state,
-            "state_label": STATE_LABEL[state], "milestone": milestone,
-            # merged only for a merge; queued (waits on a ticket) and stuck (a station stopped) apart
-            "tickets": {**{k: prog[k] for k in ("merged", "closed", "queued", "stuck", "total")},
-                        "label": status_words.count_line(prog)},
-            "repos": repos, "builders": builders, "last_activity_at": _iso(at),
-            "last_activity": ago or None, "meta": " · ".join(meta),
-            # whether this caller may close it is the screen's to add (caller_owns)
-            "can_close": state == "ready_to_close"}
 
 
 # ── the crew ──────────────────────────────────────────────────────────────────
@@ -615,10 +536,12 @@ def joiner_block(store, fx, request, stations: list[dict], settings: dict,
     return out
 
 
-def joiner_team(store, stations: list[dict], open_ps: list[dict], me: str) -> dict:
-    """What a person joining sees of the team (TR-1646): {people, projects}. `stations` and
+def joiner_team(store, stations: list[dict], open_ps: list[dict], me: str, hidden=()) -> dict:
+    """What a person joining sees of the team (TR-1646): {people, projects, private}. `stations` and
     `open_ps` are the ones the caller may see. The unclaimed `local` is listed among the people
-    only once a station of theirs has reported, and never as a lead or a member."""
+    only once a station of theirs has reported, and never as a lead or a member. `private` stands
+    for each open private project the caller is not on (`hidden`): only whom to ask, its lead.
+    Built only for a person joining: their start steps list these projects (TR-1831)."""
     rows: dict = {}
     for s in stations:
         rows.setdefault((s.get("person") or {}).get("id"), []).append(s)
@@ -646,18 +569,26 @@ def joiner_team(store, stations: list[dict], open_ps: list[dict], me: str) -> di
         lead = p.get("lead_person_id")
         on = [named[m["person_id"]] for m in members.get(p["id"], [])
               if m["person_id"] != lead and m["person_id"] in named]
-        projects.append({"id": p["id"], "name": p["name"], "lead": named.get(lead),
-                         "members": sorted(on, key=by_name)})
-    return {"people": people, "projects": projects}
+        projects.append({"id": p["id"], "name": p["name"], "icon": p.get("icon"),
+                         "goal": p.get("goal") or "", "scope": p.get("scope") or "team",
+                         "lead": named.get(lead), "members": sorted(on, key=by_name)})
+    # a lead the cell does not name (the unclaimed local, a person who left) is no lead, as above
+    private = [{"lead": {"name": named[p["lead_person_id"]]["name"]} if p.get("lead_person_id") in named
+                else None}
+               for p in (store.list_projects(ids=hidden, kind="software_factory",
+                                             status_not_in=("done", "later")) if hidden else [])]
+    return {"people": people, "projects": projects, "private": private}
 
 
 def home(store, fx, now, credential_key: str = "open", request=None, hidden=None) -> dict:
-    """Everything the home page shows, from one read of the projects, their tickets, the stations,
+    """Everything the home page shows, from one read of the open projects' tickets, the stations,
     the plan and the desk. On a cell with more than one person, `fx.team_home(request)` adds what
     is addressed to the caller's person (TR-739); its keys replace the single-person ones.
     `joiner` says whether the caller is joining a factory someone else set up (TR-1719); if so,
     `start` holds a new member's steps and `joiner.team` the people and open projects (TR-1646).
-    `hidden` is the caller's hidden project ids when the caller of this has read them already."""
+    Home lists no projects (TR-1275): `project_count` says whether there are any open ones, and no
+    project row is built (TR-1831). `hidden` is the caller's hidden project ids when the caller of
+    this has read them already."""
     fx = for_caller(fx, request)
     stations = fx.stations() if fx else []
     settings = fx.settings() if fx else factory_mod.crew_effective(factory_mod.CREW_DEFAULTS)
@@ -670,28 +601,15 @@ def home(store, fx, now, credential_key: str = "open", request=None, hidden=None
     open_ps = [p for p in projects if p["status"] not in ("done", "later")]
     later_count = sum(1 for p in projects if p["status"] == "later")
     ids = [p["id"] for p in open_ps]
+    # the crew card's "Working on" and the headline's count of tickets at work read these
     tickets = store.tickets_by_project(ids)
-    milestones = store.milestones_by_project(ids)
     desk = [d for d in store.list_desk("open", None) if d.get("project") not in hidden]
     waiting = with_icons(store, caller_waiting(store, fx, now, request, hidden, team))
     if team:
         team = {**team, "waiting_for_you": waiting}
     # a person's home never counts another person's desk item, licence or not (core, TR-1048)
     mine_desk = _cut(fx, "own_desk", request, desk)
-    owners = owners_mod.Owners(store)
     who = _caller(store, fx, request)
-    handovers = store.handovers_by_project(ids)
-    rows = []
-    for p in open_ps:
-        row = project_row(p, tickets[p["id"]], handovers.get(p["id"]), waiting, stations, now,
-                          milestones[p["id"]])
-        row["can_close"] = row["can_close"] and caller_owns(store, fx, request, p, owners, who)
-        rows.append(row)
-    rows.sort(key=lambda r: (_STATE_ORDER[r["state"]],
-                             -(_dt(r["last_activity_at"]) or datetime.fromtimestamp(0, timezone.utc)).timestamp()))
-    if team:   # the team's project list: lead, members, scope, Mine and Team (TR-739)
-        team = {**team, **fx.team_projects(request, open_ps, tickets, rows, projects_view(request), now,
-                                                  team["waiting_for_you"])}
     # on a team cell "Your crew" is the caller's own crew; the others are the side column's rows
     # and so are its open questions and the count of tickets at work: the caller's person's, not the cell's
     mine = _cut(fx, "own_stations", request, stations)
@@ -706,12 +624,12 @@ def home(store, fx, now, credential_key: str = "open", request=None, hidden=None
     working = sum(factory_mod.progress(ts)["doing"] for ts in own.values())
     joiner = joiner_block(store, fx, request, stations, settings, who, mine)
     if joiner["joining"]:
-        joiner["team"] = joiner_team(store, stations, open_ps, who["me"])
+        joiner["team"] = joiner_team(store, stations, open_ps, who["me"], hidden)
     onboarding = _onboarding(store, fx, request, mine, settings)
     # `edition` is a fixed value kept for the console until its edition code goes (TR-1817)
     body = {"edition": "factory",
-            "headline": _headline(crew, rows, len(projects) - len(open_ps), working, waiting, silent),
-            "waiting_for_you": waiting, "waiting_total": len(waiting), "projects": rows,
+            "headline": _headline(crew, open_ps, len(projects) - len(open_ps), working, waiting, silent),
+            "waiting_for_you": waiting, "waiting_total": len(waiting), "project_count": len(open_ps),
             "finished_count": len(projects) - len(open_ps) - later_count, "later_count": later_count,
             "crew": crew,
             "plan": _plan(store, now, {p["id"]: p["name"] for p in projects}, hidden, fx, request),
@@ -726,13 +644,6 @@ def home(store, fx, now, credential_key: str = "open", request=None, hidden=None
     return body
 
 
-def projects_view(request) -> str:
-    """The `projects` query of GET /api/home: "team" or "mine" (the default, also for any other
-    value)."""
-    q = getattr(request, "query_params", None)
-    return "team" if q is not None and q.get("projects") == "team" else "mine"
-
-
 _cache: dict = {}
 _cache_lock = threading.Lock()
 _GEN = [0]      # bumped by clear_cache, so a read that was building then does not store
@@ -745,7 +656,7 @@ def credential_name(request) -> str:
 
 
 def _cache_key(store, request) -> tuple:
-    """One kept body per cell, caller and project view. The caller is the credential (its name, its
+    """One kept body per cell and caller. The caller is the credential (its name, its
     person and its own id), whether it is an admin, and whether it asked to read as the public
     (x-tares-viewer, which hides every private project from the cell's own credential): two keys of
     one name, or a key rebound to another person, never share a body addressed to one of them.
@@ -755,7 +666,7 @@ def _cache_key(store, request) -> tuple:
     headers = getattr(request, "headers", None) or {}
     return (id(store), cred.get("name") or "open", (cred.get("person") or {}).get("id"),
             cred.get("id"), "admin" in (getattr(state, "scopes", None) or []),
-            headers.get("x-tares-viewer") == "public", projects_view(request))
+            headers.get("x-tares-viewer") == "public")
 
 
 def clear_cache() -> None:
@@ -770,7 +681,7 @@ def drop_cache(store, request) -> None:
     now (the start block's hide and show)."""
     with _cache_lock:
         key = _cache_key(store, request)
-        for k in [k for k in _cache if k[:3] == key[:3]]:   # every project view of it
+        for k in [k for k in _cache if k[:3] == key[:3]]:   # every view of it (hidden projects)
             _cache.pop(k, None)
 
 

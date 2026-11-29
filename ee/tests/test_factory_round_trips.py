@@ -33,8 +33,9 @@ The rules:
   GROWS names it with the reason it grows; an entry in GROWS for a route that no longer grows fails. A
   route that makes fewer there is printed: a branch the grown cell's data does not reach.
 
-- SAME_ON_GROWN: the routes the crew polls every minute that must make exactly the same statements on
-  the grown cell (TR-1846, TR-1847), compared with IN lists folded (`statement_shape`).
+- SAME_ON_GROWN: the routes that must make exactly the same statements on the grown cell, compared
+  with IN lists folded (`statement_shape`): the Projects list and Home (TR-1831), and the routes the
+  crew polls every minute (TR-1846, TR-1847).
 
 - The waiting list of a project's page (TR-1832): the statements `factory_home.project_waiting` runs
   inside the project routes (WAITING), held to WAITING_BUDGET on both cells, each one naming its
@@ -64,7 +65,6 @@ SLACK_MIN = 2         # and by at least this many
 
 # Routes of the console that test_factory_page_times does not time, which TR-1828 counts.
 MORE_CONSOLE_ROUTES = [
-    ("home_team", "/api/home?projects=team", lambda d: d["projects"]),
     ("project_tickets_list", "/api/factory/tickets?project={p}&limit=25", lambda d: d["tickets"]),
     ("reviews_project", "/api/factory/reviews?project={p}", lambda d: isinstance(d, dict)),
     ("report_plain", "/api/factory/report", lambda d: isinstance(d, dict)),
@@ -127,12 +127,14 @@ def group_of(name: str) -> str:
 
 # The project page's waiting list (factory_home.project_waiting, TR-1832): the routes it is measured
 # in, and how many statements it may run there. Each builder reads its own project's rows: the open
-# spec questions, the grants waiting, the open desk, the stations stopped at a prompt, the merge
-# queue's asks, and the crews of the stations that asked on the desk.
+# spec questions, the grants waiting, the open desk (whom an item is from is on the item, TR-1835),
+# the stations stopped at a prompt and the merge queue's asks.
 WAITING = {"project": "p", "project_big": "bp"}
-# TR-1839: the Overview no longer reads milestone check results and acceptances, so the waiting list's
-# "Milestone to check" item reads them itself (two more); TR-1835 removes that item.
-WAITING_BUDGET = {"project": 8, "project_big": 8}
+WAITING_BUDGET = {"project": 5, "project_big": 5}
+
+# Routes that make exactly the same statements and round trips on the grown cell (TR-1831): a page
+# that reads only the projects' own rows and one grouped count of their tickets, never a ticket row,
+# whatever the number of projects and tickets.
 
 # Routes allowed to make more round trips on the grown cell, each with why. Empty since TR-1830: every
 # route reads each table once, whatever the size of the cell.
@@ -142,7 +144,9 @@ GROWS: dict = {}
 # order (TR-1846, TR-1847): what the crew reads every minute does not grow with the cell. A list of
 # ids bound into an IN (...) counts as one value: its length follows the caller's own rows (the
 # projects they lead), not the cell.
-SAME_ON_GROWN = {"crew_projects", "crew_projects_progress", "crew_my_work", "report_mine"}
+# Projects reads the projects, their hand-overs, members and people, and one grouped count of the
+# tickets; Home reads no project row (TR-1831).
+SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine"}
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
 _IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
@@ -160,10 +164,8 @@ def statement_shape(sql: str) -> str:
 # request"): {route: {table: (statements, why)}}. A route reading a table more often than named here fails.
 REPEATS: dict = {
     "home": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
-    "home_team": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "crew_crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
-    "projects": {"tickets": (3, "the tickets, their progress counted in SQL (a GROUP BY), and the repos of each project")},
     "project": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
                 "tickets": (2, "the project's tickets (a set), and the Milestones box's current milestone's own tickets, by milestone (TR-1839)")},
     "project_big": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
@@ -190,7 +192,8 @@ REPEATS: dict = {
 }
 
 # (statements, round trips) of each route on the factory seed, Postgres. Filled from a run with --record
-# (TR-1830, the read layer).
+# (TR-1830, the read layer). TR-1831: Projects, Home and the Tickets board read no waiting list and no
+# stations roll-up for the projects' states.
 BUDGET: dict = {
     "whoami": (1, 1),
     "licence": (2, 2),
@@ -198,14 +201,15 @@ BUDGET: dict = {
     "capabilities": (2, 2),
     "brain": (5, 5),
     "setup_progress": (10, 10),
-    "home": (20, 20),
+    "home": (18, 18),
     "answers": (5, 5),
     "answer_item": (5, 5),
-    "projects": (19, 21),
+    "projects": (7, 7),
     # TR-1838: the Pull requests box reads the project's rows of the pull request table (one more);
-    # TR-1839: the Milestones box reads its current milestone's own tickets (one more)
-    "project": (26, 26),
-    "project_big": (26, 26),
+    # TR-1839: the Milestones box reads its current milestone's own tickets (one more); TR-1835: the
+    # waiting list reads only what waits, and no milestone checks
+    "project": (21, 21),
+    "project_big": (21, 21),
     "milestone_summary": (12, 12),
     "other_project_summary": (7, 7),
     # TR-1838: the tab reads its pull requests with their tickets in one statement, no ticket list
@@ -218,11 +222,11 @@ BUDGET: dict = {
     "project_merge_queue": (16, 16),
     "project_docs": (7, 7),
     "project_doc_open": (7, 7),
-    "project_tickets": (19, 19),
+    "project_tickets": (11, 11),
     "ticket": (13, 13),
     "ticket_big": (17, 17),
-    "tickets": (19, 19),
-    "tickets_list": (19, 19),
+    "tickets": (11, 11),
+    "tickets_list": (11, 11),
     "reviews": (13, 13),
     "report": (12, 16),
     "crew": (15, 15),
@@ -253,8 +257,7 @@ BUDGET: dict = {
     "me_slack": (3, 3),
     "slack_bot_token": (2, 2),
     "slack_signing_secret": (2, 2),
-    "home_team": (20, 20),
-    "project_tickets_list": (19, 19),
+    "project_tickets_list": (11, 11),
     "reviews_project": (13, 13),
     "report_plain": (12, 16),
     # TR-1845: "mine" reads the project members instead of every ticket of the cell, and the

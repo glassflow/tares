@@ -170,10 +170,6 @@ class Team:
         as `own_stations`."""
         raise NotImplementedError
 
-    def team_projects(self, c, request, open_ps, tickets, rows, which, now, waiting) -> dict:
-        """The team's view of its projects for the caller, or {} when the cell has no team view."""
-        raise NotImplementedError
-
     # ── registration ──
     def register_routes(self, app, deps) -> None:
         """Add the team's HTTP routes to `app`. `deps` is the daemon's Deps (`app.state.deps`,
@@ -276,9 +272,6 @@ class SingleTeam(Team):
         o = owners_mod.Owners(c.store)
         return {pid: [t for t in ts if c.is_mine(t, me, by_id.get(pid), o)]
                 for pid, ts in tickets.items()}
-
-    def team_projects(self, c, request, open_ps, tickets, rows, which, now, waiting):
-        return {}
 
     def register_routes(self, app, deps):
         return None

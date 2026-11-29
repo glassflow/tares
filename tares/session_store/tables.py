@@ -819,6 +819,10 @@ desk_items = Table(
     Column("command", Text),
     Column("person_id", Text),
     Column("to_person_id", Text),
+    # the crew whose station asked, and that crew's person, written when it is asked (TR-1835):
+    # the waiting list's "From ..." reads them, never the Crew page's roll-up
+    Column("crew_id", Text),
+    Column("crew_person_id", Text),
 )
 Index("desk_items_state_project", desk_items.c.state, desk_items.c.project)
 

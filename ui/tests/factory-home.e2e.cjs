@@ -266,7 +266,7 @@ function cleanEnv(extra) {
         Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } } });
       });
       const page = await ctx.newPage();
-      const ctl = { fail: false, hold: null, reads: 0, finishes: [], keeps: [], allows: [], extra: [] };
+      const ctl = { fail: false, hold: null, reads: 0, finishes: [], closed: new Set(), keeps: [], allows: [], extra: [] };
       await page.route("**/api/home", async (route) => {
         ctl.reads++;
         if (ctl.hold) await ctl.hold;
@@ -275,7 +275,8 @@ function cleanEnv(extra) {
         const data = await res.json();
         const close = [];
         for (const name of ["Retry uploads", "Link counter"]) {
-          const p = data.projects.find((x) => x.name === name);
+          // Home lists no project (TR-1831): the seed's ids name them
+          const p = ids[name] && !ctl.closed.has(ids[name]) ? { id: ids[name] } : null;
           if (!p) continue;
           close.push({ id: `close:${p.id}`, kind: "signoff", label: "Ready to close", title: name, detail: "Every ticket of this project is finished.",
                        meta: "Waiting less than a minute", project: { id: p.id, name }, repo: null, from: null, since: new Date().toISOString(), waited: "just now",
@@ -285,6 +286,11 @@ function cleanEnv(extra) {
         // Retry uploads first and Link counter last, where the daemon put a project ready to close
         data.waiting_for_you = [...close.slice(0, 1), ...ctl.extra, ...data.waiting_for_you, ...close.slice(1)];
         await route.fulfill({ response: res, json: data });
+      });
+      // a project the daemon closed is no longer one to close
+      page.on("response", (r) => {
+        const m = /\/api\/projects\/([^/]+)\/finish$/.exec(new URL(r.url()).pathname);
+        if (m && r.request().method() === "POST" && r.ok()) ctl.closed.add(decodeURIComponent(m[1]));
       });
       page.on("request", (req) => {
         const u = new URL(req.url());

@@ -34,9 +34,9 @@ from fastapi import HTTPException, Request
 
 from .. import factory as factory_mod
 from ..envelope import now_utc
-from ..factory_home import _dt, for_caller, plain_ago, caller_waiting, team_of
+from ..factory_home import _dt, plain_ago
 from .factory_project import Turns, _pr_out, _review_out, ticket_state, who_words
-from .factory_projects import ORDER, row_for
+from .factory_projects import order_key, when_of
 from ..deps import Deps
 
 # the states a person can pick, in the order the page lists them, with the key each counts under
@@ -88,7 +88,6 @@ def register(app, h: Deps):
         if offset < 0:
             raise HTTPException(400, "offset is 0 or more")
         now = now_utc()
-        fx = h.fx
         hidden = h.hidden_ids()
         # a draft, a project being specced, lists its tickets like any other (TR-1832)
         projects = [p for p in store.list_projects()
@@ -99,21 +98,12 @@ def register(app, h: Deps):
         tickets_of = store.tickets_by_project(ids)
         milestones_of = store.milestones_by_project(ids)
 
-        # the projects in the order of the Projects page: what needs you first, finished last
-        # what waits for the caller, as their home has it (never another person's items)
-        # the stations are read once: the team home is handed the same roll-up (TR-1819)
-        stations = fx.stations() if fx else []
-        fxc = for_caller(fx, request)
-        waiting = caller_waiting(store, fxc, now, request, hidden, team_of(fxc, request, now, stations))
+        # the projects in the order of the Projects page: draft, open, later, finished, newest
+        # first within each, from the projects' own rows (TR-1831)
         handovers = store.handovers_by_project(ids)
-        ranked = []
-        for p in projects:
-            r = row_for(p, tickets_of[p["id"]], handovers.get(p["id"]), waiting, stations,
-                        now, milestones_of[p["id"]])
-            ranked.append(((ORDER[r["state"]],
-                            -(_dt(r["last_activity_at"]) or _EPOCH).timestamp()), p))
-        ranked.sort(key=lambda x: x[0])
-        projects = [p for _, p in ranked]
+        newest = {pid: max(filter(None, (_dt(t.get("updated_at")) for t in ts)), default=None)
+                  for pid, ts in tickets_of.items()}
+        projects.sort(key=lambda p: order_key(p, when_of(p, newest.get(p["id"]), handovers.get(p["id"]))))
 
         def cleaner(p):
             # the crew's folders stay on the crew's machine: a title that names one shows the repo
