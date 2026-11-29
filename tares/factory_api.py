@@ -579,7 +579,8 @@ async def _refresh_one(store, uid: str, t: dict, sem: "asyncio.Semaphore",
                                      "GitHub shows the pull request merged", "github", "github",
                                      now_utc())
         return cur, fields
-    cur, fields = await asyncio.to_thread(apply)
+    async with sem:      # a project's PRs hold at most this many of the loop's worker threads,
+        cur, fields = await asyncio.to_thread(apply)   # so a request's store call finds one free
     if cur is None:
         return
     if fields.get("stage") == "merged":
