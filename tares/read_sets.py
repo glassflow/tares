@@ -430,10 +430,12 @@ class Reads:
                     return got
         return None
 
-    def read_rows(self, db, name: str) -> list:
-        """Every Rows of set `name` the request has read, whatever it was asked at."""
+    def read_rows(self, db, name: str, whole: bool = False) -> list:
+        """Every Rows of set `name` the request has read, whatever it was asked at. `whole` keeps
+        only the sets that hold whole projects: not one ticket's, nor one station's."""
         return [got for key, got in list(self.kept.items())
-                if len(key) == 3 and key[0] == id(db) and key[1] == name and isinstance(key[2], Scope)]
+                if len(key) == 3 and key[0] == id(db) and key[1] == name and isinstance(key[2], Scope)
+                and not (whole and key[2].kind in ("ticket", "station"))]
 
     def rows(self, db, name: str, ask: Scope = CELL) -> Rows:
         s = SETS[name]

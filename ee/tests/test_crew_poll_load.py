@@ -133,6 +133,37 @@ async def main() -> int:
             if r is not None:
                 r["wait"] += time.perf_counter() - t
     pool._do_get = timed_get
+
+    import concurrent.futures
+
+    class TimedExecutor(concurrent.futures.ThreadPoolExecutor):
+        """The loop's worker threads (asyncio.to_thread), timing how long a request's store call
+        waits for a free one."""
+        running: dict = {}
+        held: list = []
+
+        def submit(self, fn, /, *args, **kwargs):
+            rec, t = req.get(), time.perf_counter()
+            inner = getattr(fn, "args", None)
+            name = getattr(inner[0], "__qualname__", repr(inner[0])) if inner else repr(fn)
+
+            def timed():
+                start = time.perf_counter()
+                if rec is not None:
+                    rec["thread"] += start - t
+                if start - t > 0.1:
+                    TimedExecutor.held.append((start - t, sorted(
+                        (f"{n} {(start - s0) * 1000:.0f} ms" for n, s0 in list(TimedExecutor.running.values())),
+                        key=lambda x: x)))
+                key = object()
+                TimedExecutor.running[key] = (name, start)
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    TimedExecutor.running.pop(key, None)
+            return super().submit(timed)
+    workers = TimedExecutor()
+    asyncio.get_running_loop().set_default_executor(workers)
     async with app.router.lifespan_context(app):
         root = {"Authorization": f"Bearer {pt.TOKEN}"}
         cx = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", timeout=120)
@@ -154,7 +185,7 @@ async def main() -> int:
               f"pool {pool.size()} + {pool._max_overflow}")
 
         async def call(path: str, recs: dict):
-            rec = {"wait": 0.0}
+            rec = {"wait": 0.0, "thread": 0.0}
             tok = req.set(rec)
             t = time.perf_counter()
             try:
@@ -166,6 +197,9 @@ async def main() -> int:
                 req.reset(tok)
             recs[path.replace(ids["p"], "{p}")].append((time.perf_counter() - t) * 1000)
             recs[("wait", path.replace(ids["p"], "{p}"))].append(rec["wait"] * 1000)
+            recs[("thread", path.replace(ids["p"], "{p}"))].append(rec["thread"] * 1000)
+            recs["slow"].append((time.perf_counter(), path.replace(ids["p"], "{p}"),
+                                 (time.perf_counter() - t) * 1000, rec["thread"] * 1000, rec["wait"] * 1000))
             recs[("status", path.replace(ids["p"], "{p}"))].append(status)
 
         async def run(name, stations, tick_every, aligned, tabs, tab_every, seconds):
@@ -214,7 +248,7 @@ async def main() -> int:
             wall = time.perf_counter() - w0
             lt.cancel()
             trips = wire.counts()["round_trips"] - t0
-            routes = [k for k in recs if isinstance(k, str)]
+            routes = [k for k in recs if isinstance(k, str) and k != "slow"]
             total = sum(len(recs[k]) for k in routes)
             print(f"\n== {name}: {stations} stations, {tabs} tabs, {wall:.0f} s: {total} requests "
                   f"({total / wall:.1f}/s), {trips / wall:.0f} round trips/s ==")
@@ -227,7 +261,15 @@ async def main() -> int:
                 bad = sum(s >= 500 for s in recs[("status", k)])
                 out[k] = {"n": len(ms), "p50": pct(ms, .5), "p95": pct(ms, .95), "wait_p95": pct(wt, .95), "bad": bad}
                 print(f"  {k:<44} n={len(ms):>4} p50 {pct(ms, .5):>6.0f} p95 {pct(ms, .95):>6.0f} ms | "
-                      f"pool wait p95 {pct(wt, .95):>6.1f} ms | 5xx {bad}")
+                      f"pool wait p95 {pct(wt, .95):>6.1f} ms | thread wait p95 {pct(recs[('thread', k)], .95):>6.1f} "
+                      f"ms | 5xx {bad}")
+            for w, names in TimedExecutor.held:
+                print(f"  a call waited {w * 1000:.0f} ms for a worker thread; the {len(names)} running: "
+                      + "; ".join(names[:40]))
+            TimedExecutor.held.clear()
+            for at, k, ms, th, wt in recs["slow"]:
+                if ms > (POLLED_P95 if k in TICK else CONSOLE_P95) and k not in FACTORY_OVER:
+                    print(f"  slow at {at - w0:6.1f} s: {k} {ms:.0f} ms (thread wait {th:.0f}, pool wait {wt:.0f})")
             res = {"routes": out, "wait_p95": pct(waits_all, .95), "lag_p95": pct(lag, .95), "lag_max": max(lag or [0]),
                    "on_loop": {w: n - on_loop_before.get(w, 0) for w, n in session_store.ON_LOOP.items()
                                if n > on_loop_before.get(w, 0)}}

@@ -215,6 +215,16 @@ def store_cases(store):
         for k in plain:
             ck(f"{k}: the same at {scope!r} as with no context", within[k] == plain[k], (within[k], plain[k]))
 
+    held = store.list_tickets("uc_r0")[0]
+    store.update_ticket(held["id"], holder="crew-builder")
+    with request(reads.STATION("crew-builder")) as ctx:
+        ctx.rows(store.sessions_db, "tickets", reads.STATION("crew-builder"))
+        part = [len(g) for g in ctx.read_rows(store.sessions_db, "tickets")]
+        got = store.milestone_statuses([held["milestone"]])
+    store.update_ticket(held["id"], holder=None)
+    ck("a milestone's tickets are not answered from a station's set, which holds only some of them",
+       part == [1] and len(got) == 3, (part, got))
+
     print("== a reader's answer is its caller's own ==")
     with request(reads.OPEN):
         t = store.list_tickets("uc_r0")

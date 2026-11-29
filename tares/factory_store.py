@@ -1098,8 +1098,9 @@ class FactoryStore:
                          "status": r["status"]} for r in rows]
         elif ctx is not None and ctx.on:
             # a CELL route (the Tickets board) that read the tickets of a list of projects: each set
-            # holds whole projects, so a milestone found in one has all its tickets there
-            for got in ctx.read_rows(self.sessions_db, "tickets"):
+            # holds whole projects, so a milestone found in one has all its tickets there (one
+            # ticket's or one station's set holds only some, and is passed over)
+            for got in ctx.read_rows(self.sessions_db, "tickets", whole=True):
                 rows = [r for r in got if r["milestone"] in want]
                 if {r["milestone"] for r in rows} == want:
                     return [{"project": r["project"], "milestone": r["milestone"], "id": r["id"],
