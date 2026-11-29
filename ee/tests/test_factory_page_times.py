@@ -425,16 +425,11 @@ async def fixtures(cx, made: dict) -> dict:
 
 
 def caches() -> list:
-    """Every in-process cache a page read can hit, as (name, the function that empties it). The home
-    cache is `factory_home`'s; the 7-day usage keep exists once TR-1627 has merged."""
+    """Every in-process cache a page read can hit, as (name, the function that empties it): the
+    Home cache, the one database read kept between requests (TR-1828, rule 4's exception), and
+    what another service answered. The kept week of usage is gone."""
     from tares import factory_home as fh
     out = [("factory_home.clear_cache", fh.clear_cache)]
-    try:
-        from tares import claude_usage
-        if hasattr(claude_usage, "clear_week_by_project"):
-            out.append(("claude_usage.clear_week_by_project", claude_usage.clear_week_by_project))
-    except ImportError:
-        pass
     from tares import github_credentials as gc   # the repo list GitHub gave, kept 5 minutes per credential
     out.append(("github_credentials._repos_cache", gc._repos_cache.clear))
     return out

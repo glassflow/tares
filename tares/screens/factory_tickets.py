@@ -33,7 +33,6 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request
 
 from .. import factory as factory_mod
-from .. import request_memo
 from ..envelope import now_utc
 from ..factory_home import _dt, for_caller, plain_ago, caller_waiting, team_of
 from .factory_project import Turns, _pr_out, _review_out, station_roles, ticket_state, who_words
@@ -71,7 +70,6 @@ def _ref_number(ref: str) -> int:
 def register(app, h: Deps):
     store = h.store
     @app.get("/api/factory/tickets")
-    @request_memo.page
     def factory_tickets(project: str | None = None, milestone: str | None = None,
                         state: str | None = None, q: str | None = None, sort: str = "new",
                         assignee: str | None = None,

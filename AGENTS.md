@@ -10,7 +10,9 @@ https://docs.glassflow.ai/tares; this file is about the repo itself.
   slack, projects, docs, tickets, milestones, standup, home, console), `deps.py` (the `Deps` every
   router and route module is given: the store, the projects and the caller helpers), `guard.py`
   (the auth guard), `cli.py` (`tares up`, `tares mcp`),
-  `store.py` (every read and write, on the session store), `session_store/` (SQLite or Postgres:
+  `store.py` (every read and write, on the session store; its readers answer from `read_sets.py`, where
+  each table is a set read once per request at the scope a route declares with `read_sets.route(...)`,
+  and nothing read outlives the request but Home, kept 5 seconds per caller in `factory_home.py`), `session_store/` (SQLite or Postgres:
   `tables.py` declares every table, the Alembic revisions make them, starting from `0001_baseline`;
   a table change edits both and the list in `tests/test_baseline.py`), `providers.py` and `models.py` (the model provider layer the
   standup, milestone and report summaries call), `mcp*.py` (the MCP proxy),
@@ -178,6 +180,8 @@ Every knob is a `TARES_*` variable read at start. The ones you will meet most:
 | `TARES_PLUGIN_DIR` | test hook: the Claude Code plugin `tares factory` and `python -m tares.crew` use instead of the one in the install or checkout |
 | `TARES_FAKE_STRAYS_DIR` | test hook: a folder whose `ps-table.json` (a list of process rows: pid, ppid, started, cmdline, session, cwd, crew) is the process table the strays scan reads (`tares factory doctor`, `crew status`, the watch); without the file the table is empty. `TARES_FAKE_PS_DIR` does the same when this is unset |
 | `TARES_FAKE_PS_DIR` | test hook: a folder a suite's fake `ps` (`tests/factory/fake-ps`) answers from, with `ps/<pid>.<field>` files and a `ps-list` file; the Python engine reads processes with psutil, which cannot see a fake `ps` on PATH, so with this set it reads those files instead of the machine's processes, and runs the `sort-hook` file once between `crew update`'s two spare checks; the strays scan (`tares/crew/strays.py`) reads `ps-table.json` there (a list of rows: pid, ppid, started, cmdline, session, cwd, crew), and an empty table when the file is missing |
+| `TARES_READS_STRICT` | test hook: `1` makes a read a route's scope does not cover (`tares/read_sets.py`) raise instead of running its own statement; the round-trip test runs with it |
+| `TARES_READS_TRACE` | test hook: `1` prints to stderr every set a request reads, every read outside its scope and every statement outside a set, with the code that made it |
 | `TARES_URL_LOG` | test hook: a file the Python crew engine appends each Tares request URL to, one per line; the idle wake scenarios read the file to check which addresses the watch asked for |
 
 `grep -rhoE "TARES_[A-Z_]+" tares/*.py | sort -u` is the authoritative list.

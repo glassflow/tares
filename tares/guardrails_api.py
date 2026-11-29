@@ -55,6 +55,8 @@ factory pair (403), and a pair of another project is 404 there.
 """
 from __future__ import annotations
 
+from . import read_sets as reads
+
 import re
 
 from fastapi import Body, HTTPException, Request, Response
@@ -249,6 +251,7 @@ def register(app, h: Deps):
         return {}
 
     @app.get("/api/factory/stations/{station}/launch")
+    @reads.route(reads.STATION, "station")
     def get_launch(station: str, request: Request, role: str = "", parent: str = "", parent_role: str = "",
                    project: str = "", repo: str = "", crew: str = "", orchestrator: str = "", human: str = "",
                    authorized_at: str = "", autonomy: str = "", cluster: str = "", model: str = "",

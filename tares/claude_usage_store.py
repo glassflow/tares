@@ -21,7 +21,7 @@ from sqlalchemy import (BigInteger, and_, bindparam, case, distinct, false, func
 from . import claude_usage_hourly as hourly
 from . import session_ingest
 from .pricing import cost_usd
-from .request_memo import kept
+from . import read_sets as reads
 from .session_store.tables import (project_sessions, session_meters, session_stations,
                                    session_usage, session_usage_hourly)
 
@@ -219,10 +219,17 @@ class ClaudeUsageStore:
             ).order_by(m.c.context_asked_at)).all()
         return [r[0] for r in rows]
 
-    @kept
     def session_meters(self, sessions: list[str]) -> dict[str, dict]:
         if not sessions:
             return {}
+        ctx = reads.current()
+        kept = ctx.kept.get((id(self.sessions_db), "station_meters")) if ctx is not None else None
+        if kept is not None and set(sessions) <= kept[0]:
+            # read with the stations' roll-up, in its one statement (TR-1828)
+            return {r.session: {"status": _json(r.status), "status_at": r.status_at,
+                                "context": _json(r.context), "context_at": r.context_at,
+                                "context_asked_at": r.context_asked_at}
+                    for s in sessions if (r := kept[1].get(s)) is not None}
         m = session_meters
         out: dict[str, dict] = {}
         for i in range(0, len(sessions), 500):
@@ -235,10 +242,19 @@ class ClaudeUsageStore:
                              "context_at": r[4], "context_asked_at": r[5]}
         return out
 
-    @kept
     def latest_rate_limits(self) -> tuple | None:
         """(when, rate_limits, person id or None) from the newest status line report that carried
-        the plan's limits."""
+        the plan's limits. Read once per request: the request's read context keeps the answer."""
+        ctx = reads.current()
+        key = (id(self.sessions_db), "latest_rate_limits")
+        if ctx is not None and ctx.on and key in ctx.kept:
+            return reads.own(ctx.kept[key])
+        got = self._latest_rate_limits()
+        if ctx is not None and ctx.on:
+            ctx.kept[key] = got
+        return reads.own(got)
+
+    def _latest_rate_limits(self) -> tuple | None:
         m = session_meters
         q = (select(m.c.status_at, m.c.status, m.c.status_person)
              .where(m.c.status.like('%"rate_limits"%'))

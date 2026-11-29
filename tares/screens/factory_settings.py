@@ -13,6 +13,7 @@ refuse it anyway, and the page dims its controls.
 """
 from __future__ import annotations
 
+
 import json
 import os
 import re
@@ -84,8 +85,10 @@ def register(app, h: Deps):
             if d.get("label") and d["label"] not in questions and d.get("project") not in hidden:
                 questions[d["label"]] = _text(d.get("question"))
         out = []
+        bodies = safe(store.grant_doc_bodies, {}) or {}     # one read for every grants doc (TR-1828)
         for doc_id, project in docs:
-            body = (safe(lambda: store.get_doc(None, doc_id), None) or {}).get("body") or ""
+            body = bodies[doc_id] if doc_id in bodies else (
+                safe(lambda: store.get_doc(None, doc_id), None) or {}).get("body") or ""
             lines = [m for m in (GRANT_LINE.match(x) for x in str(body).splitlines()) if m]
             for i, m in reversed(list(enumerate(lines))):   # newest line of a document first
                 words, day = m.group(1), m.group(2)

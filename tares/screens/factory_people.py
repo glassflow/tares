@@ -128,5 +128,5 @@ def register(app, h: Deps):
             if not ok:
                 h.licence_required(why)
             p = store.person_or_create(email, name, via="admin")
-        clear_cache()   # the kept Home and Crew pages name people
+        clear_cache()   # the kept Home names people
         return {"id": p["id"], "name": p["name"] or email, "email": p.get("email")}

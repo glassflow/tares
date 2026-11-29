@@ -19,6 +19,8 @@ A review round's "verified" and "not_verified" are the reviewer's own words, and
 """
 from __future__ import annotations
 
+from .. import read_sets as reads
+
 import asyncio
 import re
 from urllib.parse import quote
@@ -53,6 +55,7 @@ def _state_label(st: str) -> str:
 def register(app, h: Deps):
     store = h.store
     @app.get("/api/factory/projects/{uid}/tickets/{ref}")
+    @reads.route(reads.PROJECT, "uid")
     async def factory_ticket(uid: str, ref: str):
         """The whole ticket page in one read (404 for a project that is not a software factory
         project, for a draft, and for a ticket the project does not have)."""

@@ -22,6 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
 from . import claude_usage, factory_api, guardrails_api, guard, integrations_api, licence
+from . import read_sets as reads
 from . import loop as loop_mod
 from . import metrics as _metrics
 from . import morning_status as morning_mod
@@ -379,6 +380,9 @@ def make_app() -> FastAPI:
     licence.current(store, force=True)
 
     guard.install(app, deps)   # the auth guard (tares/guard.py); none while auth is off
+    # one read context per request (TR-1828), around the guard so the caller's read is one of its
+    # sets too; auth on or off
+    app.add_middleware(reads.ReadsMiddleware)
 
     # per-route timing in /metrics (TR-652): added after every other middleware so it is the
     # outermost one and times auth rejections too

@@ -23,6 +23,10 @@ from . import status_words
 from . import crew_onboarding, start_steps
 from .envelope import now_utc
 
+# Home is kept for CACHE_SECONDS per caller: the one exception to "nothing read is kept between
+# requests" (TR-1828, rule 4). Without it Home misses its 250 ms under the factory-like load
+# (ee/tests/test_crew_poll_load.py); the plan's PR 3, Home's sets in one statement, is what would
+# take it away. A change a person makes clears it (`clear_cache`), so they see it on the next read.
 CACHE_SECONDS = 5
 
 # the kinds of waiting item; `permission` is a desk item asking to run a command, `signoff` a
@@ -719,11 +723,6 @@ def home(store, fx, now, credential_key: str = "open", request=None, hidden=None
     return body
 
 
-_cache: dict = {}
-_cache_lock = threading.Lock()
-_GEN = [0]      # bumped by clear_cache, so a read that was building then does not store
-
-
 def projects_view(request) -> str:
     """The `projects` query of GET /api/home: "team" or "mine" (the default, also for any other
     value)."""
@@ -731,49 +730,51 @@ def projects_view(request) -> str:
     return "team" if q is not None and q.get("projects") == "team" else "mine"
 
 
-def _cache_key(store, request, page: str = "home") -> tuple:
-    """One kept body per cell, caller, page and project view. The caller is the credential (its
-    name, its person and its own id), whether it is an admin, and whether it asked to read as the
-    public (x-tares-viewer, which hides every private project from the cell's own credential): two
-    keys of one name, or a key rebound to another person, never share a body that is addressed to
-    one of them. `drop_cache` reads the first three."""
+_cache: dict = {}
+_cache_lock = threading.Lock()
+_GEN = [0]      # bumped by clear_cache, so a read that was building then does not store
+
+
+def credential_name(request) -> str:
+    """The name of the request's credential ("open" with auth off): whose Start checklist."""
+    cred = getattr(getattr(request, "state", None), "credential", None) or {}
+    return cred.get("name") or "open"
+
+
+def _cache_key(store, request) -> tuple:
+    """One kept body per cell, caller and project view. The caller is the credential (its name, its
+    person and its own id), whether it is an admin, and whether it asked to read as the public
+    (x-tares-viewer, which hides every private project from the cell's own credential): two keys of
+    one name, or a key rebound to another person, never share a body addressed to one of them.
+    `drop_cache` reads the first three."""
     state = getattr(request, "state", None)
     cred = getattr(state, "credential", None) or {}
     headers = getattr(request, "headers", None) or {}
     return (id(store), cred.get("name") or "open", (cred.get("person") or {}).get("id"),
             cred.get("id"), "admin" in (getattr(state, "scopes", None) or []),
-            headers.get("x-tares-viewer") == "public", page, projects_view(request))
-
-
-def for_caller(fx, request):
-    """`fx` with the crew's settings and pacing read for the caller (a person's own over the
-    cell's default), so a screen shows what the caller saved. Unchanged without a request."""
-    bind = getattr(fx, "for_request", None)
-    return bind(request) if bind is not None and request is not None else fx
+            headers.get("x-tares-viewer") == "public", projects_view(request))
 
 
 def clear_cache() -> None:
-    """Forget every kept page (Home, Crew), so the next read shows a change made just now."""
+    """Forget every kept Home, so the next read shows a change made just now."""
     with _cache_lock:
         _GEN[0] += 1
         _cache.clear()
 
 
 def drop_cache(store, request) -> None:
-    """Forget the kept pages of the request's credential, so its next read shows a change made
-    just now (the start block's hide and show)."""
+    """Forget the kept Home of the request's credential, so its next read shows a change made just
+    now (the start block's hide and show)."""
     with _cache_lock:
         key = _cache_key(store, request)
-        for k in [k for k in _cache if k[:3] == key[:3]]:   # every page and project view of it
+        for k in [k for k in _cache if k[:3] == key[:3]]:   # every project view of it
             _cache.pop(k, None)
 
 
-def cached(page: str, store, request, make, hidden=frozenset()) -> dict:
-    """`make()`, the body of `page` for this caller, kept for CACHE_SECONDS. `hidden` is the ids of
-    the projects the caller cannot see."""
-    # the hidden projects are part of the key: one credential can read with more or less in view
-    # (`x-tares-viewer: public`), and a body is only for callers who see the same projects
-    key = (*_cache_key(store, request, page), frozenset(hidden))
+def _cached(store, request, make, hidden=frozenset()) -> dict:
+    """`make()`, Home for this caller, kept for CACHE_SECONDS. `hidden` is the ids of the projects
+    the caller cannot see: part of the key, as one credential can read with more or less in view."""
+    key = (*_cache_key(store, request), frozenset(hidden))
     with _cache_lock:
         hit = _cache.get(key)
         if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
@@ -787,15 +788,23 @@ def cached(page: str, store, request, make, hidden=frozenset()) -> dict:
     return out
 
 
+
+
+def for_caller(fx, request):
+    """`fx` with the crew's settings and pacing read for the caller (a person's own over the
+    cell's default), so a screen shows what the caller saved. Unchanged without a request."""
+    bind = getattr(fx, "for_request", None)
+    return bind(request) if bind is not None and request is not None else fx
+
+
 def build(store, fx=None, request=None, now=None) -> dict:
-    """GET /api/home: `home()` kept for 5 seconds per caller (the page polls every 15). A
+    """GET /api/home: `home()` kept for CACHE_SECONDS per caller (the page polls every 15). A
     caller who passes `now` (a test) gets a fresh read."""
     if now is not None:
         return home(store, fx, now, request=request)
-    name = _cache_key(store, request)[1]   # the credential's name: whose Start checklist
+    name = credential_name(request)     # whose Start checklist
     hidden = fx.hidden_ids() if fx else set()
-    return cached("home", store, request,
-                  lambda: home(store, fx, now_utc(), name, request, hidden), hidden)
+    return _cached(store, request, lambda: home(store, fx, now_utc(), name, request, hidden), hidden)
 
 
 # the builders of the waiting items register themselves on import (TR-769)

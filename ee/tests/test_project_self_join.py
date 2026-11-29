@@ -45,6 +45,7 @@ from sqlalchemy import select
 
 from tares.session_store.tables import project_members as members_t
 from tares.store import Store
+from tares import factory_home
 
 # under the Postgres harness the data file's connection and the session store are one schema, so
 # there is no second project_members table to look at
@@ -411,8 +412,6 @@ async def licensed_cell():
             assert r.status_code == 200, (r.status_code, r.text[:200])
             return {s["key"]: s["done"] for s in r.json()["start"]["steps"]}.get("project")
 
-        from tares import factory_home
-        factory_home.clear_cache()
         first_read = await project_step()   # Home keeps this answer for a few seconds
         ck("someone joining a factory, on no project: the step is open", first_read is False,
            str(first_read))

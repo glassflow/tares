@@ -28,6 +28,8 @@ route answers `licence_required` itself), then `register_fallbacks`, then the co
 """
 from __future__ import annotations
 
+from . import read_sets
+
 import importlib.metadata
 import logging
 import threading
@@ -43,7 +45,7 @@ ENTRY_NAME = "team"
 
 # Held around "can this team add a person" and the insert that follows, so two requests cannot both
 # pass the seat check and write past the seats. The daemon handlers run in a thread pool.
-ADD_LOCK = threading.Lock()
+ADD_LOCK = read_sets.FreshLock()   # the seat check reads fresh people (TR-1828)
 
 ADD_PERSON_REASON = "Adding people needs an enterprise licence. Tares works for one person without one."
 ASSIGN_REASON = "Assigning tickets to people needs an enterprise licence."

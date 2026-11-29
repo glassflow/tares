@@ -14,6 +14,7 @@ import re
 from urllib.parse import urlencode
 
 from . import factory as factory_mod
+from . import read_sets as reads
 from . import factory_home as fh
 from . import factory_owners as owners_mod
 from . import status_words
@@ -26,8 +27,17 @@ _SHOWN_CHOICES = 3
 
 
 def _open_projects(store) -> list[dict]:
-    """The open software-factory projects; one kept for later waits for nobody until it starts."""
-    return store.list_projects(kind="software_factory", status_not_in=("done", "later"))
+    """The open software-factory projects; one kept for later waits for nobody until it starts.
+    A request about one project (a project's page, TR-1828) reads that project's alone: the
+    page shows only its items, and each item is built from its own project's rows."""
+    return _in_scope(store.list_projects(kind="software_factory", status_not_in=("done", "later")))
+
+
+def _in_scope(projects: list[dict]) -> list[dict]:
+    ctx = reads.current()
+    if ctx is not None and ctx.scope.kind == "project":
+        return [p for p in projects if p["id"] == ctx.scope.project]
+    return projects
 
 
 def _for(waited: str) -> str:

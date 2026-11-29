@@ -115,7 +115,6 @@ test_factory_build
 test_factory_builder
 test_factory_close
 test_factory_crew
-test_factory_crew_cache
 test_factory_crew_page
 test_factory_crew_standup
 test_factory_desk
@@ -225,6 +224,7 @@ test_project_icon
 test_project_keys
 test_project_later
 test_projects_activity
+test_reads
 test_recording_person
 test_recurring_reads
 test_release_block
@@ -234,7 +234,6 @@ test_report_api
 test_report_demo_seed
 test_report_weeks
 test_report_words
-test_request_memo
 test_restart_cost
 test_review_gate
 test_review_post

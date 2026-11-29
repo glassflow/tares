@@ -1,6 +1,8 @@
 """Docs: a project's docs, the cell's global AGENTS.md and memory, and each person's own."""
 from __future__ import annotations
 
+from .. import read_sets as reads
+
 import asyncio
 
 from datetime import datetime, timezone
@@ -39,6 +41,7 @@ def router(deps: Deps) -> APIRouter:
         return _marked(d, _global_ids())
 
     @r.get("/api/projects/{uid}/docs")
+    @reads.route(reads.PROJECT, "uid")
     def list_project_docs(uid: str, kind: str = ""):
         """The docs the project includes, without bodies, in reading order (starting prompt,
         spec, plan, AGENTS.md, memory, notes, working docs). The cell's global AGENTS.md and

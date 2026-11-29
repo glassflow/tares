@@ -1,6 +1,6 @@
 # Tares enterprise licence, see ee/LICENSE
-"""The ticket indexes (TR-1503, TR-1612): a Store has an index on tickets(project) and on
-ticket_history(ticket), in the session store on both engines.
+"""The ticket indexes (TR-1503, TR-1612, TR-1828): a Store has an index that starts with
+tickets(project) and one on ticket_history(ticket), in the session store on both engines.
 
 Run: .venv/bin/python ee/tests/test_state_indexes.py
 Postgres half: TARES_TEST_PG=postgresql://... PYTHONPATH=tests/pg_harness .venv/bin/python ee/tests/test_state_indexes.py
@@ -33,12 +33,12 @@ def indexes(store, sql: str) -> dict:
         return {r[0]: r[1] for r in c.execute(text(sql)).all()}
 
 
-WANT = {"tickets_project": "tickets", "ticket_history_ticket": "ticket_history"}
+WANT = {"tickets_project_status_stage": "tickets", "ticket_history_ticket": "ticket_history"}
 tmp = tempfile.mkdtemp()
 
 lite = Store(os.path.join(tmp, "lite"), state_dsn="")   # "" keeps the store on SQLite, even under the harness
 got = indexes(lite, "SELECT name, tbl_name FROM sqlite_master WHERE type = 'index'")
-ck("the SQLite store has tickets_project and ticket_history_ticket",
+ck("the SQLite store has tickets_project_status_stage and ticket_history_ticket",
    all(got.get(k) == v for k, v in WANT.items()), got)
 
 if not PG:
@@ -53,7 +53,8 @@ else:
     sql = "SELECT indexname, tablename FROM pg_indexes WHERE schemaname = current_schema()"
     s1 = Store(path, state_dsn=dsn)
     got = indexes(s1, sql)
-    ck("a Postgres store has tickets_project on tickets", got.get("tickets_project") == "tickets", got)
+    ck("a Postgres store has tickets_project_status_stage on tickets",
+       got.get("tickets_project_status_stage") == "tickets", got)
     ck("a Postgres store has ticket_history_ticket on ticket_history",
        got.get("ticket_history_ticket") == "ticket_history", got)
     s2 = Store(path, state_dsn=dsn)    # a second start finds them and changes nothing

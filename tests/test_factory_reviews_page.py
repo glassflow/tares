@@ -119,7 +119,7 @@ async def main():
         return r.json()
 
     async def home_prs(cx):
-        fh._cache.clear()
+        fh.clear_cache()
         r = await cx.get("/api/home")
         assert r.status_code == 200, r.text
         return [i for i in r.json()["waiting_for_you"] if i["kind"] == "prs_to_review"]

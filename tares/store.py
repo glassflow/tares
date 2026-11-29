@@ -7,6 +7,8 @@ MCP server never touches the database directly.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 import contextlib
 import hashlib
 import json
@@ -21,10 +23,11 @@ from .envelope import Envelope, now_utc
 from .claude_usage_store import ClaudeUsageStore
 from .factory import DONE_STATUSES, OPEN_STAGES, state_of
 from .factory_store import FactoryStore
-from .request_memo import kept
+from . import read_sets as reads
+from .read_sets import CELL, PROJECT
 
-from sqlalchemy import (Date, LargeBinary, Text, and_, case, cast, delete, func, insert, literal, null,
-                        or_, select, text, union_all, update)
+from sqlalchemy import (Date, Text, and_, case, cast, delete, func, insert, or_, select, text,
+                        update)
 
 from . import session_ingest, session_read
 from .session_store import SessionStore
@@ -115,6 +118,72 @@ class StoreUnavailable(RuntimeError):
 SIZE_FOR = 5.0
 
 
+
+from sqlalchemy.ext.compiler import compiles  # noqa: E402
+from sqlalchemy.sql.functions import FunctionElement  # noqa: E402
+from sqlalchemy import Integer  # noqa: E402
+
+
+class _ByteLength(FunctionElement):
+    """The length of a text in bytes (UTF-8), the same on both databases."""
+    type = Integer()
+    inherit_cache = True
+
+
+@compiles(_ByteLength, "postgresql")
+def _bytes_pg(element, compiler, **kw):
+    return "octet_length(%s)" % compiler.process(element.clauses, **kw)
+
+
+@compiles(_ByteLength)
+def _bytes_sqlite(element, compiler, **kw):
+    return "length(CAST(%s AS BLOB))" % compiler.process(element.clauses, **kw)
+
+
+# ── the sets the readers below answer from (TR-1828): each table read once per request ──
+# The small tables, read whole: a reader picks its rows in Python, in the order of the statement
+# it replaced.
+reads.define("settings", lambda scope: select(settings_table.c.key, settings_table.c.value))
+reads.define("projects", lambda scope: select(projects_table).order_by(
+    projects_table.c.created_at, projects_table.c.id))
+reads.define("people", lambda scope: select(people_table).order_by(
+    people_table.c.created_at, people_table.c.id))
+reads.define("members", lambda scope: select(members_table).order_by(
+    members_table.c.added_at, members_table.c.person_id))
+reads.define("tickets", lambda scope: reads.where(select(tickets_table), "tickets", scope, tickets_table).order_by(
+    *Store._ticket_order()), column="project", station_column="holder")
+# docs without their bodies (a body is read for the one doc asked: rule 2's allowance), in the
+# title order the database gives, and the links that put them in projects
+reads.define("docs_and_links", lambda scope: select(
+    *Store._doc_cols(), Store._body_size_of(docs_table.c.body).label("size"),
+    pdocs_table.c.project.label("link_project"), pdocs_table.c.created_at.label("linked_at"))
+    .select_from(docs_table.outerjoin(pdocs_table, pdocs_table.c.doc == docs_table.c.id))
+    .order_by(docs_table.c.title, docs_table.c.id, pdocs_table.c.created_at, pdocs_table.c.project))
+
+
+def _docs_of(rows: list[dict]) -> list[dict]:
+    """One row per doc, in the title order the statement gave."""
+    seen: dict[str, dict] = {}
+    for r in rows:
+        if r["id"] not in seen:
+            seen[r["id"]] = {k: v for k, v in r.items() if k not in ("link_project", "linked_at")}
+    return list(seen.values())
+
+
+def _links_of(rows: list[dict]) -> list[dict]:
+    """One row per (project, doc) link."""
+    return [{"project": r["link_project"], "doc": r["id"], "created_at": r["linked_at"]}
+            for r in rows if r["link_project"] is not None]
+
+
+reads.derive("docs", "docs_and_links", _docs_of)
+reads.derive("doc_links", "docs_and_links", _links_of)
+reads.define("github_credentials", lambda scope: select(github_table).order_by(github_table.c.name))
+reads.define("skills", lambda scope: select(pskills_table.c.project, pskills_table.c.skill,
+                                            pskills_table.c.created_at).order_by(
+    pskills_table.c.created_at, pskills_table.c.skill))
+
+
 class Store(FactoryStore, ClaudeUsageStore):
     def __init__(self, data_dir: str = ".", state_dsn: str | None = None):
         # Everything is in the session store: `tares.sqlite` in `data_dir`, or the Postgres of
@@ -123,7 +192,7 @@ class Store(FactoryStore, ClaudeUsageStore):
         # then writes, in one transaction or several, is not run in between another one's; between
         # processes the database decides (BEGIN IMMEDIATE on SQLite, the numbering locks on Postgres).
         self._sread = contextlib.nullcontext()
-        self._swrite = threading.Lock()
+        self._swrite = reads.FreshLock()   # its reads are fresh: they guard a write (TR-1828)
         # held by append across a batch's write to the session store, so a refused batch is taken
         # back before the next one is numbered
         self._sess_lock = threading.Lock()
@@ -347,11 +416,13 @@ class Store(FactoryStore, ClaudeUsageStore):
     # ── settings (instance config set from the console) ───────────────────────
     # `settings` lives in the session store (TR-1480). These methods take no lock, so they are safe
     # from inside one.
-    @kept
+    def _rows(self, name: str, ask=CELL) -> "reads.Rows":
+        """The rows of set `name` for `ask`: the request's set when there is one (TR-1828)."""
+        return reads.rows(self.sessions_db, name, ask)
+
     def get_setting(self, key: str) -> str | None:
-        with self.sessions_db.read() as conn:
-            return conn.execute(select(settings_table.c.value).where(
-                settings_table.c.key == key)).scalar_one_or_none()
+        r = self._rows("settings").one("key", key)
+        return r["value"] if r else None
 
     def set_setting(self, key: str, value: str | None) -> None:
         with self.sessions_db.begin() as conn:
@@ -399,9 +470,9 @@ class Store(FactoryStore, ClaudeUsageStore):
 
     @staticmethod
     def _project_row(r) -> dict:
-        return {"id": r[0], "name": r[1], "status": r[2], "created_at": r[3], "updated_at": r[4],
-                "goal": r[5], "kind": r[6], "lead_person_id": r[7], "scope": r[8] or "team",
-                "icon": r[9]}
+        return {"id": r["id"], "name": r["name"], "status": r["status"], "created_at": r["created_at"],
+                "updated_at": r["updated_at"], "goal": r["goal"], "kind": r["kind"],
+                "lead_person_id": r["lead_person_id"], "scope": r["scope"] or "team", "icon": r["icon"]}
 
     @staticmethod
     def _project_cols():
@@ -409,7 +480,10 @@ class Store(FactoryStore, ClaudeUsageStore):
         return (t.c.id, t.c.name, t.c.status, t.c.created_at, t.c.updated_at, t.c.goal, t.c.kind,
                 t.c.lead_person_id, t.c.scope, t.c.icon)
 
-    @kept
+    def _projects(self) -> list[dict]:
+        """Every project's row, oldest first, from the request's `projects` set."""
+        return self._rows("projects").all
+
     def list_projects(self, *, kind=None, status_in=None, status_not_in=None, ids=None,
                       exclude_ids=None) -> list[dict]:
         """Every project, oldest first, or only those that match: `kind`, a status in or not in a
@@ -417,42 +491,28 @@ class Store(FactoryStore, ClaudeUsageStore):
         `exclude_ids`. With no argument it is every project."""
         if ids is not None and not list(ids):
             return []
-        t = projects_table
-        where = []
-        if kind is not None:
-            where.append(t.c.kind == kind)
-        if status_in is not None:
-            vals = list(status_in)
-            if not vals:
-                return []
-            where.append(t.c.status.in_(vals))
-        if status_not_in:
-            where.append(or_(t.c.status.is_(None), t.c.status.not_in(list(status_not_in))))
-        if ids is not None:
-            where.append(t.c.id.in_(list(ids)))
-        if exclude_ids:
-            where.append(t.c.id.not_in(list(exclude_ids)))
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(*self._project_cols()).where(*where).order_by(
-                t.c.created_at, t.c.id)).all()
-        return [self._project_row(r) for r in rows]
+        if status_in is not None and not list(status_in):
+            return []
+        want = set(ids) if ids is not None else None
+        notin = set(status_not_in or ())
+        isin = set(status_in) if status_in is not None else None
+        drop = set(exclude_ids or ())
+        return [self._project_row(r) for r in self._projects()
+                if (kind is None or r["kind"] == kind)
+                and (isin is None or r["status"] in isin)
+                and (not notin or r["status"] is None or r["status"] not in notin)
+                and (want is None or r["id"] in want) and r["id"] not in drop]
 
-    @kept
     def project_names(self) -> dict[str, str]:
         """{project id: name} for every project, in one query."""
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(projects_table.c.id, projects_table.c.name)).all()
-        return {r[0]: r[1] for r in rows}
+        return {r["id"]: r["name"] for r in self._projects()}
 
     # Licence-independent by design (TR-915): never consult licence or team here.
-    @kept
     def private_projects(self) -> list[dict]:
         """The private projects, as {id, name, scope}: the one small query every cell-wide read
         runs to learn whether it has anything to hide (usually it has not)."""
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(projects_table.c.id, projects_table.c.name).where(
-                projects_table.c.scope == "private")).all()
-        return [{"id": r[0], "name": r[1], "scope": "private"} for r in rows]
+        return [{"id": r["id"], "name": r["name"], "scope": "private"} for r in self._projects()
+                if r["scope"] == "private"]
 
     # ── private projects that were deleted (TR-1697) ──────────────────────────
     # Their cost counts in no total and what they recorded stays unread (TR-1708), so Tares has
@@ -481,17 +541,10 @@ class Store(FactoryStore, ClaudeUsageStore):
         return private, deleted
 
     # Licence-independent by design (TR-915): never consult licence or team here.
-    @kept
     def private_and_records(self) -> tuple[list[dict], set[str], dict]:
         """`private_and_deleted()` and the records it read them from (`_deleted_records`)."""
-        q = union_all(
-            select(projects_table.c.id, projects_table.c.name).where(
-                projects_table.c.scope == "private"),
-            select(null(), settings_table.c.value).where(settings_table.c.key == _DELETED_PRIVATE))
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(q).all()
-        private = [{"id": r[0], "name": r[1], "scope": "private"} for r in rows if r[0] is not None]
-        records = next((json.loads(r[1]) for r in rows if r[0] is None), {})
+        private = self.private_projects()
+        records = self._deleted_records()
         # one that is still there (its delete stopped half way) is still its members' to see
         return private, set(records) - {p["id"] for p in private}, records
 
@@ -520,11 +573,8 @@ class Store(FactoryStore, ClaudeUsageStore):
         p = self.get_project_by_name(ref)
         return p["id"] if p else self.deleted_private_ref(ref, deleted)
 
-    @kept
     def get_project(self, uid: str) -> dict | None:
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(*self._project_cols()).where(
-                projects_table.c.id == uid)).first()
+        r = self._rows("projects").one("id", uid)
         return self._project_row(r) if r else None
 
     # ── who a project belongs to: its lead, its scope and its members (TR-623) ──
@@ -577,7 +627,8 @@ class Store(FactoryStore, ClaudeUsageStore):
 
     @staticmethod
     def _member_row(r) -> dict:
-        return {"person_id": r[0], "added_by": r[1], "added_at": r[2], "reason": r[3]}
+        return {"person_id": r["person_id"], "added_by": r["added_by"], "added_at": r["added_at"],
+                "reason": r["reason"]}
 
     # Which rows of project_members count, for every read of them: someone who joined by
     # themselves is a member while the project is a team project, and not once it is private.
@@ -586,54 +637,48 @@ class Store(FactoryStore, ClaudeUsageStore):
                           projects_table.c.id == members_table.c.project,
                           projects_table.c.scope == "private").exists())
 
+    def _member_rows(self, uid: str) -> list[dict]:
+        """The project's rows of project_members that count (_MEMBER_ROW), oldest first."""
+        private = (self._rows("projects").one("id", uid) or {}).get("scope") == "private"
+        return [r for r in self._rows("members").where("project", uid)
+                if (r["reason"] or "") != "self" or not private]
+
     def list_project_members(self, uid: str) -> list[dict]:
         """The people on the project besides its lead, oldest first: {person_id, added_by,
         added_at, reason}."""
-        t = members_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t.c.person_id, t.c.added_by, t.c.added_at, t.c.reason).where(
-                t.c.project == uid, self._MEMBER_ROW).order_by(t.c.added_at, t.c.person_id)).all()
-        return [self._member_row(r) for r in rows]
+        return [self._member_row(r) for r in self._member_rows(uid)]
 
     def members_by_project(self, uids: list[str]) -> dict[str, list[dict]]:
         """{project: its members as list_project_members gives them} for `uids`, in one query."""
-        ids = sorted({u for u in uids if u})
-        if not ids:
-            return {}
-        t = members_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t.c.project, t.c.person_id, t.c.added_by, t.c.added_at,
-                                       t.c.reason).where(t.c.project.in_(ids), self._MEMBER_ROW)
-                                .order_by(t.c.added_at, t.c.person_id)).all()
         out: dict[str, list[dict]] = {}
-        for r in rows:
-            out.setdefault(r[0], []).append(self._member_row(r[1:]))
+        for uid in sorted({u for u in uids if u}):
+            rows = self._member_rows(uid)
+            if rows:
+                out[uid] = [self._member_row(r) for r in rows]
         return out
 
     # Licence-independent by design (TR-915): never consult licence or team here.
     def is_project_member(self, uid: str, person_id: str | None) -> bool:
         """The project's lead, or a person on its member list. Someone who joined by themselves
         counts while the project is a team project."""
-        return self._leads_or_on(uid, person_id, self._MEMBER_ROW)
+        return self._leads_or_on(uid, person_id, lambda r, p: (r["reason"] or "") != "self"
+                                 or (p or {}).get("scope") != "private")
 
     # Licence-independent too: what a person who joined by themselves does not get.
     def is_added_member(self, uid: str, person_id: str | None) -> bool:
         """The project's lead, or a member someone put on it (`manual` or `ticket`), as opposed to
         one who joined by themselves. This is who gets the project's secrets."""
-        return self._leads_or_on(uid, person_id, func.coalesce(members_table.c.reason, "") != "self")
+        return self._leads_or_on(uid, person_id, lambda r, p: (r["reason"] or "") != "self")
 
     def _leads_or_on(self, uid: str, person_id: str | None, counts) -> bool:
         """The person is the project's lead, or has a member row that `counts`."""
         if not person_id:
             return False
-        with self.sessions_db.read() as conn:
-            lead = conn.execute(select(projects_table.c.lead_person_id).where(
-                projects_table.c.id == uid)).first()
-            if lead and lead[0] == person_id:
-                return True
-            return conn.execute(select(members_table.c.person_id).where(
-                members_table.c.project == uid, members_table.c.person_id == person_id, counts)
-            ).first() is not None
+        p = self._rows("projects").one("id", uid)
+        if p and p["lead_person_id"] == person_id:
+            return True
+        return any(r["person_id"] == person_id and counts(r, p)
+                   for r in self._rows("members").where("project", uid))
 
     def set_project_kind(self, uid: str, kind: str | None) -> None:
         with self._swrite, self.sessions_db.begin() as conn:
@@ -724,20 +769,20 @@ class Store(FactoryStore, ClaudeUsageStore):
     def list_project_skills(self, uid: str) -> list[dict]:
         """The skills the project uses, as {kind "skill", key "skill:<name>", name, created_at},
         oldest first: the `objects` of the project's card."""
-        t = pskills_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t.c.skill, t.c.created_at).where(t.c.project == uid)
-                                .order_by(t.c.created_at, t.c.skill)).all()
-        return [{"kind": "skill", "key": f"skill:{r[0]}", "name": r[0], "created_at": r[1]}
-                for r in rows]
+        return [{"kind": "skill", "key": f"skill:{r['skill']}", "name": r["skill"],
+                 "created_at": r["created_at"]} for r in self._rows("skills").where("project", uid)]
 
     # ── skills (TR-332): parts of the cell (P-TR-216), used by projects; validated by
     # tares/skills.py before they get here ──
     def _body_size(self, col):
         """The size of a text column in bytes (UTF-8), the same on both engines."""
-        if self.sessions_db.dialect == "postgresql":
-            return func.octet_length(col)
-        return func.length(cast(col, LargeBinary))
+        return self._body_size_of(col)
+
+    @staticmethod
+    def _body_size_of(col):
+        """`_body_size` for a statement built before the dialect is known: octet_length on
+        Postgres, length of the bytes on SQLite, compiled for whichever runs it."""
+        return _ByteLength(col)
 
     def list_skills(self, project: str) -> list[dict]:
         """The skills a project uses, without their bodies: name, description, updated_at, size
@@ -881,17 +926,16 @@ class Store(FactoryStore, ClaudeUsageStore):
     def get_doc(self, project: str | None, doc_id: str) -> dict | None:
         """A doc the project includes (any doc, with None), with its body and the projects that
         include it."""
-        o = pdocs_table
+        links = self._rows("doc_links")
+        if project is not None and not any(x["doc"] == doc_id for x in links.where("project", project)):
+            return None
+        # the body of the one doc asked: the second read of `docs` rule 2 allows (TR-1828)
         with self.sessions_db.read() as conn:
-            if project is not None and conn.execute(select(o.c.doc).where(
-                    o.c.project == project, o.c.doc == doc_id)).first() is None:
-                return None
             r = conn.execute(select(*self._doc_cols(), docs_table.c.body).where(
                 docs_table.c.id == doc_id)).first()
-            if not r:
-                return None
-            users = list(conn.execute(select(o.c.project).where(
-                o.c.doc == doc_id).order_by(o.c.project)).scalars())
+        if not r:
+            return None
+        users = sorted(x["project"] for x in links.where("doc", doc_id))
         return {**self._doc_row(r, r[8]), "projects": users}
 
     def personal_doc(self, person_id: str, kind: str) -> dict | None:
@@ -904,46 +948,44 @@ class Store(FactoryStore, ClaudeUsageStore):
                 .limit(1)).first()
         return self._doc_row(r, r[8]) if r else None
 
+    def grant_doc_bodies(self) -> dict[str, str]:
+        """{doc id: body} of every grants doc, in one statement: the Settings page reads them all."""
+        d = docs_table
+        with self.sessions_db.read() as conn:
+            return {r[0]: r[1] or "" for r in conn.execute(
+                select(d.c.id, d.c.body).where(d.c.kind == "grants"))}
+
     def doc_titles(self, project: str, doc_ids: list[str]) -> dict[str, str]:
         """The titles of those docs the project includes, in one query (TR-657); a doc the
         project does not include is absent, as get_doc gives None for it."""
         if not doc_ids:
             return {}
-        d, o = docs_table, pdocs_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(
-                select(d.c.id, d.c.title).select_from(d.join(o, o.c.doc == d.c.id))
-                .where(o.c.project == project, d.c.id.in_(list(doc_ids)))).all()
-        return {r[0]: r[1] for r in rows}
+        mine = {r["doc"] for r in self._rows("doc_links").where("project", project)}
+        by = self._rows("docs").by("id")
+        return {i: by[i][0]["title"] for i in doc_ids if i in mine and i in by}
 
     def list_docs(self, project: str, kind: str | None = None) -> list[dict]:
         """The docs a project includes, without bodies: size in bytes instead."""
-        d, o = docs_table, pdocs_table
-        q = (select(*self._doc_cols(), self._body_size(d.c.body))
-             .select_from(d.join(o, o.c.doc == d.c.id))
-             .where(o.c.project == project, d.c.owner.is_(None)))
-        if kind:
-            q = q.where(d.c.kind == kind)
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(q.order_by(d.c.created_at, d.c.id)).all()
-        return [{**self._doc_row(r), "size": int(r[8] or 0)} for r in rows]
+        by = self._rows("docs").by("id")
+        rows = [by[x["doc"]][0] for x in self._rows("doc_links").where("project", project)
+                if x["doc"] in by]
+        rows = [r for r in rows if r["owner"] is None and (not kind or r["kind"] == kind)]
+        rows.sort(key=lambda r: (r["created_at"], r["id"]))
+        return [{**self._doc_row(self._doc_tuple(r)), "size": int(r["size"] or 0)} for r in rows]
+
+    @staticmethod
+    def _doc_tuple(r: dict) -> tuple:
+        return tuple(r[c] for c in ("id", "kind", "title", "made_by", "updated_by", "created_at",
+                                    "updated_at", "owner"))
 
     def list_cell_docs(self, viewer: str | None = None) -> list[dict]:
         """Every doc on the cell (no bodies), with the projects that include it. A personal doc
         is listed only to its person (`viewer`, a people.id): nobody else sees it, whatever their
         rights."""
-        d, o = docs_table, pdocs_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(
-                select(*self._doc_cols(), self._body_size(d.c.body))
-                .where(or_(d.c.owner.is_(None), d.c.owner == (viewer or "")))
-                .order_by(d.c.title, d.c.id)).all()
-            users = conn.execute(select(o.c.doc, o.c.project)).all()
-        by: dict[str, list] = {}
-        for n, u in users:
-            by.setdefault(n, []).append(u)
-        return [{**self._doc_row(r), "size": int(r[8] or 0), "projects": sorted(by.get(r[0], []))}
-                for r in rows]
+        rows = [r for r in self._rows("docs") if r["owner"] is None or r["owner"] == (viewer or "")]
+        by = self._rows("doc_links").by("doc")
+        return [{**self._doc_row(self._doc_tuple(r)), "size": int(r["size"] or 0),
+                 "projects": sorted(x["project"] for x in by.get(r["id"], []))} for r in rows]
 
     def _use_doc(self, conn, project: str, doc_id: str) -> None:
         """Runs in `conn`, a session store transaction."""
@@ -989,7 +1031,7 @@ class Store(FactoryStore, ClaudeUsageStore):
     @staticmethod
     def _ticket_row(r) -> dict:
         """A row of `select(tickets_table)` as callers read a ticket."""
-        out = dict(r._mapping)
+        out = reads.own(dict(r if isinstance(r, Mapping) else r._mapping))
         del out["pr_repo"], out["pr_number"]        # the index of `pr`, not part of the ticket
         out["depends_on"] = out["depends_on"] or []
         return out
@@ -1122,26 +1164,27 @@ class Store(FactoryStore, ClaudeUsageStore):
         return (tickets_table.c.position.nulls_last(), tickets_table.c.created_at.nulls_last(),
                 tickets_table.c.number.nulls_last(), tickets_table.c.id)
 
-    def list_tickets(self, project: str) -> list[dict]:
-        t = tickets_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t).where(t.c.project == project)
-                                .order_by(*self._ticket_order())).all()
-        return [self._ticket_row(r) for r in rows]
+    def _project_tickets(self, project: str) -> list[dict]:
+        """The project's ticket rows, in the list's order, from the request's `tickets` set."""
+        return self._rows("tickets", PROJECT(project)).where("project", project)
 
-    @kept
+    def tickets_held_by(self, station: str) -> dict[str, list[dict]]:
+        """{project: the tickets `station` holds, as list_tickets gives them}, in one read of the
+        tickets at the station's scope."""
+        out: dict[str, list[dict]] = {}
+        for r in self._rows("tickets", reads.STATION(station)).where("holder", station):
+            out.setdefault(r["project"], []).append(self._ticket_row(r))
+        return out
+
+    def list_tickets(self, project: str) -> list[dict]:
+        return [self._ticket_row(r) for r in self._project_tickets(project)]
+
     def tickets_by_project(self, projects: list[str]) -> dict[str, list[dict]]:
         """{project: its tickets as list_tickets gives them} in one query (TR-659)."""
         if not projects:
             return {}
-        t = tickets_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t).where(t.c.project.in_(list(projects)))
-                                .order_by(*self._ticket_order())).all()
-        out: dict[str, list[dict]] = {p: [] for p in projects}
-        for r in rows:
-            out[r.project].append(self._ticket_row(r))
-        return out
+        by = self._rows("tickets", reads.ids(projects)).by("project")
+        return {p: [self._ticket_row(r) for r in by.get(p, [])] for p in projects}
 
     def done_ticket_facts(self, project_ids: list[str]) -> dict[str, dict]:
         """{project: {merged, closed, queued, stuck, total, repos, repo_from_pr, assignees, exact}}
@@ -1215,18 +1258,12 @@ class Store(FactoryStore, ClaudeUsageStore):
             return None
         m = re.match(r"^[Tt]?(\d{1,6})$", ref.strip())
         num = int(m.group(1)) if m else -1
-        t = tickets_table
+        rows = self._project_tickets(project)
+        up = ref.upper()
         # a match by name is preferred to a match by number
-        found = union_all(
-            select(t, literal(0).label("preference")).where(
-                t.c.project == project,
-                or_(t.c.id == ref, func.upper(t.c.identifier) == func.upper(ref),
-                    t.c.external_id == ref)),
-            select(t, literal(1).label("preference")).where(
-                t.c.project == project, t.c.number == num)).subquery()
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(*(found.c[c.name] for c in t.c))
-                             .order_by(found.c.preference).limit(1)).first()
+        r = (next((t for t in rows if t["id"] == ref or (t["identifier"] or "").upper() == up
+                   and t["identifier"] is not None or t["external_id"] == ref), None)
+             or next((t for t in rows if t["number"] == num), None))
         return self._ticket_row(r) if r else None
 
     def ticket_for_pr(self, repo: str, number: int) -> dict | None:
@@ -1388,10 +1425,8 @@ class Store(FactoryStore, ClaudeUsageStore):
 
     def get_project_linear(self, uid: str) -> dict | None:
         """The Linear project a project's tickets live in, with the last sync's state, or None."""
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(projects_table.c.linear).where(
-                projects_table.c.id == uid)).first()
-        return r[0] if r and r[0] else None
+        r = self._rows("projects").one("id", uid)
+        return reads.own(r["linear"]) if r and r["linear"] else None
 
     def set_project_linear(self, uid: str, linear: dict | None) -> None:
         # default=str: a value JSON cannot hold (a datetime) is kept as its text, as before
@@ -1402,18 +1437,13 @@ class Store(FactoryStore, ClaudeUsageStore):
 
     def linear_projects(self) -> list[tuple[str, dict]]:
         """(project id, its Linear link) for every project that uses Linear."""
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(projects_table.c.id, projects_table.c.linear).where(
-                projects_table.c.linear.is_not(None))).all()
-        return [(r[0], r[1]) for r in rows if r[1]]
+        return [(r["id"], reads.own(r["linear"])) for r in self._projects() if r["linear"]]
 
     def get_project_github(self, uid: str) -> dict | None:
         """The GitHub repo and issue label a project's tickets live in, with the last sync's
         state, or None."""
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(projects_table.c.github_issues).where(
-                projects_table.c.id == uid)).first()
-        return r[0] if r and r[0] else None
+        r = self._rows("projects").one("id", uid)
+        return reads.own(r["github_issues"]) if r and r["github_issues"] else None
 
     def set_project_github(self, uid: str, link: dict | None) -> None:
         clean = json.loads(json.dumps(link, default=str)) if link is not None else None
@@ -1423,10 +1453,7 @@ class Store(FactoryStore, ClaudeUsageStore):
 
     def github_projects(self) -> list[tuple[str, dict]]:
         """(project id, its GitHub link) for every project whose tickets live in GitHub Issues."""
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(projects_table.c.id, projects_table.c.github_issues).where(
-                projects_table.c.github_issues.is_not(None))).all()
-        return [(r[0], r[1]) for r in rows if r[1]]
+        return [(r["id"], reads.own(r["github_issues"])) for r in self._projects() if r["github_issues"]]
 
     def project_ticket_home(self, uid: str) -> str | None:
         """'linear' or 'github' when the project's tickets live there, None when they are Tares's."""
@@ -1444,17 +1471,16 @@ class Store(FactoryStore, ClaudeUsageStore):
             return self._ensure_default_project()
 
     def default_project_id_if_any(self) -> str | None:
-        with self._swrite:
-            return self._default_project_if_any()
+        # a read only, so not under the write lock: a read under it skips the request's sets, and
+        # the default project is made (under the lock) before its setting names it
+        return self._default_project_if_any()
 
     def _default_project_if_any(self) -> str | None:
         """The default project's id when the cell has one, never creating it. Called with the
         lock held."""
-        t = projects_table
         saved = self.get_setting("default_project")
-        with self.sessions_db.read() as conn:
-            if saved and conn.execute(select(t.c.id).where(t.c.id == saved)).first() is not None:
-                return saved
+        if saved and self._rows("projects").one("id", saved) is not None:
+            return saved
         return None
 
     def _ensure_default_project(self) -> str:
@@ -1492,13 +1518,9 @@ class Store(FactoryStore, ClaudeUsageStore):
     # The token (and an App's private key) is held verbatim like every other connector secret;
     # redaction is the API's job. `config` holds the kind-specific fields: for `app` the app id,
     # private key, webhook secret and installations; for `app_broker` the broker URL and secret.
-    @kept
     def list_github_credentials(self) -> list[dict]:
-        t = github_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(
-                t.c.name, t.c.kind, t.c.token, t.c.api_url, t.c.account, t.c.created_at,
-                t.c.updated_at, t.c.config).order_by(t.c.name)).all()
+        cols = ("name", "kind", "token", "api_url", "account", "created_at", "updated_at", "config")
+        rows = [tuple(r[c] for c in cols) for r in self._rows("github_credentials")]
         out = []
         for r in rows:
             try:
@@ -1656,6 +1678,33 @@ class Store(FactoryStore, ClaudeUsageStore):
                 "project": r[4], "person_id": r[5]}
 
     # Licence-independent by design (TR-915): never consult licence or team here.
+    def caller_of_key(self, hash_: str) -> dict | None:
+        """The caller a key's secret hash names, in one statement (TR-1828): the active key as
+        find_api_key gives it, `person` (its bound person, as get_person gives it, or None),
+        `people` (how many people the cell has) and `only_local` (only_local_person). None for no
+        active key."""
+        t, p = api_keys_table, people_table
+        active = p.c.removed_at.is_(None)
+        live = select(p.c.id).where(active)
+        q = (select(t.c.id.label("key_id"), t.c.name.label("key_name"), t.c.scopes, t.c.last_used_at,
+                    t.c.project, t.c.person_id, *[c.label("p_" + c.name) for c in p.c],
+                    select(func.count()).select_from(live.subquery()).scalar_subquery().label("n_people"),
+                    select(func.min(p.c.id)).where(active).scalar_subquery().label("first_id"))
+             .select_from(t.outerjoin(p, p.c.id == t.c.person_id))
+             .where(t.c.hash == hash_, t.c.revoked_at.is_(None)))
+        with self.sessions_db.read() as conn:
+            r = conn.execute(q).first()
+        if not r:
+            return None
+        m = r._mapping
+        person = ({c.name: m["p_" + c.name] for c in p.c} if m["p_id"] is not None else None)
+        return {"id": m["key_id"], "name": m["key_name"], "scopes": m["scopes"] or [],
+                "last_used_at": m["last_used_at"], "project": m["project"], "person_id": m["person_id"],
+                "person": self._person_row(person) if person else None,
+                "people": int(m["n_people"] or 0),
+                "only_local": int(m["n_people"] or 0) == 1 and m["first_id"] == "local"}
+
+    # Licence-independent by design (TR-915): never consult licence or team here.
     def key_person_id(self, kid: str) -> str | None:
         """The person an active key is bound to, None for an unbound or unknown key (unlike a
         credential's person, this never falls back to `local`)."""
@@ -1680,10 +1729,11 @@ class Store(FactoryStore, ClaudeUsageStore):
 
     @staticmethod
     def _person_row(r) -> dict:
-        return {"id": r[0], "name": r[1], "email": r[2],
-                "emails": list(r[3] or []), "github": r[4],
-                "is_admin": bool(r[5]), "created_at": r[6], "created_via": r[7],
-                "picture": r[8] or None, "removed_at": r[9]}
+        return {"id": r["id"], "name": r["name"], "email": r["email"],
+                "emails": list(r["emails"] or []), "github": r["github"],
+                "is_admin": bool(r["is_admin"]), "created_at": r["created_at"],
+                "created_via": r["created_via"], "picture": r["picture"] or None,
+                "removed_at": r["removed_at"]}
 
     @classmethod
     def check_picture(cls, picture) -> str | None:
@@ -1769,35 +1819,24 @@ class Store(FactoryStore, ClaudeUsageStore):
                 is_admin=bool(is_admin), created_at=now_utc(), created_via=via))
         return self.get_person(pid)
 
-    @kept
     def get_person(self, pid: str) -> dict | None:
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(*self._PERSON_COLS).where(people_table.c.id == pid)).first()
+        r = self._rows("people").one("id", pid)
         return self._person_row(r) if r else None
 
-    @kept
     def people_by_ids(self, ids) -> dict[str, dict]:
         """{id: person, as get_person gives it} for the people among `ids`, removed ones too, in
         one read (TR-1819)."""
-        ids = sorted({i for i in ids if i})
-        if not ids:
-            return {}
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(*self._PERSON_COLS).where(people_table.c.id.in_(ids))).all()
-        return {r.id: self._person_row(r) for r in rows}
+        by = self._rows("people").by("id")
+        return {i: self._person_row(by[i][0]) for i in sorted({i for i in ids if i}) if i in by}
 
     def _people(self, conn=None) -> list[dict]:
         """list_people; `conn` is the caller's open session store transaction, if it has one."""
+        if conn is None:
+            return [self._person_row(r) for r in self._rows("people") if r["removed_at"] is None]
         q = select(*self._PERSON_COLS).where(people_table.c.removed_at.is_(None)).order_by(
             people_table.c.created_at, people_table.c.id)
-        if conn is None:
-            with self.sessions_db.read() as c:
-                rows = c.execute(q).all()
-        else:
-            rows = conn.execute(q).all()
-        return [self._person_row(r) for r in rows]
+        return [self._person_row(r._mapping) for r in conn.execute(q).all()]
 
-    @kept
     def list_people(self) -> list[dict]:
         """Everyone on the cell, oldest first (`local` first on a cell that has it)."""
         return self._people()
@@ -1926,14 +1965,10 @@ class Store(FactoryStore, ClaudeUsageStore):
                 return found
             raise
 
-    @kept
     def only_local_person(self) -> bool:
         """True while `local` is the only person on the cell: a key nobody has bound still acts
         as them, so a single-user cell keeps working."""
-        with self.sessions_db.read() as conn:
-            rows = list(conn.execute(select(people_table.c.id).where(
-                people_table.c.removed_at.is_(None)).limit(2)).scalars())
-        return rows == ["local"]
+        return [r["id"] for r in self._rows("people") if r["removed_at"] is None] == ["local"]
 
     def touch_api_key(self, kid: str, stale_after: float | None = None) -> None:
         """Stamp the key's last use now. With `stale_after` (seconds) only when its stamp is older

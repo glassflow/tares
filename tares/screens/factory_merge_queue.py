@@ -36,6 +36,8 @@ Every string is worded for people: no state key, no stage name, no em dash.
 """
 from __future__ import annotations
 
+from .. import read_sets as reads
+
 import re
 
 from fastapi import HTTPException, Request
@@ -274,6 +276,7 @@ def register(app, h: Deps):
         return one if len(one) <= limit else one[:limit - 3].rstrip() + "..."
 
     @app.get("/api/projects/{uid}/merge-queue")
+    @reads.route(reads.PROJECT, "uid")
     def merge_queue_page(uid: str, request: Request):
         """The merge queue page in one read (404 for a project that is not a software factory
         project, for a draft, and for a private project the caller is not on)."""

@@ -9,7 +9,8 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 from .. import factory as factory_mod
-from .. import factory_home, request_memo, timeline
+from .. import factory_home, timeline
+from .. import read_sets as reads
 from ..deps import Deps
 from ..factory_projects import ProjectError
 
@@ -58,7 +59,6 @@ def router(deps: Deps) -> APIRouter:
                 "skills": [s["name"] for s in store.list_skills(uid)]}
 
     @r.get("/api/projects")
-    @request_memo.page
     def list_projects(request: Request):
         pk = _pk(request)
         if pk:
@@ -96,6 +96,7 @@ def router(deps: Deps) -> APIRouter:
             _uc_err(e)
 
     @r.get("/api/projects/{uid}")
+    @reads.route(reads.PROJECT, "uid")
     def get_project(uid: str, request: Request):
         if _pk(request):
             return _project_card(uid)   # the guard already held it to the key's own project
@@ -179,6 +180,7 @@ def router(deps: Deps) -> APIRouter:
         return out
 
     @r.get("/api/projects/{uid}/summary")
+    @reads.route(reads.PROJECT, "uid")
     def project_summary(uid: str):
         _project_or_404(uid)
         try:

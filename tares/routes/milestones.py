@@ -1,6 +1,8 @@
 """A project's milestones, their acceptance checks and the summary of an accepted one."""
 from __future__ import annotations
 
+from .. import read_sets as reads
+
 import asyncio
 from functools import partial
 
@@ -76,6 +78,7 @@ def router(deps: Deps) -> APIRouter:
         return m
 
     @r.get("/api/projects/{uid}/milestones")
+    @reads.route(reads.PROJECT, "uid")
     def list_project_milestones(uid: str):
         """The project's milestones in order, each with its goal, acceptance checks, and how far
         its tickets are (count, done, the ready ones, finished)."""
@@ -131,6 +134,7 @@ def router(deps: Deps) -> APIRouter:
         return m, next((x["accepted"] for x in _milestones_out(uid) if x["id"] == m["id"]), False)
 
     @r.get("/api/projects/{uid}/milestones/{ref}/summary")
+    @reads.route(reads.PROJECT, "uid")
     def read_milestone_summary(uid: str, ref: str):
         """{milestone, summary: {text, source, figures, written_at} | null, writing}: a few lines
         on what an accepted milestone delivered, the decisions taken on the way and what is left.

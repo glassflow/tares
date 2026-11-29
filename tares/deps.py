@@ -105,7 +105,8 @@ class Deps:
             # the operator's credential, not a person
             return ({"read", "ingest", "admin"},
                     {"id": "env:auth", "name": "auth token (env)", "kind": "system", "person": None})
-        key = store.find_api_key(hashlib.sha256(tok.encode()).hexdigest())
+        # the key, its person and whether `local` is alone on the cell: one statement (TR-1828)
+        key = store.caller_of_key(hashlib.sha256(tok.encode()).hexdigest())
         if key:
             last = key.get("last_used_at")
             if last is None or (now_utc() - last).total_seconds() > TOUCH_EVERY:   # throttle write churn
@@ -132,8 +133,9 @@ class Deps:
         while `local` is the only person on the cell (a single-user cell keeps working), and as
         nobody once a second person exists."""
         if key.get("person_id"):
-            return self.person_ref(self.store.get_person(key["person_id"]))
-        if self.store.only_local_person():
+            got = key["person"] if "person" in key else self.store.get_person(key["person_id"])
+            return self.person_ref(got)
+        if key["only_local"] if "only_local" in key else self.store.only_local_person():
             return self.person_ref(self.store.get_person("local"))
         return None
 

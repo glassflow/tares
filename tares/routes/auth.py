@@ -193,7 +193,7 @@ def router(deps: Deps) -> APIRouter:
                 if claimed:
                     if picture:
                         claimed = store.update_person(claimed["id"], picture=picture) or claimed
-                    factory_home.clear_cache()   # the kept pages name people
+                    factory_home.clear_cache()   # Home names people
                     return _person_out(claimed)
             with team_mod.ADD_LOCK:   # the seat check and the insert are one step
                 # a creation of this email that held the lock first has made the row since the

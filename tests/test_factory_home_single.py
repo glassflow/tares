@@ -78,7 +78,7 @@ async def one_person():
     root = {"Authorization": f"Bearer {TOKEN}"}
     async with app.router.lifespan_context(app):
         ck("only local is on the cell", store.only_local_person())
-        fh._cache.clear()
+        fh.clear_cache()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                      headers=root) as cx:
             r = await cx.post("/api/projects", json={"template": "custom", "name": "Solo",
@@ -116,7 +116,7 @@ async def team_database():
             return await cx.request(method, path, json=body, content=content, params=params or None)
 
     async def home(hdr, **params):
-        fh._cache.clear()
+        fh.clear_cache()
         r = await call(hdr, "GET", "/api/home", **params)
         assert r.status_code == 200, r.text
         return r.json()

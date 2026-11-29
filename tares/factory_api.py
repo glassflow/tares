@@ -8,6 +8,8 @@ from the station's environment (tares/factory.py `may`).
 """
 from __future__ import annotations
 
+from . import read_sets as reads
+
 import asyncio
 import os
 import json
@@ -1087,6 +1089,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         return g
 
     @app.get("/api/grants")
+    @reads.route(reads.OPEN)
     def get_grants(request: Request, project: str = ""):
         """The grants for every project (`all`) and, with `project`, that project's own, as
         markdown (what the docs hold), and `grants`: the team grants, that project's and the
@@ -1531,6 +1534,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         return rows[0]
 
     @app.get("/api/crew")
+    @reads.route(reads.OPEN)
     def get_crew(request: Request, mine: bool = False):
         """The crews (TR-628): one per person, crew name and machine, each with its stations (the
         current session and state, `earlier_count` and the 5 most recent earlier sessions that
@@ -1696,6 +1700,7 @@ def register(app, h: Deps) -> SimpleNamespace:
                 "desk": desk, "spec_questions": asked}
 
     @app.get("/api/crew/my-work")
+    @reads.route(reads.HANDED)
     def my_work(request: Request, crew: str | None = None, project: str | None = None):
         """What belongs to the caller's person (TR-633), across the projects that have an open
         hand-over and that the caller can see: `ready` (their tickets that can start),
@@ -1836,6 +1841,7 @@ def register(app, h: Deps) -> SimpleNamespace:
 
     SINCE_MAX = 1000   # lines a refresh from `since` reads at most (TR-1177)
     @app.get("/api/crew/{name}")
+    @reads.route(reads.STATION, "name")
     def get_station(name: str, request: Request, recent: int = 30,
                           crew: str | None = None, conversation: int = 0, before: int | None = None,
                           since: int | None = None):
@@ -1850,10 +1856,11 @@ def register(app, h: Deps) -> SimpleNamespace:
         st = pick_station(name, request, crew)
         held = []
         hidden = h.hidden_ids()
+        mine = store.tickets_held_by(name)       # one read at the station's scope (TR-1828)
         for p in store.list_projects():
             if p["id"] in hidden:
                 continue
-            for t in store.list_tickets(p["id"]):
+            for t in mine.get(p["id"], []):
                 if t["holder"] == name:
                     held.append({"project": p["id"], "project_name": p["name"],
                                  "ticket": factory_mod.label(t), "title": t["title"],
@@ -1917,7 +1924,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         reason = " ".join(str((body or {}).get("reason") or "").split())[:100] or "marked ended"
         if (store.session_state(st["session"]) or {}).get("state") != "ended":
             store.set_session_state(st["session"], "ended", reason, now_utc(), force=True)
-            factory_home.clear_cache()   # the Crew page shows it ended on the next read
+            factory_home.clear_cache()   # Home shows it ended on the next read
         row = (st["crew_id"], st["name"])
         return next(s for s in stations() if (s["crew_id"], s["name"]) == row)
 
@@ -1958,6 +1965,7 @@ def register(app, h: Deps) -> SimpleNamespace:
 
     # ── the crew on a project, and the hand-over (TR-422, TR-425) ─────────────
     @app.get("/api/projects/{uid}/crew")
+    @reads.route(reads.PROJECT, "uid")
     def get_project_crew(uid: str):
         """The stations that worked on this project (builders started for it among them), and
         when it was handed to the crew."""
@@ -2130,6 +2138,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             store.close_desk_item(d["id"], "withdrawn", f"{label} moved on to {stage}", now_utc())
 
     @app.get("/api/projects/{uid}/tickets/{ref}/messages")
+    @reads.route(reads.PROJECT, "uid")
     def ticket_messages(uid: str, ref: str):
         """The crew's protocol messages ([TF:<TYPE>]) that name this ticket, oldest first, from
         the recorded SendMessage calls (TR-429)."""
@@ -2467,6 +2476,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         return queue(keep, outside=True)
 
     @app.get("/api/review-queue")
+    @reads.route(reads.OPEN)
     def review_queue(request: Request, mine: bool = False):
         """Tickets in review across every project: those blocking their milestone first, then
         the longest waiting (TR-444). `mine=1` keeps the caller's person's tickets (assigned to
@@ -2631,6 +2641,7 @@ def register(app, h: Deps) -> SimpleNamespace:
                 "max_chars": factory_mod.MAP_MAX_CHARS, "history": store.repo_map_history(name, 5)}
 
     @app.get("/api/projects/{uid}/tickets/{ref}/brief")
+    @reads.route(reads.PROJECT, "uid")
     async def review_brief(uid: str, ref: str, head: str = "", known_map: str = ""):
         """Everything the reviewer needs for one review, as markdown (TR-445). `known_map` is the
         repo map version the reviewer already read: an unchanged map comes as one line."""
@@ -2744,6 +2755,7 @@ def register(app, h: Deps) -> SimpleNamespace:
 
     # ── the builder brief: one read at the start of a ticket and after a revive (TR-683) ──
     @app.get("/api/projects/{uid}/tickets/{ref}/builder-brief")
+    @reads.route(reads.PROJECT, "uid")
     async def builder_brief(uid: str, ref: str, request: Request, start: bool = False):
         """Everything a builder needs to start or resume one ticket, as markdown. `start` also
         moves a ticket that has not been started (no stage, or todo, and not done or canceled) to doing; a ticket already
@@ -2911,7 +2923,7 @@ def register(app, h: Deps) -> SimpleNamespace:
 
         if decision == "reject":
             store.decide_rule_proposal(pid, "rejected", None, now_utc())
-            factory_home.clear_cache()   # the Crew page reads again right after
+            factory_home.clear_cache()
             return decided()
         if decision != "accept":
             h.err(KeyError("accept or reject"), 404)
@@ -3053,6 +3065,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         return desk_out(d)
 
     @app.get("/api/desk")
+    @reads.route(reads.OPEN)
     def desk_list(request: Request, state: str = "open", project: str = "",
                         mine: bool = False):
         """The desk, blockers first, then oldest. `mine=1` keeps the items addressed to the
@@ -3068,6 +3081,7 @@ def register(app, h: Deps) -> SimpleNamespace:
                          if d["project"] not in hidden and (me is None or desk_is_mine(d, me, o))]}
 
     @app.get("/api/desk/answered")
+    @reads.route(reads.OPEN)
     def desk_answered(request: Request, since: str = "", mine: bool = False):
         """{count, latest}: how many desk answers closed after `since` (a `closed_at` the caller has
         already seen; empty counts every answer), and the latest `closed_at` among them (`since` when

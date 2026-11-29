@@ -44,6 +44,8 @@ session_stations = Table(
     Column("runtime", Text),   # `codex` for a Codex station's session; empty for Claude Code (TR-1600)
     Column("model", Text),     # the model a Codex station was started on; empty for its account's default
 )
+Index("session_stations_station_seen_at", session_stations.c.station, session_stations.c.seen_at)
+Index("session_stations_project", session_stations.c.project)
 
 # What a session is doing now (store.py)
 session_states = Table(
@@ -394,6 +396,7 @@ api_keys = Table(
     Column("project", Text),
     Column("person_id", Text),
 )
+Index("api_keys_hash", api_keys.c.hash, unique=True)
 
 # Who is on a project besides its lead (store.py add_project_member, TR-1608): reason `manual` (the
 # lead or the system added them), `ticket` (they hold one of its tickets) or `self` (they joined a
@@ -406,6 +409,7 @@ project_members = Table(
     Column("added_at", UTCDateTime),
     Column("reason", Text),
 )
+Index("project_members_person_id", project_members.c.person_id)
 
 # Projects (store.py create_project, TR-1610). `linear` and `github_issues` are JSON the Store
 # parses, so they are `JSONText`. `kind` is `software_factory` for a project the factory works in.
@@ -545,8 +549,10 @@ tickets = Table(
     Column("pr_repo", Text),
     Column("pr_number", BigInteger),
 )
-Index("tickets_project", tickets.c.project)
 Index("tickets_pr", tickets.c.pr_repo, tickets.c.pr_number)
+Index("tickets_project_status_stage", tickets.c.project, tickets.c.status, tickets.c.stage)
+Index("tickets_milestone", tickets.c.milestone)
+Index("tickets_holder", tickets.c.holder)
 
 # Every change to a ticket's holder or stage (factory_store.py). No key: two lines can be alike
 ticket_history = Table(
@@ -562,6 +568,7 @@ ticket_history = Table(
     Column("person_id", Text),
 )
 Index("ticket_history_ticket", ticket_history.c.ticket)
+Index("ticket_history_project_field_changed_at", ticket_history.c.project, ticket_history.c.field, ticket_history.c.changed_at)
 
 # The last ticket number a project gave out: numbers are never given twice
 ticket_numbers = Table(
@@ -585,6 +592,7 @@ milestones = Table(
     Column("created_at", UTCDateTime),
     Column("updated_at", UTCDateTime),
 )
+Index("milestones_project_position", milestones.c.project, milestones.c.position)
 
 # Every recorded try of a milestone's acceptance check; the latest of an index counts
 milestone_check_results = Table(
@@ -600,6 +608,7 @@ milestone_check_results = Table(
     Column("person_id", Text),
     Column("checked_at", UTCDateTime),
 )
+Index("milestone_check_results_project_milestone", milestone_check_results.c.project, milestone_check_results.c.milestone)
 
 # A person accepted a milestone as it is: one row per milestone
 milestone_acceptances = Table(
@@ -610,6 +619,7 @@ milestone_acceptances = Table(
     Column("person_id", Text),
     Column("accepted_at", UTCDateTime),
 )
+Index("milestone_acceptances_project", milestone_acceptances.c.project)
 
 # The checks a builder ran on a ticket
 ticket_checks = Table(
@@ -626,6 +636,7 @@ ticket_checks = Table(
     Column("checked_at", UTCDateTime),
     Column("person_id", Text),
 )
+Index("ticket_checks_ticket_checked_at", ticket_checks.c.ticket, ticket_checks.c.checked_at)
 
 # The challenger's lines, kept as they arrive and looked up by branch
 challenges = Table(
@@ -658,6 +669,7 @@ reviews = Table(
     Column("reviewed_at", UTCDateTime),
     Column("person_id", Text),
 )
+Index("reviews_project_ticket_round", reviews.c.project, reviews.c.ticket, reviews.c.round)
 
 review_findings = Table(
     "review_findings", metadata,
@@ -676,6 +688,8 @@ review_findings = Table(
     Column("fixed_in", Text),
     Column("found_at", UTCDateTime),
 )
+Index("review_findings_project_state", review_findings.c.project, review_findings.c.state)
+Index("review_findings_ticket", review_findings.c.ticket)
 
 # A rule offered because a mistake came back; `tickets` is [ticket label]
 rule_proposals = Table(
@@ -712,6 +726,7 @@ assumptions = Table(
     Column("decided_at", UTCDateTime),
     Column("person_id", Text),
 )
+Index("assumptions_state_project", assumptions.c.state, assumptions.c.project)
 
 # The desk: the questions waiting for a person
 desk_items = Table(
@@ -738,6 +753,7 @@ desk_items = Table(
     Column("person_id", Text),
     Column("to_person_id", Text),
 )
+Index("desk_items_state_project", desk_items.c.state, desk_items.c.project)
 
 # The person's answers, in their words
 decisions = Table(
@@ -758,6 +774,7 @@ decisions = Table(
     Column("via", Text),
     Column("person_id", Text),
 )
+Index("decisions_project_decided_at", decisions.c.project, decisions.c.decided_at)
 
 # A project handed to the crew, and what became of it; `repos` is [{path, name}]
 handovers = Table(
@@ -801,6 +818,7 @@ grants = Table(
     Column("state", Text),
     Column("needs_lead", Boolean, server_default=false()),
 )
+Index("grants_project", grants.c.project)
 
 # Memory lines that could not be written yet; `scope` is a project or `global`
 pending_memory = Table(
@@ -842,6 +860,7 @@ spec_questions = Table(
     Column("state", Text),
     Column("via", Text),
 )
+Index("spec_questions_state", spec_questions.c.state)
 
 # Repo owners' sign-offs. Nothing reads or writes them any more; the rows are kept
 signoffs = Table(
@@ -1022,6 +1041,7 @@ merge_queue = Table(
     Column("unknown_ticks", Integer),
 )
 Index("idx_merge_queue_repo", merge_queue.c.repo, merge_queue.c.base)
+Index("merge_queue_project_uid_state", merge_queue.c.project_uid, merge_queue.c.state)
 
 # How a project's pull requests are merged: squash, merge or rebase. No row means squash.
 project_merge_method = Table(

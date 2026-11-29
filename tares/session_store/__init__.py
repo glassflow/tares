@@ -24,7 +24,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.dialects.postgresql import insert as _pg_insert
 from sqlalchemy.dialects.sqlite import insert as _sqlite_insert
 
-from .. import metrics, request_memo
+from .. import metrics
+from .. import read_sets as reads
 from .engine import MEMORY, make_engine
 
 log = logging.getLogger("tares.session_store")
@@ -54,7 +55,7 @@ def _where() -> str:
     frames = [f for f in traceback.extract_stack()
               if (f.filename.startswith(_ROOT) or "/tares_ee/" in f.filename)
               and "site-packages" not in f.filename
-              and "/session_store/" not in f.filename and "request_memo" not in f.filename]
+              and "/session_store/" not in f.filename and "read_sets.py" not in f.filename]
     return " < ".join(f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in reversed(frames[-4:]))
 
 
@@ -82,7 +83,7 @@ def _on_loop() -> bool:
 
 
 def _seen(conn, cursor, statement, parameters, context, executemany) -> None:
-    request_memo.statement(statement)      # a write ends what a page read has kept (TR-1631)
+    reads.statement(statement)      # a write ends what the request has read (TR-1828)
     metrics.db_statement()
     if _on_loop():
         where = _where()
@@ -203,10 +204,21 @@ class SessionStore:
 
     @contextlib.contextmanager
     def begin(self) -> Iterator[Connection]:
-        """One transaction: commits when the block ends, rolls back when it raises."""
+        """One transaction: commits when the block ends, rolls back when it raises. While it is
+        open on a thread, `writing()` is true there: a read the request's sets would keep reads
+        afresh instead, as its rows may not be the ones that commit (TR-1830)."""
         with self._turns or contextlib.nullcontext():
-            with _connect(self.engine) as conn, conn.begin():
-                yield conn
+            reads.WRITING.n = getattr(reads.WRITING, "n", 0) + 1
+            try:
+                with _connect(self.engine) as conn, conn.begin():
+                    yield conn
+            finally:
+                reads.WRITING.n -= 1
+
+    @staticmethod
+    def writing() -> bool:
+        """A `begin()` is open on this thread."""
+        return getattr(reads.WRITING, "n", 0) > 0
 
     @contextlib.contextmanager
     def read(self) -> Iterator[Connection]:

@@ -221,7 +221,6 @@ async def main():
 
         print("== the root credential is shown only what it may act on ==")
         async with mk() as cx:
-            fh.clear_cache()
             rh = (await cx.get("/api/home")).json()
             r = await cx.post("/api/desk", json={"question": "Ship the tray today?", "recommendation": "yes",
                                                  "why": "w", "project": desktop, "to": "kiran@example.com"})
@@ -282,7 +281,6 @@ async def main():
            all(w["label"].endswith("for no one") and w["meta"].startswith("No lead, set one") for w in a["waiting_others"])
            and len(a["waiting_others"]) == 2, [(w["label"], w["meta"]) for w in a["waiting_others"]])
         async with mk() as cx:
-            fh.clear_cache()
             rh = (await cx.get("/api/home")).json()
         ck("the cell's own credential still sees it", sum(1 for w in rh["waiting_for_you"]
                                                           if (w.get("project") or {}).get("id") == gone) == 2)

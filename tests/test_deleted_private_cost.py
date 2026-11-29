@@ -104,7 +104,7 @@ async def ingest(cx, store, lines, costs):
 
 
 async def read(cx, who, path):
-    factory_home._cache.clear()   # Home keeps its answer for a few seconds
+    factory_home.clear_cache()   # Home keeps its answer for a few seconds
     r = await cx.get(path, headers=who)
     assert r.status_code == 200, (path, r.status_code, r.text)
     return r
