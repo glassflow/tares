@@ -16,7 +16,8 @@ SQLite and, with TARES_TEST_PG, on Postgres. For each:
   session's lines; a GitHub webhook delivery signed with the copied secret on the copied key answers
   202 and its pull request lands in pr_events; a plugin post with the copied API key lands.
 Then, on SQLite copies of the cell: what the script refuses (a pending or failed move, another
-revision, an output that exists), the skills merge for a cell that never shared them,
+revision, an output that exists), the skills merge for a cell that never shared them, the crew placed
+on the open desk items (TR-1835),
 --drop-non-factory, and a broken rename and a changed session line, which the verification catches by
 table name.
 
@@ -229,6 +230,9 @@ def content_checks(label: str, out: str, pg: bool):
     ready = q(e, "SELECT ready_at FROM session_rollup_state WHERE name = 'usage_hourly'")
     ck(f"{label}: session_usage_hourly is built and ready",
        q(e, "SELECT count(*) FROM session_usage_hourly")[0][0] > 0 and ready and ready[0][0] is not None, ready)
+    ck(f"{label}: the open desk item a station asked is placed with the station's crew (TR-1835)",
+       [tuple(r) for r in q(e, "SELECT crew_id, crew_person_id FROM desk_items WHERE id = 'dk_cc44254c28'")]
+       == [("c_37927fa14f", "local")], q(e, "SELECT id, crew_id, crew_person_id FROM desk_items"))
     ck(f"{label}: no 1.x table is left",
        not [t for t in sa.inspect(e).get_table_names() if t in ("usecases", "catalog_sources", "skills",
                                                                 "session_moves", "session_store_copies")])
@@ -550,6 +554,30 @@ def skills_and_drop():
         e.dispose()
 
 
+def desk_crews():
+    print("== the crew of open desk items (TR-1835) ==")
+    # a second open item asked by a station no crew has, and a closed one by the crew's station
+    d = variant(["INSERT INTO desk_items (id, number, project, question, asked_by, state, created_at, station) VALUES "
+                 "('dk_nocrew0001', 2, 'uc_lantern01', 'From nobody?', 'someone-else', 'open', "
+                 "'2026-11-20 11:10:00.000000', 'unknown-build-m1')",
+                 "INSERT INTO desk_items (id, number, project, question, asked_by, state, created_at, station) VALUES "
+                 "('dk_closed0001', 3, 'uc_lantern01', 'Done?', 'lantern-build-m1', 'answered', "
+                 "'2026-11-20 11:20:00.000000', 'lantern-build-m1')"])
+    out = os.path.join(SCRATCH, "out-desk")
+    rc, text = run("--apply", d, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("a cell with an open item no crew asked is moved and verified", rc == 0, text[-1500:])
+    if rc == 0:
+        e = engine_of(out)
+        got = {r[0]: (r[1], r[2]) for r in q(e, "SELECT id, crew_id, crew_person_id FROM desk_items")}
+        ck("the open item a station of the crew asked is placed with that crew",
+           got.get("dk_cc44254c28") == ("c_37927fa14f", "local"), got)
+        ck("the one no crew has a station of keeps none: the console falls back to who put it there",
+           got.get("dk_nocrew0001") == (None, None), got)
+        ck("a closed item is left as it was", got.get("dk_closed0001") == (None, None), got)
+        ck("the script says how many it placed", "placed with the crew that asked them: 1" in text, text[-1500:])
+        e.dispose()
+
+
 def broken():
     print("== a broken rename fails, naming the table ==")
     mod = load_script()
@@ -586,6 +614,56 @@ def broken():
     mod.Copier.sessions = orig_s
     text = buf.getvalue()
     ck("a changed session line fails the run", rc == 1 and "FAIL  session_lines:" in text, text[-1500:])
+
+
+def milestones_done():
+    """TR-1839: 2.0 keeps milestones.done_at on every ticket write; the move fills it once, from each
+    milestone's tickets, by 2.0's rule, and its verification catches a milestone that disagrees."""
+    print("== milestones record when they are done ==")
+    p = "uc_lantern01"
+    tk = lambda tid, ms, status, stage, at, pr="NULL": (
+        f"INSERT INTO tickets (id, project, owner, title, status, stage, milestone, pr, updated_at) VALUES "
+        f"('{tid}', '{p}', 'tares', 'A ticket', '{status}', {stage}, '{ms}', {pr}, '{at}')")
+    ms = lambda mid: f"INSERT INTO milestones (id, project, owner, name) VALUES ('{mid}', '{p}', 'tares', '{mid}')"
+    merged_pr = "'{\"number\": 9, \"url\": \"https://github.com/example-org/lantern/pull/9\", \"merged\": true}'"
+    edits = [ms("ms_alldone"), ms("ms_oneopen"), ms("ms_empty"), ms("ms_canceled"), ms("ms_bypr"), ms("ms_allcanceled"),
+             tk("tk_d1", "ms_alldone", "done", "'merged'", "2026-11-20 10:00:00.000000"),
+             tk("tk_d2", "ms_alldone", "done", "NULL", "2026-11-21 10:00:00.000000"),          # closed, no merge
+             tk("tk_o1", "ms_oneopen", "done", "'merged'", "2026-11-20 10:00:00.000000"),
+             tk("tk_o2", "ms_oneopen", "in_progress", "'review'", "2026-11-22 10:00:00.000000"),
+             tk("tk_c1", "ms_canceled", "done", "'shipped'", "2026-11-19 10:00:00.000000"),
+             tk("tk_c2", "ms_canceled", "canceled", "NULL", "2026-11-23 10:00:00.000000"),    # left out
+             tk("tk_p1", "ms_bypr", "in_progress", "'review'", "2026-11-18 10:00:00.000000", merged_pr),
+             tk("tk_x1", "ms_allcanceled", "canceled", "NULL", "2026-11-18 10:00:00.000000")]
+    src = variant(edits)
+    out = os.path.join(SCRATCH, "out-milestones")
+    rc, text = run("--apply", src, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("milestones: --apply passes with the done ones filled", rc == 0 and "filled done_at of" in text, text[-1500:])
+    e = engine_of(out)
+    got = {r[0]: r[1] for r in q(e, "SELECT id, done_at FROM milestones WHERE id LIKE 'ms_%'")}
+    done = {k for k, v in got.items() if v is not None}
+    ck("milestones: done when every ticket not canceled is merged, closed or merged by its pull request",
+       {"ms_alldone", "ms_canceled", "ms_bypr"} <= done, sorted(done))
+    ck("milestones: not done with an open ticket, with no ticket, or with only canceled ones",
+       not ({"ms_oneopen", "ms_empty", "ms_allcanceled"} & done), sorted(done))
+    ck("milestones: the fixture's own milestone, with tickets open, is not done", got.get("ms_9fcc25fe4f") is None, got)
+    ck("milestones: done_at is the newest finished ticket's last change (a canceled one does not count)",
+       str(got["ms_alldone"]).startswith("2026-11-21 10:00:00") and str(got["ms_canceled"]).startswith("2026-11-19"), got)
+    e.dispose()
+    rc, text = run("--verify", src, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("milestones: --verify passes on that output", rc == 0 and "Verified" in text, text[-1500:])
+
+    mod = load_script()
+    orig = mod.fill_milestones_done
+    mod.fill_milestones_done = lambda o: 0          # a move that forgot to fill them
+    out = os.path.join(SCRATCH, "out-milestones-unfilled")
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = mod.main(["--apply", variant(edits), "--to", out, "--pr-events-since", SINCE])
+    mod.fill_milestones_done = orig
+    text = buf.getvalue()
+    ck("milestones: a done milestone left without done_at fails the verification, naming the table",
+       rc == 1 and "FAIL  milestones: done_at disagrees" in text, text[-1500:])
 
 
 def duck_edit(d: str, stmts: list[tuple]) -> None:
@@ -720,7 +798,9 @@ def main() -> int:
         pull_request_fill()
         skills_and_drop()
         review_fixes()
+        desk_crews()
         broken()
+        milestones_done()
     finally:
         drop_schemas()
         shutil.rmtree(SCRATCH, ignore_errors=True)

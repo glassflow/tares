@@ -66,7 +66,6 @@ export const KIT_REGISTER = {
   'src/editions/factory/FactoryTicket.tsx': NO_PRIMITIVE,
   'src/editions/factory/FactoryTickets.tsx': `${NO_PRIMITIVE}; ${RUNTIME} (board columns from the lanes shown)`,
   'src/editions/factory/ProjectIcon.tsx': NO_PRIMITIVE,
-  'src/editions/factory/ProjectShell.tsx': NO_PRIMITIVE,
   'src/editions/factory/SetupParts.tsx': `${NO_PRIMITIVE}; ${NATIVE}`,
 
   'src/ee/people/SettingsPeople.tsx': LEGACY_PANEL,

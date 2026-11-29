@@ -38,15 +38,6 @@ const asked: HomeItem[] = [
     detail: "The builder wants to use `make check` in project-y.", meta: "Waiting 5 minutes · project-y", waited: "5 minutes",
     actions: [{ label: "Allow", primary: true, do: "allow" }],
   }),
-  item("milestone:project-y:m1", {
-    kind: "milestone_to_check", label: "Milestone to check", title: "project-y, M1: API returns nicknames", project: projectY,
-    detail: "Your builder merged the API ticket. Check it before Kim's web ticket starts.",
-    meta: "Your crew · example-org/service-a", waited: "3 hours",
-    actions: [
-      { label: "Accept", primary: true, do: "accept_milestone", project: "project-y", milestone: "m1" },
-      { label: "Check it", primary: false, href: "/projects/project-y" },
-    ],
-  }),
   item("prs_to_review:project-y:T3", {
     kind: "prs_to_review", label: "PR to review", title: "project-y, Show nicknames", project: projectY,
     detail: "T3, Show nicknames, PR 88. It holds up a milestone.", meta: "Waiting 6 days · example-org/service-a", waited: "6 days",

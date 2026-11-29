@@ -72,7 +72,7 @@ async def main():
         return uid
 
     async def lead_items(uid):
-        """A milestone whose tickets all merged and whose checks nobody recorded, and a call the
+        """A milestone whose tickets all merged (no item since TR-1835), a question, and a call the
         crew made, put on the desk for the project's lead (TR-1832: the crew's answers reach a
         person only as a desk question)."""
         async with mk() as cx:
@@ -88,6 +88,10 @@ async def main():
                                     "crew-orchestrator", "orchestrator", now_utc() - timedelta(hours=2))
         store.add_desk_item(uid, "Keep the crew's call?", "", [], "keep it", "a default", "", [], False,
                             "crew-orchestrator", [call["label"]], now_utc() - timedelta(hours=2))
+        # a milestone to check is no item since TR-1835: the second lead item is a question nobody
+        # was named for, which falls to the lead
+        store.add_desk_item(uid, "Which tray icon?", "", [], "the round one", "it reads at 16 px", "", [],
+                            False, "crew-orchestrator", [], now_utc() - timedelta(hours=1))
 
     async with app.router.lifespan_context(app):
         # the owner is `local`, claimed, as on a cloud cell; Kiran and Adam are two more people
@@ -124,9 +128,9 @@ async def main():
         others = {w["label"]: w for w in a["waiting_others"]}
         ck("nothing waits for him there", a["waiting"] == [], [w["label"] for w in a["waiting"]])
         ck("the page tags the project with its own status alone", a["state"] in ("open", "draft"), a["state"])
-        ck("the milestone waits for Kiran, nothing to press",
-           "Milestone to check for Kiran" in others and others["Milestone to check for Kiran"]["actions"] == []
-           and others["Milestone to check for Kiran"]["for_person"]["id"] == pid["kiran"], list(others))
+        ck("the lead's question waits for Kiran, nothing to press",
+           "Question for Kiran" in others and others["Question for Kiran"]["actions"] == []
+           and others["Question for Kiran"]["for_person"]["id"] == pid["kiran"], list(others))
         ck("the call waits for Kiran", "1 crew answer to confirm for Kiran" in others, list(others))
         ck("no item is named for anyone but Kiran", all(w["label"].endswith("for Kiran") for w in a["waiting_others"]),
            list(others))
@@ -138,7 +142,7 @@ async def main():
         print("== Ashish, lead of his own project ==")
         o = await page("ashish", own)
         kinds = sorted(w["kind"] for w in o["waiting"])
-        ck("its milestone and its call are his", kinds == ["desk", "milestone_to_check"], kinds)
+        ck("its question and its call are his", kinds == ["desk", "desk"], kinds)
         ck("nothing there waits for others", o["waiting_others"] == [], o["waiting_others"])
         ck("his home lists the same items", home_ids(h, own) == sorted(w["id"] for w in o["waiting"]),
            (home_ids(h, own), [w["id"] for w in o["waiting"]]))
@@ -148,7 +152,7 @@ async def main():
         print("== Kiran, the lead ==")
         k = await page("kiran", desktop)
         kinds = sorted(w["kind"] for w in k["waiting"])
-        ck("the milestone and the call are his", kinds == ["desk", "milestone_to_check"], kinds)
+        ck("the question and the call are his", kinds == ["desk", "desk"], kinds)
         ck("its page's tag is the same for him as for Ashish", k["state"] == a["state"], (k["state"], a["state"]))
         ck("nothing of his is under others", not any("Kiran" in w["label"] for w in k["waiting_others"]),
            [w["label"] for w in k["waiting_others"]])
@@ -160,7 +164,7 @@ async def main():
         print("== Adam, a member who does not lead ==")
         d = await page("adam", desktop)
         ck("nothing waits for Adam", d["waiting"] == [], [w["label"] for w in d["waiting"]])
-        ck("he sees what waits for Kiran", any(w["label"] == "Milestone to check for Kiran" for w in d["waiting_others"]),
+        ck("he sees what waits for Kiran", any(w["label"] == "Question for Kiran" for w in d["waiting_others"]),
            [w["label"] for w in d["waiting_others"]])
 
         print("== a passed pull request waits for Kiran by his how-far, not the viewer's ==")
@@ -188,12 +192,13 @@ async def main():
         ck("and it is Kiran's own", any(w["kind"] == "prs_to_review" for w in k["waiting"]),
            [w["kind"] for w in k["waiting"]])
 
-        print("== the milestone's checks say whom they wait for ==")
-        a = await page("ashish", desktop)
+        print("== the milestone's checks say whom they wait for (the Milestones tab's read, TR-1839) ==")
+        tab = lambda who: get(who, f"/api/factory/projects/{desktop}/milestones")
+        a = await tab("ashish")
         m1 = next(m for m in a["milestones"] if m["name"].startswith("M1"))
         ck("for Ashish the checks are Kiran's, not his to answer",
            m1["yours"] is False and [w["name"] for w in m1["checks_for"]] == ["Kiran"] and m1["can_accept"] is False, m1)
-        k = await page("kiran", desktop)
+        k = await tab("kiran")
         ck("for Kiran they are his", next(m for m in k["milestones"] if m["name"].startswith("M1"))["yours"] is True)
 
         print("== Reviews: another person's pull request is under Waiting for others ==")
@@ -228,10 +233,10 @@ async def main():
             ck("a question for Kiran", r.status_code < 300, r.text)
             fh.clear_cache()
             rh = (await cx.get("/api/home")).json()
-        ck("root's home does not list Kiran's question or Kiran's milestone",
+        ck("root's home does not list Kiran's questions",
            not any("tray today" in (w.get("detail") or "") for w in rh["waiting_for_you"])
-           and not any((w.get("project") or {}).get("id") == desktop and w["kind"] == "milestone_to_check"
-                       for w in rh["waiting_for_you"]), [w["label"] for w in rh["waiting_for_you"]])
+           and not any((w.get("project") or {}).get("id") == desktop for w in rh["waiting_for_you"]),
+           [w["label"] for w in rh["waiting_for_you"]])
 
         print("== tares crew desk and status: the crew's person's own desk (mine=1) ==")
         mine_desk = lambda who: get(who, "/api/desk?state=open&mine=1")
@@ -264,14 +269,14 @@ async def main():
         ck("a finished ticket of his keeps his name", merged.get("assignee_person_id") in (None, pid["adam"]))
         a = await page("ashish", gone)
         ck("Ashish, an admin, has its items, each saying it has no lead",
-           sorted(w["kind"] for w in a["waiting"]) == ["desk", "milestone_to_check"]
+           sorted(w["kind"] for w in a["waiting"]) == ["desk", "desk"]
            and all(w["no_lead"] and w["meta"].startswith("No lead, set one") for w in a["waiting"]), a["waiting"])
         h = await get("ashish", "/api/home")
         ck("and so has his home", sorted(w["kind"] for w in h["waiting_for_you"] if (w.get("project") or {}).get("id") == gone)
-           == ["desk", "milestone_to_check"])
+           == ["desk", "desk"])
         k = await page("kiran", gone)
         ck("for Kiran they wait for Ashish", k["waiting"] == []
-           and sorted(w["label"] for w in k["waiting_others"]) == ["1 crew answer to confirm for Ashish", "Milestone to check for Ashish"],
+           and sorted(w["label"] for w in k["waiting_others"]) == ["1 crew answer to confirm for Ashish", "Question for Ashish"],
            [w["label"] for w in k["waiting_others"]])
 
         print("== no admin on the cell: an orphan waits for no one, never for everyone ==")
@@ -294,8 +299,8 @@ async def main():
         store.add_project_member(secret, pid["kiran"], added_by=pid["kiran"])
         await lead_items(secret)
         k = await page("kiran", secret)
-        ck("for its member Kiran the milestone waits for no one, with No lead, set one, not for Ashish",
-           any(w["label"] == "Milestone to check for no one" and w["meta"].startswith("No lead, set one")
+        ck("for its member Kiran the question waits for no one, with No lead, set one, not for Ashish",
+           any(w["label"] == "Question for no one" and w["meta"].startswith("No lead, set one")
                for w in k["waiting_others"]), [w["label"] for w in k["waiting_others"]])
         h = await get("ashish", "/api/home")
         ck("and nothing of it is on Ashish's home", home_ids(h, secret) == [])
@@ -319,9 +324,9 @@ async def main():
         a, k = await page("ashish", desktop), await page("kiran", desktop)
         ck("Ashish: nothing of Kiran's as his, and named for Kiran",
            a["waiting"] == []
-           and any(w["label"] == "Milestone to check for Kiran" for w in a["waiting_others"]),
+           and any(w["label"] == "Question for Kiran" for w in a["waiting_others"]),
            ([w["label"] for w in a["waiting"]], [w["label"] for w in a["waiting_others"]]))
-        ck("Kiran: his", any(w["kind"] == "milestone_to_check" for w in k["waiting"]))
+        ck("Kiran: his", any(w["kind"] == "question" for w in k["waiting"]))
         h = await get("ashish", "/api/home")
         ck("Ashish's home agrees", home_ids(h, desktop) == [], home_ids(h, desktop))
 

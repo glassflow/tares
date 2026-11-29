@@ -81,16 +81,23 @@ NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 # statement is a round trip.
 # TR-1828: each table is read once per request, as a set, so the counts fell to about one statement
 # per table a page reads.
+# TR-1837: the project and ticket pages no longer read every crew session to say who holds a ticket.
+# TR-1842: the project page's People counts are one grouped statement of their own; TR-1843 moves
+# them, and the secrets, to the People and access tab's own reads. TR-1839: the Milestones box counts
+# its current milestone from that milestone's own tickets, one statement. The ticket page's pull
+# request refresh writes the ticket's pr, and a pr write checks whether its milestone is now done
+# (a merged pull request can finish it): one more statement there.
 # TR-1832: each waiting builder reads its own rows (a project's page its own project's), so Home,
 # Projects and the project page read less again.
 # TR-1831: Projects reads only the projects, their hand-overs, members and people, and one grouped
 # count of the tickets: no waiting list, no stations, no ticket rows. TR-1838: the project page reads
-# its rows of the pull request table, one statement more.
-_TODAY = {"home": 20, "projects": 8, "project": 22, "ticket": 24, "raw_tickets": 6, "raw_ticket": 13}
+# its rows of the pull request table, one statement more. TR-1835: the waiting list reads only what
+# waits (grants, spec questions, the desk with its crew).
+_TODAY = {"home": 18, "projects": 8, "project": 20, "ticket": 23, "raw_tickets": 6, "raw_ticket": 13}
 # The Projects list with 12 finished projects added to the cell: the same statements as the same page
 # without them (TR-1831: every project's tickets are counted in one grouped statement).
 DONE_PROJECTS = 12
-_SQLITE = {**_TODAY, "home": 40, "projects": 15, "project": 44, "ticket": 47, "raw_tickets": 11,
+_SQLITE = {**_TODAY, "home": 36, "projects": 15, "project": 40, "ticket": 44, "raw_tickets": 11,
            "raw_ticket": 25}
 # Setup, its progress and Crew had no entry before TR-1634 and TR-1633; their counts are kept the
 # same way.

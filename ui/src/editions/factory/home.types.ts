@@ -10,7 +10,6 @@ export type HomeItemKind =
   | "calls_to_confirm"
   | "question"
   | "permission"
-  | "milestone_to_check"
   | "signoff"
   | "grant"
   | "desk"
@@ -29,8 +28,7 @@ export type HomeVerb =
   | "decline"
   | "close"
   | "later"
-  | "approve_merge"
-  | "accept_milestone";
+  | "approve_merge";
 
 // A link (`href`) or something the page does (`do`), never both.
 export interface HomeAction {

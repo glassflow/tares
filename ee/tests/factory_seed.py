@@ -535,6 +535,10 @@ class _Gen:
                               "working_doc, created_at, updated_at, milestone, depends_on, number, holder, stage, "
                               "stage_reason, pr, repo, assignee_person_id, assignee_raw, pr_repo, "
                               "pr_number", rows)
+        # a milestone records when it is done (TR-1839): the rows above went in by Core, not through
+        # the ticket writes that keep `done_at`, so it is filled once, as scripts/migrate_to_2.py does
+        with st.sessions_db.begin() as conn:
+            st._keep_milestones_done(conn, [m for p in projects for m in self.milestones[p["uid"]]])
         self.tickets = tickets
         self.ticket_projects = projects
         # the project's own times move with its tickets, as they do on the real cell

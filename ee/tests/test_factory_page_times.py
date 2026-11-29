@@ -111,6 +111,13 @@ ROUTES = [
     ("milestone_summary", "/api/projects/{mp}/milestones/{m}/summary", lambda d: d["summary"]["text"]),
     ("other_project_summary", "/api/projects/{other}/summary", lambda d: d["name"]),
     ("project_github", "/api/factory/projects/{p}/github", lambda d: d["repos"] and d["counts"]["open"]),
+    # People and access reads its own (FactoryProjectPeople.tsx, TR-1843): its people, and its secrets
+    ("project_people", "/api/factory/projects/{p}/people", lambda d: d["people"]["members"]),
+    ("project_secrets", "/api/projects/{p}/secrets", lambda d: isinstance(d["secrets"], list)),
+    # the Milestones tab reads its own (FactoryProjectMilestones.tsx, TR-1839)
+    ("project_milestones", "/api/factory/projects/{p}/milestones", lambda d: d["milestones"] and d["milestones"][0]["checks"]),
+    # Crew questions reads its own (FactoryDecisions.tsx, FactoryCalls.tsx, TR-1844)
+    ("project_calls", "/api/factory/projects/{p}/calls", lambda d: d["decisions"] and (d["calls"] or d["calls_past"])),
     ("project_merge_queue", "/api/projects/{p}/merge-queue", lambda d: d["groups"]),
     ("project_docs", "/api/factory/projects/{p}/docs", lambda d: d["total"] and d["doc"]["lines"]),
     ("project_doc_open", "/api/factory/projects/{p}/docs?doc={pdoc}", lambda d: d["doc"]["kind"] == "plan" and d["doc"]["lines"]),
@@ -386,6 +393,8 @@ async def fixtures(cx, made: dict) -> dict:
     STORE.put_report_text("milestone", ms["id"], "The first pages are live. " * 8, "template",
                           {"delivered": [], "decisions": [], "left": []}, fs.NOW, True)
     ids["mp"], ids["m"] = p, ms["id"]
+    # Sam is on the project, so its secrets are his to read (People and access, TR-1843)
+    STORE.add_project_member(p, me["id"], added_by=me["name"])
 
     # answers given today (the seed's are older): Home lists them, and a link names one
     for k in range(12):

@@ -648,6 +648,9 @@ milestones = Table(
     Column("position", Double),
     Column("created_at", UTCDateTime),
     Column("updated_at", UTCDateTime),
+    # when every ticket of the milestone that is not canceled was merged or closed; cleared when
+    # that stops being true. Kept by the ticket writes that can change it (TR-1839)
+    Column("done_at", UTCDateTime),
 )
 Index("milestones_project_position", milestones.c.project, milestones.c.position)
 
@@ -809,6 +812,10 @@ desk_items = Table(
     Column("command", Text),
     Column("person_id", Text),
     Column("to_person_id", Text),
+    # the crew whose station asked, and that crew's person, written when it is asked (TR-1835):
+    # the waiting list's "From ..." reads them, never the Crew page's roll-up
+    Column("crew_id", Text),
+    Column("crew_person_id", Text),
 )
 Index("desk_items_state_project", desk_items.c.state, desk_items.c.project)
 

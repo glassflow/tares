@@ -316,24 +316,18 @@ async def main():
         ck("answered, the desk items are gone", "desk" not in by_kind(await home("alex")))
 
         store.set_handover(shop, [{"path": "/w/shop", "name": "acme/api"}], None, None, now_utc())
-        print("== a milestone the lead can check ==")
+        print("== a milestone ready to check is the orchestrator's to bring, not an item (TR-1835) ==")
         r = await call("kim", "POST", f"/api/projects/{shop}/milestones", {
             "name": "M1: pages", "checks": [{"check": "open the page", "expect": "it loads", "for": "person"}]})
         ck("Kim adds a milestone", r.status_code < 300, r.text)
         mid = store.milestones_by_project([shop])[shop][0]["id"]
         t1 = await ticket("kim", shop, "Milestone ticket", "acme/api", milestone=mid, stage="merged",
                           status="done")
-        k = by_kind(await home("kim"))
-        ms = (k.get("milestone_to_check") or [{}])[0]
-        ck("Kim leads Shop, so it is Kim's", len(k.get("milestone_to_check", [])) == 1
-           and ms["title"] == "Shop, M1: pages" and ms["from"] == {"crew": True, "name": "Your crew"}
-           and ms["detail"] == "Every ticket of this milestone merged. 1 check needs you to try it."
-           and ms["actions"] == [{"label": "Accept", "primary": True, "do": "accept_milestone",
-                                  "project": shop, "milestone": mid},
-                                 {"label": "Check it", "primary": False,
-                                  "href": f"/projects/{shop}#milestone-{mid}"}], k)
-        ck("not Alex's or Lee's", "milestone_to_check" not in by_kind(await home("alex"))
-           and "milestone_to_check" not in by_kind(await home("lee")))
+        lists = [by_kind(await home(who)) for who in ("alex", "kim", "lee")]
+        ck("nobody's Home lists it", all("milestone_to_check" not in k for k in lists))
+        ms = next(m for m in (await call("kim", "GET", f"/api/projects/{shop}/milestones")).json()["milestones"]
+                  if m["id"] == mid)
+        ck("its Milestones tab says it needs the person", ms["needs_person"] and not ms["accepted"], ms)
 
         print("== a pull request that passed review ==")
         pr_t = await ticket("kim", shop, "Add the footer", "acme/api", stage="review",
@@ -859,12 +853,19 @@ async def main():
         await call("lee", "POST", f"/api/desk/{lees['label']}/reply", {"words": "Keep it", "choice": "Keep it", "standing": False, "kept": [c3]})
 
         print("== behaviours a quick change could drop ==")
+        # the crew whose station asks is written on the item when it is asked (TR-1835), as desk_add does
         own = store.add_desk_item(orbit, "Pick a name?", "", [], "Nova", "short", "", [], False,
                                   "crew-orchestrator", [], ago(minutes=9), station="a-build-m1",
-                                  to_person_id=pid["alex"])
+                                  to_person_id=pid["alex"], **dict(zip(("crew_id", "crew_person_id"),
+                                                                       store.crew_of_station("a-build-m1", pid["alex"]))))
         theirs = store.add_desk_item(orbit, "Pick a colour?", "", [], "blue", "calm", "", [], False,
                                      "crew-orchestrator", [], ago(minutes=8), station="k-orchestrator",
-                                     to_person_id=pid["alex"])
+                                     to_person_id=pid["alex"], **dict(zip(("crew_id", "crew_person_id"),
+                                                                          store.crew_of_station("k-orchestrator", pid["kim"]))))
+        ck("the item keeps the crew that asked and its person",
+           store.get_desk_item(theirs["id"])["crew_person_id"] == pid["kim"]
+           and store.get_desk_item(own["id"])["crew_person_id"] == pid["alex"],
+           (store.get_desk_item(theirs["id"]), store.get_desk_item(own["id"])))
         frm = {i["id"]: i["from"] for i in by_kind(await home("alex"))["desk"]}
         ck("an item from the caller's own crew comes from Your crew",
            frm[f"desk:{own['label']}"] == {"crew": True, "name": "Your crew"}, frm)
@@ -970,7 +971,7 @@ async def main():
         print("== kinds, actions and words ==")
         items = [i for i in SEEN.values() if "kind" in i]
         ck("the run saw items of every team kind", {i["kind"] for i in items} >= {
-            "question", "ready_to_start", "grant", "desk", "milestone_to_check", "prs_to_review", "terminal"},
+            "question", "ready_to_start", "grant", "desk", "prs_to_review", "terminal"},
            sorted({i["kind"] for i in items}))
         for i in items:
             ck(f"{i['id']} has a known kind", i["kind"] in fh.KINDS, i["kind"])

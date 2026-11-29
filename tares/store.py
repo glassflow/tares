@@ -1070,6 +1070,7 @@ class Store(FactoryStore, ClaudeUsageStore):
             working_doc=working_doc, created_at=ts, updated_at=ts, milestone=milestone,
             depends_on=depends_on or None, number=num, repo=repo,
             assignee_person_id=assignee_person_id or None, assignee_raw=assignee_raw or None))
+        self._keep_milestones_done(conn, [milestone])     # a new ticket in it: open, or a finished one
         return tid
 
     def adopt_ticket(self, project: str, owner: str, external_id: str, title: str, status: str,
@@ -1102,7 +1103,10 @@ class Store(FactoryStore, ClaudeUsageStore):
                     values[col] = float(v) if col == "position" else v
             if depends_on is not None:
                 values["depends_on"] = depends_on or None
+            was_in = conn.execute(select(t.c.milestone).where(t.c.id == tid)).scalar() if milestone else None
             conn.execute(update(t).where(t.c.id == tid).values(values))
+            if milestone is not None and was_in != milestone:
+                self._keep_milestones_done(conn, [was_in, milestone])   # moved from one to another
         return tid
 
     def update_ticket(self, tid: str, touch: bool = True, why: str | None = None,
@@ -1144,10 +1148,21 @@ class Store(FactoryStore, ClaudeUsageStore):
                     return False
                 was = (conn.execute(select(t.c.project, t.c.stage).where(t.c.id == tid)).first()
                        if closes else None)
-                if values:
+                # a write that can change whether its milestone is done (TR-1839): the stage, the
+                # status, the pull request (merged), or the milestone itself (the old one and the new)
+                moves = bool({"status", "stage", "pr", "milestone"} & set(fields)) and bool(values)
+                # a move needs the milestone it left; otherwise the write names the one it is in
+                was_in = (conn.execute(select(t.c.milestone).where(t.c.id == tid)).scalar()
+                          if moves and "milestone" in fields else None)
+                if values and moves and "milestone" not in fields:
+                    was_in = conn.execute(update(t).where(t.c.id == tid).values(values)
+                                          .returning(t.c.milestone)).scalar()
+                elif values:
                     conn.execute(update(t).where(t.c.id == tid).values(values))
                 if values.get("pr"):        # the pull request's own row follows (TR-1833)
                     self._pr_from_ticket(conn, tid, values["pr"])
+                if moves:
+                    self._keep_milestones_done(conn, [was_in, fields.get("milestone", was_in)])
         if was and was[1] in OPEN_STAGES:
             self.add_ticket_history(tid, was[0], "stage", None,
                                     why or f"the ticket was marked {fields['status']}",
@@ -1242,6 +1257,25 @@ class Store(FactoryStore, ClaudeUsageStore):
             out.setdefault(r["project"], []).append(r)
         return out
 
+    def ticket_counts_by_assignee(self, project: str) -> dict[str, int]:
+        """{person id: how many of the project's tickets that are not canceled they are assigned}
+        in one grouped statement, one row per person, not every ticket (TR-1842). In the order the
+        project's ticket list first names each person (_ticket_order), so a page lists the holders as
+        a walk over the tickets did."""
+        t = tickets_table
+        live = and_(t.c.project == project, t.c.assignee_person_id.is_not(None),
+                    or_(t.c.status.is_(None), t.c.status != "canceled"))
+        ranked = select(
+            t.c.assignee_person_id.label("who"), t.c.position, t.c.created_at, t.c.number, t.c.id,
+            func.row_number().over(partition_by=t.c.assignee_person_id,
+                                   order_by=self._ticket_order()).label("rn"),
+            func.count().over(partition_by=t.c.assignee_person_id).label("n")).where(live).subquery()
+        q = (select(ranked.c.who, ranked.c.n).where(ranked.c.rn == 1)
+             .order_by(ranked.c.position.nulls_last(), ranked.c.created_at.nulls_last(),
+                       ranked.c.number.nulls_last(), ranked.c.id))
+        with self.sessions_db.read() as conn:
+            return {who: int(n) for who, n in conn.execute(q).all()}
+
     def get_ticket(self, project: str, ref: str) -> dict | None:
         """A ticket of the project by its id, Linear identifier (ENG-12, any case), Linear
         issue id, or number (T3, or 3)."""
@@ -1282,8 +1316,10 @@ class Store(FactoryStore, ClaudeUsageStore):
         with self._swrite:
             with self.sessions_db.begin() as conn:
                 conn.execute(delete(writeback_table).where(writeback_table.c.ticket == tid))
-                row = conn.execute(select(t.c.project).where(t.c.id == tid)).first()
+                row = conn.execute(select(t.c.project, t.c.milestone).where(t.c.id == tid)).first()
                 conn.execute(delete(t).where(t.c.id == tid))
+                if row:
+                    self._keep_milestones_done(conn, [row[1]])    # its milestone lost a ticket
                 if row:
                     for oid, deps in conn.execute(select(t.c.id, t.c.depends_on).where(
                             t.c.project == row[0], t.c.depends_on.is_not(None))).all():

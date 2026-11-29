@@ -1,8 +1,8 @@
 """The factory Tickets list (TR-806): GET /api/factory/tickets.
 
 Every ticket of every software-factory project, from one read: the projects and their tickets in
-two queries, the milestones, the crew's session rows. The page filters on the server, so the answer
-is one page of tickets plus what the filters need: how many tickets sit in each state (`counts`,
+two queries, the milestones. Who holds a ticket comes from its station's name (TR-1837). The page
+filters on the server, so the answer is one page of tickets plus what the filters need: how many tickets sit in each state (`counts`,
 for the project, milestone and search chosen, whatever the state), the projects and milestones
 to choose from, and how many canceled tickets are hidden.
 
@@ -35,7 +35,7 @@ from fastapi import HTTPException, Request
 from .. import factory as factory_mod
 from ..envelope import now_utc
 from ..factory_home import _dt, plain_ago
-from .factory_project import Turns, _pr_out, _review_out, station_roles, ticket_state, who_words
+from .factory_project import Turns, _pr_out, _review_out, ticket_state, who_words
 from .factory_projects import order_key, when_of
 from ..deps import Deps
 
@@ -97,11 +97,6 @@ def register(app, h: Deps):
         ids = [p["id"] for p in projects]
         tickets_of = store.tickets_by_project(ids)
         milestones_of = store.milestones_by_project(ids)
-        try:
-            station_rows = store.station_sessions(h.cc_source())
-        except Exception:
-            station_rows = []
-        roles = station_roles(station_rows)
 
         # the projects in the order of the Projects page: draft, open, later, finished, newest
         # first within each, from the projects' own rows (TR-1831)
@@ -172,7 +167,7 @@ def register(app, h: Deps):
                     "project": {"id": p["id"], "name": p["name"]},
                     "milestone": ({"id": ms, "number": numbers.get(ms), "name": clean(names.get(ms))}
                                   if ms in numbers else None),
-                    "who": None if done else (who_words(t.get("holder"), roles, numbers.get(ms))
+                    "who": None if done else (who_words(t.get("holder"), numbers.get(ms))
                                               or NOT_TAKEN),
                     "assignee": who_is, "assignee_raw": raw,
                     "pr": _pr_out(t), "blocked_by": blocked_by,

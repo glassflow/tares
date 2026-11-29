@@ -28,7 +28,6 @@
   "src/editions/factory/FactoryTicket.tsx": 1,
   "src/editions/factory/FactoryTickets.tsx": 10,
   "src/editions/factory/ProjectIcon.tsx": 5,
-  "src/editions/factory/ProjectShell.tsx": 1,
   "src/editions/factory/SetupParts.tsx": 3,
   "src/editions/Shell.tsx": 4,
   "src/editions/StartChecklist.tsx": 1,
