@@ -128,7 +128,7 @@ async def main():
         for tid, h in ((t1, 300), (t2, 1), (t3, 2), (t4, 3), (t5, 4), (t6, 5), (t7, 50), (t8, 6), (t9, 7), (t10, 8)):
             changed(tid, ago(hours=h))
 
-        # ── project-y: two tickets; project-z: only a canceled one; a draft; a platform project
+        # ── project-y: two tickets; project-z: only a canceled one; a platform project
         py = project("project-y")
         ty1 = ticket(py, "Export the posts")
         ty2 = ticket(py, "Import the posts", depends_on=[ty1])
@@ -136,9 +136,6 @@ async def main():
             changed(tid, ago(hours=h))
         pz = project("project-z")
         ticket(pz, "Old idea", status="canceled")
-        pd = project("project-d")
-        ticket(pd, "In a draft")
-        store.update_project(pd, status="draft")
         pw = project("project-w", factory=False)
         ticket(pw, "In a project of another kind")
 
@@ -161,8 +158,7 @@ async def main():
                all(t["state"] != "canceled" for t in a["tickets"]) and "Drop the old theme" not in by_title
                and "Old idea" not in by_title)
             ck("the total counts the tickets shown (9 in project-x, 2 in project-y)", a["total"] == 11, a["total"])
-            ck("a draft and a project of another kind have no tickets here",
-               "In a draft" not in by_title and "In a project of another kind" not in by_title)
+            ck("a project of another kind has no tickets here", "In a project of another kind" not in by_title)
             ck("two canceled tickets are hidden", a["hidden_canceled"] == 2, a["hidden_canceled"])
             ck("newest change first", [t["title"] for t in a["tickets"]][:3]
                == ["Add the footer", "Add the sitemap", "Add the search box"],
@@ -327,9 +323,17 @@ async def main():
                sorted(t["title"] for t in mine["tickets"]) == ["Add the footer", "Add the sitemap"]
                and mine["me"] == ann["id"] and mine["assignees"][0]["id"] == ann["id"], r.text[:300])
 
+            print("== a draft lists its tickets (TR-1832) ==")
+            pd = project("project-d")
+            ticket(pd, "In a draft")
+            store.update_project(pd, status="draft")
+            d = await get(f"?project={pd}")
+            ck("a project being specced shows its tickets", d.status_code == 200
+               and [t["title"] for t in d.json()["tickets"]] == ["In a draft"], d.text[:300])
+
             print("== bad requests ==")
             for q_, want in (("?state=nonsense", 400), ("?sort=random", 400), ("?limit=0", 400), ("?limit=201", 400),
-                             ("?offset=-1", 400), ("?project=uc_nothing", 404), (f"?project={pd}", 404),
+                             ("?offset=-1", 400), ("?project=uc_nothing", 404),
                              (f"?project={pw}", 404)):
                 ck(f"{q_} is {want}", (await get(q_)).status_code == want, (await get(q_)).status_code)
 

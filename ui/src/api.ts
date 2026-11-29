@@ -363,9 +363,11 @@ export const api = {
   projectSummary: (id: string) =>
     request<ProjectSummary>(`/api/projects/${encodeURIComponent(id)}/summary`),
   // close a factory project whose tickets are all finished; `words` is what the person said
-  finishProject: (id: string, words: string) =>
+  /** `withOpenTickets` closes it whatever its tickets say: the person's Close on the project's Settings. */
+  finishProject: (id: string, words: string, withOpenTickets = false) =>
     request<{ project: string; name: string; finished: unknown }>(
-      `/api/projects/${encodeURIComponent(id)}/finish`, { method: "POST", body: JSON.stringify({ words }) }),
+      `/api/projects/${encodeURIComponent(id)}/finish`,
+      { method: "POST", body: JSON.stringify(withOpenTickets ? { words, with_open_tickets: true } : { words }) }),
   // Triggers, agents and MCP servers always go with the project. `deleteSources`: which of its
   // sources to delete too; one another project still uses is kept (and reported) either way.
   deleteProject: (id: string, purgeEvents = false, deleteSources: string[] = []) =>

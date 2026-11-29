@@ -110,6 +110,10 @@ async def main():
             "head": "cccc333", "ci": "success", "title": "PR: Page"})
         store.add_review("prj-x", t, None, "cccc333", "pass", "ran the tests", None, "crew-reviewer",
                          [], {}, factory_mod.finding_kind, now_utc())
+        # the merge queue's tick asks for the merge (TR-1832); its question goes to the lead, Kim
+        from tares import merge_queue as mq
+        row = store.merge_queue_add("example-org/svc", "main", 7, "cccc333", t, "prj-x")
+        mq._ask(store, row, store.get_ticket("prj-x", t))
 
         async def waits(who):
             """Does the pull request wait on this person: the Projects row, the project page?"""
@@ -145,6 +149,9 @@ async def main():
 
         print("== handed over by the owner who saved L4-ship: the crew merges it ==")
         store.set_handover("prj-x", [], None, "alex", now_utc(), person_id=pids["alex"])
+        # at L4-ship the queue's next tick asks nobody: its question goes and the row is the crew's
+        mq._withdraw(store, row, "the crew merges it")
+        store.merge_queue_update(row["id"], state="queued", desk_item=None)
         ck("the hand-over person's L4-ship has the crew merge it: nothing waits on Kim",
            await waits("kim") == (False, False), str(await waits("kim")))
 

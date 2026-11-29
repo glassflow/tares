@@ -378,7 +378,7 @@ async def main():
                 ck(f"{label} is 404", e.status_code == 404, e.status_code)
             store.update_project(pd, status="draft")
             store.set_project_kind(pd, "software_factory")
-            ck("a draft project is 404 too", (await cx.get(f"/api/factory/projects/{pd}/tickets/T1")).status_code == 404)
+            ck("a draft project's ticket opens too (TR-1832)", (await cx.get(f"/api/factory/projects/{pd}/tickets/T1")).status_code == 200)
             store.update_project(pd, status="active")
             ck("and the same project is answered once it is past its setup",
                (await cx.get(f"/api/factory/projects/{pd}/tickets/T1")).status_code == 200)

@@ -87,13 +87,16 @@ NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 # its current milestone from that milestone's own tickets, one statement. The ticket page's pull
 # request refresh writes the ticket's pr, and a pr write checks whether its milestone is now done
 # (a merged pull request can finish it): one more statement there.
-_TODAY = {"home": 27, "projects": 24, "project": 27, "ticket": 23, "raw_tickets": 6, "raw_ticket": 13}
+# TR-1832: each waiting builder reads its own rows (a project's page its own project's), so Home,
+# Projects and the project page read less again.
+# TR-1838: the project page reads its rows of the pull request table, one statement more.
+_TODAY = {"home": 20, "projects": 17, "project": 23, "ticket": 25, "raw_tickets": 6, "raw_ticket": 13}
 # The Projects list with 12 finished projects added to the cell (the team path, TR-1503: a finished
 # project's row and its "tickets yours" line come from grouped counts, not its tickets): at most
 # DONE_EXTRA more statements than the same page without them, so the count does not grow per project.
 DONE_PROJECTS = 12
 DONE_EXTRA = 5
-_SQLITE = {**_TODAY, "home": 54, "projects": 47, "project": 54, "ticket": 44, "raw_tickets": 11,
+_SQLITE = {**_TODAY, "home": 40, "projects": 34, "project": 46, "ticket": 48, "raw_tickets": 11,
            "raw_ticket": 25}
 # Setup, its progress and Crew had no entry before TR-1634 and TR-1633; their counts are kept the
 # same way.
