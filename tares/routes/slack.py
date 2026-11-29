@@ -300,7 +300,7 @@ def router(deps: Deps) -> APIRouter:
           runs in a background task after the ACK.
         """
         raw = await request.body()
-        secret, _origin = slack_verify.resolve_secret(store)
+        secret, _origin = await asyncio.to_thread(slack_verify.resolve_secret, store)
         if not secret:
             # Never "accept and hope". Refusing to serve is the only safe failure here.
             return JSONResponse({"detail": "Slack is not configured on this instance: set "

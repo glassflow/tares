@@ -182,7 +182,8 @@ class TicketsGithub(tickets.TicketBackend):
             return False, "The cell's stored GitHub credentials are needed to test the connection."
         given = credential_name(str(s.get("credential") or "").strip())
         try:
-            names = [given] if given else [c["name"] for c in self.store.list_github_credentials()]
+            names = [given] if given else [c["name"] for c in
+                                           await asyncio.to_thread(self.store.list_github_credentials)]
         except Exception as e:  # noqa: BLE001 - a connection test returns its answer, never raises
             return False, f"GitHub could not be tested: {type(e).__name__}"
         if not names:
@@ -191,7 +192,7 @@ class TicketsGithub(tickets.TicketBackend):
         for name in names:
             try:
                 token = await get_token(self.store, name, repo)
-                api = resolve_api_url(self.store, name) or API_DEFAULT
+                api = await asyncio.to_thread(resolve_api_url, self.store, name) or API_DEFAULT
                 ok, msg = await self._probe(api, token, repo, name)
             except ValueError as e:
                 ok, msg = False, str(e)
@@ -612,9 +613,10 @@ class TicketsGithub(tickets.TicketBackend):
         link, label = await asyncio.to_thread(self._link, uid)
         repo = _normalize_repo(link["repo"])
         name = link.get("credential")
-        if name and self.store.get_github_credential(credential_name(name)):
+        if name and await asyncio.to_thread(self.store.get_github_credential, credential_name(name)):
             token = await get_token(self.store, name, repo)
-            return _Ctx(resolve_api_url(self.store, name) or API_DEFAULT, token, repo, label)
+            api = await asyncio.to_thread(resolve_api_url, self.store, name)
+            return _Ctx(api or API_DEFAULT, token, repo, label)
         for cred_name, token in await gt._candidates(self.store, link, repo):
             return _Ctx(API_DEFAULT, token, repo, label)
         raise gt.GitHubTicketsError(f"no stored GitHub credential can be used for {repo}; "

@@ -50,7 +50,7 @@ class TicketsTares(tickets.TicketBackend):
         except ValueError:
             raise ValueError(f"unknown status {status!r}; one of: "
                              + ", ".join(s.value for s in Status)) from None
-        t = self._ticket(ticket)
+        t = await asyncio.to_thread(self._ticket, ticket)
         await asyncio.to_thread(self.store.update_ticket, t["id"],
                                 why=f"marked {value.replace('_', ' ')} in Tares", status=value)
 
@@ -64,7 +64,7 @@ class TicketsTares(tickets.TicketBackend):
         return [await asyncio.to_thread(self._create_ticket, uid, tickets[0])]
 
     async def update(self, ticket, fields: dict) -> None:
-        t = self._ticket(ticket)
+        t = await asyncio.to_thread(self._ticket, ticket)
         await asyncio.to_thread(self._update, t, dict(fields or {}))
 
     # ── the store calls, the same the routes make ─────────────────────────────

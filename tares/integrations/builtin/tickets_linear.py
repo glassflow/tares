@@ -165,7 +165,7 @@ class TicketsLinear(tickets.TicketBackend):
         if conn is None and self.store is None:
             return False, "Paste a Linear API key to test it."
         try:
-            who = await linear._account(self.store, conn or linear.get_connection(self.store))
+            who = await linear._account(self.store, conn or await asyncio.to_thread(linear.get_connection, self.store))
         except linear.LinearError as e:
             return False, str(e)
         except Exception as e:  # noqa: BLE001 - a connection test returns its answer, never raises

@@ -201,7 +201,7 @@ async def query(store, gql: str, variables: dict | None = None, conn: dict | Non
     A rate limited request (HTTP 429, or a RATELIMITED error) is waited out and sent again, alone,
     at most RATE_RETRIES times: Linear refuses it before it runs, so even a mutation is not made
     twice. Anything else that goes wrong is not retried. Raises LinearError."""
-    saved = get_connection(store) if conn is None and store is not None else None
+    saved = await asyncio.to_thread(get_connection, store) if conn is None and store is not None else None
     conn = conn or saved
     if not conn:
         raise LinearError("Linear is not connected; connect it in Settings")
@@ -229,7 +229,7 @@ async def query(store, gql: str, variables: dict | None = None, conn: dict | Non
     if r.status_code >= 400:
         # Linear answers a write its scope does not allow with HTTP 400 and the error in the body
         if _is_write(gql) and conn is saved and _scope_refused(r.text):
-            _note_write_refused(store, conn["token"])
+            await asyncio.to_thread(_note_write_refused, store, conn["token"])
         raise LinearError(f"Linear answered {r.status_code}: {r.text[:200]}")
     try:
         body = r.json()
@@ -244,10 +244,10 @@ async def query(store, gql: str, variables: dict | None = None, conn: dict | Non
             raise LinearError("Linear did not accept the credential; check the key or connect "
                               "again in Settings")
         if _is_write(gql) and conn is saved and _scope_refused(msg):
-            _note_write_refused(store, conn["token"])
+            await asyncio.to_thread(_note_write_refused, store, conn["token"])
         raise LinearError(f"Linear: {msg}")
     if _is_write(gql) and conn is saved:
-        _clear_write_refused(store, conn["token"])
+        await asyncio.to_thread(_clear_write_refused, store, conn["token"])
     return body.get("data") or {}
 
 
@@ -294,7 +294,7 @@ async def connect_api_key(store, key: str) -> dict:
     conn = {"kind": "api_key", "token": key}
     conn["account"] = await _account(store, conn)
     conn["connected_at"] = now_utc().isoformat()
-    _save_connection(store, conn)
+    await asyncio.to_thread(_save_connection, store, conn)
     return conn
 
 
@@ -438,7 +438,7 @@ async def sync_project(store, uid: str) -> list[Envelope]:
     except LinearError as e:
         await asyncio.to_thread(store.set_project_linear, uid, {**link, "error": str(e)})
         raise
-    ms_ids = _sync_milestones(store, uid, milestones)
+    ms_ids = await asyncio.to_thread(_sync_milestones, store, uid, milestones)
     have = {t["external_id"]: t for t in await asyncio.to_thread(store.list_tickets, uid) if t["owner"] == "linear"}
     seen, out = set(), []
     people: dict = {}
