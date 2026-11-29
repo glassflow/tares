@@ -29,7 +29,7 @@ import { isSample, sampleClose, sampleClosed, sampleLoad } from "./projectSample
 // next shows at once and reads again in the background. A page with more to show (pull requests,
 // docs, tickets) makes its own read beside this one.
 
-const POLL_MS = 15_000;
+const POLL_MS = 30_000;   // the project page asks again every 30 seconds (TR-1841)
 const CLOSE_WORDS = "Closed from the project page";
 const LINK = "text-foreground underline";
 

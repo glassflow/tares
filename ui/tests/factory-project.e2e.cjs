@@ -97,8 +97,34 @@ async function waitFor(url, tries = 100) {
       ck(words, (await p.getByTestId("project-icon").innerText()).trim() === emoji);
     };
 
-    // ── 1. project-y at 1440: the rich page ─────────────────────────────────────────────────────
+    // ── 0. an open project page asks for its answer again every 30 seconds (TR-1841) ─────────────
     const y = ids["project-y"];
+    {
+      const { ctx: c0, page: p0 } = await newPage(1440);
+      await p0.clock.install();
+      let reads = 0;
+      p0.on("request", (r) => { if (new URL(r.url()).pathname === `/api/factory/projects/${y}`) reads += 1; });
+      await open(p0, y);
+      await p0.waitForLoadState("networkidle");
+      const first = reads;
+      const goal = (await p0.getByTestId("project-goal").innerText()).trim();
+      const put = (g) => p0.request.put(`${BASE}/api/projects/${y}`, { data: { goal: g } });
+      ck("the goal can be changed on the cell for the check", (await put("A goal changed on the cell.")).ok());
+      await p0.clock.runFor(29_000);
+      await p0.waitForTimeout(300);
+      const at29 = reads;
+      const still = (await p0.getByTestId("project-goal").innerText()).trim();
+      await p0.clock.runFor(1_500);
+      await p0.getByText("A goal changed on the cell.").waitFor({ timeout: 5000 }).catch(() => {});
+      ck("no second read before 30 seconds, one at 30 seconds, and the change shows then",
+         first === 1 && at29 === 1 && reads === 2 && still === goal
+         && (await p0.getByTestId("project-goal").innerText()).trim() === "A goal changed on the cell.",
+         JSON.stringify({ first, at29, reads, still }));
+      ck("the goal is put back", (await put(goal)).ok());
+      await c0.close();
+    }
+
+    // ── 1. project-y at 1440: the rich page ─────────────────────────────────────────────────────
     const { ctx, page } = await newPage(1440);
     const T = (id) => page.getByTestId(id);
     const one = expectOneCall(page, `/api/factory/projects/${y}`);
