@@ -29,3 +29,21 @@ def timing(ck, label, cond, detail=""):
         ck(label, cond, detail)
     else:
         print(("  ok   " if cond else "  over ") + label + ("" if cond else f"  {detail}") + "  (timing, not a gate)")
+
+
+def statements_of(engine, fn) -> list:
+    """The SQL statements fn() runs on a SQLAlchemy engine from this thread, in order (a background
+    loop's statements, on other threads, are not counted): the count a test gates on instead of a time."""
+    import threading
+    from sqlalchemy import event
+    me, seen = threading.get_ident(), []
+
+    def on(conn, cursor, sql, *a):
+        if threading.get_ident() == me:
+            seen.append(sql)
+    event.listen(engine, "before_cursor_execute", on)
+    try:
+        fn()
+    finally:
+        event.remove(engine, "before_cursor_execute", on)
+    return seen

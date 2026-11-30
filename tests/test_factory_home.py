@@ -34,7 +34,7 @@ from fastapi import FastAPI
 
 import tares.mcp_factory as mf
 import tares.mcp_server as m
-from _timing import timing
+from _timing import statements_of, timing
 from session_helpers import seed_usage, wait_usage_ready
 from tares import factory_api
 from tares import factory_home as fh
@@ -52,23 +52,6 @@ def ck(label, cond, detail=""):
     P += 1 if cond else 0
     F += 0 if cond else 1
     print(("  ok   " if cond else "  FAIL ") + label + ("" if cond else f"  {detail}"))
-
-
-def statements_of(store, fn) -> list:
-    """The statements fn runs on the session store from this thread (a background loop's are not its)."""
-    import threading
-    from sqlalchemy import event
-    me, seen = threading.get_ident(), []
-
-    def on(conn, cursor, sql, *a):
-        if threading.get_ident() == me:
-            seen.append(sql)
-    event.listen(store.sessions_db.engine, "before_cursor_execute", on)
-    try:
-        fn()
-    finally:
-        event.remove(store.sessions_db.engine, "before_cursor_execute", on)
-    return seen
 
 
 def ts(minutes_ago: float) -> str:
@@ -440,7 +423,7 @@ async def main():
             print("== the cost of a read ==")
             from tares.store import now_utc
             before = len(store.list_projects())
-            small = statements_of(store, lambda: fh.home(store, fx, now_utc()))
+            small = statements_of(store.sessions_db.engine, lambda: fh.home(store, fx, now_utc()))
             for i in range(50):
                 uid = f"uc_load{i:02d}"
                 store.create_project(uid, f"load-{i:02d}", goal="A project for the timing")
@@ -450,7 +433,7 @@ async def main():
             ts_all = [t for p in store.list_projects() for t in store.list_tickets(p["id"])]
             ck("50 more projects and 200 more tickets are seeded", len(ts_all) >= 200, len(ts_all))
             # the count is the gate (TR-1840): a read that asks once per project grows with the cell
-            big = statements_of(store, lambda: fh.home(store, fx, now_utc()))
+            big = statements_of(store.sessions_db.engine, lambda: fh.home(store, fx, now_utc()))
             ck(f"home() runs the same {len(small)} statements over {len(store.list_projects())} projects as over {before}, "
                "not one more per project", len(big) == len(small) and len(small) > 0,
                f"{len(small)} then {len(big)}: " + " | ".join(" ".join(x.split())[:120] for x in big[len(small):][:3]))
