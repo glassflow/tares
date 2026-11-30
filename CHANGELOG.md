@@ -5,6 +5,14 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0-rc.2] - 2026-11-30
+
+Tares 2.0, second release candidate. The Reviews page reads the pull requests in review instead of every ticket and its history, the Tickets board filters, counts and pages in SQL and opens on the open tickets, and CI no longer fails on wall-clock times.
+
+### Changed
+- The Reviews page reads only the pull requests in review and their own tickets (TR-1849), so it costs the same however many tickets the cell holds: 10 database statements instead of 13. Each pull request now keeps when its ticket last moved to review, and the page shows the wait from it. A ticket in review with no pull request linked is no longer listed.
+- The Tickets page opens on the open tickets, newest change first (TR-1850): merged and canceled tickets show when State asks for them, and the Board has no Merged column until then. The page now reads only the tickets it shows: the filters, the counts, the sort and the paging run in the database, in one statement with the page's rows and what they depend on, so a cell with thousands of tickets loads it as fast as one with a hundred. The Milestone menu lists the chosen project's milestones only, and the search matches the title as stored.
+
 ## [2.0.0-rc.1] - 2026-11-30
 
 Tares 2.0, first release candidate: the factory only. The platform, AI SRE, agents, Ask and DuckDB are gone; one store on SQLite or Postgres from a single baseline; pages and the crew's check-in read only what they show. A 1.61.0 cell moves with scripts/migrate_to_2.py.
