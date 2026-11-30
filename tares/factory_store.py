@@ -1862,15 +1862,12 @@ class FactoryStore:
         refs = sorted({ref for _, ref in pairs})
         t = challenges_table
         rows = []
-        # the challenger's lines on these branches, one statement for up to 150 refs; the projects'
-        # names and sessions from the request's sets (TR-1828)
-        with self.sessions_db.read() as conn:
-            for i in range(0, len(refs), 150):
-                rows += conn.execute(select(
-                    t.c.event_time, t.c.event_type, t.c.payload, t.c.key_value, t.c.branch,
-                    t.c.tares_project).where(self._challenge_branches(source, refs[i:i + 150]))
-                    .order_by(t.c.event_time, t.c.key_value, t.c.event_type,
-                              t.c.branch)).fetchall()
+        # the challenger's lines on these branches, in one statement of the same shape however many
+        # refs are asked (the refs go in as one JSON list, TR-1849); the projects' names and sessions
+        # from the request's sets (TR-1828)
+        if refs:
+            with self.sessions_db.read() as conn:
+                rows = conn.execute(self._challenge_lines(source, refs)).fetchall()
         if not rows:
             return out
         # a line can match refs in two chunks: keep it once, oldest first as before
@@ -1900,6 +1897,35 @@ class FactoryStore:
                 ch = o.get("challenge") if isinstance(o.get("challenge"), dict) else {}
                 out[(project, ref)].append({"at": at, "type": typ, "session": sid, "challenge": ch})
         return out
+
+    def _challenge_lines(self, source: str, refs: list[str]):
+        """The lines of `source` on these refs' branches, factory/<ref> and factory/<ref>-..., as one
+        statement of the same shape whatever the number of refs (TR-1849: a page's statements must
+        not grow with the cell). The refs go in as one bound JSON list and drive the join, so the
+        database looks up each ref's branches through ix_challenges_branch (TR-1705) and never reads
+        every line of the source. It may give more (SQLite's range) or other-case ones (LIKE): the
+        caller keeps the exact branches, and a line two refs match comes twice (the caller keeps it
+        once)."""
+        import json as _json
+        t = challenges_table
+        arr = literal(_json.dumps(sorted(set(refs))))
+        if self.sessions_db.dialect == "sqlite":
+            each = func.json_each(arr).table_valued("value").alias("each_ref")
+            # SQLite compares bytes, so factory/<ref> up to factory/<ref>. holds every <ref>-... branch
+            on = and_(t.c.source == source, t.c.branch >= literal("factory/") + each.c.value,
+                      t.c.branch < literal("factory/") + each.c.value + literal("."))
+        else:
+            from sqlalchemy.dialects.postgresql import JSONB
+            each = func.jsonb_array_elements_text(cast(arr, JSONB)).table_valued("value").alias("each_ref")
+            # not a range on Postgres: there the database's collation orders text, which need not be
+            # by bytes
+            on = and_(t.c.source == source, or_(
+                t.c.branch == literal("factory/") + each.c.value,
+                t.c.branch.like(literal("factory/") + each.c.value + literal("-%"))))
+        return (select(t.c.event_time, t.c.event_type, t.c.payload, t.c.key_value, t.c.branch,
+                       t.c.tares_project)
+                .select_from(each.join(t, on))
+                .order_by(t.c.event_time, t.c.key_value, t.c.event_type, t.c.branch))
 
     def _challenge_branches(self, source: str, refs: list[str]):
         """The lines of `source` on these refs' branches, factory/<ref> and factory/<ref>-...
