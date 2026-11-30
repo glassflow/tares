@@ -1,9 +1,9 @@
 [project]
 name = "tares"
 version = "2.0.0-rc.2"
-description = "Open-source platform for always-on AI agents: a software factory for Claude Code that takes your projects from tickets to merged pull requests, or an AI SRE that watches your systems."
+description = "Open-source software factory for Claude Code and Codex: from a spec to pull requests merged on main."
 readme = "README.md"
-keywords = ["tares", "software-factory", "claude-code", "autonomous-agents", "coding-agents", "multi-agent", "agent-orchestration", "ai-sre", "ai-monitoring", "incident-response", "observability", "mcp"]
+keywords = ["tares", "software-factory", "claude-code", "codex", "autonomous-agents", "coding-agents", "multi-agent", "agent-orchestration", "mcp"]
 license = "MIT AND LicenseRef-Tares-EE"
 license-files = ["LICENSE", "ee/LICENSE"]
 authors = [{ name = "GlassFlow" }]
