@@ -151,11 +151,27 @@ async def routes():
         store.update_ticket(api, depends_on=[web])
         ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
         ck("a ticket that waits on another is not ready", "api work" not in ready, str(ready))
-        store.update_ticket(web, stage="merged")
-        merged = when(store.get_ticket(uid, web)["updated_at"])
+        r = await cx.post(f"/api/projects/{uid}/tickets/{web}/stage", json={"stage": "merged"})
+        ck("what it waits on is merged", r.status_code == 200, f"{r.status_code} {r.text[:160]}")
+        merged = when(store.entered_stage([web], "merged")[web])
         ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
         ck("once what it waits on is delivered it is ready, since that delivery",
            "api work" in ready and when(ready["api work"]["ready_since"]) == merged and merged >= handed, str(ready))
+        r = await cx.post(f"/api/projects/{uid}/tickets/{web}/stage", json={"stage": "shipped"})
+        store.update_ticket(web, status="done")
+        later = when(store.get_ticket(uid, web)["updated_at"])
+        ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
+        ck("shipping it and marking it done afterwards do not move it: still since the merge",
+           r.status_code == 200 and later > merged and when(ready["api work"]["ready_since"]) == merged,
+           f"{r.status_code} {later} {ready}")
+        r = await cx.post(f"/api/projects/{uid}/tickets", json={"title": "docs work", "repo": "acme/web"})
+        docs = r.json()["id"]
+        store.update_ticket(docs, depends_on=[api])
+        store.update_ticket(api, status="done")
+        done = when(store.get_ticket(uid, api)["updated_at"])
+        ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
+        ck("a dependency only marked done, with no merge kept, counts from that change",
+           "docs work" in ready and when(ready["docs work"]["ready_since"]) == done, str(ready))
 
 
 def tools():

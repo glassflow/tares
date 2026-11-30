@@ -1622,6 +1622,17 @@ def register(app, store, h: Host) -> SimpleNamespace:
             return None
         return (x if x.tzinfo else x.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
 
+    def delivered_at(tickets: list[dict]) -> dict:
+        """{ticket id: when it was delivered} for a project's delivered tickets (TR-1861): a merged or shipped
+        one from the last time its history has it merged (shipped when no merge is kept), so shipping it, a
+        refresh of its PR or its ticket system marking it done afterwards does not move it. A ticket only
+        marked done, or with no such history, has its last change."""
+        done = [x for x in tickets if factory_mod.delivered(x)]
+        moved = [x["id"] for x in done if x.get("stage") in ("merged", "shipped")]
+        merged = store.entered_stage(moved, "merged")
+        shipped = store.entered_stage([i for i in moved if i not in merged], "shipped")
+        return {x["id"]: as_utc(merged.get(x["id"]) or shipped.get(x["id"]) or x.get("updated_at")) for x in done}
+
     def work_of(me: dict, hidden: set, want: str = "", detail: bool = False) -> dict:
         """What belongs to person `me` ({id, name}) as GET /api/crew/my-work gives it: `ready`,
         `in_progress`, `bouncing`, `led_projects`, `desk` and `spec_questions`, leaving out the projects in
@@ -1637,7 +1648,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
                 continue
             tickets = store.list_tickets(uid)
             notes = None    # the working docs' last edits, read once a project has a held ticket
-            by_id = handed = None   # the tickets by id and the hand-over's time, read once a ticket is ready
+            delivered = handed = None   # its deliveries and the hand-over's time, read once a ticket is ready
             wait = factory_mod.readiness(tickets)
             for t in tickets:
                 if not is_mine(t, me["id"], p, o) or factory_mod.finished(t):
@@ -1651,15 +1662,14 @@ def register(app, store, h: Host) -> SimpleNamespace:
                                   "stage": t["stage"] or "", "head": (t.get("pr") or {}).get("head") or "",
                                   "updated_at": max(news).isoformat() if news else None})
                 elif wait[t["id"]]["ready"]:
-                    # when it could start: the latest of its own last change, its dependencies' (the last one
-                    # delivered made it ready) and the hand-over. The watch's first look at a new orchestrator
-                    # wakes it for a ticket made ready after it last looked (TR-1861).
-                    if by_id is None:
-                        by_id = {x["id"]: x for x in tickets}
+                    # when it could start: the latest of its own last change, the hand-over and its
+                    # dependencies' deliveries (the last one delivered made it ready). The watch's first look at a
+                    # new orchestrator wakes it for a ticket made ready after it last looked (TR-1861).
+                    if delivered is None:
+                        delivered = delivered_at(tickets)
                         handed = as_utc((store.get_handover(uid) or {}).get("at"))
                     since = [x for x in [as_utc(t.get("updated_at")), handed,
-                                         *(as_utc(by_id[d].get("updated_at")) for d in t.get("depends_on") or []
-                                           if d in by_id)] if x]
+                                         *(delivered.get(d) for d in t.get("depends_on") or [])] if x]
                     ready.append({"project": p["name"], "ticket": factory_mod.label(t),
                                   "title": t["title"], "repo": t.get("repo") or "",
                                   "ready_since": max(since).isoformat() if since else None})
