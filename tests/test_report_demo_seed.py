@@ -9,7 +9,9 @@ What a viewer sees (TR-1691): for the hour the start hint promises, Home and the
 crew is running; after it, the command the seed printed makes them say so again; and a sample pull
 request shows what the seed wrote, with no GitHub error and no GitHub call, credential or not.
 
-Run: .venv/bin/python tests/test_report_demo_seed.py
+The seed's time is printed, not a gate (TR-1840); --enforce-timing makes "under a minute" a check.
+
+Run: .venv/bin/python tests/test_report_demo_seed.py [--enforce-timing]
 """
 import asyncio
 import contextlib
@@ -38,6 +40,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 sys.path.insert(0, ROOT)
 from _env import clean_env, scrub_os_environ  # noqa: E402
+from _timing import timing  # noqa: E402
 
 scrub_os_environ()          # the stores and the seed below also run in this process
 
@@ -731,7 +734,7 @@ def twice_checks(data_dir):
     ck("the seed runs", one.returncode == 0, one.stdout[-800:] + one.stderr[-1500:])
     if one.returncode != 0:
         return None
-    ck("it takes under a minute", took < 60, f"{took:.1f}s")
+    timing(ck, "it takes under a minute", took < 60, f"{took:.1f}s")   # printed, not a gate (TR-1840)
     ck("it prints the five projects", all(n in one.stdout for n in NAMES), one.stdout)
     after = datetime.now(timezone.utc)
     db = load(data_dir)

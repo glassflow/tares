@@ -7,7 +7,10 @@ milestone whose tickets all merged is the orchestrator's to bring to the person,
 answers it (or the work moves on), and nothing is kept for them. The same texts, action shapes
 and ids are checked as the page reads them, and the whole body against the words list.
 
-Run: .venv/bin/python tests/test_factory_home_waiting.py
+The cost of a read is a count: home() runs the same statements after 50 more projects and their
+waiting items. Its time is printed, not a gate (TR-1840).
+
+Run: .venv/bin/python tests/test_factory_home_waiting.py [--enforce-timing]
 """
 import asyncio
 import json
@@ -20,6 +23,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _env import scrub_os_environ
+from _timing import statements_of, timing
 scrub_os_environ()
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -486,6 +490,8 @@ async def main():
         ck("deciding them ends the items", "rule" not in by_kind(await get_home()))
 
         print("== the cost of a read ==")
+        before = len(store.list_projects())
+        small = statements_of(store.sessions_db.engine, lambda: fh.home(store, fx, now_utc()))
         for i in range(50):
             uid = project(f"load-{i:02d}", status="active")
             for j in range(4):
@@ -502,6 +508,11 @@ async def main():
                                     "crew-orchestrator", [], ago(hours=4))
         n = len(fh.waiting_items(store, fx, now_utc()))
         ck("many items are waiting while it is timed", n >= 40, n)
+        # the count is the gate (TR-1840): a waiting list that asks once per project or item grows with the cell
+        big = statements_of(store.sessions_db.engine, lambda: fh.home(store, fx, now_utc()))
+        ck(f"home() runs the same {len(small)} statements over {len(store.list_projects())} projects and {n} waiting "
+           f"items as over {before} projects", len(big) == len(small) and len(small) > 0,
+           f"{len(small)} then {len(big)}: " + " | ".join(" ".join(x.split())[:120] for x in big[len(small):][:3]))
         took = []
         for _ in range(20):
             t0 = time.perf_counter()
@@ -509,12 +520,10 @@ async def main():
             took.append((time.perf_counter() - t0) * 1000)
         p95 = sorted(took)[18]
         print(f"       home() over 55 projects, {n} waiting: p95 {p95:.0f} ms, slowest {max(took):.0f} ms")
-        # 500 ms, not 300 (TR-1467): a laptop takes 100 to 250 ms, a GitHub runner anywhere from 180 to
-        # 315 ms for the same code. This catches a slowdown of a few ms per project or more (5 ms per
-        # project reaches 500 ms on a laptop), not one more query per project (about 20 ms over these
-        # 55). What catches that is a count of the statements Home runs, not a stopwatch (TR-1501,
-        # ee/tests/test_factory_query_budget.py, on its way to main with the factory-perf work).
-        ck("p95 under 500 ms", p95 < 500, f"{p95:.0f} ms")
+        # a report, not a gate (TR-1840): a laptop takes 100 to 250 ms, a GitHub runner anywhere from 180
+        # to 315 ms for the same code (TR-1467). One more query per project is caught by the statement
+        # count above; --enforce-timing makes the 500 ms a check, on a quiet machine by hand.
+        timing(ck, "p95 under 500 ms", p95 < 500, f"{p95:.0f} ms")
         h2 = fh.waiting_items(store, fx, now_utc())
         key = lambda i: (not i["blocking"], i["older"], i["kind"] == "signoff", i["since"])
         ck("a time written with another offset is given in UTC",

@@ -6,6 +6,7 @@
  * Run:  npm run build && node tests/motion.e2e.cjs     (from ui/, tares installed in ../.venv)
  * TARES_E2E_PORT sets the daemon port (default 8841; the MCP port is the next one).
  * TARES_E2E_CHROME points Playwright at another Chrome binary when its own download is missing.
+ * TARES_ENFORCE_TIMING=1 makes the one wall-clock limit (a banner gone within 300 ms) a check (TR-1840).
  */
 const http = require("http");
 const { spawn } = require("child_process");
@@ -25,6 +26,11 @@ const ck = (label, cond, detail = "") => {
   cond ? pass++ : fail++;
   console.log((cond ? "  ok   " : "  FAIL ") + label + (cond ? "" : `   ${detail}`));
 };
+// A wall-clock limit is printed, not a gate (TR-1840); TARES_ENFORCE_TIMING=1 makes it a check, on a quiet
+// machine by hand.
+const timing = (label, cond, detail = "") => process.env.TARES_ENFORCE_TIMING === "1"
+  ? ck(label, cond, detail)
+  : console.log((cond ? "  ok   " : "  over ") + label + (cond ? "" : `   ${detail}`) + "  (timing, not a gate)");
 
 async function waitFor(url, tries = 100) {
   for (; tries > 0; tries--) {
@@ -182,10 +188,17 @@ const followAfter = (page, click, watch, gone, want) => page.evaluate(async ([c,
     await calm.keyboard.press("Escape");
     await calm.getByTestId("collapse-toggle").click();
     await calm.getByTestId("collapse-banner").waitFor();
+    // the gate is the frame, not a time (TR-1840): gone by the next frame after the click, which no exit
+    // animation can be (one starts on that frame at the earliest), however slow the machine
     const t = Date.now();
-    await calm.getByTestId("collapse-toggle").click();
+    const leftAt = await calm.evaluate(async () => {
+      document.querySelector("[data-testid=collapse-toggle]").click();
+      await new Promise((r) => requestAnimationFrame(() => r()));
+      return document.querySelector("[data-testid=collapse-banner]") ? "still there on the next frame" : "gone";
+    });
+    ck("reduced motion: a banner leaves at once, gone by the next frame", leftAt === "gone", leftAt);
     await calm.getByTestId("collapse-banner").waitFor({ state: "detached", timeout: 2000 });
-    ck("reduced motion: a banner leaves at once", Date.now() - t < 300, `${Date.now() - t}ms`);
+    timing("reduced motion: the banner was gone within 300 ms", Date.now() - t < 300, `${Date.now() - t}ms`);
     const calmWait = await calm.locator(".motion-wait").first().evaluate((e) => getComputedStyle(e).animationDelay);
     ck("reduced motion: a loading state does not wait", calmWait === "0s", calmWait);
     await calm.getByTestId("moving-shuffle").click();
