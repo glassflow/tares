@@ -12,6 +12,7 @@ troubleshooting.
 | Codex CLI | 0.171.0, the version the crew was tested on. An older one is refused at a station's start; a newer one starts with a note. |
 | Codex login | A ChatGPT sign-in saved in a file: `codex login` writes it to `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`). Not supported in this version: an API key, in the environment or saved with `codex login --with-api-key`, and a login kept in the system keyring. Do not start a crew on an API key saved in the file: Tares does not refuse it yet, and it was never tested. |
 | Platforms | Measured on macOS (arm64). Linux has not been run end to end. Windows is not supported in this version: a station listens on a Unix socket, and a Codex station refuses to start there. |
+| Challenger | Not supported on Codex crews in this version. The optional challenger (the second model that checks every commit) does not run on a Codex station: with it on, nothing checks a commit before the crew reviewer, and `tares factory doctor` warns. The reviewer's second look (see Planning and review) is a different feature and does not replace it. |
 | Runtime per crew | A crew keeps the runtime it was started on. A crew whose stations recorded no runtime is on Claude Code. |
 
 ## Setup
@@ -89,9 +90,7 @@ message to a stopped station waits and is delivered when it runs again. A messag
 `tares factory spec` and `tares factory session` start your own `codex` with the spec or session manual and the
 crew's Tares MCP endpoint. The reviewer's second look (`tares factory second-look`) is a separate, fresh,
 read-only Codex session on the same model unless `stations.reviewer.second_look_model` names another; the answer
-says which. The optional challenger (the second model that checks every commit) is not supported on Codex crews in
-this version: with it on, nothing checks a commit before the crew reviewer, and `tares factory doctor` warns. The
-second look does not replace it.
+says which.
 
 ## Seeing the crew
 
