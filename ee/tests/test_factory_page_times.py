@@ -1,5 +1,13 @@
 # Tares enterprise licence, see ee/LICENSE
-"""Every route the console calls when it opens a page is held to a 300 ms time target (TR-1607, TR-1729).
+"""Every route the console calls when it opens a page is timed against a 300 ms target (TR-1607, TR-1729).
+
+The times are reported, not a gate (TR-1840): on a shared CI runner the same route reads very differently
+from run to run, so a millisecond limit there says nothing about the code. In CI this test fails only
+when a route does not answer 200 with its content, when a list is malformed, or when a call tries to
+reach another machine; each median is printed against its limit, marked "timing, not a gate". A route's
+cost in CI is its statements and round trips, counted per route by ee/tests/test_factory_round_trips.py.
+With --enforce-timing (or TARES_ENFORCE_TIMING=1), on a quiet machine by hand, the rule below is a check
+again.
 
 The cell is the full-size factory seed (`factory_seed.seed`, TR-1604): the row counts of the real
 factory cell. One person who signs in with a key reads each route in ROUTES in process
@@ -18,7 +26,7 @@ as fast. What some routes need before they have content is made in `fixtures`. G
 brain are faked (`fake_services`), and any attempt to reach another machine fails the test
 (`guard_network`), so the times are the cell's own and hold none of theirs.
 
-The rule. A route fails when its median is over TARGET (0.3 s) and OVER does not list it. No slack and
+The rule (with --enforce-timing). A route fails when its median is over TARGET (0.3 s) and OVER does not list it. No slack and
 no allowance for a slow machine apply to that. A route that is over TARGET today sits in OVER with the
 slowest median that was measured and the ticket that brings it down. Its limit is
 `its OVER median * SLACK[backend] * min(SPEED, LIMIT_SPEED_CAP[backend])`. SPEED is how much slower this
@@ -31,7 +39,7 @@ An entry whose route now reads well under TARGET is printed as a note, not a fai
 differ too much to tell a fixed route from a fast machine (on CI the same Postgres route has read from
 156 to 398 ms). The ticket that brings a route down removes its entry.
 
-Load does not decide the answer (TR-1640):
+Load does not decide the answer (TR-1640), with --enforce-timing:
 - A route that is over its limit is timed again, up to ROUNDS rounds, and keeps its best median: a busy
   moment passes on the next round, a route that is really slower fails every round.
 - Before each route, and again before each extra round, the test samples a CPU probe (`calibrate`) and a
@@ -41,7 +49,7 @@ Load does not decide the answer (TR-1640):
   machine is quiet. A database round trip varies by about 2 times on a quiet machine (a container here, a
   service on CI), so its limit is wider than the CPU's.
 
-Run: .venv/bin/python ee/tests/test_factory_page_times.py
+Run: .venv/bin/python ee/tests/test_factory_page_times.py [--enforce-timing]
 Postgres: TARES_TEST_PG=postgresql://... PYTHONPATH=tests/pg_harness .venv/bin/python ee/tests/test_factory_page_times.py
 """
 import asyncio
@@ -63,7 +71,7 @@ sys.path.insert(0, licensed.REPO)
 
 import factory_seed as fs
 import fake_lore
-from _timing import SLACK   # tests/_timing.py (TR-1731)
+from _timing import ENFORCE, SLACK, timing   # tests/_timing.py (TR-1731, TR-1840)
 
 TARGET = 0.300                                       # seconds, the median of a route
 # SLACK (imported above) is how much the median of an OVER route may exceed its entry, per backend.
@@ -614,8 +622,8 @@ async def main():
                         break                                # no sample: the route is reported below
                     med = statistics.median(times)
                     best = med if best is None else min(best, med)
-                    if bad or best <= allowed(over, name, backend, SPEED):
-                        break
+                    if bad or not ENFORCE or best <= allowed(over, name, backend, SPEED):
+                        break                                # a time is only a report: no second round
                     samples.append(probe())              # over its limit: the machine may have been busy, time it again
                 if best is not None:
                     results[name] = (best, bad, path, template)
@@ -647,8 +655,8 @@ async def main():
                 unmeasured.append(f"{name} {med * 1000:.0f} ms")
                 continue
             why = f"limit of its OVER entry, {over[name][1]}" if name in over else "it has no OVER entry"
-            ck(f"{name} median {med * 1000:.0f} ms is within {lim * 1000:.0f} ms", med <= lim,
-               f"GET {path} took {med * 1000:.0f} ms: {why}")
+            timing(ck, f"{name} median {med * 1000:.0f} ms is within {lim * 1000:.0f} ms", med <= lim,
+                   f"GET {path} took {med * 1000:.0f} ms: {why}")
         for name, (med, bad, path, template) in results.items():
             # a note, not a failure: the runners differ too much to tell a fixed route from a fast one.
             # The median is divided by SPEED so a slower machine does not hide a fixed route
@@ -656,7 +664,7 @@ async def main():
             if name in over and scaled < TARGET / slack:
                 print(f"  note: the OVER entry of {name} ({over[name][1]}) may be stale: {scaled * 1000:.0f} ms "
                       f"here is under {TARGET / slack * 1000:.0f} ms")
-        ck("the machine was quiet enough to time every route", not unmeasured,
+        timing(ck, "the machine was quiet enough to time every route", not unmeasured,
            f"the machine was too busy to measure ({', '.join(sorted(set(unmeasured)))}): the CPU probe ran "
            f"{spread([c for c, _ in samples]):.2f} times apart and the database probe "
            f"{spread([d for _, d in samples]):.2f} times apart during the run; run it again when the machine is quiet")
