@@ -33,6 +33,9 @@ The rules:
   GROWS names it with the reason it grows; an entry in GROWS for a route that no longer grows fails. A
   route that makes fewer there is printed: a branch the grown cell's data does not reach.
 
+- SAME_ON_GROWN names routes that must make exactly as many statements and round trips on the grown
+  cell, not only no more: the Projects list and Home (TR-1831).
+
 - The waiting list of a project's page (TR-1832): the statements `factory_home.project_waiting` runs
   inside the project routes (WAITING), held to WAITING_BUDGET on both cells, each one naming its
   project, so the list costs the same however many projects the cell has.
@@ -61,7 +64,6 @@ SLACK_MIN = 2         # and by at least this many
 
 # Routes of the console that test_factory_page_times does not time, which TR-1828 counts.
 MORE_CONSOLE_ROUTES = [
-    ("home_team", "/api/home?projects=team", lambda d: d["projects"]),
     ("project_tickets_list", "/api/factory/tickets?project={p}&limit=25", lambda d: d["tickets"]),
     ("reviews_project", "/api/factory/reviews?project={p}", lambda d: isinstance(d, dict)),
     ("report_plain", "/api/factory/report", lambda d: isinstance(d, dict)),
@@ -124,6 +126,12 @@ def group_of(name: str) -> str:
 WAITING = {"project": "p", "project_big": "bp"}
 WAITING_BUDGET = {"project": 5, "project_big": 5}
 
+# Routes that make exactly the same statements and round trips on the grown cell (TR-1831): a page
+# that reads only the projects' own rows and one grouped count of their tickets, never a ticket row,
+# whatever the number of projects and tickets.
+SAME_ON_GROWN = {"projects": "the projects, their hand-overs, members and people, and one grouped count of the tickets",
+                 "home": "no project row: how many projects are open, the crew card's tickets and the waiting list"}
+
 # Routes allowed to make more round trips on the grown cell, each with why. Empty since TR-1830: every
 # route reads each table once, whatever the size of the cell.
 GROWS: dict = {}
@@ -132,10 +140,8 @@ GROWS: dict = {}
 # request"): {route: {table: (statements, why)}}. A route reading a table more often than named here fails.
 REPEATS: dict = {
     "home": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
-    "home_team": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "crew_crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
-    "projects": {"tickets": (3, "the tickets, their progress counted in SQL (a GROUP BY), and the repos of each project")},
     "project": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
                 "tickets": (2, "the project's tickets (a set), and the Milestones box's current milestone's own tickets, by milestone (TR-1839)")},
     "project_big": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
@@ -160,7 +166,8 @@ REPEATS: dict = {
 }
 
 # (statements, round trips) of each route on the factory seed, Postgres. Filled from a run with --record
-# (TR-1830, the read layer).
+# (TR-1830, the read layer). TR-1831: Projects, Home and the Tickets board read no waiting list and no
+# stations roll-up for the projects' states.
 BUDGET: dict = {
     "whoami": (1, 1),
     "licence": (2, 2),
@@ -171,7 +178,7 @@ BUDGET: dict = {
     "home": (18, 18),
     "answers": (5, 5),
     "answer_item": (5, 5),
-    "projects": (17, 19),
+    "projects": (7, 7),
     # TR-1838: the Pull requests box reads the project's rows of the pull request table (one more);
     # TR-1839: the Milestones box reads its current milestone's own tickets (one more); TR-1835: the
     # waiting list reads only what waits, and no milestone checks
@@ -189,11 +196,11 @@ BUDGET: dict = {
     "project_merge_queue": (16, 16),
     "project_docs": (7, 7),
     "project_doc_open": (7, 7),
-    "project_tickets": (16, 16),
+    "project_tickets": (11, 11),
     "ticket": (13, 13),
     "ticket_big": (17, 17),
-    "tickets": (16, 16),
-    "tickets_list": (16, 16),
+    "tickets": (11, 11),
+    "tickets_list": (11, 11),
     "reviews": (13, 13),
     "report": (12, 16),
     "crew": (15, 15),
@@ -224,8 +231,7 @@ BUDGET: dict = {
     "me_slack": (3, 3),
     "slack_bot_token": (2, 2),
     "slack_signing_secret": (2, 2),
-    "home_team": (18, 18),
-    "project_tickets_list": (16, 16),
+    "project_tickets_list": (11, 11),
     "reviews_project": (13, 13),
     "report_plain": (12, 16),
     "factory_integrations": (4, 4),
@@ -627,6 +633,10 @@ def check(cells: dict) -> None:
             note = GROWS.get(name, "not in GROWS" if grows else
                              "fewer on the grown cell: a branch its data does not reach")
             print(f"  {name:<28} {r['round_trips']:>5} / {g['round_trips']:<5}  {note}")
+        if name in SAME_ON_GROWN:
+            ck(f"{name} makes the same statements and round trips on the grown cell ({SAME_ON_GROWN[name]})",
+               (r["statements"], r["round_trips"]) == (g["statements"], g["round_trips"]),
+               f"{r['statements']}/{r['round_trips']} on the factory cell, {g['statements']}/{g['round_trips']} on the grown one")
         if name in GROWS:
             ck(f"{name} still grows, as GROWS says", grows, "remove it from GROWS")
         else:

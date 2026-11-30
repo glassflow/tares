@@ -123,8 +123,9 @@ async def licensed_cell():
             assert ov["can_join"] == p["can_join"], (who, ov["can_join"], p["can_join"])   # the Overview's Join
             return p["can_join"], p["ask_lead"]
 
-        async def home_members(who, uid):
-            r = await call(who, "GET", "/api/home?projects=team")
+        async def listed_members(who, uid):
+            """The members the Projects list names for the project (Home lists no project, TR-1831)."""
+            r = await call(who, "GET", "/api/factory/projects")
             assert r.status_code == 200, (who, r.status_code, r.text[:200])
             return [m["id"] for p in r.json()["projects"] if p.get("id") == uid for m in p["members"]]
 
@@ -167,13 +168,13 @@ async def licensed_cell():
         ck("nobody was added by any of those", rows(team) == [], str(rows(team)))
 
         print("== a member joins a team project ==")
-        before = await home_members("kim", team)   # Home keeps this answer for a few seconds
-        ck("Home lists nobody beside the lead yet", before == [], str(before))
+        before = await listed_members("kim", team)
+        ck("Projects lists nobody beside the lead yet", before == [], str(before))
         r = await call("kim", "POST", join)
         ck("join answers 200 with the project", r.status_code == 200 and r.json().get("id") == team,
            f"{r.status_code} {r.text[:200]}")
-        after = await home_members("kim", team)
-        ck("and their next read of Home lists them", after == [ids["kim"]], str(after))
+        after = await listed_members("kim", team)
+        ck("and their next read of Projects lists them", after == [ids["kim"]], str(after))
         ck("the project answer lists them", ids["kim"] in [m["id"] for m in r.json().get("members", [])],
            str(r.json().get("members")))
         first = rows(team)

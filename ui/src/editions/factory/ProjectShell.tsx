@@ -179,9 +179,11 @@ function ProjectNav({ d, page, search }: { d: FactoryProjectData; page: ProjectP
       <div className="mt-2 grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 px-2.5 lg:px-2.5" data-testid="project-title">
         {d.icon ? <InlineIcon icon={d.icon} className="mr-0 text-[20px] leading-[26px]" /> : <span aria-hidden />}
         <span className={cn("min-w-0 text-[18px] font-bold leading-[26px] [overflow-wrap:anywhere]", !d.icon && "-col-start-1 col-span-2")} data-user-text data-testid="project-name">{d.name}</span>
-        <StatusLabel tone={STATUS_TONES.project[d.state]} className={cn("mt-1 justify-self-start", d.icon ? "col-start-2" : "col-span-2")} data-testid="project-chip">
-          {d.state_label}
-        </StatusLabel>
+        {d.state !== "open" && (
+          <StatusLabel tone={STATUS_TONES.project[d.state]} className={cn("mt-1 justify-self-start", d.icon ? "col-start-2" : "col-span-2")} data-testid="project-chip">
+            {d.state_label}
+          </StatusLabel>
+        )}
       </div>
       <ul ref={row} className="relative m-0 mt-3 flex list-none gap-1.5 overflow-x-auto p-0 pb-1 lg:mt-4 lg:flex-col lg:gap-0.5 lg:overflow-visible lg:pb-0" data-testid="project-pages">
         {PAGES.map((p) => {

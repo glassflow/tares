@@ -48,7 +48,7 @@ METHODS = [
     "assignee_join", "assignee_resolve",
     "grant_waiting_for", "grants_waiting_for_me", "settle_grant",
     "handover_blockers", "open_questions_for", "resolve_crew",
-    "team_home", "project_waiting", "waiting_for_person", "own_stations", "own_desk", "own_tickets", "team_projects",
+    "team_home", "project_waiting", "waiting_for_person", "own_stations", "own_desk", "own_tickets",
     "register_routes", "mcp_tools",
 ]
 
@@ -92,7 +92,6 @@ class FakeEeTeam(SingleTeam):
     def own_stations(self, c, request, rows): return rows[:1]
     def own_desk(self, c, request, rows): return rows[:1]
     def own_tickets(self, c, request, tickets, projects): return {}
-    def team_projects(self, c, request, open_ps, tickets, rows, which, now, waiting): return {"team": True}
     def mcp_tools(self): return [print]
 
     def register_routes(self, app, deps):
@@ -187,8 +186,7 @@ def defaults(store):
              work_person=lambda r: {"id": "local"})
     ck("team home: {} and the own_* hooks pass their rows on unchanged on a one-person cell",
        t.team_home(one, None, None) == {} and t.project_waiting(one, None, None, "p") is None and t.own_stations(one, None, rows) is rows
-       and t.own_desk(one, None, rows) is rows and t.own_tickets(one, None, tickets, []) is tickets
-       and t.team_projects(one, None, [], [], [], "all", None, []) == {})
+       and t.own_desk(one, None, rows) is rows and t.own_tickets(one, None, tickets, []) is tickets)
     many = NS(store=NS(only_local_person=lambda: False, list_people=lambda: []),
               h=NS(current_person=lambda r: {"id": "ann"}, is_system=lambda r: False),
               work_person=lambda r: {"id": "ann"},

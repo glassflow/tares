@@ -1,8 +1,8 @@
 """The factory home in one call (TR-729): GET /api/home on a factory cell.
 
-A headline, the open projects, the crew and the Claude plan, worded for
-people, and the one shape of a "waiting for you" item. The helpers the screens import
-(plain_wait, plain_ago, home_item, project_state, project_row, crew_member) are checked here too.
+A headline, how many projects are open (Home lists none, TR-1831), the crew and the Claude plan,
+worded for people, and the one shape of a "waiting for you" item. The helpers the screens import
+(plain_wait, plain_ago, home_item, crew_member) are checked here too.
 
 Run: .venv/bin/python tests/test_factory_home.py
 """
@@ -139,29 +139,6 @@ def units():
             ok = True
         ck(f"{label} is refused", ok)
 
-    print("== project_state ==")
-    px = {"id": "p1", "status": "active"}
-    ho = None
-    wq = [{"kind": "question", "project": {"id": "p1", "name": "project-x"}}]
-    wp = [{"kind": "prs_to_review", "project": {"id": "p1", "name": "project-x"}}]
-    other = [{"kind": "question", "project": {"id": "p2", "name": "project-y"}}]
-    merged = [tk(1, "done", "merged"), tk(2, "todo", "merged")]
-    mix = [tk(1, "done", "merged"), tk(2, "todo")]
-    busy = [tk(1, "done", "merged"), tk(2, "in_progress", "doing")]
-    st = fh.project_state
-    ck("all merged: ready_to_close, even with something waiting", st(px, merged, ho, wq) == "ready_to_close")
-    ck("no ticket started: not_started, even with something waiting",
-       st(px, [tk(1), tk(2)], ho, wq) == "not_started" and st(px, [], ho, []) == "not_started")
-    ck("merged some, none in progress, a thing waits: waiting_on_you", st(px, mix, ho, wp) == "waiting_on_you")
-    ck("merged some, none in progress, nothing waits: building", st(px, mix, ho, []) == "building")
-    ck("work in progress and a pull request waits: building", st(px, busy, ho, wp) == "building")
-    ck("work in progress and a question waits: waiting_on_you", st(px, busy, ho, wq) == "waiting_on_you")
-    ck("work in progress and a permission waits: waiting_on_you",
-       st(px, busy, ho, [{"kind": "permission", "project": {"id": "p1", "name": "x"}}]) == "waiting_on_you")
-    ck("what waits for another project does not count", st(px, mix, ho, other) == "building"
-       and st(px, busy, ho, other) == "building")
-    ck("a done project is never ready_to_close", st({"id": "p1", "status": "done"}, merged, ho, []) != "ready_to_close")
-
     print("== waiting_items ==")
     saved = list(fh.WAITING_BUILDERS)
     ck("no builders, no items", fh.waiting_items(None, None, now) == [])
@@ -243,13 +220,13 @@ async def main():
             print("== an empty cell ==")
             h = await get_home(cx)
             ck("no projects, nothing waiting, and a headline that says what to do",
-               h["projects"] == [] and h["waiting_for_you"] == [] and h["waiting_total"] == 0
+               h["project_count"] == 0 and h["waiting_for_you"] == [] and h["waiting_total"] == 0
                and h["headline"] == "No projects yet. Start one and hand it to the crew.", h)
             ck("the crew is not running, the plan unknown",
                h["crew"]["running"] is False and h["crew"]["summary"] == "Not running"
                and h["crew"]["members"] == [] and h["plan"] == {"known": False, "limits": [], "share_text": None, "title": "Your Claude plan"}, h)
             ck("every key of the shape", set(h) == {"edition", "headline", "waiting_for_you", "waiting_total",
-               "projects", "finished_count", "later_count", "crew", "plan", "plan_command", "start", "onboarding",
+               "project_count", "finished_count", "later_count", "crew", "plan", "plan_command", "start", "onboarding",
                "joiner", "now"}, sorted(h))
 
             h = await get_home(cx)
@@ -318,31 +295,8 @@ async def main():
 
             print("== a seeded cell ==")
             h = await get_home(cx)
-            by = {p["name"]: p for p in h["projects"]}
-            ck("only the open projects are listed, the closed one is counted",
-               sorted(by) == ["project-x", "project-y", "project-z"] and h["finished_count"] == 1, sorted(by))
-            ck("ordered by state: building, not started, ready to close",
-               [p["name"] for p in h["projects"]] == ["project-x", "project-y", "project-z"],
-               [p["name"] for p in h["projects"]])
-            x = by["project-x"]
-            ck("project-x is building, with its counts, repo and builder",
-               x["state"] == "building" and x["state_label"] == "Building" and x["goal"] == "Ship the docs site"
-               and x["tickets"] == {"merged": 2, "closed": 0, "queued": 0, "stuck": 0, "total": 4,
-                                  "label": "2 merged of 4"} and x["repos"] == ["docs-site"]
-               and x["builders"] == 1 and x["can_close"] is False, x)
-            ck("its milestone line and its meta line", x["milestone"] == "Now on M2: search"
-               and x["meta"].startswith("1 builder \u00b7 docs-site \u00b7 active ")
-               and x["last_activity"] and x["last_activity_at"], (x["milestone"], x["meta"]))
-            y = by["project-y"]
-            ck("project-y has a spec and tickets but no hand-over: not started",
-               y["state"] == "not_started" and y["state_label"] == "Not started" and y["builders"] == 0
-               and y["milestone"] is None and y["tickets"] == {"merged": 0, "closed": 0, "queued": 0, "stuck": 0, "total": 2,
-                                                         "label": "0 merged of 2"}
-               and y["can_close"] is False, y)
-            z = by["project-z"]
-            ck("project-z is all merged: ready to close and can be closed",
-               z["state"] == "ready_to_close" and z["can_close"] is True and z["milestone"] == "Ready to close"
-               and z["tickets"]["merged"] == 1, z)
+            ck("the open projects are counted, the closed one apart; no project row is built",
+               h["project_count"] == 3 and h["finished_count"] == 1 and "projects" not in h, sorted(h))
 
             c = h["crew"]
             ck("the crew runs, last heard a minute ago", c["running"] is True and c["heard"] == "1 minute ago"
@@ -377,9 +331,6 @@ async def main():
                h["plan"]["share_text"] == "This week: project-x 75%, project-y 25%", h["plan"]["share_text"])
             ck("no forbidden word or dash anywhere in the body", words.offenders_in(h) == [],
                words.offenders_in(h))
-            ck("the page shape is the same on every key", all(set(p) == {"icon", 
-                "id", "name", "goal", "state", "state_label", "milestone", "tickets", "repos", "builders",
-                "last_activity_at", "last_activity", "meta", "can_close"} for p in h["projects"]))
 
             print("== things that wait ==")
             def make(s, f, n):
@@ -400,11 +351,6 @@ async def main():
             ck("the headline says how many and for how long",
                h["headline"] == "The crew is working on 1 ticket. 2 things wait for you, the oldest for 2 days.",
                h["headline"])
-            by = {p["name"]: p for p in h["projects"]}
-            ck("a question for project-x puts it first: waiting on you",
-               by["project-x"]["state"] == "waiting_on_you" and h["projects"][0]["name"] == "project-x", by["project-x"])
-            ck("a waiting pull request does not move a project that was not started",
-               by["project-y"]["state"] == "not_started")
             ck("still clean words", words.offenders_in(h) == [], words.offenders_in(h))
             one = lambda s, f, n: make(s, f, n)[:1]
             fh.WAITING_BUILDERS.append(one)
@@ -455,7 +401,7 @@ async def main():
             fh._cache.clear()
             r = await cx.get("/api/home")
             ck("GET /api/home on a factory cell returns this body", r.status_code == 200
-               and r.json()["edition"] == "factory" and r.json()["projects"][0]["name"] == "project-x"
+               and r.json()["edition"] == "factory" and r.json()["project_count"] == 3
                and set(r.json()) == set(h), r.text[:200])
             a1 = fh.build(store, fx, SimpleNamespace(state=SimpleNamespace(credential={"name": "key-a"})))
             a2 = fh.build(store, fx, SimpleNamespace(state=SimpleNamespace(credential={"name": "key-a"})))
@@ -465,10 +411,10 @@ async def main():
                and o1 is o2 and o1 is not a1)
             await m.create_project("project-late", "Made after the answer was kept")
             ck("a change shows after 5 seconds, not before",
-               len(fh.build(store, fx, None)["projects"]) == 3 and len(fh.home(store, fx, now)["projects"]) == 4)
+               fh.build(store, fx, None)["project_count"] == 3 and fh.home(store, fx, now)["project_count"] == 4)
             for k, (t, v) in list(fh._cache.items()):
                 fh._cache[k] = (t - 6, v)
-            ck("and then it shows", len(fh.build(store, fx, None)["projects"]) == 4)
+            ck("and then it shows", fh.build(store, fx, None)["project_count"] == 4)
 
             print("== the cost of a read ==")
             from tares.store import now_utc

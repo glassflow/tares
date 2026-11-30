@@ -1,10 +1,10 @@
-"""Seed a scratch factory Tares for factory-projects.e2e.cjs (TR-733): the Projects list as a cell with
-some history shows it. Invented names only.
-  project-w (waiting on you): a question on the desk, one ticket merged, one not;
-  project-b1 (waiting on you: its stuck ticket is on the desk) and project-b2 (building): tickets in
-    flight, repos, milestones;
-  project-y (not started): tickets written, none begun; its goal carries markup;
-  project-z and project-q (ready to close): every ticket merged;
+"""Seed a scratch factory Tares for factory-projects.e2e.cjs (TR-733, TR-1831): the Projects list as a cell
+with some history shows it. Invented names only.
+  project-w (open): a question on the desk, one ticket merged, one not;
+  project-b1 and project-b2 (open): tickets in flight, repos, milestones; b1 has a stuck ticket;
+  project-y (draft, being specced): tickets written, none begun; its goal carries markup;
+  project-z and project-q (open): every ticket merged;
+  project-l (later): kept for later;
   project-d and project-e (done): finished, one handed to the crew, one closed by hand;
   project-n (not a factory project, made with no kind): must not appear, as the cell's Default does not.
 Starts a daemon on the scratch data dir with TARES_EDITION=factory, creates the projects through its
@@ -117,6 +117,8 @@ try:
         hand(z, *repos)
         for n in (1, 2, 3):
             stage(z, n, "merged")
+    lt = make("project-l", "Move the docs to a new theme, some day.")
+    tickets(lt, ["Pick the theme"])
 finally:
     daemon.terminate()
     daemon.wait()
@@ -128,9 +130,14 @@ from tares.session_store.tables import tickets as tickets_table, projects  # noq
 from tares.store import Store  # noqa: E402
 
 store = Store(home)
+# a project made through the API is a draft until its spec is complete (TR-1832): set each one's status
+for name in ("project-b1", "project-b2", "project-w", "project-q", "project-z"):
+    store.update_project(ids[name], status="active")
+store.update_project(ids["project-l"], status="later")
+store.update_project(ids["project-y"], status="draft")   # still being specced, though handed over
 # how long ago each project last moved (hours): the project and its tickets
 for name, hours in (("project-b1", 0.05), ("project-b2", 2), ("project-w", 26), ("project-y", 120), ("project-q", 72),
-                    ("project-z", 240)):
+                    ("project-z", 240), ("project-l", 500)):
     moved = datetime.now(timezone.utc) - timedelta(seconds=int(hours * 3600))
     with store.sessions_db.begin() as c:
         c.execute(update(projects).where(projects.c.id == ids[name]).values(updated_at=moved))

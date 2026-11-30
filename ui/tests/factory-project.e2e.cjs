@@ -132,7 +132,7 @@ async function waitFor(url, tries = 100) {
     await one(ck, "project-y");
     ck("the project sidebar names the project", (await T("project-name").innerText()).trim() === "project-y");
     ck("the page's heading is Overview", (await txt(T("page-title"))) === "Overview");
-    ck("the chip says Waiting for you", (await raw(T("project-chip"))) === "Waiting for you");
+    ck("an open project has no state tag (TR-1831)", (await T("project-chip").count()) === 0);
     ck("the goal is shown", (await txt(T("project-goal"))).startsWith("Publish 1,000 answers"));
     // the project's pages hide the main menu, as Settings does; Back is the way out (Projects on a fresh load)
     ck("the main menu is hidden and Back leads to Projects", (await page.getByTestId("edition-menu").count()) === 0
@@ -589,8 +589,8 @@ async function waitFor(url, tries = 100) {
     // ── 2. project-z: every ticket merged, closed from its Settings (TR-1832) ──────────────────────
     const z = ids["project-z"];
     await open(page, z);
-    ck("project-z says Ready to close in the chip, with no Close on Overview",
-       (await raw(T("project-chip"))) === "Ready to close" && (await T("project-close").count()) === 0);
+    ck("project-z, every ticket merged and still open, has no tag and no Close on Overview",
+       (await T("project-chip").count()) === 0 && (await T("project-close").count()) === 0);
     ck("every stage is at Done", (await steps.nth(3).getAttribute("aria-current")) === "step");
     ck("nothing on the Waiting list asks to close it", (await T("waiting-row").and(page.locator("[data-kind=signoff]")).count()) === 0
        && !(await txt(T("factory-project"))).includes("Close the project?"));
@@ -643,7 +643,7 @@ async function waitFor(url, tries = 100) {
 
     // ── 3. the other shapes ─────────────────────────────────────────────────────────────────────
     await open(page, ids["project-x"]);
-    ck("project-x is Not started, at the Spec stage", (await raw(T("project-chip"))) === "Not started" && (await steps.nth(0).getAttribute("aria-current")) === "step");
+    ck("project-x, specced and not started, is open: no tag, at the Spec stage", (await T("project-chip").count()) === 0 && (await steps.nth(0).getAttribute("aria-current")) === "step");
     ck("no tickets, no milestones, with the sentences for it",
        (await txt(T("moving-empty"))) === "No tickets yet. They show here once the crew has planned the build."
        && (await txt(T("summary-milestones").getByTestId("summary-big"))) === "None yet" && (await txt(T("summary-prs").getByTestId("summary-big"))) === "None yet");
@@ -773,9 +773,9 @@ async function waitFor(url, tries = 100) {
             ck("building: the tracker link opens the tracker", (await q("tracker-link").getAttribute("href")) === "https://example.com/tickets" && (await txt(q("tracker-link"))).startsWith("Tickets in GitHub"));
             ck("building: no Close button on Overview", (await q("project-close").count()) === 0);
           } else if (name === "spec") {
-            ck("spec: Not started at the Spec stage, with no tickets", (await raw(q("project-chip"))) === "Not started" && (await q("moving-empty").count()) === 1 && (await q("terminal-open").count()) === 0);
+            ck("spec: a draft at the Spec stage, with no tickets", (await raw(q("project-chip"))) === "Draft" && (await q("moving-empty").count()) === 1 && (await q("terminal-open").count()) === 0);
           } else if (name === "ready" || name === "dialog" || name === "fail") {
-            ck(`${name}: Ready to close in the chip, nothing on Overview asks to close it`, (await raw(q("project-chip"))) === "Ready to close"
+            ck(`${name}: no tag, nothing on Overview asks to close it`, (await q("project-chip").count()) === 0
                && (await q("project-close").count()) === 0 && (await q("waiting-row").and(p.locator("[data-kind=signoff]")).count()) === 0);
             // Close is on Settings (TR-1832): the same sample, there
             await p.goto(`${BASE}/projects/uc_sample/settings?sample=${name}`, { waitUntil: "load" });

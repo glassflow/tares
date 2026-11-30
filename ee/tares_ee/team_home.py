@@ -90,7 +90,7 @@ class HomeRead:
 def _home_read(c, request, now) -> HomeRead:
     """The caller's HomeRead for this request: one per request, so Home, Projects, Tickets and a
     project's page build the team home at most once however many parts of the route ask (the
-    team seams: team_home, project_waiting, team_projects). With no request there is nothing to
+    team seams: team_home and project_waiting). With no request there is nothing to
     keep it on, and each call reads afresh."""
     state = getattr(request, "state", None)
     got = getattr(state, "tares_home_read", None) if state is not None else None
@@ -363,73 +363,6 @@ def waiting_counts(entries: list[dict]) -> list[tuple[str, int]]:
             names[who["id"]] = who["name"]
             n[who["id"]] = n.get(who["id"], 0) + 1
     return sorted(((names[i], k) for i, k in n.items()), key=lambda kv: (-kv[1], kv[0]))
-
-
-# ── the project list: lead, members, scope, and what is the person's ─────────
-
-PROJECT_VIEWS = ("mine", "team")
-
-
-def _yours_text(t: HomeRead, tickets: list[dict], p: dict) -> tuple[int, str]:
-    """(how many of the project's tickets are the person's, "1 ticket yours, 1 Kim's")."""
-    mine, others = 0, {}
-    for tk in tickets:
-        if tk["status"] == "canceled":
-            continue
-        if t.c.is_mine(tk, t.me["id"], p, t.owners):
-            mine += 1
-            continue
-        who = tk.get("assignee_person_id") or p.get("lead_person_id")
-        name = t.people().get(who) if who else None
-        others[name or "unassigned"] = others.get(name or "unassigned", 0) + 1
-    parts = [f"{fh._count(mine, 'ticket')} yours"] if mine else []
-    for i, (name, n) in enumerate(sorted(others.items(), key=lambda kv: (-kv[1], kv[0]))):
-        who = f"{name}'s" if name != "unassigned" else name
-        parts.append(f"{fh._count(n, 'ticket')} {who}" if not parts and i == 0 else f"{n} {who}")
-    return mine, ", ".join(parts)
-
-
-def _hidden_summary(stubs: list[dict]) -> str:
-    n = len(stubs)
-    leads = list(dict.fromkeys(s["lead"]["name"] for s in stubs if s["lead"]))
-    return (f"{fh._count(n, 'private project')} you are not on"
-            + (f", led by {fw._and(leads)}" if leads else ""))
-
-
-def team_projects(c, request, open_ps: list[dict], tickets: dict, rows: list[dict], which: str,
-                  now, waiting: list[dict] = ()) -> dict:
-    """The `projects`, `counts` and `hidden_summary` keys. A project is mine when the person leads
-    it, holds a ticket in it, or an item in `waiting` is in it. `rows` are the home's project rows of
-    the projects the person can see (`open_ps`, with their `tickets`); a private project they are
-    not on is not among them and shows only as {hidden: true, lead: {name}} in the team view."""
-    if not _for_team(c, request):
-        return {}
-    t = _home_read(c, request, now)
-    by_id = {p["id"]: p for p in open_ps}
-    members = t.members([r["id"] for r in rows])
-    asked = {(i["project"] or {}).get("id") for i in waiting}   # projects with something for the person
-    shown = []
-    for r in rows:
-        p = by_id[r["id"]]
-        yours, text = _yours_text(t, tickets.get(p["id"], []), p)
-        lead_id = p.get("lead_person_id")
-        shown.append({**r, "lead": t.person(lead_id),
-                      "members": [t.person(m["person_id"]) for m in members.get(p["id"], [])
-                                  if m["person_id"] != lead_id],
-                      "scope": p.get("scope") or "team", "yours": yours, "yours_text": text,
-                      "mine": bool(t.c.leads(p, t.me["id"], t.owners) or yours or r["id"] in asked)})
-    stubs = []
-    for p in t.store.list_projects(ids=t.hidden, kind="software_factory",
-                                   status_not_in=("done", "later")):
-        lead = t.person(p.get("lead_person_id"))
-        stubs.append({"hidden": True, "lead": {"name": lead["name"]} if lead else None})
-    counts = {"mine": sum(1 for r in shown if r["mine"]), "team": len(shown)}
-    view = which if which in PROJECT_VIEWS else "mine"
-    out = {"projects": [r for r in shown if r["mine"]] if view == "mine" else shown + stubs,
-           "counts": counts}
-    if stubs:
-        out["hidden_summary"] = _hidden_summary(stubs)
-    return out
 
 
 # ── the crews: the person's own first, then the team's; the silent ones named apart ──

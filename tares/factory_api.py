@@ -1807,13 +1807,6 @@ def register(app, h: Deps) -> SimpleNamespace:
         """`tickets` ({project: tickets}) kept to the caller's person on a team cell."""
         return team_mod.get().own_tickets(team_reader(), request, tickets, projects)
 
-    def team_projects(request: Request, open_ps: list, tickets: dict, rows: list, which: str,
-                      now=None, waiting: list | None = None) -> dict:
-        """The team's version of the home's `projects` (TR-739): lead, members, scope, what is
-        the caller's, the Mine and Team counts; {} on a cell of one person."""
-        return team_mod.get().team_projects(team_reader(), request, open_ps, tickets, rows, which,
-                                            now or now_utc(), waiting or [])
-
     @app.get("/api/crew/projects")
     def crew_projects(request: Request, crew: str | None = None):
         """The projects handed to the crew, oldest hand-over first: each with its repos (the
@@ -3968,7 +3961,7 @@ def register(app, h: Deps) -> SimpleNamespace:
                          settings=settings,
                          team_home=team_home, project_waiting=project_waiting,
                          waiting_for_person=waiting_for_person,
-                         team_projects=team_projects, own_stations=own_stations,
+                         own_stations=own_stations,
                          own_desk=own_desk, own_tickets=own_tickets,
                          hidden_ids=lambda: h.hidden_ids(),
                          caller_person=lambda request: h.current_person(request),

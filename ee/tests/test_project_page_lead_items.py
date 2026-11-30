@@ -8,11 +8,13 @@ single-person list, which asks nobody who an item is for. Now every screen reads
 rule:
 
   - for Ashish the lead's items are under `waiting_others`, named for Kiran, with nothing to press;
-    his `waiting` is empty and the project is not "Waiting on you" on its page, on Projects, or in
-    the Tickets order;
-  - for Kiran they are his, and the project is "Waiting on you";
+    his `waiting` is empty;
+  - for Kiran they are his;
   - the home and the project page list the same items for each person;
   - a project Ashish leads keeps its items for him.
+
+No page tags a project with what waits in it any more (TR-1831): the page and Projects say only
+the project's own status.
 
 Run: .venv/bin/python ee/tests/test_project_page_lead_items.py
 """
@@ -125,7 +127,7 @@ async def main():
         a = await page("ashish", desktop)
         others = {w["label"]: w for w in a["waiting_others"]}
         ck("nothing waits for him there", a["waiting"] == [], [w["label"] for w in a["waiting"]])
-        ck("the project is not Waiting on you", a["state"] != "waiting_on_you", a["state"])
+        ck("the page tags the project with its own status alone", a["state"] in ("open", "draft"), a["state"])
         ck("the lead's question waits for Kiran, nothing to press",
            "Question for Kiran" in others and others["Question for Kiran"]["actions"] == []
            and others["Question for Kiran"]["for_person"]["id"] == pid["kiran"], list(others))
@@ -135,27 +137,23 @@ async def main():
         h = await get("ashish", "/api/home")
         ck("his home agrees with the page", home_ids(h, desktop) == [], home_ids(h, desktop))
         ps = {p["id"]: p for p in (await get("ashish", "/api/factory/projects"))["projects"]}
-        ck("Projects does not say Waiting on you", ps[desktop]["state"] != "waiting_on_you", ps[desktop]["state"])
+        ck("Projects tags it with its own status alone", ps[desktop]["state"] in ("open", "draft"), ps[desktop]["state"])
 
         print("== Ashish, lead of his own project ==")
         o = await page("ashish", own)
         kinds = sorted(w["kind"] for w in o["waiting"])
         ck("its question and its call are his", kinds == ["desk", "desk"], kinds)
-        ck("the project is Waiting on you", o["state"] == "waiting_on_you", o["state"])
         ck("nothing there waits for others", o["waiting_others"] == [], o["waiting_others"])
         ck("his home lists the same items", home_ids(h, own) == sorted(w["id"] for w in o["waiting"]),
            (home_ids(h, own), [w["id"] for w in o["waiting"]]))
-        ck("Projects says Waiting on you", ps[own]["state"] == "waiting_on_you", ps[own]["state"])
-        t = await get("ashish", "/api/factory/tickets")
-        order = [p["id"] for p in t["projects"]]
-        ck("Tickets lists the project that waits on him before Kiran's",
-           own in order and desktop in order and order.index(own) < order.index(desktop), order)
+        ck("Projects tags it the same way, whatever waits for him", ps[own]["state"] == ps[desktop]["state"],
+           (ps[own]["state"], ps[desktop]["state"]))
 
         print("== Kiran, the lead ==")
         k = await page("kiran", desktop)
         kinds = sorted(w["kind"] for w in k["waiting"])
         ck("the question and the call are his", kinds == ["desk", "desk"], kinds)
-        ck("tares-desktop is Waiting on you for him", k["state"] == "waiting_on_you", k["state"])
+        ck("its page's tag is the same for him as for Ashish", k["state"] == a["state"], (k["state"], a["state"]))
         ck("nothing of his is under others", not any("Kiran" in w["label"] for w in k["waiting_others"]),
            [w["label"] for w in k["waiting_others"]])
         hk = await get("kiran", "/api/home")
@@ -165,8 +163,7 @@ async def main():
 
         print("== Adam, a member who does not lead ==")
         d = await page("adam", desktop)
-        ck("nothing waits for Adam", d["waiting"] == [] and d["state"] != "waiting_on_you",
-           ([w["label"] for w in d["waiting"]], d["state"]))
+        ck("nothing waits for Adam", d["waiting"] == [], [w["label"] for w in d["waiting"]])
         ck("he sees what waits for Kiran", any(w["label"] == "Question for Kiran" for w in d["waiting_others"]),
            [w["label"] for w in d["waiting_others"]])
 
@@ -315,8 +312,8 @@ async def main():
         async with mk(nobody) as cx:
             fh.clear_cache()
             r = await cx.get(f"/api/factory/projects/{desktop}")
-        ck("its project page lists nothing as its own", r.status_code == 200 and r.json()["waiting"] == []
-           and r.json()["state"] != "waiting_on_you", r.text[:300])
+        ck("its project page lists nothing as its own", r.status_code == 200 and r.json()["waiting"] == [],
+           r.text[:300])
 
         print("== without a licence the rule holds: each person sees their own ==")
         # the licence comes from the environment here, so a DELETE would not end it: take the ee
@@ -326,10 +323,10 @@ async def main():
         ck("no ee team now", not team_mod.enabled())
         a, k = await page("ashish", desktop), await page("kiran", desktop)
         ck("Ashish: nothing of Kiran's as his, and named for Kiran",
-           a["waiting"] == [] and a["state"] != "waiting_on_you"
+           a["waiting"] == []
            and any(w["label"] == "Question for Kiran" for w in a["waiting_others"]),
            ([w["label"] for w in a["waiting"]], [w["label"] for w in a["waiting_others"]]))
-        ck("Kiran: his", any(w["kind"] == "question" for w in k["waiting"]) and k["state"] == "waiting_on_you")
+        ck("Kiran: his", any(w["kind"] == "question" for w in k["waiting"]))
         h = await get("ashish", "/api/home")
         ck("Ashish's home agrees", home_ids(h, desktop) == [], home_ids(h, desktop))
 

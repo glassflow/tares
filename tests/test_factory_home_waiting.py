@@ -369,11 +369,6 @@ async def main():
         ck("a closed project and a project that is not a factory one show nothing",
            "project-d" not in names and "plain-project" not in names, names)
 
-        print("== the project's state ==")
-        by = {p["name"]: p for p in h["projects"]}
-        ck("a question on the desk puts project-w first: waiting on you",
-           by["project-w"]["state"] == "waiting_on_you" and by["project-x"]["state"] == "waiting_on_you", by)
-
         print("== the words ==")
         ck("no forbidden word or dash in any item", words.offenders_in(w) == [], words.offenders_in(w))
         ck("the whole body is clean", words.offenders_in(h) == [], words.offenders_in(h))

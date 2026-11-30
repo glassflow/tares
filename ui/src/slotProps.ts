@@ -1,6 +1,6 @@
 
 import type { FactoryPeopleData, PersonRow } from "./editions/factory/FactoryPeople.api";
-import type { FactoryProjectRow, FactoryProjectsData, HiddenProject, ProjectsView } from "./editions/factory/FactoryProjects.api";
+import type { FactoryProjectRow, FactoryProjectsData } from "./editions/factory/FactoryProjects.api";
 import type {
   HomeCrewLimitProps, HomeReposProps,
   HomeSample, HomeTeamActionsProps, HomeTeamCrewsProps, HomeWaitingOnProps, HomeWaitingProps,
@@ -19,11 +19,10 @@ import type {
 type NoProps = Record<never, never>;
 
 export interface SlotProps {
-  // the Projects page on a cell with more than one person (TR-1277)
-  "projects.switch": { view: ProjectsView; counts: Record<ProjectsView, number>; onView: (v: ProjectsView) => void };
+  // the Projects page on a cell with more than one person (TR-1277, TR-1831)
   "projects.lock": NoProps;
   "projects.lead": { p: FactoryProjectRow; me?: string };
-  "projects.hidden": { stubs: HiddenProject[]; summary?: string; view: ProjectsView };
+  "projects.hidden": { summary: string };
   // settings
   "page.settings.areas": NoProps;
   "settings.people": { people?: Person[]; admin: boolean; err?: string; onChanged: () => void; me?: Whoami };

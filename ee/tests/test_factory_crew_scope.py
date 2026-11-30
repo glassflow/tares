@@ -116,21 +116,19 @@ async def main():
         mq._ask(store, row, store.get_ticket("prj-x", t))
 
         async def waits(who):
-            """Does the pull request wait on this person: the Projects row, the project page?"""
-            rows = (await call(who, "GET", "/api/factory/projects")).json()["projects"]
-            row = [x for x in rows if x["id"] == "prj-x"][0]
+            """Does the pull request wait on this person, on the project page? (The Projects row says
+            nothing of what waits since TR-1831.)"""
             pg = (await call(who, "GET", "/api/factory/projects/prj-x")).json()
-            return ("PR to review" in row["meta"],
-                    any(w["kind"] == "prs_to_review" for w in pg["waiting"]))
+            return any(w["kind"] == "prs_to_review" for w in pg["waiting"])
 
         ck("not handed over, under the cell's L3-review default, a passed PR waits on its ticket's owner",
-           await waits("kim") == (True, True), str(await waits("kim")))
+           await waits("kim") is True, str(await waits("kim")))
         ck("not on Alex, whose ticket it is not, whatever Alex saved",
-           await waits("alex") == (False, False), str(await waits("alex")))
+           await waits("alex") is False, str(await waits("alex")))
 
-        print("== the Tickets filter orders its projects by what waits on the person ==")
-        # a project whose tickets are all out of the builders' hands but for a passed PR waits on
-        # its owner; a busier project is newer. For someone it does not wait on, the newer leads.
+        print("== the Tickets filter orders its projects as the Projects list does ==")
+        # by status, then the newest change, the same for everyone: what waits on a person does
+        # not move a project (TR-1831). The busier project is newer.
         store.create_project("prj-y", "Project Y", goal="Build Y")
         store.set_project_kind("prj-y", "software_factory")
         store.update_project("prj-y", status="active")
@@ -144,8 +142,8 @@ async def main():
             return [p["id"] for p in r["projects"]]
 
         ok_kim, ok_alex = await order("kim"), await order("alex")
-        ck("the person who must merge sees the project with the passed PR first", ok_kim[0] == "prj-x", str(ok_kim))
-        ck("someone it does not wait on sees the busier project first", ok_alex[0] == "prj-y", str(ok_alex))
+        ck("the person who must merge sees the newer project first too", ok_kim[0] == "prj-y", str(ok_kim))
+        ck("and so does someone it does not wait on", ok_alex[0] == "prj-y", str(ok_alex))
 
         print("== handed over by the owner who saved L4-ship: the crew merges it ==")
         store.set_handover("prj-x", [], None, "alex", now_utc(), person_id=pids["alex"])
@@ -153,7 +151,7 @@ async def main():
         mq._withdraw(store, row, "the crew merges it")
         store.merge_queue_update(row["id"], state="queued", desk_item=None)
         ck("the hand-over person's L4-ship has the crew merge it: nothing waits on Kim",
-           await waits("kim") == (False, False), str(await waits("kim")))
+           await waits("kim") is False, str(await waits("kim")))
 
         print("== pacing follows the saved value ==")
         from datetime import timedelta
