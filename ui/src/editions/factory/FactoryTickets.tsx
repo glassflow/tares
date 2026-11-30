@@ -58,7 +58,8 @@ const STATE_URL: Record<StateKey, string> = {
   to_do: "to-do", in_progress: "in-progress", in_review: "in-review", changes_asked: "changes-asked",
   blocked: "blocked", merged: "merged", canceled: "canceled",
 };
-const COLUMNS: StateKey[] = ["to_do", "in_progress", "in_review", "changes_asked", "blocked", "merged"];
+/** The columns with no state chosen: the open tickets (TR-1850). Merged and canceled each open alone from State. */
+const COLUMNS: StateKey[] = ["to_do", "in_progress", "in_review", "changes_asked", "blocked"];
 const MOVING_KEYS: StateKey[] = ["in_progress", "in_review", "changes_asked"];
 /** The order the State filter lists them in. */
 const FILTER_STATES: StateKey[] = ["in_progress", "in_review", "changes_asked", "blocked", "to_do", "merged", "canceled"];
@@ -503,7 +504,7 @@ function TicketsSkeleton({ layout, narrow }: { layout: Layout; narrow: boolean }
     );
   } else {
     body = (
-      <div className="grid grid-cols-6 items-start gap-2.5">
+      <div className="grid grid-cols-5 items-start gap-2.5">
         {COLUMNS.map((k) => (
           <section key={k} className="min-w-0 border border-border bg-wash">
             <div className="border-b border-border px-2.5 py-3"><Skeleton width="60%" /></div>
@@ -695,13 +696,22 @@ function TicketsBody({ scope }: { scope: string }) {
   let count: string;
   if (total === 0) count = "0 tickets match";
   else if (layout === "list") {
-    count = hasFilter ? `${plural(total, "ticket matches", "tickets match")}${showing < total ? `, showing ${showing}` : ""}` : `Showing ${showing} of ${total} tickets`;
-  } else count = hasFilter ? plural(total, "ticket matches", "tickets match") : plural(total, "ticket", "tickets");
+    count = hasFilter ? `${plural(total, "ticket matches", "tickets match")}${showing < total ? `, showing ${showing}` : ""}` : `Showing ${showing} of ${plural(total, "open ticket", "open tickets")}`;
+  } else count = hasFilter ? plural(total, "ticket matches", "tickets match") : plural(total, "open ticket", "open tickets");
   const hidden = resp.hidden_canceled;
 
   const body = () => {
     if (total === 0) {
       const nothingYet = !hasFilter && projectsTotal === 0;
+      const inView = scope ? (resp.projects.find((p) => p.id === scope)?.count ?? 0) : projectsTotal;
+      if (!hasFilter && inView > 0) {
+        // every ticket is merged or canceled: the default view shows the open ones only
+        return (
+          <div className="border border-border bg-card" data-testid="tickets-zero">
+            <EmptyState title="No open tickets.">Every ticket is merged or canceled. Choose Merged under State to see them.</EmptyState>
+          </div>
+        );
+      }
       return (
         <div className="border border-border bg-card" data-testid="tickets-zero">
           <EmptyState title={nothingYet || (scope && !hasFilter) ? "No tickets yet." : `No ticket matches${filters.q ? ` "${filters.q}"` : " these filters"}.`}
@@ -738,7 +748,7 @@ function TicketsBody({ scope }: { scope: string }) {
     const p: BodyProps = { data: resp, rows, cols, group, narrow, caps, bump, closed, flip, listOf };
     return (
       <>
-        <Collapse>{more && <Banner tone="note" className="mb-3" data-testid="tickets-capped">Showing every open ticket and the newest merged ones, {BOARD_LIMIT} in all. Narrow the filters, or use the List, to reach the rest.</Banner>}</Collapse>
+        <Collapse>{more && <Banner tone="note" className="mb-3" data-testid="tickets-capped">Showing the {BOARD_LIMIT} newest open tickets. Narrow the filters, or use the List, to reach the rest.</Banner>}</Collapse>
         {layout === "board" ? <BoardBody {...p} /> : <LanesBody {...p} />}
       </>
     );
@@ -826,7 +836,7 @@ function FilterBar({ layout, filters, qText, group, data, disabled, onLayout, pa
                       ...(data && filters.project && !data.projects.some((p) => p.id === filters.project) ? [{ value: filters.project, label: filters.project, user: true }] : [])]} />}
       <FilterSelect label="State" testid="f-state" value={filters.state} disabled={disabled} className="md:min-w-[128px]"
                     onChange={(v) => patch({ state: v || null })}
-                    options={[{ value: "", label: "All states" }, { value: "moving", label: `Moving now${counts ? ` (${counts.moving})` : ""}` },
+                    options={[{ value: "", label: "Open tickets" }, { value: "moving", label: `Moving now${counts ? ` (${counts.moving})` : ""}` },
                       ...FILTER_STATES.map((k) => ({ value: STATE_URL[k], label: opt(k) }))]} />
       <FilterSelect label="Milestone" testid="f-milestone" value={filters.milestone} disabled={disabled || noProject} title={noProject ? "Choose a project first" : undefined}
                     className="md:min-w-[128px]" onChange={(v) => patch({ milestone: v || null })}

@@ -175,7 +175,8 @@ export function sampleLoad(name: string, q: TicketsQuery): Promise<FactoryTicket
     if (r.state_key !== "canceled") counts.total += 1;
     if (MOVING.has(r.state_key)) counts.moving += 1;
   }
-  const picked = inScope.filter((r) => (!want ? r.state_key !== "canceled" : want === "moving" ? MOVING.has(r.state_key) : r.state_key === want));
+  // no state: the open tickets, neither merged nor canceled, as the cell answers (TR-1850)
+  const picked = inScope.filter((r) => (!want ? r.state_key !== "canceled" && r.state_key !== "merged" : want === "moving" ? MOVING.has(r.state_key) : r.state_key === want));
   const order = (r: TicketRow) => s.projects.findIndex((p) => p.id === r.project.id);
   const num = (r: TicketRow) => Number(r.ref.replace(/^\D+/, ""));
   const m = (r: TicketRow) => s.mins.get(r) ?? 0;
@@ -190,7 +191,7 @@ export function sampleLoad(name: string, q: TicketsQuery): Promise<FactoryTicket
     tickets: page, total: picked.length, offset, limit, more: offset + page.length < picked.length, counts,
     projects: s.projects.map((p) => ({ id: p.id, name: p.name, count: s.rows.filter((r) => r.project.id === p.id && r.state_key !== "canceled").length })),
     milestones: s.projects
-      .filter((p) => !q.project || p.id === q.project)
+      .filter((p) => !!q.project && p.id === q.project)
       .flatMap((p) => p.milestones.map((name, i) => ({ id: `${p.id}-m${i + 1}`, project: p.id, number: `M${i + 1}`, name }))),
     assignees: PEOPLE
       .map((p) => ({ ...p, count: s.rows.filter((r) => (!q.project || r.project.id === q.project) && r.assignee?.id === p.id && r.state_key !== "canceled").length }))
