@@ -1365,6 +1365,7 @@
    "crew": null,
    "finished": null,
    "handed_by_person": null,
+   "handed_to": "crew",
    "overridden": false,
    "override": null,
    "overrides": [],

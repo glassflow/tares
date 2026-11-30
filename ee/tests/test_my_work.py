@@ -10,8 +10,9 @@ for hand_over); the root token is the person `local` and keeps working; a ticket
 is its project lead's, and the person `local`'s only in a project with no lead; the crew name comes
 from `crew`, the X-Tares-Crew header or FACTORY_CREW, else `crew`. The hand-over records who handed it
 over and to which crew; the `hand_over` tool names `<crew>-orchestrator` of the caller's own crew
-and never another person's running one; /api/crew/projects narrows to the person's projects and
-the root token still sees them all.
+and never another person's running one; /api/crew/projects narrows to the person's projects (the
+ones they lead or were added to, not the ones where they only hold a ticket, TR-1845) and the Report's
+mine view counts the same ones; the root token still sees them all.
 
 Run: .venv/bin/python ee/tests/test_my_work.py
 """
@@ -304,10 +305,28 @@ async def main():
                 r = await cx.get("/api/crew/projects", headers=keys[who] if who else root)
             return sorted(p["name"] for p in r.json()["projects"])
 
+        async def report_count(who):
+            async with mk() as cx:
+                r = await cx.get("/api/factory/report", params={"scope": "mine"}, headers=keys[who])
+            return r.json()["scope"]["count"]
+
         ck("the root token sees every handed-over project", await projects(None) == ["Blog", "Lonely", "Shop"])
-        ck("P sees Shop (holds tickets there), not Blog", await projects("P") == ["Shop"])
-        ck("Q sees Shop and Blog", await projects("Q") == ["Blog", "Shop"])
+        # TR-1845: a project is the person's when they lead it or were added to it, not when they
+        # only hold a ticket in it
+        ck("P holds tickets in Shop but was never added: P sees none", await projects("P") == [])
+        ck("Q holds tickets in Shop and Blog and leads neither: Q sees none", await projects("Q") == [])
         ck("R sees Blog (leads it)", await projects("R") == ["Blog"])
+        ck("the Report's mine view of R counts the same one project", await report_count("R") == 1)
+        ck("and P's counts none", await report_count("P") == 0)
+        store.add_project_member(shop, pid["P"], reason="manual")
+        store.add_project_member(blog, pid["Q"], reason="self")
+        ck("once the lead adds P to Shop, P sees Shop", await projects("P") == ["Shop"])
+        ck("Q joined Blog by themselves, a team project: Q sees Blog", await projects("Q") == ["Blog"])
+        ck("the Report's mine view of P lists the same project as the crew does", await report_count("P") == 1)
+        store.set_project_scope(blog, "private")
+        ck("once Blog is private, Q who only joined by themselves no longer sees it", await projects("Q") == [])
+        store.set_project_scope(blog, "team")
+        store.add_project_member(shop, pid["Q"], reason="manual")
         as_(keys["P"])
         tool = json.loads(await mf.crew_projects())
         ck("the crew_projects tool is narrowed the same way", [p["name"] for p in tool["projects"]] == ["Shop"], tool)

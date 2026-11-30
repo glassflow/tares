@@ -56,6 +56,7 @@ SET_INDEXES = {
     "tickets_project_status_stage": ("tickets", ["project", "status", "stage"], False),
     "tickets_milestone": ("tickets", ["milestone"], False),
     "tickets_holder": ("tickets", ["holder"], False),
+    "tickets_assignee": ("tickets", ["assignee_person_id"], False),
     "milestones_project_position": ("milestones", ["project", "position"], False),
     "milestone_check_results_project_milestone": ("milestone_check_results", ["project", "milestone"], False),
     "milestone_acceptances_project": ("milestone_acceptances", ["project"], False),

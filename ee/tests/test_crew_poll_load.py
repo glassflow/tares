@@ -63,8 +63,6 @@ CONSOLE_P95 = 250
 # SLACK instead. The time left is the Python that turns the sets' rows into the page, not round trips
 # (TR-1830 says so in its report).
 FACTORY_OVER = {
-    "/api/crew/projects": (169, "9 round trips; the rest is building every hand-over's repos and "
-                                "progress from the tickets of every project"),
     "/api/factory/projects/{p}": (316, "28 round trips; the rest is the stations' roll-up and the "
                                        "waiting list built from the sets in Python"),
     "/api/home": (544, "27 round trips; read here as a miss of its 5 s cache, which stays as the one "

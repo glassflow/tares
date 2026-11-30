@@ -117,10 +117,14 @@ t, r = pull(u, API, 312, "BLK-3", "Move the price rules into one file", "blk-3-p
             reason="conflicts with PR 218 in app/pricing.py")
 for _ in range(2):
     store.add_ticket_history(t, u, "send_back", "sent back", "a conflict", "merge-queue", None, now_utc())
+    # the ticket keeps its bounce state, as merge_queue.send_back writes it (TR-1847)
+    merge_queue.climb(store, u, t, store.add_bounce(t, "a conflict"))
 t, r = pull(u, API, 313, "BLK-4", "Split the pricing module", "blk-4-split", state="sent_back",
             reason="the checks failed twice on main")
 for _ in range(5):
     store.add_ticket_history(t, u, "send_back", "sent back", "the checks", "merge-queue", None, now_utc())
+    # the ticket keeps its bounce state, as merge_queue.send_back writes it (TR-1847)
+    merge_queue.climb(store, u, t, store.add_bounce(t, "the checks"))
 
 # ── p-wd, p-wd2 ──  (the second is the one a test clicks, so the first stays as it was seeded)
 for k, name in enumerate(("p-wd", "p-wd2")):

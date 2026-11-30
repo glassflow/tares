@@ -52,6 +52,7 @@ from .session_store.tables import grants as grants_table
 from .session_store.tables import pending_memory as pending_table
 from .session_store.tables import crews as crews_table
 from .session_store.tables import spec_questions as questions_table
+from .session_store.tables import people as people_table
 from .session_store.tables import signoffs as signoffs_table
 from .session_store.tables import answers as answers_table
 from .session_store.tables import waiting_told as told_table
@@ -140,6 +141,12 @@ class MapChanged(Exception):
         self.current = current
 
 
+
+# the bounce ladder (TR-1092): the bounces at which a ticket climbs a step, the orchestrator's and then
+# the desk's; the merge queue's own pass is written under this name (factory.MERGE_QUEUE)
+BOUNCE_LADDER = (3, 5)
+BOUNCE_REASON_KEPT = 2000
+MERGE_QUEUE_BY = "merge-queue"
 
 # ── the sets of the small factory tables (TR-1828): each read whole, once per request ──
 reads.define("crews", lambda scope: select(crews_table).order_by(
@@ -775,6 +782,34 @@ class FactoryStore:
     def list_milestones(self, project: str) -> list[dict]:
         return [self._ms_row(r) for r in
                 self._rows("milestones", reads.PROJECT(project)).where("project", project)]
+
+    def milestones_in(self, projects: list[str]) -> dict[str, list[dict]]:
+        """{project: its milestones in order} for `projects`, in one statement of only their rows,
+        the same statement however many projects it names (the crew's project list, TR-1846)."""
+        if not projects:
+            return {}
+        m = milestones_table
+        out: dict[str, list[dict]] = {}
+        with self.sessions_db.read() as conn:
+            for r in conn.execute(select(m).where(m.c.project.in_(sorted(set(projects))))
+                                  .order_by(m.c.project, *self._ms_order())):
+                out.setdefault(r.project, []).append(self._ms_row(r))
+        return out
+
+    def milestones_to_check(self, projects: list[str]) -> dict[str, list[dict]]:
+        """{project: its milestones that are done (`done_at`, TR-1839) and not accepted, in order}
+        for `projects`, in one statement of only those rows: no ticket is read (TR-1847)."""
+        m, a = milestones_table, acceptances_table
+        # the statement runs with no project too (the id no project has), so the crew's check-in
+        # makes the same statements whatever the person leads
+        q = (select(m).where(m.c.project.in_(sorted(set(projects)) or [""]), m.c.done_at.is_not(None),
+                             ~select(a.c.milestone).where(a.c.milestone == m.c.id).exists())
+             .order_by(m.c.project, *self._ms_order()))
+        out: dict[str, list[dict]] = {}
+        with self.sessions_db.read() as conn:
+            for r in conn.execute(q):
+                out.setdefault(r.project, []).append(self._ms_row(r))
+        return out
 
     def milestones_by_project(self, projects: list[str]) -> dict[str, list[dict]]:
         """{project: its milestones in order} in one query (the home page)."""
@@ -1638,7 +1673,69 @@ class FactoryStore:
                 conn.execute(insert(f), new)
             self._pr_review(conn, ticket, verdict, head, at)
             self._pr_round(conn, ticket)
-        return {"id": rid, "round": rnd}
+            # the ticket's bounce state, with the review that changes it (TR-1847): one asking for
+            # changes or blocking is a bounce; a pass clears it, but the merge queue's own pass
+            # (the reviewed changes carried onto a moved base) is no review of its own
+            bounce = None
+            if verdict in ("changes", "block"):
+                pick = next((x for x in findings if x.get("blocking")), findings[0] if findings else None)
+                bounce = self._bounce(conn, ticket, (pick or {}).get("text") or "")
+            elif verdict == "pass" and by != MERGE_QUEUE_BY:
+                bounce = self._clear_bounce(conn, ticket)
+        return {"id": rid, "round": rnd, "bounce": bounce}
+
+    # ── the bounce state (TR-1847) ────────────────────────────────────────────
+    # A ticket keeps how many times it came back since its last pass, the last one's reason and
+    # the ladder step it reached. The writes that bounce it (a review asking for changes or
+    # blocking, the merge queue sending it back) and the pass that clears it keep these columns;
+    # nothing counts them again from the reviews and the history.
+    @staticmethod
+    def ladder_of(count: int, step: int = 0) -> int:
+        """The ladder step `count` bounces reach (BOUNCE_LADDER), never below `step`."""
+        return max([x for x in BOUNCE_LADDER if count >= x] + [step or 0])
+
+    def _bounce(self, conn, ticket: str, reason: str) -> dict | None:
+        """One more bounce of `ticket`, in the caller's write transaction: {count, step, was,
+        reason}, `was` the step before it. None when there is no such ticket."""
+        t = tickets_table
+        row = conn.execute(select(t.c.bounce_count, t.c.ladder_step).where(t.c.id == ticket)
+                           .with_for_update()).first()
+        if row is None:
+            return None
+        n, was = (row.bounce_count or 0) + 1, row.ladder_step or 0
+        step = self.ladder_of(n, was)
+        reason = (reason or "")[:BOUNCE_REASON_KEPT]
+        conn.execute(update(t).where(t.c.id == ticket).values(
+            bounce_count=n, bounce_reason=reason or None, ladder_step=step))
+        return {"count": n, "step": step, "was": was, "reason": reason}
+
+    def _clear_bounce(self, conn, ticket: str) -> dict | None:
+        """The ticket passed: its count, reason and step go back to none. {count: 0, step: 0, was,
+        reason: ""}, `was` the step it had; None when there is no such ticket or nothing to clear."""
+        t = tickets_table
+        row = conn.execute(select(t.c.bounce_count, t.c.ladder_step).where(t.c.id == ticket)
+                           .with_for_update()).first()
+        if row is None or not (row.bounce_count or row.ladder_step):
+            return None
+        conn.execute(update(t).where(t.c.id == ticket).values(
+            bounce_count=0, bounce_reason=None, ladder_step=0))
+        return {"count": 0, "step": 0, "was": row.ladder_step or 0, "reason": ""}
+
+    def add_bounce(self, ticket: str, reason: str) -> dict | None:
+        """The merge queue sent `ticket` back (a conflict, failing CI, a blocking guardrail): one
+        more bounce, as `_bounce` answers it."""
+        with self._swrite, self.sessions_db.begin() as conn:
+            return self._bounce(conn, ticket, reason)
+
+    def bounce_of(self, ticket: str) -> dict:
+        """{count, reason, step} of the ticket's bounce state; zeros for a ticket with none."""
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            row = conn.execute(select(t.c.bounce_count, t.c.bounce_reason, t.c.ladder_step)
+                               .where(t.c.id == ticket)).first()
+        return {"count": (row.bounce_count or 0) if row else 0,
+                "reason": (row.bounce_reason or "") if row else "",
+                "step": (row.ladder_step or 0) if row else 0}
 
     @staticmethod
     def _review_cols():
@@ -2133,6 +2230,30 @@ class FactoryStore:
                 t.c.number.asc().nulls_last())).fetchall()
         return self._dk_people([self._dk_row(r) for r in rows])
 
+    def open_desk_for(self, person_id: str | None, owned: list[str], owned_private: list[str],
+                      no_project: bool) -> list[dict]:
+        """The open desk items that may be person `person_id`'s, in one statement of only those
+        rows (TR-1847), as list_desk gives them: addressed to them; or addressed to nobody on the
+        cell in a project they own (`owned`), or with no project when they are who an orphan falls
+        to (`no_project`); or in a private project they own (`owned_private`: an addressee who
+        cannot see it does not count). `person_id` None: every open item (a cell of one). The
+        caller keeps the ones factory_owners says are theirs."""
+        t = desk_table
+        cond = [t.c.state == "open"]
+        if person_id is not None:
+            # the same statement whatever the person owns: an empty list is the id no project has
+            here = select(people_table.c.id).where(people_table.c.removed_at.is_(None))
+            nobody = or_(t.c.to_person_id.is_(None), t.c.to_person_id.not_in(here))
+            theirs = or_(t.c.project.in_(sorted(set(owned)) or [""]),
+                         and_(t.c.project.is_(None), bindparam("no_project", bool(no_project))))
+            cond.append(or_(t.c.to_person_id == person_id, and_(nobody, theirs),
+                            t.c.project.in_(sorted(set(owned_private)) or [""])))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(t).where(*cond).order_by(
+                t.c.blocking.desc().nulls_last(), t.c.created_at.asc().nulls_last(),
+                t.c.number.asc().nulls_last())).fetchall()
+        return self._dk_people([self._dk_row(r) for r in rows])
+
     def close_desk_item(self, did: str, state: str, reason: str | None, at) -> None:
         t = desk_table
         with self._swrite, self.sessions_db.begin() as conn:
@@ -2337,13 +2458,18 @@ class FactoryStore:
     # ── hand-over to the crew (TR-425) ────────────────────────────────────────
     def set_handover(self, project: str, repos: list[dict], autonomy: str | None,
                      by: str | None, at, person_id: str | None = None,
-                     crew: str | None = None, override_reason: str | None = None) -> None:
+                     crew: str | None = None, override_reason: str | None = None,
+                     to: str = "crew") -> None:
         """Record the hand-over: `repos` is the whole list (the caller merges it with the one
         already kept); `repo` keeps the first path for older readers. `crew` is the name of the
         crew of whoever handed it over (TR-633). `override_reason` is why the project lead handed
         it over without every area owner's sign-off (TR-636); a later hand-over with none keeps it, and
         stays attributed to `person_id` of the hand-over that gave it. Every override is also
-        appended to a log (`list_handover_overrides`), so a later one does not replace it."""
+        appended to a log (`list_handover_overrides`), so a later one does not replace it. `to`
+        says who got the project (TR-1847): `crew`, or `session` for a build in one person's own
+        session; a later hand-over to the crew makes it the crew's."""
+        if to not in ("crew", "session"):
+            raise ValueError("a project is handed to the crew or to a session")
         first = next((r["path"] for r in repos if r.get("path")), None)
         t = handovers_table
         ins = self.sessions_db.upsert(t).values(
@@ -2351,11 +2477,11 @@ class FactoryStore:
             autonomy=autonomy or None, person_id=person_id or None, crew=crew or None,
             override_reason=override_reason or None,
             override_at=at if override_reason else None,
-            override_person_id=(person_id or None) if override_reason else None)
+            override_person_id=(person_id or None) if override_reason else None, handed_to=to)
         new = ins.excluded
         ins = ins.on_conflict_do_update(index_elements=["project"], set_={
             "repo": new.repo, "handed_by": new.handed_by, "person_id": new.person_id,
-            "crew": new.crew,
+            "crew": new.crew, "handed_to": new.handed_to,
             "override_reason": func.coalesce(new.override_reason, t.c.override_reason),
             "override_at": func.coalesce(new.override_at, t.c.override_at),
             "override_person_id": func.coalesce(new.override_person_id, t.c.override_person_id),
@@ -2392,12 +2518,14 @@ class FactoryStore:
         return out
 
     def handed_over_projects(self, finished: bool | None = None,
-                             taken: bool | None = None) -> list[str]:
+                             taken: bool | None = None, to: str | None = "crew") -> list[str]:
         """The projects handed to the crew; `finished` False: only the open ones, True: only the
         ones the person said are done. `taken` False: only the ones the crew still has, True: only
-        the ones the person took over (TR-520)."""
+        the ones the person took over (TR-520). `to` None also gives the projects a person builds
+        in their own session (TR-1847), which a hand-over row records too."""
         return [r["project"] for r in self._rows("handovers")
-                if (finished is None or (r["finished_at"] is not None) == finished)
+                if (to is None or r["handed_to"] == to)
+                and (finished is None or (r["finished_at"] is not None) == finished)
                 and (taken is None or (r["taken_at"] is not None) == taken)]
 
     def _set_handover_fields(self, project: str, **values) -> None:
@@ -2456,7 +2584,7 @@ class FactoryStore:
             out[project] = {
                 "repo": repo, "repos": repos, "autonomy": autonomy, "by": handed_by, "at": handed_at,
                 "person": refs.get(person_id), "by_label": by_label(refs.get(person_id), handed_by),
-                "handed_by_person": refs.get(person_id), "crew": crew,
+                "handed_by_person": refs.get(person_id), "crew": crew, "handed_to": r.handed_to,
                 "override": ({"reason": o_reason, "at": o_at, "person": refs.get(op),
                               "by_label": by_label(refs.get(op), oby)} if o_reason else None),
                 # true only when the latest hand-over itself carried the override: a later clean
@@ -2518,6 +2646,23 @@ class FactoryStore:
         rows = [reads.Row(r) for r in self._rows("questions")
                 if (not project or r["project"] == project) and (not state or r["state"] == state)
                 and (not to_person_id or r["to_person_id"] == to_person_id)]
+        return self._sq_rows(rows)
+
+    def open_spec_questions_of(self, person_id: str, project: str | None = None,
+                               hidden=()) -> list[dict]:
+        """The open spec questions addressed to `person_id`, as list_spec_questions gives them,
+        leaving out the projects in `hidden` and, with `project`, every other project's: one
+        statement of only those rows (TR-1847)."""
+        t = questions_table
+        cond = [t.c.state == "open", t.c.to_person_id == person_id]
+        if project:
+            cond.append(t.c.project == project)
+        if hidden:
+            cond.append(t.c.project.not_in(sorted(set(hidden))))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(t).where(*cond).order_by(
+                t.c.asked_at.asc().nulls_last(), t.c.project,
+                cast(func.substr(t.c.id, 2), Integer))).fetchall()
         return self._sq_rows(rows)
 
     def answer_spec_question(self, project: str, qid: str, answer: str, by: str | None,
@@ -3699,11 +3844,14 @@ class FactoryStore:
         with self.sessions_db.read() as conn:
             return [self._ticket_row(r) for r in conn.execute(q)]
 
-    def tickets_by_ids(self, ids) -> list[dict]:
-        """The tickets with these ids, as list_tickets gives them, in one statement (none: none)."""
+    def tickets_by_ids(self, ids, always: bool = False) -> list[dict]:
+        """The tickets with these ids, as list_tickets gives them, in one statement (none: none).
+        `always` runs the statement for no id too, so a caller makes the same statements whatever
+        it was given (the crew's work list, TR-1847)."""
         want = sorted({x for x in ids if x})
-        if not want:
+        if not want and not always:
             return []
+        want = want or [""]
         t = tickets_table
         with self.sessions_db.read() as conn:
             return [self._ticket_row(r) for r in conn.execute(

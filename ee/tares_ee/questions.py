@@ -32,12 +32,13 @@ def open_questions_for(c, person_id: str, hidden, want) -> list[dict]:
     """The open questions addressed to `person_id` as `my_work` lists them, leaving out the
     projects in `hidden`; `want` (a project id) keeps only that project's."""
     names = {x["id"]: x["name"] for x in c.store.list_projects()}
+    # only the person's open rows are read, the hidden projects and the others than `want` left out
+    # in the statement (TR-1847)
     return [{"project": names[q["project"]], "id": q["id"], "repo": q["repo"],
              "text": q["text"], "asked_by": (q["asked_by_person"] or {}).get("name"),
              "asked_at": q["asked_at"]}
-            for q in c.store.list_spec_questions(state="open", to_person_id=person_id)
-            if q["project"] in names and q["project"] not in hidden
-            and (not want or q["project"] == want)]
+            for q in c.store.open_spec_questions_of(person_id, want or None, hidden)
+            if q["project"] in names]
 
 
 def register_routes(app, deps) -> None:

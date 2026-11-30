@@ -324,7 +324,7 @@ def waiting_on(t: HomeRead) -> list[dict]:
     lead, marked `no_lead`) that is not handed over yet and has a question open for someone else. Nothing
     else holds a project back: a project with nothing open is ready to start, and one kept for
     later is left out."""
-    handed = set(t.store.handed_over_projects())
+    handed = set(t.store.handed_over_projects(to=None))   # the crew's or one session's
     everything = bool(t.c.h.is_system(t.request))   # the cell's own credential waits on every project
     open_by: dict[str, list[dict]] = {}              # the open questions, one read (TR-1835)
     for q in t.store.open_spec_questions():

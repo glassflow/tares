@@ -328,7 +328,7 @@ async def main():
             st = next(p for p in (plist.get("projects", []) if isinstance(plist, dict) else plist)
                       if p["id"] == blog)
         ck("off the crew's work list", [p["name"] for p in ps["projects"]] == ["Shop"], ps["projects"])
-        ck("listed as finished", [p["name"] for p in ps["finished"]] == ["Blog"], ps.get("finished"))
+        ck("and no finished list: the crew never read it (TR-1846)", "finished" not in ps, sorted(ps))
         ck("the project is done", st["status"] == "done", st)
         bad = await mf.finish_project("Blog", d8["label"])
         ck("finishing twice is refused", "already finished" in bad, bad)

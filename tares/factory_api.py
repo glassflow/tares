@@ -487,6 +487,7 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
     if state not in ("approved", "changes") or (vhead and not factory_mod.same_commit(vhead, head)):
         return
     verdict = "pass" if state == "approved" else "changes"
+    from . import merge_queue       # here: merge_queue imports this module
 
     def write() -> bool:
         cur = store.get_ticket(uid, t["id"])
@@ -501,15 +502,17 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
         if verdict == "pass":
             resolved = {f["label"]: "fixed" for r in store.ticket_reviews(cur["id"])
                         if r["by"] == name for f in r["findings"] if f["state"] == "open"}
-            store.add_review(uid, cur["id"], cur["pr"].get("url"), head, "pass",
-                             f"{title} approved this commit", "", name, [], resolved,
-                             factory_mod.finding_kind, now_utc())
+            rv = store.add_review(uid, cur["id"], cur["pr"].get("url"), head, "pass",
+                                  f"{title} approved this commit", "", name, [], resolved,
+                                  factory_mod.finding_kind, now_utc())
+            merge_queue.climb(store, uid, cur["id"], rv["bounce"])   # a pass clears it (TR-1847)
             return False
         findings = [{"severity": "P2", "file": "", "line": 0, "blocking": True, "text": text}
                     for text in (" ".join(str(x).split())[:2000] for x in (v.findings or [])) if text]
-        store.add_review(uid, cur["id"], cur["pr"].get("url"), head, "changes",
-                         f"{title} asked for changes on this commit", "", name, findings, {},
-                         factory_mod.finding_kind, now_utc())
+        rv = store.add_review(uid, cur["id"], cur["pr"].get("url"), head, "changes",
+                              f"{title} asked for changes on this commit", "", name, findings, {},
+                              factory_mod.finding_kind, now_utc())
+        merge_queue.climb(store, uid, cur["id"], rv["bounce"])       # a bounce (TR-1847)
         reason = summary or f"{title} asked for changes"
         store.update_ticket(cur["id"], stage="changes", stage_reason=reason)
         store.add_ticket_history(cur["id"], uid, "stage", "changes", reason, name, "github",
@@ -1504,20 +1507,20 @@ def register(app, h: Deps) -> SimpleNamespace:
         return o.owns_all(me) or me in o.project(p)
 
     def my_projects(request: Request) -> set[str] | None:
-        """The projects the caller's person leads or holds a ticket assignment in, or None when
-        nothing narrows the list: the system credential, or a key with no person (a project key)."""
+        """The projects the caller's person leads or was added to (TR-1845), or None when nothing
+        narrows the list: the system credential, or a key with no person (a project key)."""
         if h.is_system(request) or not h.current_person(request):
             return None
         return projects_of(h.current_person(request)["id"])
 
     def projects_of(me: str) -> set[str]:
-        """The projects person `me` owns or owns a ticket in (my_projects' rule): one read of the
-        people, the projects and their tickets."""
+        """The projects person `me` leads (`leads`: an admin also has the ones with no lead) or is
+        a member of (is_project_member's rule), my_projects' rule. Holding a ticket in a project
+        does not make it theirs: its lead adds them (TR-1845). Reads the people, the projects and
+        the member rows, never a ticket."""
         o = owners_mod.Owners(store)
-        ps = store.list_projects()
-        tickets = store.tickets_by_project([p["id"] for p in ps])
-        return {p["id"] for p in ps
-                if leads(p, me, o) or any(is_mine(t, me, p, o) for t in tickets.get(p["id"]) or [])}
+        on = store.member_projects(me)
+        return {p["id"] for p in store.list_projects() if p["id"] in on or leads(p, me, o)}
 
     def crews_of(rows: list[dict]) -> list[dict]:
         """The stations (as `stations()` lists them) grouped by crew, the crew seen last first."""
@@ -1659,58 +1662,70 @@ def register(app, h: Deps) -> SimpleNamespace:
         """What belongs to person `me` ({id, name}) as GET /api/crew/my-work gives it: `ready`,
         `in_progress`, `bouncing`, `led_projects`, `desk` and `spec_questions`, leaving out the projects in
         `hidden`. `want` (a project id) keeps only that project's spec questions. `detail` adds,
-        to each led project, its `project_id` and `milestones` ([{id, name, checks, since}]) for
-        the home page; the route does not ask for it."""
+        to each led project, its `project_id` and `milestones` ([{id, name, checks, since}], since
+        when it was done) for the home page; the route does not ask for it.
+
+        Each part reads only the person's own rows (TR-1847): their open tickets of the projects
+        the crew has and those tickets' dependencies by id, the working docs of the ones a station
+        holds, the done milestones not yet accepted of the projects they lead, and their open desk
+        items and spec questions. No ticket history, no review and no other person's ticket."""
         from . import merge_queue       # here: merge_queue imports this module
         o = owners_mod.Owners(store)    # one read of the people for every check below
-        ready, doing, led, bouncing = [], [], [], []
-        for uid in store.handed_over_projects(finished=False, taken=False):
-            p = store.get_project(uid)
-            if p is None or uid in hidden:
-                continue
-            tickets = store.list_tickets(uid)
-            notes = None    # the working docs' last edits, read once a project has a held ticket
-            wait = factory_mod.readiness(tickets)
-            for t in tickets:
-                if not is_mine(t, me["id"], p, o) or factory_mod.finished(t):
-                    continue
-                if t["holder"]:
-                    if notes is None:
-                        notes = {d["id"]: d["updated_at"] for d in store.list_docs(uid, "working")}
-                    news = [d for d in (as_utc(t.get("updated_at")), as_utc(notes.get(t.get("working_doc")))) if d]
-                    doing.append({"project": p["name"], "ticket": factory_mod.label(t),
-                                  "title": t["title"], "holder": t["holder"],
-                                  "stage": t["stage"] or "", "head": (t.get("pr") or {}).get("head") or "",
-                                  "updated_at": max(news).isoformat() if news else None})
-                elif wait[t["id"]]["ready"]:
-                    ready.append({"project": p["name"], "ticket": factory_mod.label(t),
+        everything = o.owns_all(me["id"])
+        projects = {p["id"]: p for p in store.list_projects()}
+        crew = [u for u in store.handed_over_projects(finished=False, taken=False)
+                if u in projects and u not in hidden]
+        order = {u: i for i, u in enumerate(crew)}
+        led = [u for u in crew if leads(projects[u], me["id"], o)]
+        private = [u for u in led if projects[u].get("scope") == "private"]
+        rows = store.open_tickets_of(None if everything else me["id"], crew, led, private)
+        rows = [(t, b) for t, b in rows if is_mine(t, me["id"], projects[t["project"]], o)]
+        rows.sort(key=lambda x: order[x[0]["project"]])      # stable: each project in its list's order
+        # what an unheld ticket depends on, by id: only those rows, kept to its own project as before
+        deps = {d for t, _ in rows if not t["holder"] for d in t.get("depends_on") or []}
+        got = {x["id"]: x for x in store.tickets_by_ids(deps, always=True)}   # one statement, whatever they depend on
+        notes = store.working_doc_edits([(t["project"], t.get("working_doc")) for t, _ in rows if t["holder"]])
+        ready, doing, bouncing = [], [], []
+        for t, b in rows:
+            name = projects[t["project"]]["name"]
+            if t["holder"]:
+                news = [d for d in (as_utc(t.get("updated_at")),
+                                    as_utc(notes.get((t["project"], t.get("working_doc"))))) if d]
+                doing.append({"project": name, "ticket": factory_mod.label(t),
+                              "title": t["title"], "holder": t["holder"],
+                              "stage": t["stage"] or "", "head": (t.get("pr") or {}).get("head") or "",
+                              "updated_at": max(news).isoformat() if news else None})
+            else:
+                mine = [got[d] for d in t.get("depends_on") or [] if d in got and got[d]["project"] == t["project"]]
+                if factory_mod.readiness([t, *mine])[t["id"]]["ready"]:
+                    ready.append({"project": name, "ticket": factory_mod.label(t),
                                   "title": t["title"], "repo": t.get("repo") or ""})
-                step = merge_queue.ladder_step(store, t["id"])
-                if step:
-                    bouncing.append({
-                        "project": p["name"], "ticket": factory_mod.label(t), "title": t["title"],
-                        "holder": t["holder"] or "", "stage": t["stage"] or "",
-                        "count": merge_queue.bounces(store, t["id"]), "ladder": step,
-                        "reason": merge_queue.last_bounce_reason(store, t["id"])})
-            if leads(p, me["id"], o):
-                ms, full = [], []
-                for m in store.list_milestones(uid):
-                    mine = [t for t in tickets if t["milestone"] == m["id"]
-                            and t["status"] != "canceled"]
-                    if mine and all(factory_mod.delivered(t) for t in mine):
-                        ms.append(m["name"])
-                        full.append({"id": m["id"], "name": m["name"], "checks": len(m["checks"]),
-                                     "since": max((t["updated_at"] for t in mine
-                                                   if t.get("updated_at")), default=None)
-                                     or m["updated_at"]})
-                led.append({"project": p["name"], "milestones_ready_to_check": ms,
-                            **({"project_id": uid, "milestones": full} if detail else {})})
+            if b["step"] >= merge_queue.LADDER[0]:
+                bouncing.append({
+                    "project": name, "ticket": factory_mod.label(t), "title": t["title"],
+                    "holder": t["holder"] or "", "stage": t["stage"] or "",
+                    "count": b["count"], "ladder": b["step"], "reason": merge_queue._first_line(b["reason"])})
+        to_check = store.milestones_to_check(led)
+        led_out = []
+        for uid in led:
+            ms = to_check.get(uid) or []
+            led_out.append({"project": projects[uid]["name"], "milestones_ready_to_check": [m["name"] for m in ms],
+                            **({"project_id": uid, "milestones": [
+                                {"id": m["id"], "name": m["name"], "checks": len(m["checks"]),
+                                 "since": m["done_at"]} for m in ms]} if detail else {})})
+        if everything:
+            open_desk = store.open_desk_for(None, [], [], False)
+        else:
+            owned = [u for u, p in projects.items() if leads(p, me["id"], o)]
+            open_desk = store.open_desk_for(
+                me["id"], owned, [u for u in owned if projects[u].get("scope") == "private"],
+                me["id"] in o.project(None))
         desk = [{k: d[k] for k in ("label", "project_name", "question", "options", "recommendation",
                                    "why", "context", "blocks", "tickets", "blocking", "created_at")}
-                for d in map(desk_out, store.list_desk("open"))
+                for d in map(desk_out, open_desk)
                 if d["project"] not in hidden and desk_is_mine(d, me["id"], o)]
         asked = team_mod.get().open_questions_for(team_reader(), me["id"], hidden, want)
-        return {"ready": ready, "in_progress": doing, "bouncing": bouncing, "led_projects": led,
+        return {"ready": ready, "in_progress": doing, "bouncing": bouncing, "led_projects": led_out,
                 "desk": desk, "spec_questions": asked}
 
     @app.get("/api/crew/my-work")
@@ -1722,9 +1737,10 @@ def register(app, h: Deps) -> SimpleNamespace:
         `updated_at`, the later of the ticket's last change and its working doc's, so a stage change or a
         check; a ticket with no assignee is its project
         lead's, or `local`'s when the project has no lead), `bouncing` (those of them that came
-        back from review three or more times, each with `count`, `ladder` (3 or 5) and the last
-        `reason`; TR-1092), and `led_projects` with the milestones
-        whose tickets are all delivered. `desk` is the open desk items addressed to them (TR-634);
+        back from review three or more times since their last pass, each with `count`, `ladder` (3
+        or 5) and the last `reason`, as the ticket keeps them; TR-1092, TR-1847), and `led_projects`
+        with the milestones that are done and not accepted yet (TR-1847). Only the projects handed
+        to a crew count, not one a person builds in their own session. `desk` is the open desk items addressed to them (TR-634);
         `spec_questions` is the open questions a spec asked of them (TR-636), in any project they
         can see, finished or not; `project` (an id or a name) keeps only that project's, and one
         that does not exist, or that the caller cannot see, answers 404. Question numbers restart
@@ -1796,14 +1812,23 @@ def register(app, h: Deps) -> SimpleNamespace:
         return team_mod.get().own_tickets(team_reader(), request, tickets, projects)
 
     @app.get("/api/crew/projects")
-    def crew_projects(request: Request, crew: str | None = None):
-        """The projects handed to the crew, oldest hand-over first: each with its repos (the
-        folder on the crew's machine and the GitHub name), the autonomy it was handed over at
-        when stricter than the crew's, its tickets by stage, the milestone it is on, and which
-        tickets each repo has. The orchestrator works from this list (TR-462). A person's key
-        sees the projects the person leads or holds a ticket in; the system credential sees all
-        (TR-633). A repo's `path` is the folder the asking crew (`crew`, else X-Tares-Crew)
-        handed over, else the first one handed over (TR-1222)."""
+    def crew_projects(request: Request, crew: str | None = None, progress: bool = False):
+        """The projects handed to the crew, oldest hand-over first, with what the crew reads every
+        minute (TR-1846): each project's id, name, `autonomy` (the one it was handed over at, when
+        stricter than the crew's), `handed_over_at`, `handed_over_by`, `handed_over_person`, and
+        its `repos` from the hand-over (the folder on the crew's machine as `path` and the GitHub
+        name). `releasing` lists the projects the person took back (TR-520) that the orchestrator
+        has not released yet, each with its `takeover`, `repos` and the stations that still hold
+        its tickets (`holders`). The orchestrator works from this list (TR-462). A person's key sees
+        the projects the person leads or was added to (TR-1845); the system credential sees all
+        (TR-633). A repo's `path` is the folder the asking crew (`crew`, else X-Tares-Crew) handed
+        over, else the first one handed over (TR-1222).
+
+        `progress=1` (what `tares factory status` asks) adds to each project `tickets_done` and
+        `tickets_total` (canceled ones count as done) and `milestone`, the first milestone with
+        tickets that is not done ({name, done, total}; null when none is left), from one count of
+        the tickets and the milestones' stored done time (TR-1839). Without it no ticket is read,
+        but for the distinct holders of the projects being released."""
         try:
             key = factory_mod.crew_key(person_of(request), crew_name_of(request, crew))
         except ValueError as e:
@@ -1813,38 +1838,37 @@ def register(app, h: Deps) -> SimpleNamespace:
         mine = my_projects(request)
         names = {u: n for u, n in names.items()
                  if u not in hidden and (mine is None or u in mine)}
-        active = store.handed_over_projects(finished=False, taken=False)
-        finished = store.handed_over_projects(finished=True)
-        # every listed project's tickets in one query, shared by progress and repos
-        tk = store.tickets_by_project(sorted({u for u in [*active, *finished] if u in names}))
+        hos = store.handovers_by_project([u for u in store.handed_over_projects() if u in names])
+        active = [u for u in store.handed_over_projects(finished=False, taken=False) if u in hos]
         out = []
         for uid in active:
-            if uid not in names:
-                continue
-            ho = store.get_handover(uid) or {}
-            out.append({"id": uid, "name": names[uid], **project_progress(store, uid, tk[uid]),
-                        "repos": repo_rows(uid, factory_mod.own_paths(ho.get("repos") or [], key),
-                                           tk[uid]),
+            ho = hos[uid]
+            out.append({"id": uid, "name": names[uid],
+                        "repos": factory_mod.own_paths(ho.get("repos") or [], key),
                         "autonomy": ho.get("autonomy"), "handed_over_at": ho.get("at"),
                         "handed_over_by": ho.get("by_label") or ho.get("by"),
                         "handed_over_person": ho.get("person")})
         out.sort(key=lambda p: str(p["handed_over_at"] or ""))
-        done = []
-        for uid in finished:
-            if uid in names:
-                ho = store.get_handover(uid) or {}
-                done.append({"id": uid, "name": names[uid], **project_progress(store, uid, tk[uid]),
-                             "finished": ho.get("finished")})
-        done.sort(key=lambda p: str((p["finished"] or {}).get("at") or ""), reverse=True)
-        releasing = []
-        for uid in store.handed_over_projects(finished=False, taken=True):
-            ho = store.get_handover(uid) or {}
-            if uid in names and not (ho.get("takeover") or {}).get("released_at"):
-                releasing.append({"id": uid, "name": names[uid], "takeover": ho["takeover"],
-                                  "repos": factory_mod.own_paths(ho.get("repos") or [], key),
-                                  "holders": sorted({t["holder"] for t in store.list_tickets(uid)
-                                                     if t["holder"]})})
-        return {"projects": out, "finished": done, "releasing": releasing, "now": now_utc()}
+        if progress and out:
+            ids = [p["id"] for p in out]
+            counts, milestones = store.ticket_counts(ids), store.milestones_in(ids)
+            for p in out:
+                by = counts.get(p["id"]) or {}
+                current = None
+                for m in milestones.get(p["id"]) or []:
+                    done, total = by.get(m["id"], (0, 0))
+                    if total and not m.get("done_at"):
+                        current = {"name": m["name"], "done": done, "total": total}
+                        break
+                p.update(tickets_done=sum(d for d, _ in by.values()),
+                         tickets_total=sum(n for _, n in by.values()), milestone=current)
+        taken = [u for u in store.handed_over_projects(finished=False, taken=True)
+                 if u in hos and not (hos[u].get("takeover") or {}).get("released_at")]
+        holders = store.ticket_holders(taken) if taken else {}
+        releasing = [{"id": uid, "name": names[uid], "takeover": hos[uid]["takeover"],
+                      "repos": factory_mod.own_paths(hos[uid].get("repos") or [], key),
+                      "holders": holders.get(uid, [])} for uid in taken]
+        return {"projects": out, "releasing": releasing, "now": now_utc()}
 
     SINCE_MAX = 1000   # lines a refresh from `since` reads at most (TR-1177)
     @app.get("/api/crew/{name}")
@@ -2414,6 +2438,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         r = store.add_review(uid, t["id"], (t["pr"] or {}).get("url"), head, verdict, verified,
                              not_verified, by, findings, resolved, factory_mod.finding_kind,
                              now_utc(), person_of(request))
+        from . import merge_queue       # here: merge_queue imports this module
+        merge_queue.climb(store, uid, t["id"], r["bounce"])     # a bounce, or a pass that clears it (TR-1847)
         repo = (t["pr"] or {}).get("repo")
         if repo:
             offer_rules(repo)
@@ -3699,7 +3725,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             by, _ = who(request, body)
             words = " ".join(str(body.get("words") or "").split())[:500] or \
                 "Built in the person's own session with tares factory session"
-            store.set_handover(uid, [], None, by, at, person_of(request))
+            store.set_handover(uid, [], None, by, at, person_of(request), to="session")
             store.take_over(uid, words, by, at, person_of(request))
             store.release_takeover(uid, at)
             if p.get("status") in ("draft", "later"):

@@ -43,7 +43,9 @@ request events of the last 30 days and `pull_requests` from every pull request t
 with the default render flags; a session whose lines are not all in `session_lines` and the archive
 gets the missing ones from DuckDB; challenger lines and model replies DuckDB holds and the store
 does not are added; `session_usage_hourly` is built again; each milestone's `done_at` is filled from its
-tickets (TR-1839: 2.0 keeps it on every ticket write and never fills it at start). The platform tables, the move ledgers,
+tickets (TR-1839: 2.0 keeps it on every ticket write and never fills it at start), every hand-over is
+marked as the crew's and each ticket's bounce state is filled from its reviews and history (TR-1847, the
+same: 2.0 keeps them on the writes that change them). The platform tables, the move ledgers,
 `catalog_sources`, `skills` and the DuckDB events are left behind.
 
 The rebuild step. What a 2.0 cell writes as each line is stored (the facts and turns of a session,
@@ -86,7 +88,7 @@ from pathlib import Path
 
 import duckdb
 import sqlalchemy as sa
-from sqlalchemy import MetaData, func, insert, select
+from sqlalchemy import MetaData, func, insert, or_, select
 
 REPO = Path(__file__).resolve().parent.parent
 INPUT = json.loads((Path(__file__).resolve().parent / "migrate_to_2_input.json").read_text())
@@ -1594,6 +1596,14 @@ class Copier:
             # milestone's tickets, and never at a 2.0 start
             k = fill_milestones_done(self.out)
             say(f"  filled done_at of {n(k)} done milestone(s) from their tickets")
+            # who got each project, and each ticket's bounce state (TR-1847): 2.0 keeps both on
+            # the writes that change them; every 1.61.0 hand-over was the crew's, and a ticket's
+            # bounces were counted from its reviews and history on each read, so both are filled
+            # once here, never at a 2.0 start
+            k = fill_handed_to(self.out)
+            say(f"  marked {n(k)} hand-over(s) as the crew's")
+            k = fill_bounces(self.out)
+            say(f"  filled the bounce state of {n(k)} ticket(s) from their reviews and history")
         finally:
             sdb.close()
 
@@ -1646,6 +1656,58 @@ def fill_milestones_done(out: Out) -> int:
         for mid, at in done.items():
             conn.execute(m.update().where(m.c.id == mid).values(done_at=utc(at)))
     return len(done)
+
+
+def fill_handed_to(out: Out) -> int:
+    """Every hand-over of a 1.61.0 cell was the crew's (`hand_over`): handed_to is `crew` (TR-1847).
+    Returns how many rows were marked."""
+    h = out.t("handovers")
+    with out.engine.begin() as conn:
+        return conn.execute(h.update().where(h.c.handed_to.is_(None)).values(handed_to="crew")).rowcount
+
+
+def tickets_bounces(out: Out) -> dict[str, dict]:
+    """{ticket id: {count, reason, step}} of each ticket of the output that bounced since its last
+    pass or reached a ladder step, from its reviews (with their findings) and its history, by
+    tares.factory.bounce_state (TR-1847)."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    from tares.factory import bounce_state
+    rv, fd, hs = out.t("reviews"), out.t("review_findings"), out.t("ticket_history")
+    reviews: dict[str, list[dict]] = {}
+    history: dict[str, list[dict]] = {}
+    with out.engine.connect() as c:
+        finds: dict[str, list[dict]] = {}
+        for review, blocking, text in c.execute(select(fd.c.review, fd.c.blocking, fd.c.text)
+                                                .order_by(fd.c.review, fd.c.number)):
+            finds.setdefault(review, []).append({"blocking": bool(blocking), "text": text})
+        for rid, ticket, verdict, by, at in c.execute(select(rv.c.id, rv.c.ticket, rv.c.verdict, rv.c.by_station,
+                                                             rv.c.reviewed_at).order_by(rv.c.ticket, rv.c.round)):
+            reviews.setdefault(ticket, []).append({"verdict": verdict, "by": by, "at": utc(at),
+                                                   "findings": finds.get(rid, [])})
+        for ticket, field, value, reason, at in c.execute(
+                select(hs.c.ticket, hs.c.field, hs.c.value, hs.c.reason, hs.c.changed_at)
+                .where(hs.c.field.in_(("send_back", "ladder")))):
+            history.setdefault(ticket, []).append({"field": field, "value": value, "reason": reason, "at": utc(at)})
+    out_ = {}
+    for tid in set(reviews) | set(history):
+        b = bounce_state(reviews.get(tid, []), history.get(tid, []))
+        if b["count"] or b["step"]:
+            out_[tid] = b
+    return out_
+
+
+def fill_bounces(out: Out) -> int:
+    """Set each ticket's bounce_count, bounce_reason and ladder_step (tickets_bounces), once; every
+    other ticket gets none (0). Returns how many tickets have a bounce state."""
+    got = tickets_bounces(out)
+    t = out.t("tickets")
+    with out.engine.begin() as conn:
+        conn.execute(t.update().values(bounce_count=0, bounce_reason=None, ladder_step=0))
+        for tid, b in got.items():
+            conn.execute(t.update().where(t.c.id == tid).values(
+                bounce_count=b["count"], bounce_reason=b["reason"] or None, ladder_step=b["step"]))
+    return len(got)
 
 
 def checksum(engine, dialect, t, keys, ts, where=None) -> tuple[int, str]:
@@ -1799,6 +1861,25 @@ def verify(cell: Cell, out: Out, args, expected: dict | None, rebuilt: set) -> l
         wrong = sorted(want_done ^ have_done)
         fails.append(f"milestones: done_at disagrees with the tickets for {len(wrong)} milestone(s) "
                      f"(first {wrong[0]})")
+    # every hand-over says who got the project, and each ticket's bounce state is what its reviews
+    # and history give (TR-1847)
+    ht = out.t("handovers")
+    with out.engine.connect() as c:
+        unmarked = c.execute(select(func.count()).select_from(ht).where(
+            or_(ht.c.handed_to.is_(None), ht.c.handed_to != "crew"))).scalar_one()
+        tk = out.t("tickets")
+        have_b = {r[0]: {"count": r[1] or 0, "reason": r[2] or "", "step": r[3] or 0}
+                  for r in c.execute(select(tk.c.id, tk.c.bounce_count, tk.c.bounce_reason, tk.c.ladder_step))
+                  if r[1] or r[3]}
+        no_state = c.execute(select(func.count()).select_from(tk).where(
+            or_(tk.c.bounce_count.is_(None), tk.c.ladder_step.is_(None)))).scalar_one()
+    if unmarked:
+        fails.append(f"handovers: {unmarked} hand-over(s) not marked as the crew's")
+    want_b = tickets_bounces(out)
+    if have_b != want_b or no_state:
+        wrong = sorted(set(have_b) ^ set(want_b) | {k for k in have_b if want_b.get(k) != have_b[k]})
+        fails.append(f"tickets: the bounce state disagrees with the reviews and history for "
+                     f"{len(wrong) + no_state} ticket(s)" + (f" (first {wrong[0]})" if wrong else ""))
     # integration keys: byte-equal to the catalog's
     want = sorted((a["ingest_key"], a["config"].get("credential"), a["name"])
                   for a in github_sources(cell) if a["ingest_key"])

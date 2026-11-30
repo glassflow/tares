@@ -316,8 +316,8 @@ async def main():
         ck("a: history says why, by the merge queue", (last["value"], last["by"], last["reason"])
            == ("review", "merge-queue", f"CI is green again on {a.head[:7]}"), last)
         ck("a: the status is written for review", (a.tid, "review") in STATUS, STATUS)
-        ck("a: the bounce count still counts the one send-back", merge_queue.bounces(store, a.tid) == 1,
-           merge_queue.bounces(store, a.tid))
+        ck("a: the bounce count still counts the one send-back", store.bounce_of(a.tid)["count"] == 1,
+           store.bounce_of(a.tid)["count"])
         n = len(store.ticket_history(a.tid))
         await a.tick()
         ck("a: a further tick changes nothing", len(store.ticket_history(a.tid)) == n
@@ -528,8 +528,8 @@ async def main():
         await f.tick()
         ck("f: sent back again", await f.shape() == ("changes", False, [("sent_back", "head")])
            and f.reason() == f.failing() and len(f.hist("send_back")) == 2, f.seen())
-        ck("f: both send-backs are bounces", merge_queue.bounces(store, f.tid) == 2,
-           merge_queue.bounces(store, f.tid))
+        ck("f: both send-backs are bounces", store.bounce_of(f.tid)["count"] == 2,
+           store.bounce_of(f.tid)["count"])
         f.run("success")
         await f.tick()
         ck("f: and returns again when green", await f.shape()

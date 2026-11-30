@@ -288,6 +288,7 @@ def register(app, h: Deps):
         me = who_am_i(request)
         tickets = store.list_tickets(uid)
         by_id = {t["id"]: t for t in tickets}
+        bounced = store.bounce_counts(uid)     # each ticket's stored count since its last pass (TR-1847)
         g = {"by_id": by_id, "ms": {m["id"]: m["position"] for m in store.list_milestones(uid)}}
         level = merge_queue.autonomy_of(store, uid)
         handover = store.get_handover(uid) or {}
@@ -380,7 +381,7 @@ def register(app, h: Deps):
                     status = {"lead": "Blocked:", "text": f"Blocked: {_sentence(_first_line(reason) or 'no reason was given')}",
                               "note": ""}
             elif state == "sent_back":
-                n = merge_queue.bounces(store, row["ticket"])
+                n = bounced.get(row["ticket"], 0)
                 step = 0 if n < 3 else (1 if n < 5 else 2)
                 chip = {"key": "sent_back", "text": "Sent back"}
                 why = _first_line(reason) or "it needs changes"

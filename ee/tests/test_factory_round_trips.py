@@ -33,8 +33,9 @@ The rules:
   GROWS names it with the reason it grows; an entry in GROWS for a route that no longer grows fails. A
   route that makes fewer there is printed: a branch the grown cell's data does not reach.
 
-- SAME_ON_GROWN names routes that must make exactly as many statements and round trips on the grown
-  cell, not only no more: the Projects list and Home (TR-1831).
+- SAME_ON_GROWN: the routes that must make exactly the same statements on the grown cell, compared
+  with IN lists folded (`statement_shape`): the Projects list and Home (TR-1831), and the routes the
+  crew polls every minute (TR-1846, TR-1847).
 
 - The waiting list of a project's page (TR-1832): the statements `factory_home.project_waiting` runs
   inside the project routes (WAITING), held to WAITING_BUDGET on both cells, each one naming its
@@ -67,6 +68,7 @@ MORE_CONSOLE_ROUTES = [
     ("project_tickets_list", "/api/factory/tickets?project={p}&limit=25", lambda d: d["tickets"]),
     ("reviews_project", "/api/factory/reviews?project={p}", lambda d: isinstance(d, dict)),
     ("report_plain", "/api/factory/report", lambda d: isinstance(d, dict)),
+    ("report_mine", "/api/factory/report?scope=mine", lambda d: isinstance(d, dict)),
     ("factory_integrations", "/api/factory/integrations", lambda d: isinstance(d, dict)),
 ]
 
@@ -77,6 +79,7 @@ CREW_ROUTES = [
     ("crew_desk", "/api/desk", lambda d: isinstance(d, (dict, list))),
     ("crew_grants", "/api/grants", lambda d: isinstance(d, (dict, list))),
     ("crew_projects", "/api/crew/projects", lambda d: isinstance(d, (dict, list))),
+    ("crew_projects_progress", "/api/crew/projects?progress=1", lambda d: isinstance(d, (dict, list))),
     ("crew_pace", "/api/crew/pace", lambda d: "level" in d),
     ("crew_monitoring_headers", "/api/factory/monitoring/headers", lambda d: isinstance(d, dict)),
     ("crew_launch", "/api/factory/stations/{station}/launch?role=builder&project={p}", lambda d: d["command"]),
@@ -108,8 +111,11 @@ GROUP_BUDGET = {"polled": 10, "per_ticket": 18, "console": 30}
 # Routes over their group's budget on the factory seed, each with the reason: the plan's numbers came
 # from a seed that never entered these branches (TR-1830 says so in its report).
 OVER_GROUP = {
-    "crew_my_work": "10 tables and the caller: the working docs, the milestones and the ladder's ticket "
-                    "history of the caller's tickets come on top of the plan's six",
+    "crew_my_work": "11 statements: the caller, the four small sets (projects, settings, people, hand-overs), "
+                    "and one statement of only the person's rows for each part (their open tickets, what those "
+                    "depend on, the working docs of the held ones, the done milestones not accepted, the desk "
+                    "and the spec questions), each run whatever the person has, so the call is the same on "
+                    "every cell (TR-1847)",
     "crew_builder_brief": "18 tables and the caller: the repo map, the desk, the protocol messages and "
                           "the doc body come on top of the plan's sixteen",
 }
@@ -129,12 +135,30 @@ WAITING_BUDGET = {"project": 5, "project_big": 5}
 # Routes that make exactly the same statements and round trips on the grown cell (TR-1831): a page
 # that reads only the projects' own rows and one grouped count of their tickets, never a ticket row,
 # whatever the number of projects and tickets.
-SAME_ON_GROWN = {"projects": "the projects, their hand-overs, members and people, and one grouped count of the tickets",
-                 "home": "no project row: how many projects are open, the crew card's tickets and the waiting list"}
 
 # Routes allowed to make more round trips on the grown cell, each with why. Empty since TR-1830: every
 # route reads each table once, whatever the size of the cell.
 GROWS: dict = {}
+
+# Routes whose statements on the grown cell must be exactly those of the factory cell, in the same
+# order (TR-1846, TR-1847): what the crew reads every minute does not grow with the cell. A list of
+# ids bound into an IN (...) counts as one value: its length follows the caller's own rows (the
+# projects they lead), not the cell.
+# Projects reads the projects, their hand-overs, members and people, and one grouped count of the
+# tickets; Home reads no project row (TR-1831).
+SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine"}
+
+_VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
+_IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
+_BIND = re.compile(r"%\((\w+?)(?:_\d+)*\)s")
+
+
+def statement_shape(sql: str) -> str:
+    """A statement with each IN list of bound values folded into one and its bind names numbered
+    away, so two statements that read the same rows of a bigger or smaller list compare equal."""
+    one = " ".join(sql.split())
+    return _BIND.sub(r"%(\1)s", _IN_LIST.sub("IN (%(list)s)", one))
+
 
 # Routes that read a table in more than one statement, against rule 2 ("one statement per table per
 # request"): {route: {table: (statements, why)}}. A route reading a table more often than named here fails.
@@ -158,9 +182,11 @@ REPEATS: dict = {
     "settings_keys": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
     "report": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
     "report_plain": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
+    "report_mine": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
     "crew_member": {"session_lines": (2, "how many lines the session has, and the page of them")},
     "crew_tool": {"session_lines": (2, "how many lines the session has, and the page of them")},
     "settings_usage_model": {"model_usage": (5, "five sums: in all, by surface, by key, by provider and by day")},
+    "crew_my_work": {"tickets": (2, "the person's open tickets, then the tickets they depend on, by id (TR-1847)")},
     "crew_brief": {"tickets": (2, "the project's tickets, and the tickets of the pull request's repo (a rule-2 miss the report names)"),
                    "review_findings": (2, "the ticket's findings, and the recurring ones of the project (a rule-2 miss the report names)")},
 }
@@ -234,12 +260,18 @@ BUDGET: dict = {
     "project_tickets_list": (11, 11),
     "reviews_project": (13, 13),
     "report_plain": (12, 16),
+    # TR-1845: "mine" reads the project members instead of every ticket of the cell, and the
+    # report then reads its own projects' tickets (12 before, served from that walk)
+    "report_mine": (13, 17),
     "factory_integrations": (4, 4),
     "crew_context_asks": (4, 4),
     "crew_settings": (2, 2),
     "crew_desk": (5, 5),
     "crew_grants": (4, 4),
-    "crew_projects": (9, 9),
+    # TR-1846: no ticket, no review and no milestone without progress (9 before); progress adds one
+    # count of the tickets and the milestones
+    "crew_projects": (6, 6),
+    "crew_projects_progress": (8, 8),
     "crew_pace": (4, 4),
     "crew_monitoring_headers": (3, 3),
     "crew_launch": (7, 7),
@@ -249,6 +281,8 @@ BUDGET: dict = {
     "crew_tickets": (8, 8),
     "crew_brief": (16, 16),
     "crew_builder_brief": (19, 19),
+    # TR-1847: the same 11 on every cell (9 to 11 before, by what the person had), none of them a
+    # ticket history or a whole table of work
     "crew_my_work": (11, 11),
     "crew_standup": (9, 9),
     "crew_milestones": (11, 11),
@@ -475,6 +509,8 @@ async def read_cell(which: str, out_path: str) -> None:
                     # the statements of a table read more than once, to name them when a check fails
                     rec["repeated"] = {t: [" ".join(x.split())[:160] for x in stmts if t in main_tables(x)]
                                        for t, n in rec["per_table"].items() if n > 1}
+                    if name in SAME_ON_GROWN:
+                        rec["shapes"] = [statement_shape(x) for x in stmts]
                     if name in WAITING:
                         uid = ids[WAITING[name]]
                         rec["waiting"] = {"statements": len(in_waiting),
@@ -549,6 +585,8 @@ def check(cells: dict) -> None:
     ck("ROUTES names each route once", len(names) == len(set(names)))
     ck("BUDGET names only routes of ROUTES", set(BUDGET) <= set(names), str(sorted(set(BUDGET) - set(names))))
     ck("GROWS names only routes of ROUTES", set(GROWS) <= set(names), str(sorted(set(GROWS) - set(names))))
+    ck("SAME_ON_GROWN names only routes of ROUTES, none of them in GROWS",
+       SAME_ON_GROWN <= set(names) and not SAME_ON_GROWN & set(GROWS), str(sorted(SAME_ON_GROWN - set(names))))
     ck("the groups name only routes of ROUTES", (POLLED | PER_TICKET | set(OVER_GROUP)) <= set(names),
        str(sorted((POLLED | PER_TICKET | set(OVER_GROUP)) - set(names))))
     print(f"\n  {'route':<28} {'statements':>10} {'trips':>6} {'ping':>5} {'blocks':>6}  {'budget':>9}  tables")
@@ -634,9 +672,11 @@ def check(cells: dict) -> None:
                              "fewer on the grown cell: a branch its data does not reach")
             print(f"  {name:<28} {r['round_trips']:>5} / {g['round_trips']:<5}  {note}")
         if name in SAME_ON_GROWN:
-            ck(f"{name} makes the same statements and round trips on the grown cell ({SAME_ON_GROWN[name]})",
-               (r["statements"], r["round_trips"]) == (g["statements"], g["round_trips"]),
-               f"{r['statements']}/{r['round_trips']} on the factory cell, {g['statements']}/{g['round_trips']} on the grown one")
+            a, b = r.get("shapes") or [], g.get("shapes") or []
+            first = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+            ck(f"{name} makes exactly the same statements on the grown cell (SAME_ON_GROWN)", a == b,
+               f"{len(a)} on the factory cell, {len(b)} on the grown one; the first that differs: "
+               f"{(a[first:first + 1] or ['none'])[0][:300]} || {(b[first:first + 1] or ['none'])[0][:300]}")
         if name in GROWS:
             ck(f"{name} still grows, as GROWS says", grows, "remove it from GROWS")
         else:
