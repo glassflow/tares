@@ -19,6 +19,9 @@ Differences from bash
     so this step leaves it alone: the one restart a station a round holds.
   * Bash re-reads Tares and the settings for each send (it clears TARES_STATE and SETTINGS); so does this, with
     a client of its own.
+  * Bash's first look at the orchestrator only sets the baseline, so what came between its last turn and that look
+    (its own question answered, a project handed over, a ticket made ready) was taken as seen. Here the first
+    look finds that pending, by the station's start, its last activity and the times Tares gives (TR-1861).
 
 Standard library plus the crew modules.
 """
@@ -293,10 +296,33 @@ def _keep_seen(seen: list, current: list) -> list:
     return [k for k in seen if not (isinstance(k, str) and k.startswith(("dk:", "rl:"))) or k in current]
 
 
+def _first_look(answers: list, project_rows: list, ready_items: list, ready_since: dict, since) -> tuple:
+    """(pending, desk mark, project ids, ready keys) of the orchestrator's first look (TR-1861). `since` is when
+    it last knew the state: the later of its start and its last activity. A desk answer closed after it, a
+    project handed over after it and a ticket made ready after it are pending, though they came before this
+    look; nothing older is (a crew started now is not woken for old answers). The baseline the look writes
+    leaves them out, so a wake that does not happen is tried again at the next look: the desk mark is the newest
+    answer closed before the first pending one, the project ids and ready keys are those not pending."""
+    news = [a for a in answers if (_secs(a["closed_at"]) or 0) > since]
+    new_projects = [p for p in project_rows if (_secs(_get(p, "handed_over_at")) or 0) > since]
+    new_ready = [i for i in ready_items if (ready_since.get(i["key"]) or 0) > since]
+    pending = [{"key": f"dk:{_text(_get(a, 'id'))}",
+                "text": f"desk answer {_text(_alt(_get(a, 'label'), _get(a, 'id')))} is closed"} for a in news]
+    pending += [{"key": f"ph:{_text(_get(p, 'id'))}",
+                 "text": f"project {_text(_alt(_get(p, 'name'), _get(p, 'id')))} was handed over"} for p in new_projects]
+    pending += new_ready
+    low = min((a["closed_at"] for a in news), default=None)
+    mark = max((a["closed_at"] for a in answers if a not in news and (low is None or a["closed_at"] < low)),
+               default="")
+    new_ids = [_get(p, "id") for p in new_projects]
+    return (pending, mark, [_get(p, "id") for p in project_rows if _get(p, "id") not in new_ids],
+            {i["key"] for i in new_ready})
+
+
 def scan_orchestrator(client: TaresClient, paths: CrewPaths, s: str) -> dict:
     """Desk answers closed, projects handed over, tickets ready, tickets bouncing to a new ladder step, milestones
-    ready to check and held tickets that stalled or lost their holder, since the baseline; the first look only
-    sets it."""
+    ready to check and held tickets that stalled or lost their holder, since the baseline. The first look sets
+    it, and finds pending only what came after the orchestrator last knew the state (`_first_look`, TR-1861)."""
     desk = _json(client, "/api/desk?state=answered&mine=1")
     projs = _json(client, "/api/crew/projects")
     work = _my_work(client)
@@ -313,10 +339,22 @@ def scan_orchestrator(client: TaresClient, paths: CrewPaths, s: str) -> dict:
     ids = [_get(p, "id") for p in project_rows]
     try:
         if base is None:
-            first = {"desk": dmax, "projects": ids}
+            # It was asked nothing before this look, but it may have been waiting for something that came
+            # meanwhile: its own question answered while it waited between turns (TR-1861). Without a start
+            # recorded for it (an older stations.json) the look only sets the baseline, as before.
+            start = _secs(state.stations_get(orch, "startedAt", paths=paths))
+            pending, mark, keep_ids, new_keys = [], dmax, ids, set()
+            if start is not None:
+                since = start if act is None else max(start, act)
+                ready = [] if work is None else [i for i in _work_items(work) if i["key"].startswith("rd:")]
+                when = {} if work is None else {
+                    f"rd:{_text(_get(t, 'project'))}/{_text(_get(t, 'ticket'))}": _secs(_get(t, "ready_since"))
+                    for t in _list(_get(work, "ready"))}
+                pending, mark, keep_ids, new_keys = _first_look(answers, project_rows, ready, when, since)
+            first = {"desk": mark, "projects": keep_ids}
             if items is not None:
-                first["work"] = sorted(set(work_keys))
-            return {"first": True, "pending": [], "live": True, "baseline": first}
+                first["work"] = sorted(set(work_keys) - new_keys)
+            return {"first": True, "pending": pending, "live": True, "baseline": first}
         base_desk = _alt(_get(base, "desk"), "")
         known = _alt(_get(base, "projects"), [])
         if not isinstance(known, list):

@@ -14,6 +14,7 @@ import asyncio
 import os
 import sys
 import tempfile
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -135,6 +136,26 @@ async def routes():
            team.seen == [("local", [], uid)], str(team.seen))
         r = await cx.get("/api/crew/my-work")
         ck("with the single team again it is empty", r.json()["spec_questions"] == [], r.text[:100])
+
+        print("== my_work says when each ready ticket could start (TR-1861) ==")
+        def when(x):
+            x = datetime.fromisoformat(str(x))
+            return x if x.tzinfo else x.replace(tzinfo=timezone.utc)
+        handed = when(store.get_handover(uid)["at"])
+        ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
+        ck("both tickets are ready, each since the hand-over at the earliest",
+           sorted(ready) == ["api work", "web work"]
+           and all(x["ready_since"] and when(x["ready_since"]) >= handed for x in ready.values()), str(ready))
+        by_title = {t["title"]: t for t in store.list_tickets(uid)}
+        web, api = by_title["web work"]["id"], by_title["api work"]["id"]
+        store.update_ticket(api, depends_on=[web])
+        ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
+        ck("a ticket that waits on another is not ready", "api work" not in ready, str(ready))
+        store.update_ticket(web, stage="merged")
+        merged = when(store.get_ticket(uid, web)["updated_at"])
+        ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
+        ck("once what it waits on is delivered it is ready, since that delivery",
+           "api work" in ready and when(ready["api work"]["ready_since"]) == merged and merged >= handed, str(ready))
 
 
 def tools():
