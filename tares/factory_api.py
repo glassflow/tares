@@ -630,8 +630,9 @@ def review_state(h: Host, uid: str, t: dict, source: str) -> dict:
     checks = []
     if raw:
         commands, since = commands_for(store, uid, t, source)
+        chain_steps = {}
         for c in raw:
-            state, recorded = (factory_mod.match_check(c, commands, since)
+            state, recorded = (factory_mod.match_check(c, commands, since, chain_steps=chain_steps)
                                if commands is not None else (None, None))
             checks.append({**c, "match": state, "recorded": recorded})
         if any(c["recorded"] for c in checks):
@@ -639,7 +640,7 @@ def review_state(h: Host, uid: str, t: dict, source: str) -> dict:
             if closed:
                 readable = [r for r in commands if r["session"] not in closed]
                 for c in checks:
-                    if c["recorded"] and (factory_mod.match_check(c, readable, since)
+                    if c["recorded"] and (factory_mod.match_check(c, readable, since, chain_steps=chain_steps)
                                           != (c["match"], c["recorded"])):
                         c["recorded"] = None
     reviews = store.ticket_reviews(t["id"])

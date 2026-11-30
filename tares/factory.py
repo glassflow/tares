@@ -842,7 +842,7 @@ def _words(command: str):
         return None
 
 
-def _and_steps(command: str) -> list | None:
+def _and_steps(command: str) -> list[list[str]] | None:
     """The steps of a plain `a && b && c` chain, each as its words, or None for any other command (one step, or
     any other shell operator, a comment, a command substitution or a newline)."""
     text = str(command or "")
@@ -866,17 +866,6 @@ def _and_steps(command: str) -> list | None:
     return steps if all(steps) else None
 
 
-def _earlier_step(claimed: str, ran: str) -> bool:
-    """The claimed command is a step of `ran`, a plain && chain, before its last (the last is _same_command's)."""
-    if "&&" not in str(ran or ""):       # no chain: spare a long recording the shell parse
-        return False
-    steps = _and_steps(ran)
-    if not steps:
-        return False
-    want = _words(claimed)
-    return bool(want) and want in steps[:-1]
-
-
 def _proven_ok(run: dict) -> bool:
     """The run's result arrived and it exited 0 (on Codex: it ended, with exit code 0)."""
     return (run.get("ended") is True and run.get("exit_code") == 0 and not run.get("is_error")
@@ -892,7 +881,8 @@ NOT_ENDED = {"started": "the recording shows this command started, and no end of
              "unknown": "the recording shows this command started; how it ended is not known"}
 
 
-def match_check(check: dict, commands: list[dict], since=None) -> tuple[str, str | None]:
+def match_check(check: dict, commands: list[dict], since=None, *,
+                chain_steps: dict[str, list[list[str]] | None] | None = None) -> tuple[str, str | None]:
     """("matched" | "not_found" | "differs", what the recording shows) for a check a builder
     claimed (TR-442): the command must be in the recording between `since` (when the ticket
     went into the work) and the claim, and what it printed must agree with the claimed result
@@ -905,15 +895,30 @@ def match_check(check: dict, commands: list[dict], since=None) -> tuple[str, str
     command's run only when the whole chain's result arrived with exit code 0: every step then
     passed. The newest run decides: a newer chain that failed, was cut off or has no result yet
     does not fall back to an older pass; it differs, since which of its steps failed is not
-    known."""
+    known. Callers matching several checks against the same recording may share a dictionary
+    of parsed command text across those checks."""
     when = check.get("at")
     claimed = check.get("command")
-    ran = [c for c in commands if (_same_command(claimed, c["command"]) or _earlier_step(claimed, c["command"]))
-           and (when is None or c["at"] <= when) and (since is None or c["at"] >= since)]
-    if not ran:
+    want = _words(claimed)
+    if chain_steps is None:
+        chain_steps = {}
+    # Prefer the newest eligible run. Older matches cannot change the result.
+    for run in reversed(commands):
+        if (when is not None and run["at"] > when) or (since is not None and run["at"] < since):
+            continue
+        ran = run["command"]
+        direct = _same_command(claimed, ran)
+        if direct:
+            break
+        if want and "&&" in str(ran or ""):
+            if ran not in chain_steps:
+                chain_steps[ran] = _and_steps(ran)
+            steps = chain_steps[ran]
+            if steps and want in steps[:-1]:
+                break
+    else:
         return "not_found", None
-    run = ran[-1]
-    if not _same_command(claimed, run["command"]) and not _proven_ok(run):
+    if not direct and not _proven_ok(run):
         return "differs", ("the latest run of it was a step of a chain that did not end with exit code 0, "
                            "so which step failed is not known")
     # a Codex station's command says how it ended (TR-1595): one that did not end backs no claim
