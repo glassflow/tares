@@ -1,6 +1,6 @@
 ---
 name: tares
-description: Installs Tares, the open-source platform for always-on AI agents, starts the daemon, adds a first source over the HTTP API, connects the agent it runs inside over MCP, and proves the connection with one read. Use when the user asks an agent to install or set up Tares, add a source, connect Claude Code, Codex or Cursor to Tares, join one Tares project with a project key, or fix a local Tares install.
+description: Installs Tares, the open-source software factory for Claude Code and Codex, starts the daemon, adds a first source over the HTTP API, connects the agent it runs inside over MCP, and proves the connection with one read. Use when the user asks an agent to install or set up Tares, add a source, connect Claude Code, Codex or Cursor to Tares, join one Tares project with a project key, or fix a local Tares install.
 ---
 
 # Tares
