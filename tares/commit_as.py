@@ -91,6 +91,13 @@ def choose(store, person: dict, value: str) -> None:
     store.set_setting(f"commit_as:{person['id']}", value)
 
 
+def chose_me(store, h, request) -> dict | None:
+    """The caller as `own_person` tells it, when their saved choice is "me"; else None. It reads
+    the store, so an async route calls it in a thread."""
+    person = own_person(store, h, request)
+    return person if person and choice(store, person) == "me" else None
+
+
 def brokers(creds: list[dict]) -> list[dict]:
     """The credentials a user token can be asked through: Tares Cloud's, for github.com."""
     return [c for c in creds if c.get("kind") == "app_broker" and github_app.on_github_com(c)]
@@ -141,6 +148,7 @@ def _read(r: httpx.Response) -> dict:
     answer = {k: body.get(k) for k in ("token", "login", "name", "email")}
     name = answer["name"]
     # a GitHub account need not have a display name, and the cloud passes that on: the login does
+    # no "name" key at all is refused: the answer is incomplete then, not the account nameless
     if "name" in body and (name is None or isinstance(name, str) and not name.strip()):
         answer["name"] = answer["login"]
     expires = body.get("expires_at")

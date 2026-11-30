@@ -45,7 +45,7 @@ scrub_os_environ()
 _TMP = tempfile.mkdtemp(prefix="tares-commit-as-")
 DATA = os.path.join(_TMP, "data")
 os.makedirs(DATA)
-os.environ["TARES_DB"] = os.path.join(DATA, "on.duckdb")
+os.environ["TARES_HOME"] = os.path.join(DATA, "on")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = ROOT_KEY = "root-secret"
 os.environ["TARES_PUBLIC_URL"] = "https://cell.example.com"
@@ -256,7 +256,7 @@ class PatchedClient(_RealClient):
 
 httpx.AsyncClient = PatchedClient
 
-from tares import commit_as, daemon, github_app, github_credentials
+from tares import commit_as, daemon, github_app, github_credentials, session_store
 
 SEEN: list = []           # every response of this run, minus the one field that may hold a token
 HANDED: list = []         # the tokens the route answered with
@@ -341,7 +341,7 @@ def drop_credentials(store):
 
 
 def projects(store):
-    store.create_project("uc_team", "custom", "Team", {})
+    store.create_project("uc_team", "Team")
     store.set_handover("uc_team", [{"path": "/src/app", "name": "acme/app"}], None, "test",
                        datetime.now(timezone.utc))
     for repo in ("acme/other", "acme/second"):
@@ -452,6 +452,15 @@ async def own_token(cx, store, k, who):
                     {"installation_id": 101, "email": "ann@example.com"})], str(HITS))
     check("no bot token is minted and GitHub is not asked", not bot_calls() and not GITHUB_CALLS,
           f"{HITS} {GITHUB_CALLS}")
+    here: list = []          # where this request ran a database statement on the event loop
+    watched = session_store.ON_LOOP_HERE.set(here)
+    try:
+        r = await ask(cx, key=k["ann"])
+    finally:
+        session_store.ON_LOOP_HERE.reset(watched)
+    check("finding whose token to hand out runs no statement on the event loop",
+          r.status_code == 200 and r.json()["kind"] == "user"
+          and not [w for w in here if "commit_as.py" in w], str(here))
     r = await ask(cx, key=k["ann"])
     check("no token is kept: asked again, the cloud answers a new one",
           r.status_code == 200 and r.json()["token"] != first["token"] and len(user_calls()) == 1,
@@ -939,7 +948,7 @@ async def many_people():
 async def one_person():
     section("a cell with one person")
     offered()
-    daemon.DB_PATH = os.path.join(tempfile.mkdtemp(prefix="one-", dir=DATA), "one.duckdb")
+    daemon.DATA_DIR = tempfile.mkdtemp(prefix="one-", dir=DATA)
     app = daemon.make_app()
     async with app.router.lifespan_context(app):
         store = app.state.store
@@ -969,7 +978,7 @@ async def auth_off():
     section("auth off")
     offered()
     daemon.AUTH_TOKEN = ""
-    daemon.DB_PATH = os.path.join(tempfile.mkdtemp(prefix="off-", dir=DATA), "off.duckdb")
+    daemon.DATA_DIR = tempfile.mkdtemp(prefix="off-", dir=DATA)
     app = daemon.make_app()
     async with app.router.lifespan_context(app):
         store = app.state.store
@@ -1002,9 +1011,9 @@ async def main():
 
 
 def database_tables(path: str):
-    """(table, its rows) of every table of the database a file stands for: a DuckDB or SQLite file,
-    or the Postgres schema a "<file>.pgschema" note names (tests/pg_harness keeps a Store's state
-    there). Nothing for any other file."""
+    """(table, its rows) of every table of the database a file stands for: a SQLite file, or the
+    Postgres schema a ".pgschema" note names (tests/pg_harness keeps a Store's state there).
+    Nothing for any other file."""
     if path.endswith(".pgschema"):
         import psycopg
         with open(path) as f:
@@ -1014,14 +1023,10 @@ def database_tables(path: str):
                                     "WHERE table_schema = %s", [schema]).fetchall():
                 yield t, con.execute(f'SELECT * FROM "{schema}"."{t}"').fetchall()
         return
-    if path.endswith(".duckdb"):
-        import duckdb
-        con, names = duckdb.connect(path), "SHOW TABLES"
-    elif path.endswith(".sqlite"):
-        con, names = sqlite3.connect(path), "SELECT name FROM sqlite_master WHERE type = 'table'"
-    else:
+    if not path.endswith(".sqlite"):
         return
-    for (t,) in con.execute(names).fetchall():
+    con = sqlite3.connect(path)
+    for (t,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
         yield t, con.execute(f'SELECT * FROM "{t}"').fetchall()
     con.close()
 
@@ -1029,7 +1034,7 @@ def database_tables(path: str):
 def rows_holding(needle: str) -> tuple[int, list]:
     """(tables read, "file:table" of every database row that holds `needle`), over every database
     of the data folder. Files are read from a copy: this process still holds the originals open,
-    and a column may be compressed, so a byte search of the file is not enough."""
+    and a byte search of a file is not enough."""
     read, found = 0, []
     copy = os.path.join(tempfile.mkdtemp(prefix="tares-commit-as-copy-"), "data")
     shutil.copytree(DATA, copy)
@@ -1078,7 +1083,7 @@ def leaks():
         check(f"no database row but a credential's holds {needle}", read > 20 and not outside,
               f"{read} {outside}")
         others = [f for f in files_holding(needle)
-                  if not f.endswith((".duckdb", ".sqlite", ".wal", "-wal", "-shm"))]
+                  if not f.endswith((".sqlite", "-wal", "-shm"))]
         check(f"no file but a database holds {needle}", not others, str(others))
     # the two searches find what is there, on whichever database the state is in
     _, found = rows_holding(BROKER_SECRET)

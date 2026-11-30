@@ -72,8 +72,8 @@ async def token_for_repo(store, h, request, repo_param: str) -> dict:
                       "repo_not_allowed")
     admin = h.is_admin(request)
     found = commit_as.urls()    # None: "me" is not offered here, and a stored "me" counts as bot
-    person = commit_as.own_person(store, h, request) if found else None
-    if found and person and commit_as.choice(store, person) == "me":
+    person = await asyncio.to_thread(commit_as.chose_me, store, h, request) if found else None
+    if found and person:
         return await _own_token(found, person, creds, repo, admin, named)
     if not admin:
         creds = [c for c in creds if _open_to_non_admin(c, named)]
