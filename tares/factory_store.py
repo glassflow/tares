@@ -1253,6 +1253,14 @@ class FactoryStore:
                 ticket=ticket, project=project, changed_at=at, field=field, value=value,
                 reason=reason or None, by_station=by_station or None, by_role=by_role or None,
                 person_id=person_id or None))
+            if field == "stage" and value == "review" and at is not None:
+                # the ticket moved to review: its pull requests wait from now (TR-1849), the
+                # latest move as the history says, so a move written with an older time keeps it
+                p = prs_table
+                at = literal(at, UTCDateTime())
+                conn.execute(update(p).where(p.c.ticket == ticket).values(in_review_since=case(
+                    (or_(p.c.in_review_since.is_(None), p.c.in_review_since < at), at),
+                    else_=p.c.in_review_since)))
 
     def ticket_history(self, ticket: str) -> list[dict]:
         rows = self._rows("ticket_history", self._ticket_projects([ticket])).where("ticket", ticket)
@@ -1854,15 +1862,12 @@ class FactoryStore:
         refs = sorted({ref for _, ref in pairs})
         t = challenges_table
         rows = []
-        # the challenger's lines on these branches, one statement for up to 150 refs; the projects'
-        # names and sessions from the request's sets (TR-1828)
-        with self.sessions_db.read() as conn:
-            for i in range(0, len(refs), 150):
-                rows += conn.execute(select(
-                    t.c.event_time, t.c.event_type, t.c.payload, t.c.key_value, t.c.branch,
-                    t.c.tares_project).where(self._challenge_branches(source, refs[i:i + 150]))
-                    .order_by(t.c.event_time, t.c.key_value, t.c.event_type,
-                              t.c.branch)).fetchall()
+        # the challenger's lines on these branches, in one statement of the same shape however many
+        # refs are asked (the refs go in as one JSON list, TR-1849); the projects' names and sessions
+        # from the request's sets (TR-1828)
+        if refs:
+            with self.sessions_db.read() as conn:
+                rows = conn.execute(self._challenge_lines(source, refs)).fetchall()
         if not rows:
             return out
         # a line can match refs in two chunks: keep it once, oldest first as before
@@ -1892,6 +1897,35 @@ class FactoryStore:
                 ch = o.get("challenge") if isinstance(o.get("challenge"), dict) else {}
                 out[(project, ref)].append({"at": at, "type": typ, "session": sid, "challenge": ch})
         return out
+
+    def _challenge_lines(self, source: str, refs: list[str]):
+        """The lines of `source` on these refs' branches, factory/<ref> and factory/<ref>-..., as one
+        statement of the same shape whatever the number of refs (TR-1849: a page's statements must
+        not grow with the cell). The refs go in as one bound JSON list and drive the join, so the
+        database looks up each ref's branches through ix_challenges_branch (TR-1705) and never reads
+        every line of the source. It may give more (SQLite's range) or other-case ones (LIKE): the
+        caller keeps the exact branches, and a line two refs match comes twice (the caller keeps it
+        once)."""
+        import json as _json
+        t = challenges_table
+        arr = literal(_json.dumps(sorted(set(refs))))
+        if self.sessions_db.dialect == "sqlite":
+            each = func.json_each(arr).table_valued("value").alias("each_ref")
+            # SQLite compares bytes, so factory/<ref> up to factory/<ref>. holds every <ref>-... branch
+            on = and_(t.c.source == source, t.c.branch >= literal("factory/") + each.c.value,
+                      t.c.branch < literal("factory/") + each.c.value + literal("."))
+        else:
+            from sqlalchemy.dialects.postgresql import JSONB
+            each = func.jsonb_array_elements_text(cast(arr, JSONB)).table_valued("value").alias("each_ref")
+            # not a range on Postgres: there the database's collation orders text, which need not be
+            # by bytes
+            on = and_(t.c.source == source, or_(
+                t.c.branch == literal("factory/") + each.c.value,
+                t.c.branch.like(literal("factory/") + each.c.value + literal("-%"))))
+        return (select(t.c.event_time, t.c.event_type, t.c.payload, t.c.key_value, t.c.branch,
+                       t.c.tares_project)
+                .select_from(each.join(t, on))
+                .order_by(t.c.event_time, t.c.key_value, t.c.event_type, t.c.branch))
 
     def _challenge_branches(self, source: str, refs: list[str]):
         """The lines of `source` on these refs' branches, factory/<ref> and factory/<ref>-...
@@ -3630,6 +3664,9 @@ class FactoryStore:
         # the ticket's standing review round, in the same statement (TR-1838); a row another ticket
         # holds keeps that one's
         rnd = self._standing_round(tid)
+        # and when the ticket last moved to review (TR-1849): a pull request linked to a ticket
+        # already in review waits from that move, as the Reviews page shows it
+        rnd["in_review_since"] = self._entered_review(tid)
         link.update(rnd)
         relink = {"repo_name": link["repo_name"], "ticket": case((holds, p.c.ticket), else_=tid),
                   "project": case((holds, p.c.project), else_=project), **read,
@@ -3655,6 +3692,14 @@ class FactoryStore:
         return {k: case((own, newest(c, mine)), else_=newest(c))
                 for k, c in (("review_round", r.c.round), ("review_round_verdict", r.c.verdict),
                              ("review_round_head", r.c.head))}
+
+    @staticmethod
+    def _entered_review(ticket):
+        """When `ticket` (a value) last moved to review by its history, as a scalar subquery for a
+        write to take in its own statement (TR-1849): what entered_stage(.., "review") says."""
+        h = history_table
+        return (select(func.max(h.c.changed_at)).where(
+            h.c.ticket == ticket, h.c.field == "stage", h.c.value == "review").scalar_subquery())
 
     def _pr_round(self, conn, tid: str) -> None:
         """A review round was recorded (add_review, in its transaction): the rows that name the
@@ -3729,6 +3774,34 @@ class FactoryStore:
         conn.execute(update(p).where(p.c.repo == got[0], p.c.number == got[1]).values(
             review=self.REVIEW_OF.get(str(verdict or ""), "none"), review_head=head or None,
             review_at=at, updated_at=now_utc()))
+
+    def review_pull_requests(self, project: str | None = None) -> list[dict]:
+        """The pull requests in review, for the Reviews page (TR-1849), in one statement: each
+        `pull_requests` row whose ticket is in review (factory.state_of's rule: stage review, status
+        not done or canceled), with only that ticket's columns the page shows (`t_` before each:
+        id, identifier, number, title, holder, repo, milestone, pr, assignee_person_id, updated_at)
+        and how many tickets of its milestone are still open (`milestone_open`: status not done or
+        canceled, the ticket itself among them). No other ticket row and no ticket history is read:
+        the wait is the row's own `in_review_since`. `project` keeps one project's. A row whose
+        ticket links another pull request now is the reader's to leave out (its `t_pr`). In the
+        order of the projects' ids and then their ticket lists."""
+        p, t = prs_table, tickets_table
+        mt = tickets_table.alias("milestone_tickets")
+        shut = ("done", "canceled")
+        open_in = (select(func.count()).select_from(mt).where(
+            mt.c.milestone == t.c.milestone, mt.c.project == t.c.project,
+            or_(mt.c.status.is_(None), mt.c.status.not_in(shut))).scalar_subquery())
+        cols = ("id", "identifier", "number", "title", "holder", "repo", "milestone", "pr",
+                "assignee_person_id", "updated_at")
+        q = (select(p, *[t.c[c].label(f"t_{c}") for c in cols], open_in.label("milestone_open"))
+             .join(t, t.c.id == p.c.ticket)
+             .where(t.c.stage == "review", or_(t.c.status.is_(None), t.c.status.not_in(shut))))
+        if project:
+            q = q.where(p.c.project == project)
+        q = q.order_by(p.c.project, t.c.position.nulls_last(), t.c.created_at.nulls_last(),
+                       t.c.number.nulls_last(), t.c.id, p.c.repo, p.c.number)
+        with self.sessions_db.read() as conn:
+            return [reads.own(dict(r._mapping)) for r in conn.execute(q)]
 
     def pull_requests_to_enter(self, projects: list[str]) -> list[dict]:
         """The merge queue's entry step (TR-1833), in one statement: for each ticket of these

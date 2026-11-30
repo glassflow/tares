@@ -280,8 +280,14 @@ def outcome(store) -> dict:
             pr = {k: v for k, v in (t["pr"] or {}).items() if k not in ("checked_at", "updated_at")}
             hist = [(h["field"], h["value"], h.get("reason")) for h in store.ticket_history(t["id"])]
             revs = [(r["by"], r["verdict"]) for r in store.ticket_reviews(t["id"])]
+            # whether its pull request's row waits from the ticket's last move to review (TR-1849)
+            row = store.pull_request(pr["repo"], pr["number"]) if pr.get("repo") and pr.get("number") else None
+            moved = max((h["at"] for h in store.ticket_history(t["id"])
+                         if h["field"] == "stage" and h["value"] == "review"), default=None)
             out[t["title"]] = {"project": names[p["id"]], "stage": t["stage"], "pr": pr,
-                               "history": hist, "reviews": revs}
+                               "history": hist, "reviews": revs,
+                               "waits_from_move": row is not None and moved is not None
+                               and row.get("in_review_since") == moved}
     return out
 
 
@@ -351,6 +357,8 @@ async def same_answers():
        got["commit: changes asked"]["stage"] == "review"
        and ("stage", "review", "new commits pushed after the verdict") in got["commit: changes asked"]["history"],
        got["commit: changes asked"])
+    ck("and its pull request waits from that move (in_review_since, TR-1849)",
+       got["commit: changes asked"]["waits_from_move"], got["commit: changes asked"])
     ck("the outside review tool's verdict is kept", ("fakerev", "pass") in got["verdict: in review"]["reviews"],
        got["verdict: in review"])
     ck("nothing of the projects not chosen is read",
