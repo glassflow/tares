@@ -10,9 +10,9 @@ waiting on a person and agent time and its start-to-merge buckets, what "stuck n
 reads it, that each stuck question has its row on the project page (TR-1669), the Review section's
 pass rate, rounds, findings by kind and severity and rows per project, its recurring findings against
 GET /api/recurring-findings, per reader and scope (TR-1670), and the time of the read on a large cell
-(20 projects, 12 weeks, 600 merged tickets).
+(20 projects, 12 weeks, 600 merged tickets), printed and not a gate (TR-1840).
 
-Run: python tests/test_report_api.py
+Run: python tests/test_report_api.py [--enforce-timing]
 """
 import asyncio
 import contextlib
@@ -30,6 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 from _env import scrub_os_environ
+from _timing import timing
 scrub_os_environ()
 
 ROOT = "root-token-report-api"
@@ -1665,9 +1666,12 @@ async def large():
                    and sum(w["L3-review"] for w in merged["weeks"]) == 540,
                    (merged["total"], len(merged["rows"]), merged["weeks"]))
             second = sorted(took)[-2]
-            ck(f"{label}: answered under 300 ms, the second slowest of 5 ({second * 1000:.0f} ms)",
-               r.status_code == 200 and r.json()["scope"]["count"] > 0 and second < 0.3,
-               (r.status_code, [round(t * 1000) for t in took]))
+            ck(f"{label}: answered, with something in scope", r.status_code == 200 and r.json()["scope"]["count"] > 0,
+               (r.status_code, r.text[:300]))
+            # a report, not a gate (TR-1840); the route's statements and round trips are counted by
+            # ee/tests/test_factory_round_trips.py
+            timing(ck, f"{label}: answered under 300 ms, the second slowest of 5 ({second * 1000:.0f} ms)",
+                   second < 0.3, [round(t * 1000) for t in took])
 
 
 def main():
