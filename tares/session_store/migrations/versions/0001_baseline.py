@@ -562,6 +562,7 @@ def upgrade() -> None:
         sa.Column("review_round_head", sa.Text(), nullable=True),
         sa.Column("read_at", _TS, nullable=True),
         sa.Column("read_error", sa.Text(), nullable=True),
+        sa.Column("in_review_since", _TS, nullable=True),
         sa.PrimaryKeyConstraint("repo", "number")
         )
     op.create_index("pull_requests_project_state", "pull_requests", ["project", "state"], unique=False)

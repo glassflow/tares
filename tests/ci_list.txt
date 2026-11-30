@@ -138,6 +138,7 @@ test_factory_repomap
 test_factory_repos
 test_factory_review
 test_factory_reviews_page
+test_factory_reviews_same
 test_factory_settings_page
 test_factory_setup
 test_factory_setup_api
@@ -217,6 +218,7 @@ test_plugin_challenger
 test_plugin_resume_ship
 test_plugin_shims
 test_plugin_ship_once
+test_pr_in_review_since
 test_pr_one_tap
 test_pr_refresh_scope
 test_pr_sync_from_table

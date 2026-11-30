@@ -4,7 +4,8 @@ A data directory is filled straight through the session store with 2145 sessions
 (the counts of a real factory cell, as in ee/tests/factory_seed.py), their replies' usage and their
 stations. Then the daemon is started on it, the way `tares up` starts it:
 
-- it is ready (GET /health answers ok) in under READY seconds;
+- it gets ready (GET /health answers ok), within 60 seconds; the time it took is printed against READY,
+  marked "timing, not a gate" (TR-1840), and --enforce-timing makes READY a check, on a quiet machine by hand;
 - nothing it runs while it starts reads `session_lines`: a sentinel on every SQLAlchemy engine of
   the daemon's process writes down each statement that names the table, from the first import until
   the start's background work is done;
@@ -13,7 +14,7 @@ stations. Then the daemon is started on it, the way `tares up` starts it:
 
 Runs on the backend the suite gives: SQLite, or Postgres under tests/pg_harness (TARES_TEST_PG).
 
-Run: .venv/bin/python tests/test_restart_cost.py
+Run: .venv/bin/python tests/test_restart_cost.py [--enforce-timing]
 Postgres: TARES_TEST_PG=postgresql://... PYTHONPATH=tests/pg_harness .venv/bin/python tests/test_restart_cost.py
 """
 import json
@@ -29,6 +30,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 from _env import clean_env  # noqa: E402
+from _timing import timing  # noqa: E402
 
 import httpx  # noqa: E402
 import psutil  # noqa: E402
@@ -154,10 +156,10 @@ def main():
             if proc.poll() is not None:
                 break
             time.sleep(0.05)
-        ck(f"the daemon is ready in under {READY:.0f}s", ready is not None and ready < READY,
-           "not ready" if ready is None else f"{ready:.2f}s")
+        ck("the daemon gets ready", ready is not None, "not ready within 60s")
         if ready is None:
             return
+        timing(ck, f"the daemon is ready in under {READY:.0f}s", ready < READY, f"{ready:.2f}s")
         print(f"  ready in {ready:.2f}s")
         time.sleep(SETTLE)
         seen = open(sentinel).read().splitlines() if os.path.exists(sentinel) else []

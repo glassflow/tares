@@ -2,11 +2,12 @@
 """The factory seed (TR-1604): a licensed factory store with as many rows as the real factory has.
 
 Seeds one licensed cell with `factory_seed.seed`, then checks that every table holds exactly the count
-SHAPE names, that it took under 4 minutes, and that Home, the Projects
+SHAPE names, that Home, the Projects
 list, the Crew pages, a project and two ticket pages answer 200 on it. TR-1607's time-target test builds on the same
-seed.
+seed. How long the seed took is printed against 4 minutes, not a gate (TR-1840); --enforce-timing makes
+it a check, on a quiet machine by hand.
 
-Run: .venv/bin/python ee/tests/test_factory_seed.py
+Run: .venv/bin/python ee/tests/test_factory_seed.py [--enforce-timing]
 Postgres: TARES_TEST_PG=postgresql://... PYTHONPATH=tests/pg_harness .venv/bin/python ee/tests/test_factory_seed.py
 """
 import asyncio
@@ -21,6 +22,7 @@ licensed.install_test_root()
 sys.path.insert(0, licensed.REPO)
 
 import factory_seed as fs
+from _timing import timing   # tests/_timing.py
 
 LIMIT = 240.0     # seconds the seed may take, per backend
 
@@ -79,7 +81,7 @@ async def main():
             print(f"  {name:<28} {have[name]:>9} {want[name]:>9}")
         wrong = {n: (have[n], want[n]) for n in want if have[n] != want[n]}
         ck(f"all {len(want)} counts match SHAPE ({fs.SHAPE['date']})", not wrong, str(wrong))
-        ck(f"the seed took {took:.0f}s, under {LIMIT:.0f}s", took < LIMIT, f"{took:.0f}s")
+        timing(ck, f"the seed took {took:.0f}s, under {LIMIT:.0f}s", took < LIMIT, f"{took:.0f}s")
         print("== pages ==")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", headers=sam,
                                      timeout=300) as cx:

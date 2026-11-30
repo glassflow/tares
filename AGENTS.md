@@ -42,6 +42,12 @@ its own, and so does its test, `scripts/tests/test_migrate_to_2.py`; `tests/test
 CI list with `uv run --with-editable .` (CI's test job installs uv; without uv the wrapper says so and passes).
 A Python test CI should not run goes in `tests/ci_skip.txt` as `name: reason`; `test_ci_list` fails for a
 `tests/test_*.py` in neither file.
+CI tests do not gate on wall-clock time: on a shared runner the same code reads very differently from run to
+run. Speed is judged by counts in CI (statements, round trips, git calls, process starts, requests) and by
+measuring on a cell. A test that still measures a time prints it through `timing()` in `tests/_timing.py`,
+marked "timing, not a gate"; `--enforce-timing` (or `TARES_ENFORCE_TIMING=1`, which the browser suites read)
+makes it a check, for a run by hand on a quiet machine. A check that a timeout fires (a hang, a cap) keeps
+a bound far above what it waits for, or checks the order of events instead.
 
 ```bash
 uv venv && uv pip install -e .

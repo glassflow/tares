@@ -4,7 +4,10 @@ A headline, how many projects are open (Home lists none, TR-1831), the crew and 
 worded for people, and the one shape of a "waiting for you" item. The helpers the screens import
 (plain_wait, plain_ago, home_item, crew_member) are checked here too.
 
-Run: .venv/bin/python tests/test_factory_home.py
+The cost of a read is counted: home() runs the same statements after 50 more projects. Its time is
+printed, not a gate (TR-1840); --enforce-timing makes the 300 ms p95 a check, on a quiet machine by hand.
+
+Run: .venv/bin/python tests/test_factory_home.py [--enforce-timing]
 """
 import asyncio
 import hashlib
@@ -31,6 +34,7 @@ from fastapi import FastAPI
 
 import tares.mcp_factory as mf
 import tares.mcp_server as m
+from _timing import statements_of, timing
 from session_helpers import seed_usage, wait_usage_ready
 from tares import factory_api
 from tares import factory_home as fh
@@ -418,6 +422,8 @@ async def main():
 
             print("== the cost of a read ==")
             from tares.store import now_utc
+            before = len(store.list_projects())
+            small = statements_of(store.sessions_db.engine, lambda: fh.home(store, fx, now_utc()))
             for i in range(50):
                 uid = f"uc_load{i:02d}"
                 store.create_project(uid, f"load-{i:02d}", goal="A project for the timing")
@@ -426,14 +432,19 @@ async def main():
                     store.create_ticket(uid, "test", f"Task {j}", status="in_progress" if j == 1 else "todo")
             ts_all = [t for p in store.list_projects() for t in store.list_tickets(p["id"])]
             ck("50 more projects and 200 more tickets are seeded", len(ts_all) >= 200, len(ts_all))
+            # the count is the gate (TR-1840): a read that asks once per project grows with the cell
+            big = statements_of(store.sessions_db.engine, lambda: fh.home(store, fx, now_utc()))
+            ck(f"home() runs the same {len(small)} statements over {len(store.list_projects())} projects as over {before}, "
+               "not one more per project", len(big) == len(small) and len(small) > 0,
+               f"{len(small)} then {len(big)}: " + " | ".join(" ".join(x.split())[:120] for x in big[len(small):][:3]))
             took = []
             for _ in range(20):
                 t0 = time.perf_counter()
                 fh.home(store, fx, now_utc())
                 took.append((time.perf_counter() - t0) * 1000)
             p95 = sorted(took)[18]
-            print(f"       home() over 54 projects: p95 {p95:.0f} ms, slowest {max(took):.0f} ms")
-            ck("p95 under 300 ms", p95 < 300, f"{p95:.0f} ms")
+            print(f"       home() over {len(store.list_projects())} projects: p95 {p95:.0f} ms, slowest {max(took):.0f} ms")
+            timing(ck, "p95 under 300 ms", p95 < 300, f"{p95:.0f} ms")
 
 
 async def private_shares():
