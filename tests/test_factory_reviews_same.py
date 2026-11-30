@@ -15,7 +15,8 @@ one); closed without merging; the reviewer stopped it; taken back and handed bac
 over; finished; L4-ship; the merge queue merging it, a yes for its head (next to merge) and its ask
 (Home's "PR to review", which must be among the page's waiting for you); waits from the history (a
 move to review, changes, a move back) and from the ticket's last change when it has none; a pull
-request linked after its ticket moved to review; a new commit after a pass.
+request linked after its ticket moved to review; a new commit after a pass. The one difference on
+purpose: a ticket in review with no pull request was a row with no pull request, and is none now.
 
 Run: .venv/bin/python tests/test_factory_reviews_same.py
 """
@@ -391,6 +392,14 @@ async def main():
                 store.update_ticket(n_open, stage="merged")
                 set_ticket(y_three, status="canceled")
                 await same(callers, "done in its home, merged, canceled with its stage kept")
+
+                print("== the one deliberate change ==")
+                bare = store.create_ticket(px, "tares", "In review, no pull request")
+                store.update_ticket(bare, stage="review")
+                a, b = await lists(root), (await root.get("/api/test/old-reviews")).json()
+                has = lambda d: any(r["ticket"]["title"] == "In review, no pull request" for k in LISTS for r in d[k])
+                ck("a ticket in review with no pull request was a row with no pull request; it is none now",
+                   has(b) and not has(a), (has(a), has(b)))
 
     print(f"\n{len(cases)} states compared")
 
