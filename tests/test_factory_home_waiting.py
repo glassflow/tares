@@ -2,8 +2,8 @@
 
 Five kinds (and the rule proposals of TR-1275), built from what the cell stores, oldest first: pull
 requests the merge queue asks you to merge, projects ready to start (TR-1832: active, no hand-over),
-questions and permission requests on the desk (a batch of the crew's answers among them), and
-milestones whose tickets all merged. Each ends when the person
+questions and permission requests on the desk (a batch of the crew's answers among them). A
+milestone whose tickets all merged is the orchestrator's to bring to the person, not an item (TR-1835). Each ends when the person
 answers it (or the work moves on), and nothing is kept for them. The same texts, action shapes
 and ids are checked as the page reads them, and the whole body against the words list.
 
@@ -130,7 +130,7 @@ async def main():
         h = await get_home()
         ck("nothing waits", h["waiting_for_you"] == [] and h["waiting_total"] == 0, h["waiting_for_you"])
         ck("the builders are registered once", [f.__name__ for f in fh.WAITING_BUILDERS] == [
-            "prs_to_review", "ready_to_start", "desk_items", "milestones_to_check",
+            "prs_to_review", "ready_to_start", "desk_items",
             "rules_to_decide", "stations_waiting"],
            [f.__name__ for f in fh.WAITING_BUILDERS])
 
@@ -233,22 +233,22 @@ async def main():
         got = [(i["kind"], (i["project"] or {}).get("name")) for i in w]
         # TR-1021: what holds the crew up first (the refused commands, the PRs waiting for your
         # merge), then the rest, oldest first in each
-        ck("nine items, what holds the crew up first, five kinds", got == [
+        ck("eight items, what holds the crew up first, four kinds", got == [
             ("permission", "project-x"), ("prs_to_review", "project-x"), ("prs_to_review", "project-x"),
             ("permission", None),
             ("ready_to_start", "project-y"), ("question", "project-w"),
-            ("milestone_to_check", "project-w"), ("question", "project-z"), ("question", None)], got)
-        ck("waiting_total counts them", h["waiting_total"] == 9, h["waiting_total"])
+            ("question", "project-z"), ("question", None)], got)
+        ck("waiting_total counts them", h["waiting_total"] == 8, h["waiting_total"])
         ck("every item has the shape of the frame", all(set(i) == {
             "id", "kind", "label", "title", "detail", "meta", "project", "repo", "from", "since",
             "waited", "actions", "tickets", "blocking", "older", "question", "lines", "ask", "holds_up",
             "checks", "for_people", "for_admin", "no_lead", "desk_labels"} for i in w))
-        ck("their ids are all different", len({i["id"] for i in w}) == 9, [i["id"] for i in w])
+        ck("their ids are all different", len({i["id"] for i in w}) == 8, [i["id"] for i in w])
         ck("waited is in words, oldest first within each group", [i["waited"] for i in w] == [
-            "4 days", "3 days", "5 hours", "40 minutes", "2 days", "10 hours", "6 hours", "1 hour", "20 minutes"],
+            "4 days", "3 days", "5 hours", "40 minutes", "2 days", "10 hours", "1 hour", "20 minutes"],
            [i["waited"] for i in w])
         ck("the headline says how many and for how long",
-           h["headline"].endswith("9 things wait for you, the oldest for 4 days."), h["headline"])
+           h["headline"].endswith("8 things wait for you, the oldest for 4 days."), h["headline"])
         k = by_kind(h)
 
         print("== pull requests to review ==")
@@ -332,20 +332,9 @@ async def main():
            cp["actions"][-1].get("may_limit") is False and px_perm["actions"][-1]["may_limit"] is True)
         ck("the answered question is not there", all("Which font?" not in i["detail"] for i in w))
 
-        print("== milestones to check ==")
-        mc = k["milestone_to_check"][0]
-        ck("every ticket merged (the canceled one does not count), its unrecorded crew checks counted (TR-1017)",
-           len(k["milestone_to_check"]) == 1 and mc["label"] == "Milestone to check"
-           and mc["title"] == "project-w, M1: styles"
-           and mc["detail"] == "Every ticket of this milestone merged, but the crew has not recorded its 2 checks. Accept it as it is, or ask the crew."
-           and mc["meta"] == "Merged 6 hours ago" and mc["id"] == f"milestone_to_check:{pw}:{mws['M1']}", mc)
-        ck("accept in one tap (TR-1450), or check it on the milestone", mc["actions"] == [
-            {"label": "Accept", "primary": True, "do": "accept_milestone", "project": pw,
-             "milestone": mws["M1"]},
-            {"label": "Check it", "primary": False, "href": f"/projects/{pw}#milestone-{mws['M1']}"}],
-           mc["actions"])
-        ck("a milestone with an open ticket, and one with only canceled tickets, show nothing",
-           [i["title"] for i in k["milestone_to_check"]] == ["project-w, M1: styles"])
+        print("== no milestone to check (TR-1835) ==")
+        ck("a milestone whose tickets all merged is no item: the orchestrator brings it to the person",
+           "milestone_to_check" not in k, sorted(k))
 
         print("== the ask: the decision, verb first (TR-1447) ==")
         asks = {i["id"]: i["ask"] for i in w}
@@ -361,19 +350,10 @@ async def main():
         ck("a question's ask is the question", q["ask"] == "Which colour for the links?", q["ask"])
         ck("a permission's ask is what the crew wants to run",
            px_perm["ask"] == "Allow `gh api repos/example-org/docs-site/statuses/abc`", px_perm["ask"])
-        ck("a milestone is checked by its number", mc["ask"] == "Check M1 of project-w", mc["ask"])
 
         print("== what it holds up (TR-1448) ==")
         ck("a PR item and a project to start name nothing they hold up",
            pr["holds_up"] is None and rs["holds_up"] is None, (pr["holds_up"], rs["holds_up"]))
-        ck("a milestone holds the next one", mc["holds_up"] == "M2: search", mc["holds_up"])
-        # M2 accepted out of order: M1 holds up the next one still waiting, M3
-        store.accept_milestone(pw, mws["M2"], "Vladimir", None, now_utc())
-        mc2 = next(i for i in (await get_home())["waiting_for_you"] if i["kind"] == "milestone_to_check")
-        ck("a milestone accepted already is not the one held up", mc2["holds_up"] == "M3: dropped", mc2["holds_up"])
-        with store.sessions_db.begin() as conn:
-            conn.execute(text("DELETE FROM milestone_acceptances WHERE milestone = :m"),
-                         {"m": mws["M2"]})
         ck("a refused command holds its station's work",
            px_perm["holds_up"] == "the builder's work", px_perm["holds_up"])
         ck("calls and a question that names nothing hold nothing",
@@ -397,8 +377,8 @@ async def main():
         print("== the words ==")
         ck("no forbidden word or dash in any item", words.offenders_in(w) == [], words.offenders_in(w))
         ck("the whole body is clean", words.offenders_in(h) == [], words.offenders_in(h))
-        ck("no scheduled kind: only the five", {i["kind"] for i in w} == {
-            "prs_to_review", "ready_to_start", "question", "permission", "milestone_to_check"})
+        ck("no scheduled kind: only the four", {i["kind"] for i in w} == {
+            "prs_to_review", "ready_to_start", "question", "permission"})
 
         print("== a long batch of calls ==")
         refs = ["A1", "A2"]
@@ -449,8 +429,8 @@ async def main():
                 if tw["status"] == "todo":
                     store.update_ticket(tw["id"], status="canceled")
             r = await cx.post(f"/api/projects/{pw}/finish", json={"words": "done"})
-            ck("closing the project ends its milestone item", r.status_code == 200
-               and "milestone_to_check" not in by_kind(await get_home()), r.text)
+            ck("closing the project ends what waited on it", r.status_code == 200
+               and pw not in {(i["project"] or {}).get("id") for i in (await get_home())["waiting_for_you"]}, r.text)
         h = await get_home()
         ck("one permission is left, for every project", [i["kind"] for i in h["waiting_for_you"]] == ["permission"]
            and h["headline"].endswith("1 thing waits for you, for 40 minutes."), h["headline"])

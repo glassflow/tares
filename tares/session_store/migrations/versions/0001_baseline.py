@@ -266,6 +266,8 @@ def upgrade() -> None:
         sa.Column("command", sa.Text(), nullable=True),
         sa.Column("person_id", sa.Text(), nullable=True),
         sa.Column("to_person_id", sa.Text(), nullable=True),
+        sa.Column("crew_id", sa.Text(), nullable=True),
+        sa.Column("crew_person_id", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("id")
         )
     op.create_index("desk_items_state_project", "desk_items", ["state", "project"], unique=False)

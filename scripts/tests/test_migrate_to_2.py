@@ -16,7 +16,8 @@ SQLite and, with TARES_TEST_PG, on Postgres. For each:
   session's lines; a GitHub webhook delivery signed with the copied secret on the copied key answers
   202 and its pull request lands in pr_events; a plugin post with the copied API key lands.
 Then, on SQLite copies of the cell: what the script refuses (a pending or failed move, another
-revision, an output that exists), the skills merge for a cell that never shared them,
+revision, an output that exists), the skills merge for a cell that never shared them, the crew placed
+on the open desk items (TR-1835),
 --drop-non-factory, and a broken rename and a changed session line, which the verification catches by
 table name.
 
@@ -229,6 +230,17 @@ def content_checks(label: str, out: str, pg: bool):
     ready = q(e, "SELECT ready_at FROM session_rollup_state WHERE name = 'usage_hourly'")
     ck(f"{label}: session_usage_hourly is built and ready",
        q(e, "SELECT count(*) FROM session_usage_hourly")[0][0] > 0 and ready and ready[0][0] is not None, ready)
+    # each fixture has its own ids: the item is the open one a station asked, its crew one that has
+    # a station of that name, and the person that crew's
+    placed = [tuple(r) for r in q(e, "SELECT d.id, d.crew_id, d.crew_person_id, c.person_id FROM desk_items d "
+                                     "JOIN crews c ON c.id = d.crew_id WHERE d.state = 'open'")]
+    crew_of = {tuple(r) for r in q(e, "SELECT s.station, s.crew_id FROM session_stations s")}
+    asked = {r[0]: (r[1], r[2]) for r in q(e, "SELECT id, station, asked_by FROM desk_items WHERE state = 'open'")}
+    ck(f"{label}: the open desk item a station asked is placed with the station's crew (TR-1835)",
+       len(placed) == 1 and all(person == crew_person and (
+           (asked[did][0], cid) in crew_of or (asked[did][1], cid) in crew_of)
+           for did, cid, person, crew_person in placed),
+       (placed, q(e, "SELECT id, station, asked_by, crew_id, crew_person_id FROM desk_items")))
     ck(f"{label}: no 1.x table is left",
        not [t for t in sa.inspect(e).get_table_names() if t in ("usecases", "catalog_sources", "skills",
                                                                 "session_moves", "session_store_copies")])
@@ -550,6 +562,30 @@ def skills_and_drop():
         e.dispose()
 
 
+def desk_crews():
+    print("== the crew of open desk items (TR-1835) ==")
+    # a second open item asked by a station no crew has, and a closed one by the crew's station
+    d = variant(["INSERT INTO desk_items (id, number, project, question, asked_by, state, created_at, station) VALUES "
+                 "('dk_nocrew0001', 2, 'uc_lantern01', 'From nobody?', 'someone-else', 'open', "
+                 "'2026-11-20 11:10:00.000000', 'unknown-build-m1')",
+                 "INSERT INTO desk_items (id, number, project, question, asked_by, state, created_at, station) VALUES "
+                 "('dk_closed0001', 3, 'uc_lantern01', 'Done?', 'lantern-build-m1', 'answered', "
+                 "'2026-11-20 11:20:00.000000', 'lantern-build-m1')"])
+    out = os.path.join(SCRATCH, "out-desk")
+    rc, text = run("--apply", d, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("a cell with an open item no crew asked is moved and verified", rc == 0, text[-1500:])
+    if rc == 0:
+        e = engine_of(out)
+        got = {r[0]: (r[1], r[2]) for r in q(e, "SELECT id, crew_id, crew_person_id FROM desk_items")}
+        ck("the open item a station of the crew asked is placed with that crew",
+           got.get("dk_cc44254c28") == ("c_37927fa14f", "local"), got)
+        ck("the one no crew has a station of keeps none: the console falls back to who put it there",
+           got.get("dk_nocrew0001") == (None, None), got)
+        ck("a closed item is left as it was", got.get("dk_closed0001") == (None, None), got)
+        ck("the script says how many it placed", "placed with the crew that asked them: 1" in text, text[-1500:])
+        e.dispose()
+
+
 def broken():
     print("== a broken rename fails, naming the table ==")
     mod = load_script()
@@ -770,6 +806,7 @@ def main() -> int:
         pull_request_fill()
         skills_and_drop()
         review_fixes()
+        desk_crews()
         broken()
         milestones_done()
     finally:

@@ -70,11 +70,6 @@ const PERMISSION = item("permission", "Permission", "project-y",
 const QUESTION = item("question", "Question for you", "project-y",
   "Which languages first, German or French?", "Asked by the crew, 5 hours ago",
   [act("Answer", true, { href: `/projects/${PID}#desk-D1` })]);
-const CHECK = item("milestone_to_check", "Milestone to check", "project-y, M1: Foundations",
-  "Every ticket of this milestone merged. Try its 2 checks.", "Merged 1 day ago",
-  [act("Accept", true, { do: "accept_milestone", project: PID, milestone: "ms1" }),
-   act("Check it", false, { href: `/projects/${PID}#milestone-ms1` })]);
-
 const CALL_LIST: ProjectCall[] = [
   { ref: "A1", question: "Which date format?", choice: "ISO dates", why: "They sort the same as the text.",
     made: "by the builder, 2 days ago", tickets: ["T6", "T7"] },
@@ -216,7 +211,7 @@ const LONG = make({
 
 const MANY = make({
   name: "project-y", goal: "Publish 1,000 answers to common questions on the docs site.", state: "waiting_on_you",
-  waiting: [REVIEW, CALLS, PERMISSION, QUESTION, CHECK],
+  waiting: [REVIEW, CALLS, PERMISSION, QUESTION],
   moving: Array.from({ length: 5 }, (_, i) => ticket(`T${30 + i}`, `Ticket number ${30 + i} in motion`, i < 2 ? "in review" : "in progress",
     { who: "Builder for M2" })),
   moving_total: 18, total: 60, merged: 30, canceled: 2,

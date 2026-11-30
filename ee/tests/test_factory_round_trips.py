@@ -119,12 +119,10 @@ def group_of(name: str) -> str:
 
 # The project page's waiting list (factory_home.project_waiting, TR-1832): the routes it is measured
 # in, and how many statements it may run there. Each builder reads its own project's rows: the open
-# spec questions, the grants waiting, the open desk, the stations stopped at a prompt, the merge
-# queue's asks, and the crews of the stations that asked on the desk.
+# spec questions, the grants waiting, the open desk (whom an item is from is on the item, TR-1835),
+# the stations stopped at a prompt and the merge queue's asks.
 WAITING = {"project": "p", "project_big": "bp"}
-# TR-1839: the Overview no longer reads milestone check results and acceptances, so the waiting list's
-# "Milestone to check" item reads them itself (two more); TR-1835 removes that item.
-WAITING_BUDGET = {"project": 8, "project_big": 8}
+WAITING_BUDGET = {"project": 5, "project_big": 5}
 
 # Routes allowed to make more round trips on the grown cell, each with why. Empty since TR-1830: every
 # route reads each table once, whatever the size of the cell.
@@ -170,14 +168,15 @@ BUDGET: dict = {
     "capabilities": (2, 2),
     "brain": (5, 5),
     "setup_progress": (10, 10),
-    "home": (20, 20),
+    "home": (18, 18),
     "answers": (5, 5),
     "answer_item": (5, 5),
-    "projects": (19, 21),
+    "projects": (17, 19),
     # TR-1838: the Pull requests box reads the project's rows of the pull request table (one more);
-    # TR-1839: the Milestones box reads its current milestone's own tickets (one more)
-    "project": (26, 26),
-    "project_big": (26, 26),
+    # TR-1839: the Milestones box reads its current milestone's own tickets (one more); TR-1835: the
+    # waiting list reads only what waits, and no milestone checks
+    "project": (21, 21),
+    "project_big": (21, 21),
     "milestone_summary": (12, 12),
     "other_project_summary": (7, 7),
     # TR-1838: the tab reads its pull requests with their tickets in one statement, no ticket list
@@ -190,11 +189,11 @@ BUDGET: dict = {
     "project_merge_queue": (16, 16),
     "project_docs": (7, 7),
     "project_doc_open": (7, 7),
-    "project_tickets": (19, 19),
+    "project_tickets": (16, 16),
     "ticket": (13, 13),
     "ticket_big": (17, 17),
-    "tickets": (19, 19),
-    "tickets_list": (19, 19),
+    "tickets": (16, 16),
+    "tickets_list": (16, 16),
     "reviews": (13, 13),
     "report": (12, 16),
     "crew": (15, 15),
@@ -225,8 +224,8 @@ BUDGET: dict = {
     "me_slack": (3, 3),
     "slack_bot_token": (2, 2),
     "slack_signing_secret": (2, 2),
-    "home_team": (20, 20),
-    "project_tickets_list": (19, 19),
+    "home_team": (18, 18),
+    "project_tickets_list": (16, 16),
     "reviews_project": (13, 13),
     "report_plain": (12, 16),
     "factory_integrations": (4, 4),
