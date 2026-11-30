@@ -315,6 +315,9 @@ async def main():
         last = a.hist("stage")[-1]
         ck("a: history says why, by the merge queue", (last["value"], last["by"], last["reason"])
            == ("review", "merge-queue", f"CI is green again on {a.head[:7]}"), last)
+        row = store.pull_request(a.repo, a.n) or {}
+        ck("a: its pull request waits from that move (in_review_since, TR-1849)",
+           row.get("in_review_since") == last["at"], (row.get("in_review_since"), last["at"]))
         ck("a: the status is written for review", (a.tid, "review") in STATUS, STATUS)
         ck("a: the bounce count still counts the one send-back", store.bounce_of(a.tid)["count"] == 1,
            store.bounce_of(a.tid)["count"])
