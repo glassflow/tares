@@ -223,6 +223,10 @@ def content_checks(label: str, out: str, pg: bool):
        == [("example-org/lantern", 7, "example-org/lantern", "uc_lantern01",
             q(e, "SELECT id FROM tickets WHERE stage = 'review'")[0][0], "a" * 40, None, "open")],
        q(e, "SELECT * FROM pull_requests"))
+    since = q(e, "SELECT p.in_review_since, (SELECT max(h.changed_at) FROM ticket_history h WHERE h.ticket = p.ticket "
+                 "AND h.field = 'stage' AND h.value = 'review') FROM pull_requests p")
+    ck(f"{label}: its in_review_since is its ticket's last move to review in the history (TR-1849)",
+       since and since[0][0] is not None and since[0][0] == since[0][1], since)
     ck(f"{label}: the challenger line DuckDB alone held is in challenges",
        len(q(e, "SELECT 1 FROM challenges WHERE event_type = 'challenge_commit'")) == 1)
     u = q(e, "SELECT cost_usd FROM session_usage WHERE message = 'msg_only_duck'")
@@ -463,7 +467,11 @@ def pull_request_fill():
         "'crew-reviewer', '2026-11-19 10:00:00')",
         "INSERT INTO reviews (id, project, ticket, round, head, verdict, verified, by_station, reviewed_at) "
         "VALUES ('rv_mig000002', 'uc_harbor002', 'tk_harbor0009', 2, '" + "b" * 40 + "', 'pass', 'base only', "
-        "'merge-queue', '2026-11-19 11:00:00')"])
+        "'merge-queue', '2026-11-19 11:00:00')",
+        # the history of a ticket in review: to review, changes, back to review (TR-1849)
+        *[f"INSERT INTO ticket_history (ticket, project, changed_at, field, value) VALUES ('tk_harbor0009', "
+          f"'uc_harbor002', '2026-11-19 {h}:00:00.000000', 'stage', '{v}')"
+          for h, v in (("08", "review"), ("10", "changes"), ("12", "review"), ("13", "holder"))]])
     out = os.path.join(SCRATCH, "out-prs")
     rc, text = run("--apply", d, "--to", out, "--pr-events-since", SINCE, expect=0)
     ck("the cell moves and is verified", rc == 0 and "pull_requests 6" in text, text[-1500:])
@@ -498,6 +506,11 @@ def pull_request_fill():
     rnd = q(e, "SELECT review_round, review_round_verdict, review_round_head FROM pull_requests WHERE number = 9")[0]
     ck("the ticket's standing review round: the reviewer's, over the queue's pass",
        tuple(rnd) == (1, "changes", "b" * 40), rnd)
+    since = {r[0]: r[1] for r in q(e, "SELECT number, in_review_since FROM pull_requests")}
+    ck("in_review_since is the ticket's last move to review in the history (TR-1849), NULL with none",
+       str(since[9]).startswith("2026-11-19 12:00:00")            # the later of two moves
+       and str(since[7]).startswith("2026-11-20 09:00:00")        # the fixture's ticket in review
+       and all(since[k] is None for k in (5, 6, 11, 12)), since)
     e.dispose()
     rc, text = run("--verify", d, "--to", out, "--pr-events-since", SINCE, expect=0)
     ck("--verify passes on it", rc == 0, text[-1500:])
@@ -528,6 +541,14 @@ def pull_request_fill():
     e.dispose()
     rc, text = run("--verify", d, "--to", out, "--pr-events-since", SINCE)
     ck("and when a row lost the title its ticket gave", rc != 0 and "lost the title or size" in text, text[-1500:])
+    e = engine_of(out)
+    with e.begin() as c:
+        c.execute(sa.text("UPDATE pull_requests SET title = 'Lamp' WHERE number = 5"))
+        c.execute(sa.text("UPDATE pull_requests SET in_review_since = '2026-11-19 12:00:00.000000' WHERE number = 12"))
+    e.dispose()
+    rc, text = run("--verify", d, "--to", out, "--pr-events-since", SINCE)
+    ck("and when a row's in_review_since is not its ticket's last move to review (TR-1849)",
+       rc != 0 and "FAIL  pull_requests: in_review_since" in text, text[-1500:])
 
 
 def skills_and_drop():
