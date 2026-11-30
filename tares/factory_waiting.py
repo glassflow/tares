@@ -234,8 +234,8 @@ def review_turn(q: dict, level: str, queue_state: str | None = None) -> str:
 
 def review_split(store, fx, rows: list[dict] | None = None, handovers: dict | None = None
                  ) -> tuple[list[dict], list[dict], list[dict]]:
-    """THE rule for who has each pull request in review (assumption A10, TR-1009): the queue rows
-    (`fx.queue()`) split into (waits for the person, with the crew, nobody is on it), each row
+    """THE rule for who has each pull request in review (assumption A10, TR-1009): the rows of the
+    pull requests in review (factory_reviews.review_rows, TR-1849; `fx.queue()` when none are given) split into (waits for the person, with the crew, nobody is on it), each row
     with `why` in words. A pull request waits for a person when the merge queue merges its
     project at L3-review (merge_queue.autonomy_of: the hand-over's level, else the crew of whoever
     handed it over, under the cell's ceiling; never the viewer's) and the reviewer passed it on its
@@ -302,8 +302,9 @@ def pr_owners(store, rows: list[dict], o=None) -> dict[tuple[str, str], tuple[st
     if not pids:
         return {}
     projects = {p["id"]: p for p in store.list_projects(ids=pids)}
-    tickets = {(pid, factory_mod.label(t)): t for pid, ts in store.tickets_by_project(pids).items() for t in ts}
-    return {(q["project"], q["ticket"]): o.ticket(tickets.get((q["project"], q["ticket"])) or {},
+    # each row carries its own ticket's assignee (factory_reviews.review_rows, TR-1849): no ticket
+    # is read here
+    return {(q["project"], q["ticket"]): o.ticket({"assignee_person_id": q.get("assignee_person_id")},
                                                   projects.get(q["project"]))
             for q in rows}
 
