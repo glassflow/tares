@@ -1,16 +1,19 @@
-"""`tares factory roster` through the dispatcher answers in under 300 ms (TR-951).
+"""What `tares factory roster` costs through the dispatcher (TR-951): the processes it starts and the
+requests it makes, counted; its time, printed.
 
-roster goes dispatcher -> tares.crew.views. The whole path is timed from a
-fresh interpreter: start Python, import tares.cli, resolve the address, dispatch, read the sessions, print
-the roster. Against a throwaway crew (tests/_crew_fake.py): no stations, a fake Claude Code, no Tares.
+roster goes dispatcher -> tares.crew.views. The whole path runs from a fresh interpreter: start Python,
+import tares.cli, resolve the address, dispatch, read the sessions, print the roster. Against a throwaway
+crew (tests/_crew_fake.py): no stations, a fake Claude Code, no Tares.
 
-Five timed runs after one untimed warm-up (the first run reads the modules from disk); the median must
-be under 300 ms (or, on a machine where the dispatcher alone is slow, 6.5 times its median, at most 450 ms) and every run
-must exit 0. The five timings are printed, with the same five for the
-dispatcher alone (`help`, which prints the usage and does nothing else), so a slow machine shows
-where the time goes.
+The gate is a count (TR-1840): every run exits 0 and prints the roster, a roster asks Claude Code for the
+session list once, starts at most SPAWNS processes in all and makes at most REQUESTS requests to Tares.
+The time is printed, not a gate: five timed runs after one untimed warm-up (the first run reads the
+modules from disk), with the same five for the dispatcher alone (`help`, which prints the usage and does
+nothing else), against the limits below, marked "timing, not a gate". With --enforce-timing (on a quiet
+machine, by hand) the limits are checks: the median under 300 ms (or, on a machine where the dispatcher
+alone is slow, 6.5 times its median, at most 450 ms), and the dispatcher's own share under DISPATCH_MS.
 
-Run: .venv/bin/python tests/test_crew_startup_time.py
+Run: .venv/bin/python tests/test_crew_startup_time.py [--enforce-timing]
 """
 import http.server
 import json
@@ -28,7 +31,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from _crew_fake import fake_crew_env  # noqa: E402
+from _timing import timing  # noqa: E402
 
+# The counts (TR-1840): a roster starts Claude Code twice (`claude agents --json` for the session list,
+# `claude --version` for the version it shows) and asks Tares once (/health).
+SPAWNS = 2
+REQUESTS = 1
 LIMIT_MS = 300
 RUNS = 5
 # A slower machine (a CI runner) takes proportionally longer to start Python and import the engine, so the limit
@@ -124,24 +132,44 @@ if os.name == "nt":
 else:
     limit = min(CAP_MS, max(LIMIT_MS, RATIO * statistics.median(d_ms)))
     why = f"{limit:.0f} ms" + ("" if limit == LIMIT_MS else f" ({RATIO} times the dispatcher alone on this slower machine, at most {CAP_MS} ms)")
-ck(f"median of {RUNS} runs of `tares factory roster` is under {why}", statistics.median(ms) < limit,
-   f"median {statistics.median(ms):.0f} ms; dispatcher alone {statistics.median(d_ms):.0f} ms")
+timing(ck, f"median of {RUNS} runs of `tares factory roster` is under {why}", statistics.median(ms) < limit,
+       f"median {statistics.median(ms):.0f} ms; dispatcher alone {statistics.median(d_ms):.0f} ms")
 if statistics.median(ms) >= limit:  # where the time goes, for the log of a slow machine
     # a script file: `python -m cProfile -c` needs Python 3.13
     (T / "roster_main.py").write_text("import sys\nsys.argv = ['tares', 'factory', 'roster']\nfrom tares.cli import main\nmain()\n", encoding="utf-8")
     prof = subprocess.run([sys.executable, "-m", "cProfile", "-s", "cumulative", str(T / "roster_main.py")],
                           capture_output=True, env=ENV, cwd=str(T))
     print("\n".join((prof.stdout + prof.stderr).decode("utf-8", "replace").splitlines()[:45]))
-ck(f"the dispatcher's own share (interpreter, imports, exec) is under {DISPATCH_MS} ms", statistics.median(d_ms) < DISPATCH_MS,
-   f"median {statistics.median(d_ms):.0f} ms")
+timing(ck, f"the dispatcher's own share (interpreter, imports, exec) is under {DISPATCH_MS} ms",
+       statistics.median(d_ms) < DISPATCH_MS, f"median {statistics.median(d_ms):.0f} ms")
 
 # What the time is spent on: each call to Claude Code is a process start (the fake one is a second Python), a
 # third to half of the roster. One `claude agents --json` per roster, not one for adopting and one for listing.
+# Every process the roster starts is noted (subprocess.Popen, in the roster's own interpreter), and every request
+# to Tares (the engine's test hook TARES_URL_LOG).
 calls = Path(ENV["FAKE_CLAUDE_STATE"]) / "calls.jsonl"
 calls.unlink(missing_ok=True)
-subprocess.run(FACTORY, capture_output=True, env=ENV, cwd=str(T))
+spawn_log, url_log = T / "spawns.jsonl", T / "urls.log"
+COUNTED = [sys.executable, "-c",
+           "import json, os, subprocess, sys\n"
+           "_init = subprocess.Popen.__init__\n"
+           "def counted(self, args, *a, **k):\n"
+           "    with open(os.environ['SPAWN_LOG'], 'a', encoding='utf-8') as f:\n"
+           "        f.write(json.dumps(args if isinstance(args, str) else [str(x) for x in args]) + '\\n')\n"
+           "    _init(self, args, *a, **k)\n"
+           "subprocess.Popen.__init__ = counted\n"
+           "sys.argv = ['tares', 'factory', 'roster']\n"
+           "from tares.cli import main\nmain()\n"]
+r = subprocess.run(COUNTED, capture_output=True, text=True, encoding="utf-8", cwd=str(T),
+                   env=dict(ENV, SPAWN_LOG=str(spawn_log), TARES_URL_LOG=str(url_log)))
+ck("the counted roster exits 0 and prints the roster", r.returncode == 0
+   and r.stdout.startswith("crew: crew (orchestrator: crew-orchestrator)"), (r.returncode, r.stdout[:200], r.stderr[-300:]))
 asked = [json.loads(line)["args"] for line in calls.read_text(encoding="utf-8").splitlines() if line.strip()] if calls.is_file() else []
 ck("a roster asks Claude Code for the session list once", asked.count(["agents", "--json"]) == 1, str(asked))
+spawned = [json.loads(line) for line in spawn_log.read_text(encoding="utf-8").splitlines()] if spawn_log.is_file() else []
+ck(f"a roster's process starts: {len(spawned)}, at most {SPAWNS}", len(spawned) <= SPAWNS, str(spawned))
+urls = url_log.read_text(encoding="utf-8").split() if url_log.is_file() else []
+ck(f"a roster's requests to Tares: {len(urls)}, at most {REQUESTS}", len(urls) <= REQUESTS, str(urls))
 
 shutil.rmtree(T, ignore_errors=True)
 print(f"\n{P} passed, {F} failed")
