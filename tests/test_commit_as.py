@@ -70,6 +70,14 @@ USER_FIELDS = {"token", "expires_at", "kind", "login", "name", "email"}
 ACCOUNTS = {"ann@example.com": ("annhub", "Ann Hub", "11+annhub@users.noreply.github.com"),
             "bob.alt@example.com": ("bobhub", "Bob Hub", "bob@users.noreply.github.com"),
             "solo@example.com": ("solohub", "Solo Hub", "solo@users.noreply.github.com")}
+# "how:field", the cloud's answer with one field changed. A display name may be missing from the
+# GitHub account (null, empty, blank); every other change here leaves an answer that cannot be used.
+NAMELESS = ("null:name", "empty:name", "blank:name")
+BAD_FIELDS = ("null:token", "empty:token", "blank:token", "absent:token",
+              "null:login", "empty:login", "absent:login",
+              "null:email", "empty:email", "blank:email", "number:email", "newline:email",
+              "empty:expires_at", "blank:expires_at", "number:expires_at", "newline:expires_at",
+              "absent:name", "number:name", "newline:name", "newline:login")
 
 PASS = FAIL = 0
 
@@ -176,6 +184,13 @@ class Cloud(BaseHTTPRequestHandler):
             answer["expires_at"] = None
         if mode == "extra":
             answer["refresh_token"] = "ghu_in_error_refresh"
+        how, _, field = mode.partition(":")        # "null:name": one field of the answer changed
+        if field:
+            if how == "absent":
+                del answer[field]
+            else:
+                answer[field] = {"null": None, "empty": "", "blank": " \t ", "number": 7,
+                                 "newline": f"{answer[field]}\nx"}[how]
         return self._send(200, answer)
 
 
@@ -340,6 +355,28 @@ def refused_unlinked(r):
             and "Tares bot" in body["detail"])
 
 
+@contextlib.contextmanager
+def quoting_errors():
+    """The real transports fail with an error whose text quotes the whole request: the broker
+    secret, the email and all. Yields the texts raised. The test's own client is not touched."""
+    raised: list = []
+
+    def fail(self, request):
+        raised.append(f"cannot send to {request.url}: {dict(request.headers)} {request.content!r}")
+        raise httpx.ConnectError(raised[-1])
+
+    async def fail_async(self, request):
+        fail(self, request)
+
+    real = httpx.AsyncHTTPTransport.handle_async_request, httpx.HTTPTransport.handle_request
+    httpx.AsyncHTTPTransport.handle_async_request = fail_async
+    httpx.HTTPTransport.handle_request = fail
+    try:
+        yield raised
+    finally:
+        httpx.AsyncHTTPTransport.handle_async_request, httpx.HTTPTransport.handle_request = real
+
+
 # ── scenarios ──────────────────────────────────────────────────────────────────
 
 async def the_choice(cx, store, k, who):
@@ -437,6 +474,15 @@ async def own_token(cx, store, k, who):
     r = await ask(cx, key=k["ann"])
     check("anything else the cloud answers is dropped",
           r.status_code == 200 and set(r.json()) == USER_FIELDS, str(sorted(r.json())))
+    for mode in NAMELESS:
+        STATE["mode"] = mode
+        r = await ask(cx, key=k["ann"])
+        body = r.json()
+        check(f"{mode}: an account with no display name commits under its login",
+              r.status_code == 200 and set(body) == USER_FIELDS and body["name"] == "annhub"
+              and body["login"] == "annhub" and body["token"].startswith("ghu_annhub_")
+              and body["email"] == "11+annhub@users.noreply.github.com",
+              f"{r.status_code} {r.text}")
     STATE["mode"] = "ok"
 
     section("me, not linked")
@@ -500,7 +546,8 @@ async def cloud_failures(cx, store, k):
     section("me, the cloud fails")
     offered()
     for mode in ("401", "503", "500", "404-other", "409", "text", "list", "incomplete",
-                 "blank-login", "newline", "number-token", "no-expiry-field", "redirect", "drop"):
+                 "blank-login", "newline", "number-token", "no-expiry-field", "redirect", "drop",
+                 *BAD_FIELDS):
         STATE["mode"] = mode
         r = await ask(cx, key=k["ann"])
         body = r.json()
@@ -512,6 +559,27 @@ async def cloud_failures(cx, store, k):
         check(f"{mode}: one call, no redirect followed, no bot token",
               len(HITS) == 1 and len(user_calls()) == 1 and not GITHUB_CALLS, str(HITS))
     STATE["mode"] = "ok"
+
+    section("an error that quotes the request")
+    with quoting_errors() as raised:
+        r = await ask(cx, key=k["ann"])
+        check("the token route says the error's type and nothing of its text",
+              r.status_code == 502 and r.json() == {"detail": "could not get your GitHub token: "
+                                                    "could not reach Tares Cloud (ConnectError)"},
+              f"{r.status_code} {r.text}")
+        commit_as._statuses.clear()
+        before = len(CAPTURED.getvalue())
+        r, block = await setup(cx, k["ann_admin"])
+        said = CAPTURED.getvalue()[before:]
+        check("Setup cannot tell, and logs the error's type and nothing of its text",
+              r.status_code == 200 and block["linked"] is None
+              and "[commit as] could not check whether a GitHub account is linked: ConnectError\n"
+              in said and BROKER_SECRET not in said and "ann@example.com" not in said,
+              f"{block} {said[-400:]}")
+        check("(both errors did quote the secret and the email)",
+              len(raised) == 2 and all(BROKER_SECRET in t and "ann@example.com" in t
+                                       for t in raised), str(len(raised)))
+    commit_as._statuses.clear()
 
     section("the broker secret stays on its origin")
     for endpoint, label in ((f"{OTHER}/api/github/user-token", "another port"),
@@ -687,12 +755,21 @@ async def setup_screen(cx, store, k, who):
               block["linked"] is False and len(user_calls()) == 1, f"{block} {HITS}")
         store.update_person(who["ann"], email="ann@example.com", emails=[])
 
+        for mode in NAMELESS:
+            commit_as._statuses.clear()
+            STATE["mode"] = mode
+            _, block = await setup(cx, k["ann_admin"])
+            check(f"{mode}: Setup says linked",
+                  block == {"value": "me", "linked": True, "login": "annhub", "link_url": LINK},
+                  str(block))
+
         cannot = {"value": "me", "linked": None, "login": None, "link_url": LINK}
 
         def said():
             return CAPTURED.getvalue().count("[commit as] could not check")
 
-        for mode in ("401", "503", "500", "404-other", "text", "incomplete", "redirect", "drop"):
+        for mode in ("401", "503", "500", "404-other", "text", "incomplete", "redirect", "drop",
+                     "null:token", "empty:login", "null:email", "absent:name"):
             commit_as._statuses.clear()
             STATE["mode"] = mode
             before = said()
@@ -924,31 +1001,44 @@ async def main():
         await auth_off()
 
 
+def database_tables(path: str):
+    """(table, its rows) of every table of the database a file stands for: a DuckDB or SQLite file,
+    or the Postgres schema a "<file>.pgschema" note names (tests/pg_harness keeps a Store's state
+    there). Nothing for any other file."""
+    if path.endswith(".pgschema"):
+        import psycopg
+        with open(path) as f:
+            schema = f.read().strip()
+        with psycopg.connect(os.environ["TARES_TEST_PG"], autocommit=True) as con:
+            for (t,) in con.execute("SELECT table_name FROM information_schema.tables "
+                                    "WHERE table_schema = %s", [schema]).fetchall():
+                yield t, con.execute(f'SELECT * FROM "{schema}"."{t}"').fetchall()
+        return
+    if path.endswith(".duckdb"):
+        import duckdb
+        con, names = duckdb.connect(path), "SHOW TABLES"
+    elif path.endswith(".sqlite"):
+        con, names = sqlite3.connect(path), "SELECT name FROM sqlite_master WHERE type = 'table'"
+    else:
+        return
+    for (t,) in con.execute(names).fetchall():
+        yield t, con.execute(f'SELECT * FROM "{t}"').fetchall()
+    con.close()
+
+
 def rows_holding(needle: str) -> tuple[int, list]:
     """(tables read, "file:table" of every database row that holds `needle`), over every database
-    under the data folder. Read from a copy: this process still holds the originals open, and a
-    column may be compressed, so a byte search of the file is not enough."""
-    import duckdb
+    of the data folder. Files are read from a copy: this process still holds the originals open,
+    and a column may be compressed, so a byte search of the file is not enough."""
     read, found = 0, []
     copy = os.path.join(tempfile.mkdtemp(prefix="tares-commit-as-copy-"), "data")
     shutil.copytree(DATA, copy)
     for folder, _, files in os.walk(copy):
         for f in files:
-            path = os.path.join(folder, f)
-            if f.endswith(".duckdb"):
-                con = duckdb.connect(path)
-                tables = [t[0] for t in con.execute("SHOW TABLES").fetchall()]
-            elif f.endswith(".sqlite"):
-                con = sqlite3.connect(path)
-                tables = [t[0] for t in con.execute(
-                    "SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()]
-            else:
-                continue
-            for t in tables:
+            for table, rows in database_tables(os.path.join(folder, f)):
                 read += 1
-                if any(needle in str(row) for row in con.execute(f'SELECT * FROM "{t}"').fetchall()):
-                    found.append(f"{f}:{t}")
-            con.close()
+                if any(needle in str(row) for row in rows):
+                    found.append(f"{f.removesuffix('.pgschema')}:{table}")
     return read, found
 
 
@@ -990,8 +1080,14 @@ def leaks():
         others = [f for f in files_holding(needle)
                   if not f.endswith((".duckdb", ".sqlite", ".wal", "-wal", "-shm"))]
         check(f"no file but a database holds {needle}", not others, str(others))
-    check("(the check finds what is there: the broker credential holds its secret)",
-          rows_holding(BROKER_SECRET)[1] and files_holding(BROKER_SECRET))
+    # the two searches find what is there, on whichever database the state is in
+    _, found = rows_holding(BROKER_SECRET)
+    check("(the row search finds the broker secret in its credential)",
+          any(f.endswith(":github_credentials") for f in found), str(found))
+    with open(os.path.join(_TMP, "planted.txt"), "w") as f:
+        f.write("planted-91c7e2")
+    check("(the file search finds a text planted in a file)",
+          files_holding("planted-91c7e2") == ["planted.txt"], str(files_holding("planted-91c7e2")))
 
 
 asyncio.run(main())

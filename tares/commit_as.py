@@ -138,12 +138,16 @@ def _read(r: httpx.Response) -> dict:
         raise NotLinked()
     if r.status_code != 200:
         raise Failed(f"Tares Cloud returned {r.status_code}")
-    texts = ("token", "login", "name", "email")
+    answer = {k: body.get(k) for k in ("token", "login", "name", "email")}
+    name = answer["name"]
+    # a GitHub account need not have a display name, and the cloud passes that on: the login does
+    if "name" in body and (name is None or isinstance(name, str) and not name.strip()):
+        answer["name"] = answer["login"]
     expires = body.get("expires_at")
-    if not all(_text(body.get(k)) for k in texts) or "expires_at" not in body \
+    if not all(_text(v) for v in answer.values()) or "expires_at" not in body \
             or not (expires is None or _text(expires)):
         raise Failed("Tares Cloud's answer was incomplete")
-    return {**{k: body[k] for k in texts}, "expires_at": expires}
+    return {**answer, "expires_at": expires}
 
 
 async def user_token(found: Urls, cred: dict, installation: int, email: str) -> dict:
