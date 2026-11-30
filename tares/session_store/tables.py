@@ -370,6 +370,9 @@ Index("pr_events_at", pr_events.c.at)
 # `review_round`, `review_round_verdict` and `review_round_head` the ticket's standing review round
 # (factory.standing_round: pass, changes or block, on that commit); `read_at` when Tares last read the
 # pull request from GitHub for its ticket and `read_error` why that read failed (NULL when it worked).
+# `in_review_since` is when its ticket last moved to review (TR-1849), what the Reviews page shows the
+# wait from: set by the move (store.add_ticket_history) and when a ticket already in review links the
+# pull request (store.update_ticket); NULL when the ticket never moved to review with a time.
 pull_requests = Table(
     "pull_requests", metadata,
     Column("repo", Text, primary_key=True),
@@ -408,6 +411,7 @@ pull_requests = Table(
     Column("review_round_head", Text),
     Column("read_at", UTCDateTime),
     Column("read_error", Text),
+    Column("in_review_since", UTCDateTime),
 )
 Index("pull_requests_project_state", pull_requests.c.project, pull_requests.c.state)
 Index("pull_requests_ticket", pull_requests.c.ticket)

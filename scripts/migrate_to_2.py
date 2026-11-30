@@ -45,7 +45,8 @@ gets the missing ones from DuckDB; challenger lines and model replies DuckDB hol
 does not are added; `session_usage_hourly` is built again; each milestone's `done_at` is filled from its
 tickets (TR-1839: 2.0 keeps it on every ticket write and never fills it at start), every hand-over is
 marked as the crew's and each ticket's bounce state is filled from its reviews and history (TR-1847, the
-same: 2.0 keeps them on the writes that change them). The platform tables, the move ledgers,
+same: 2.0 keeps them on the writes that change them), and each pull request's `in_review_since` from its
+ticket's last move to review in the history (TR-1849, the same). The platform tables, the move ledgers,
 `catalog_sources`, `skills` and the DuckDB events are left behind.
 
 The rebuild step. What a 2.0 cell writes as each line is stored (the facts and turns of a session,
@@ -1604,6 +1605,11 @@ class Copier:
             say(f"  marked {n(k)} hand-over(s) as the crew's")
             k = fill_bounces(self.out)
             say(f"  filled the bounce state of {n(k)} ticket(s) from their reviews and history")
+            # when each pull request's ticket last moved to review (TR-1849): 2.0 keeps it on the
+            # row with every move, the Reviews page shows the wait from it; 1.61.0 read the history
+            # on each read, so it is filled once here, from the history, never at a 2.0 start
+            k = fill_in_review_since(self.out)
+            say(f"  filled in_review_since of {n(k)} pull request(s) from their tickets' history")
         finally:
             sdb.close()
 
@@ -1646,6 +1652,37 @@ def milestones_done(out: Out) -> dict[str, object]:
             by.setdefault(mid, []).append({"stage": stage, "status": status, "pr": _obj(pr), "at": at})
     return {mid: max((x["at"] for x in ts if x["at"] is not None and count_of(x) != "canceled"), default=None)
             or datetime.now(timezone.utc) for mid, ts in by.items() if milestone_done(ts)}
+
+
+def _entered_review(out: Out):
+    """When each pull request row's ticket last moved to review by the output's history, as a
+    correlated scalar subquery on pull_requests (2.0's store._entered_review)."""
+    p, h = out.t("pull_requests"), out.t("ticket_history")
+    return (select(func.max(h.c.changed_at)).where(h.c.ticket == p.c.ticket, h.c.field == "stage",
+                                                    h.c.value == "review").scalar_subquery())
+
+
+def fill_in_review_since(out: Out) -> int:
+    """Set pull_requests.in_review_since of every row that names a ticket to that ticket's last
+    move to review in ticket_history (NULL when it never moved with a time), once, in one statement.
+    Returns how many rows got a time."""
+    p = out.t("pull_requests")
+    with out.engine.begin() as conn:
+        conn.execute(p.update().where(p.c.ticket.is_not(None)).values(in_review_since=_entered_review(out)))
+        return conn.execute(select(func.count()).select_from(p).where(p.c.in_review_since.is_not(None))).scalar_one()
+
+
+def in_review_since_wrong(out: Out, moved: set) -> list[tuple]:
+    """The rows moved ((repo, number, ticket) in `moved`, still naming that ticket) whose
+    in_review_since is not their ticket's last move to review by the history. 2.0 keeps it with
+    every move, so a cell started on the output still agrees; a row it linked since is its own."""
+    p = out.t("pull_requests")
+    want = _entered_review(out)
+    with out.engine.connect() as c:
+        return [(r[0], int(r[1])) for r in c.execute(
+            select(p.c.repo, p.c.number, p.c.ticket).where(
+                p.c.ticket.is_not(None), ~p.c.in_review_since.is_not_distinct_from(want))
+            .order_by(p.c.repo, p.c.number)) if (r[0], int(r[1]), r[2]) in moved]
 
 
 def fill_milestones_done(out: Out) -> int:
@@ -1861,6 +1898,11 @@ def verify(cell: Cell, out: Out, args, expected: dict | None, rebuilt: set) -> l
         wrong = sorted(want_done ^ have_done)
         fails.append(f"milestones: done_at disagrees with the tickets for {len(wrong)} milestone(s) "
                      f"(first {wrong[0]})")
+    # each pull request waits from its ticket's last move to review (TR-1849)
+    wrong = in_review_since_wrong(out, {(k[0], k[1], r["ticket"]) for k, r in moved.items()})
+    if wrong:
+        fails.append(f"pull_requests: in_review_since is not the ticket's last move to review for "
+                     f"{len(wrong)} row(s) (first {wrong[0]})")
     # every hand-over says who got the project, and each ticket's bounce state is what its reviews
     # and history give (TR-1847)
     ht = out.t("handovers")
