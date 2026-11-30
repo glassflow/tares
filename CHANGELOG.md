@@ -5,6 +5,10 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-30
+
+Tares 2.0: the factory only. The platform, AI SRE, agents, Ask and DuckDB are gone; one store on SQLite or Postgres from a single baseline; every page and the crew's check-in read only what they show, so a cell with thousands of tickets answers as fast as one with ten. A 1.61.0 cell moves once with `scripts/migrate_to_2.py`, or in Tares Cloud with the control plane's move call. No change since 2.0.0-rc.2; the changes are listed under 2.0.0-rc.1 and 2.0.0-rc.2.
+
 ## [2.0.0-rc.2] - 2026-11-30
 
 Tares 2.0, second release candidate. The Reviews page reads the pull requests in review instead of every ticket and its history, the Tickets board filters, counts and pages in SQL and opens on the open tickets, and CI no longer fails on wall-clock times.

@@ -27,7 +27,7 @@ script keeps its state in Postgres.
 
 Run: .venv/bin/python ee/tests/test_brain_remove.py
 """
-import asyncio, os, sys, tempfile, time
+import asyncio, json, os, sys, tempfile, time
 from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -128,6 +128,9 @@ async def main():
         def forgets(source):
             return [c for c in lore.calls("DELETE", "delete_repo") if c.path.endswith("/" + source)]
 
+        def starts_of(source):
+            return [c for c in cp.calls("POST", "start_index") if source in json.dumps(c.json or {})]
+
         print("== no licence ==")
         r = await remove("acme/run")
         ck("no licence: DELETE is 404 as an unmounted route, nothing called", r.status_code == 404 and r.json() == NOT_FOUND
@@ -196,10 +199,16 @@ async def main():
         ck("a row that never got a lore id is just removed: no delete on either side", r.status_code == 200
            and store.get_brain_repo("acme/bare") is None and len(cp.calls("DELETE")) == n and len(lore.calls("DELETE")) == m, f"{r.status_code} {r.text[:200]}")
         s = await connect("acme/nolore", started=False)
+        starts = len(starts_of(s))
         store.update_brain_repo("acme/nolore", {"job_started_at": None})
         r = await remove("acme/nolore")
-        ck("queued and never asked for: nothing to cancel, lore forgets it", r.status_code == 200 and not cancels(s) and len(forgets(s)) == 1
-           and store.get_brain_repo("acme/nolore") is None, f"{r.status_code} {r.text[:200]}")
+        # The background poll runs every 50 ms and starts a queued row that was never asked for, so it may
+        # ask for the Job between the update above and the removal (it did on a slow Postgres runner). A
+        # Job it asked for must be cancelled, once; with none asked for, there is nothing to cancel.
+        restarted = len(starts_of(s)) > starts
+        ck("queued and never asked for: nothing to cancel (or one cancel, when the poll asked for it meanwhile), lore forgets it",
+           r.status_code == 200 and len(cancels(s)) == (1 if restarted else 0) and len(forgets(s)) == 1
+           and store.get_brain_repo("acme/nolore") is None, f"{r.status_code} {r.text[:200]} cancels={len(cancels(s))} restarted={restarted}")
 
         print("== lore answers 409 while its run is live ==")
         s = await connect("acme/retry")
