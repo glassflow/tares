@@ -5,12 +5,18 @@ drives max_bytes/pct_used, the endpoint is a read scope (ingest-only keys are re
 stays fast as the lines grow (no table scan), and transcript lines that fill the limit pause ingest
 (TR-1815). The store is measured at most every `Store.SIZE_FOR` seconds, so a read that must see a
 change waits that long first.
+
+"No table scan" is counted (TR-1840): the daemon notes the statements each measure of the store runs
+(`Store.storage_usage`, what /api/usage reads), and a measure at 5025 lines runs the same statements as
+one at 25, none of them on `session_lines`. The response time is printed, not a gate; --enforce-timing
+makes it a check, on a quiet machine by hand.
 """
 import asyncio, json, os, subprocess, sys, time
 import httpx
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _env import clean_env, remove_db
+from _timing import timing
 
 from tares.daemon import _parse_size
 import tares.store as _store
@@ -45,12 +51,56 @@ def H(tok):
     return {"Authorization": f"Bearer {tok}"}
 
 
+SQL_LOG = os.path.join(os.path.dirname(DB), "usage-sql.log")
+# The daemon, with each measure of the store (Store.storage_usage) noting the statements it runs on its own
+# thread, then a line "--" (USAGE_SQL_LOG; a background measure on another thread notes its own block).
+DAEMON = """
+import os, threading
+log = os.environ.get("USAGE_SQL_LOG")
+if log:
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+    import tares.store as ts
+    here = threading.local()
+
+    @event.listens_for(Engine, "before_cursor_execute")
+    def _seen(conn, cursor, statement, *a):
+        if getattr(here, "block", None) is not None:
+            here.block.append(" ".join(statement.split())[:300])
+
+    real = ts.Store.storage_usage
+
+    def storage_usage(self, *a, **k):
+        here.block = []
+        try:
+            return real(self, *a, **k)
+        finally:
+            with open(log, "a", encoding="utf-8") as f:
+                f.write("".join(x + "\\n" for x in here.block) + "--\\n")
+            here.block = None
+    ts.Store.storage_usage = storage_usage
+from tares.cli import run_daemon
+run_daemon()
+"""
+
+
 def _boot(**extra):
     env = {k: v for k, v in clean_env().items()
            if k not in ("TARES_AUTH_TOKEN", "TARES_MAX_DB_SIZE")}
     env |= {"TARES_HOME": DB, "TARES_PORT": PORT, **extra}
-    return subprocess.Popen([sys.executable, "-c", "from tares.cli import run_daemon; run_daemon()"],
+    return subprocess.Popen([sys.executable, "-c", DAEMON],
                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def last_measure() -> list:
+    """The statements of the last measure of the store that ran any (a measure kept from a moment ago runs none)."""
+    try:
+        text = open(SQL_LOG, encoding="utf-8").read()
+    except OSError:
+        return []
+    blocks = [b.split("\n") for b in text.split("--\n")]
+    ran = [[x for x in b if x] for b in blocks if any(b)]
+    return ran[-1] if ran else []
 
 
 def lines(session, n, size=0):
@@ -84,7 +134,9 @@ async def main():
     B = f"http://127.0.0.1:{PORT}"
 
     # ── no limit configured, auth off ──
-    proc = _boot()
+    if os.path.exists(SQL_LOG):
+        os.remove(SQL_LOG)
+    proc = _boot(USAGE_SQL_LOG=SQL_LOG)
     try:
         if not await _wait(f"{B}/health"):
             ck("daemon up", False); return
@@ -119,14 +171,20 @@ async def main():
             # ── cost must not grow with the event count (counter read, not a scan) ──
             await asyncio.sleep(FRESH)            # both reads measure the store afresh
             t0 = time.perf_counter(); await cx.get(f"{B}/api/usage"); small = time.perf_counter() - t0
+            measure_small = last_measure()
             for k in range(5):
                 await ingest(cx, B, lines(f"big{k}", 1000, size=300), timeout=120)
             await asyncio.sleep(FRESH)
             t0 = time.perf_counter(); u2 = (await cx.get(f"{B}/api/usage")).json()
             big = time.perf_counter() - t0
+            measure_big = last_measure()
             ck("counted the new lines", u2["events"] == 5025, str(u2["events"]))
-            ck("response time flat at 5k events (no scan)", big < max(0.25, small * 5),
-               f"{small*1000:.1f}ms at 25 events -> {big*1000:.1f}ms at 5k")
+            ck(f"a measure of the store runs the same {len(measure_small)} statements at 5k lines as at 25 (no scan)",
+               measure_small and measure_big == measure_small, f"{measure_small} -> {measure_big}")
+            ck("...and none of them reads session_lines", not any("session_lines" in x for x in measure_big),
+               [x for x in measure_big if "session_lines" in x])
+            timing(ck, "response time flat at 5k events", big < max(0.25, small * 5),
+                   f"{small*1000:.1f}ms at 25 events -> {big*1000:.1f}ms at 5k")
     finally:
         proc.terminate(); proc.wait(timeout=10)
 
