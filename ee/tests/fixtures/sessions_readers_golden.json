@@ -1620,26 +1620,7 @@
   "hidden_canceled": 0,
   "limit": 25,
   "me": "p_1",
-  "milestones": [
-   {
-    "id": "ms_1",
-    "name": "M1: first pages",
-    "number": "M1",
-    "project": "uc_readers00"
-   },
-   {
-    "id": "ms_2",
-    "name": "M1: first pages",
-    "number": "M1",
-    "project": "uc_readers01"
-   },
-   {
-    "id": "ms_3",
-    "name": "M1: first pages",
-    "number": "M1",
-    "project": "uc_readers02"
-   }
-  ],
+  "milestones": [],
   "more": false,
   "now": "2026-11-19T12:00:00+00:00",
   "offset": 0,
