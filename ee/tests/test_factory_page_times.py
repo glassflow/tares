@@ -133,7 +133,8 @@ ROUTES = [
     # A ticket and the ticket lists (FactoryTicket.api.ts, FactoryTickets.api.ts)
     ("ticket", "/api/factory/projects/{p}/tickets/{t}", lambda d: d["title"] and d["reviews"]),
     ("ticket_big", "/api/factory/projects/{bp}/tickets/{bt}", lambda d: d["reviews"] and d["history"]),
-    ("tickets", "/api/factory/tickets?sort=open&limit=200", lambda d: len(d["tickets"]) == 200),
+    # the Board shows the open tickets (TR-1850): all of them, up to 200
+    ("tickets", "/api/factory/tickets?sort=open&limit=200", lambda d: d["tickets"] and len(d["tickets"]) == min(200, d["total"])),
     ("tickets_list", "/api/factory/tickets?limit=25", lambda d: len(d["tickets"]) == 25),
     # Reviews, Report, Crew, Docs, People (FactoryReviews.api.ts, FactoryReport.api.ts,
     # FactoryCrew.api.ts, FactoryDocs.api.ts, FactoryPeople.api.ts)

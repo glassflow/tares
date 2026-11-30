@@ -146,8 +146,11 @@ GROWS: dict = {}
 # projects they lead), not the cell.
 # Projects reads the projects, their hand-overs, members and people, and one grouped count of the
 # tickets; Home reads no project row (TR-1831).
+# The Tickets board and its List, of every project and of one (TR-1850), read the page's rows and
+# what they depend on in one statement, never every ticket; the Reviews page reads the pull requests
+# in review with their tickets (TR-1849).
 SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine",
-                 "reviews", "reviews_project"}
+                 "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project"}
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
 _IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
@@ -223,11 +226,13 @@ BUDGET: dict = {
     "project_merge_queue": (16, 16),
     "project_docs": (7, 7),
     "project_doc_open": (7, 7),
-    "project_tickets": (11, 11),
+    # TR-1850: the board reads its counts, its page and the page's dependencies in one statement, and
+    # milestones only of the projects on the page (11 before: every ticket and milestone of the cell)
+    "project_tickets": (10, 10),
     "ticket": (13, 13),
     "ticket_big": (17, 17),
-    "tickets": (11, 11),
-    "tickets_list": (11, 11),
+    "tickets": (10, 10),
+    "tickets_list": (10, 10),
     "reviews": (10, 10),
     "report": (12, 16),
     "crew": (15, 15),
@@ -258,7 +263,7 @@ BUDGET: dict = {
     "me_slack": (3, 3),
     "slack_bot_token": (2, 2),
     "slack_signing_secret": (2, 2),
-    "project_tickets_list": (11, 11),
+    "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
     "report_plain": (12, 16),
     # TR-1845: "mine" reads the project members instead of every ticket of the cell, and the

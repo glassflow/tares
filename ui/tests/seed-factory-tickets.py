@@ -4,7 +4,8 @@ page, group and cap. Invented names only.
     T1 to T12 merged, T13 in progress (a builder, a pull request), T14 in review (the reviewer),
     T15 changes asked (the lead), T16 blocked by T13, T17 to T30 to do (14), T31 canceled.
     T1 is the newest change, T31 the oldest (20 minutes apart).
-  project-y: T1 in progress (a builder), T2 to do, T3 merged; milestone "Faster lists".
+  project-y: T1 in progress (a builder), T2 to do, T3 merged, T4 to T8 to do (older than every ticket
+    of project-x); milestone "Faster lists".
   a project whose name carries markup: one ticket to do whose title carries markup.
   project-w: no tickets.
 Starts a daemon on the scratch data dir with TARES_EDITION=factory (so the cell settles to the
@@ -104,6 +105,10 @@ fast = store.create_milestone(y, "Faster lists")
 ticket(y, "Batch the lists", 5, milestone=fast, stage="doing", status="in_progress", holder="project-y-build-m1", pr=pr(21, "pending"))
 ticket(y, "Round the counts", 70, milestone=fast)
 ticket(y, "Write the guide", 90, milestone=fast, stage="merged")
+# five more to do, older than every ticket of project-x: the default view (open tickets, TR-1850) holds 26,
+# one more than a page of the List
+for n in range(5):
+    ticket(y, f"Sort the list, part {n + 1}", 700 + 10 * n, milestone=fast)
 
 pm = project("project-<i>m</i>", "A project whose name carries markup.")
 ticket(pm, 'Fix <b>bold</b> <img src=x onerror="window.__pwned=1"> in the header', 3)

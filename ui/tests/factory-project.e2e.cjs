@@ -363,8 +363,9 @@ async function waitFor(url, tries = 100) {
     }
     await open(page, y, "", "tickets");
     await T("tickets-count").waitFor();
-    ck("Tickets is kept to this project: no Project filter, every ticket of it",
-       (await T("f-project").count()) === 0 && (await T("f-milestone").isDisabled()) === false && /^11 tickets/.test(await txt(T("tickets-count"))), await txt(T("tickets-count")));
+    // the open tickets first (TR-1850): 9 of its 11, the two merged ones under State
+    ck("Tickets is kept to this project: no Project filter, its open tickets",
+       (await T("f-project").count()) === 0 && (await T("f-milestone").isDisabled()) === false && /^9 open tickets/.test(await txt(T("tickets-count"))), await txt(T("tickets-count")));
     await open(page, y, "", "settings");
     ck("Settings: Read the plan opens the project's docs", (await T("read-plan").getAttribute("href")) === `/projects/${y}/docs`);
     ck("Settings: the tickets live in Tares, and the repo handed over is named",
