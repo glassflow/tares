@@ -48,7 +48,8 @@ const BASE: SettingsPage = {
     how_far: { value: "L4-ship", releases: false, text: "Merges on its own after the crew's review and green checks" },
     release_profile: false,
     builders_max: 4, builders_text: "Up to 4 builders at once",
-    challenger: false, pace: false, pace_text: PACE_OFF,
+    challenger: false, runtime: "claude_code", challenger_required: false, challenger_note: null,
+    pace: false, pace_text: PACE_OFF,
     grants: GRANTS, grants_total: GRANTS.length,
   },
   models: { default_provider: "Anthropic", chosen: true, budget_text: "$38.20 spent so far. Each agent may start up to 50 times a day." },
@@ -110,6 +111,17 @@ const SAMPLES: Record<string, SettingsPage> = {
             grants_total: 3 },
   },
   many: { ...BASE, crew: { ...BASE.crew, grants: MANY, grants_total: MANY.length } },
+  codex: { ...BASE, crew: { ...BASE.crew, runtime: "codex" } },
+  codexon: {
+    ...BASE,
+    crew: { ...BASE.crew, runtime: "codex", challenger: true,
+            challenger_note: "On, but a Codex crew has no second check: the crew's reviewer is the only check before the merge gate. Turn it off, or keep it for a crew on Claude Code." },
+  },
+  codexteam: {
+    ...BASE,
+    crew: { ...BASE.crew, runtime: "codex", challenger: true, challenger_required: true,
+            challenger_note: "Your team requires a second check of every commit, and a Codex crew has none, so yours does not start on Codex. Your team can use Claude Code to meet the requirement." },
+  },
   load: BASE,
   err: BASE,
 };

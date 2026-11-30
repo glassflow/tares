@@ -41,7 +41,7 @@ from pathlib import Path
 import httpx
 import psutil
 
-from . import claude, contract, doctor_codex, doctor_lsp, github_access, proc, state, version
+from . import claude, codex_challenger, contract, doctor_codex, doctor_lsp, github_access, proc, state, version
 from .client import TaresClient, _say as client_say, cksum, key_name, settings_missing
 from .errors import ClaudeNotFoundError, CrewError, JobStateUnreadableError, SessionListUnreadableError
 from .paths import ME, CrewPaths
@@ -608,7 +608,7 @@ class Doctor:
             raw = c.settings_raw()
         except CrewError:
             raw = {}
-        missing = settings_missing(raw)
+        missing = settings_missing(raw, codex=self.codex)
         settings = {}
         try:
             settings = c.crew_settings()
@@ -653,10 +653,14 @@ class Doctor:
                     self.warn(cid, text, fix)
         except Exception:
             pass
-        if not missing and settings.get("challenger") is True and self.codex:   # TR-1599: said, never silently off
-            self.warn("challenger", "challenger is on, but no challenger runs on a Codex station yet: nothing reviews a "
-                      "builder's commits before the crew reviewer does (builders say so in their pull requests)",
-                      "turn it off in the crew settings, or keep it for crews on Claude Code")
+        if self.codex:   # TR-1599, TR-1853: said, never silently off, and never held as met by the second look
+            why = codex_challenger.held(c, raw)
+            if why == codex_challenger.TEAM:
+                self.no("challenger", codex_challenger.refusal(f"{ME} crew up does not start this crew"),
+                        "use a crew on Claude Code, or turn the team's challenger off")
+            elif why == codex_challenger.MINE:
+                self.warn("challenger", f"{codex_challenger.warning()} (builders say so in their pull requests)",
+                          f"{codex_challenger.OFF_HERE}, or keep it for a crew on Claude Code")
         if not missing and settings.get("challenger") is True and not self.codex:   # a Codex crew's codex is checked first
             if shutil.which("codex", path=self.env.get("PATH")):
                 self.ok("codex", "codex (challenger on)")

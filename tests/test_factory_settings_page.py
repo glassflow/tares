@@ -61,6 +61,18 @@ def units():
                              "so builders finish their step and wait.", fs.pace_text(hold))
     ck("no pace text carries an internal word", all(words.offenders(fs.pace_text(p)) == []
                                                     for p in (off, slow, hold)))
+    notes = [fs.challenger_note("codex", True, False), fs.challenger_note("codex", True, True)]
+    ck("the Second check row on Codex (TR-1853): no note when it is off, nor on Claude Code",
+       fs.challenger_note("codex", False, False) is None and fs.challenger_note("claude_code", True, True) is None
+       and fs.challenger_note("", True, False) is None)
+    ck("on with the person's own setting: the reviewer is the only check, and it can be turned off",
+       "a Codex crew has no second check" in notes[0] and "reviewer is the only check before the merge gate" in notes[0]
+       and "Turn it off" in notes[0], notes[0])
+    ck("on with the team's: it requires it, the crew does not start on Codex, Claude Code meets it",
+       notes[1].startswith("Your team requires a second check") and "does not start on Codex" in notes[1]
+       and "Claude Code to meet the requirement" in notes[1], notes[1])
+    ck("no note carries an internal word, a dash or the second look",
+       all(words.offenders(n) == [] and "\u2014" not in n and "second look" not in n.lower() for n in notes), notes)
     m = fs.GRANT_LINE.match('- "may merge, (not) this" (2026-10-30)')
     ck("a grant line is its words and its day", m and m.groups() == ("may merge, (not) this", "2026-10-30"),
        m and m.groups())
@@ -206,6 +218,48 @@ async def main():
                and a["edition"]["label"] == "AI SRE" and a["edition"]["other"]["value"] == "factory", a["edition"])
             await cx.put("/api/settings/edition", json={"edition": "factory"})
             clean("the whole page", a)
+
+            print("== a factory whose crews start on Codex (TR-1853) ==")
+            s = (await cx.get("/api/crew/settings")).json()
+            ck("the cell's own credential: its settings are the team's value, nothing holds it",
+               s["challenger"] is True and s["team_requires"] == [], s)
+            c = (await cx.get("/api/factory/settings")).json()["crew"]
+            ck("on Claude Code the console words the row itself: no note",
+               c["runtime"] == "claude_code" and c["challenger_note"] is None and c["challenger_required"] is False, c)
+            r = await cx.put("/api/factory/integrations/runtime", json={"name": "codex"})
+            ck("the factory's runtime set to Codex", r.status_code == 200, r.text)
+            c = (await cx.get("/api/factory/settings")).json()["crew"]
+            ck("on Codex with the second check on: the note says the reviewer is the only check",
+               c["runtime"] == "codex" and c["challenger"] is True and c["challenger_required"] is False
+               and "the crew's reviewer is the only check before the merge gate" in (c["challenger_note"] or ""), c)
+            # a second person is a team's (a licensed cell's seat): made here as the store makes one
+            pid = store.create_person("Pat", "pat@example.test", None, None, False, via="admin")["id"]
+            pat = (await cx.post("/api/keys", json={"name": "pat", "scopes": ["admin"], "person_id": pid})).json()
+            async with mk(pat["secret"]) as px:
+                s = (await px.get("/api/crew/settings")).json()
+                ck("a person under the team's challenger: team_requires names it",
+                   s["challenger"] is True and s["team_requires"] == ["challenger"], s)
+                c = (await px.get("/api/factory/settings")).json()["crew"]
+                ck("and the page says the team requires it, and that Claude Code meets it",
+                   c["challenger_required"] is True and (c["challenger_note"] or "").startswith("Your team requires"), c)
+                r = await px.put("/api/crew/settings", json={"builders_max": 2})
+                ck("a PUT answers with team_requires too", r.status_code == 200
+                   and r.json()["team_requires"] == ["challenger"], r.text)
+                r = await px.put("/api/crew/settings", json={"challenger": False})
+                ck("and the person still cannot turn it off", r.status_code == 400 and "looser" in r.text, r.text)
+            await cx.put("/api/crew/settings", json={"challenger": False})
+            async with mk(pat["secret"]) as px:
+                s = (await px.get("/api/crew/settings")).json()
+                ck("the team turns it off: nothing holds the person", s["team_requires"] == [] and not s["challenger"], s)
+                r = await px.put("/api/crew/settings", json={"challenger": True})
+                c = (await px.get("/api/factory/settings")).json()["crew"]
+                ck("their own setting on: the page warns, and does not say the team requires it",
+                   r.status_code == 200 and c["challenger"] is True and c["challenger_required"] is False
+                   and (c["challenger_note"] or "").startswith("On, but"), c)
+            c = (await cx.get("/api/factory/settings")).json()["crew"]
+            ck("on Codex with it off: no note, so the row is not offered", c["challenger"] is False
+               and c["challenger_note"] is None, c)
+            await cx.put("/api/factory/integrations/runtime", json={"name": "claude_code"})
 
             print("== a read key ==")
             adm = (await cx.post("/api/keys", json={"name": "owner", "scopes": ["admin"]})).json()

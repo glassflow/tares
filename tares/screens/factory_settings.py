@@ -26,6 +26,7 @@ from .. import providers as providers_mod
 from .. import builtin_agents
 from .. import factory_tools
 from ..envelope import now_utc
+from ..integrations import resolve
 from ..factory_home import _count, _dt, _how_far, for_caller, plain_ago
 from .factory_docs import ago
 
@@ -58,6 +59,19 @@ def pace_text(p: dict) -> str:
     do = ("builders finish their step and wait" if p.get("level") == 2
           else "no new builder starts")
     return f"Pacing is on, and {' and '.join(causes)}, so {do}."
+
+
+def challenger_note(runtime: str, on: bool, required: bool) -> str | None:
+    """The Second check row on a factory whose crews start on Codex, where no second check happens (TR-1853):
+    None when it is off (the row is not shown there), else what it means. `required`: the team's value holds the
+    caller to it. None on Claude Code, where the console words the row itself."""
+    if runtime != "codex" or not on:
+        return None
+    if required:
+        return ("Your team requires a second check of every commit, and a Codex crew has none, so yours does not "
+                "start on Codex. Your team can use Claude Code to meet the requirement.")
+    return ("On, but a Codex crew has no second check: the crew's reviewer is the only check before the merge gate. "
+            "Turn it off, or keep it for a crew on Claude Code.")
 
 
 def register(app, store, h, ctx):
@@ -142,6 +156,12 @@ def register(app, store, h, ctx):
         keys = [k for k in safe(store.list_api_keys, []) or []
                 if not k.get("revoked_at") and k.get("project") not in hidden]
         team = _text(os.getenv("TARES_WORKSPACE_URL"))
+        from ..factory_api import team_requires   # factory_api imports the screens' neighbours
+        person = h.current_person(request)
+        own = bool(person and person.get("id") and person.get("id") != "local")
+        required = "challenger" in safe(lambda: team_requires(store, person, own and h.is_system(request)), [])
+        runtime = safe(lambda: resolve.effective("runtime", None, store=store).integration, "claude_code")
+        challenger = bool(s.get("challenger"))
         return {
             "can_change": can_change,
             "morning": safe(ctx.morning.page, None),
@@ -152,7 +172,10 @@ def register(app, store, h, ctx):
                 "release_profile": bool(_text(s.get("release_profile"))),
                 "builders_max": builders,
                 "builders_text": f"Up to {_count(builders, 'builder')} at once",
-                "challenger": bool(s.get("challenger")),
+                "challenger": challenger,
+                "runtime": runtime,
+                "challenger_required": required,
+                "challenger_note": challenger_note(runtime, challenger, required),
                 "pace": bool(s.get("pace")),
                 "pace_text": pace_text(pace),
                 "grants": given, "grants_total": total,
