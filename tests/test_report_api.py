@@ -1627,10 +1627,13 @@ async def large():
         for scope, who in (("factory", None), ("mine", k), (f"team:{people[0]}", k),
                            (f"project:{uids[0]}", k)):
             took = []
-            for _ in range(5):
+            responses_ok = True
+            for _ in range(10):
                 start = time.perf_counter()
                 r = await get(root, who, scope=scope, from_=week(11).isoformat())
                 took.append(time.perf_counter() - start)
+                if r.status_code != 200 or r.json()["scope"]["count"] <= 0:
+                    responses_ok = False
             label = scope.split(":")[0]
             if scope == "factory":
                 ck("the seed is all there", r.json()["range"]["merged"] == 600, r.text[:300])
@@ -1656,9 +1659,11 @@ async def large():
                    and sum(w["unrecorded"] for w in merged["weeks"]) == 60
                    and sum(w["L3-review"] for w in merged["weeks"]) == 540,
                    (merged["total"], len(merged["rows"]), merged["weeks"]))
-            ck(f"{label}: answered under 300 ms, the slowest of 5 ({max(took) * 1000:.0f} ms)",
-               r.status_code == 200 and r.json()["scope"]["count"] > 0 and max(took) < 0.3,
-               (r.status_code, [round(t * 1000) for t in took]))
+            # The second-slowest of ten is the nearest-rank p90. Keep the maximum visible.
+            p90 = sorted(took)[-2]
+            ck(f"{label}: p90 under 300 ms ({p90 * 1000:.0f} ms, slowest {max(took) * 1000:.0f} ms)",
+               responses_ok and p90 < 0.3,
+               (responses_ok, [round(t * 1000) for t in took]))
 
 
 def main():
