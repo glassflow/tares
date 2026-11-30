@@ -141,11 +141,11 @@ def install(app: FastAPI, deps: Deps) -> None:
         if method == "PUT" and path == "/api/crew/codex-limits":
             return "ingest"  # a crew's own reading of its Codex account's limits (TR-1597), as its
                              # Claude plan reading comes in over /ingest/claude_code. A read key is refused
-        if (method == "PUT" and path == "/api/crew/settings") or (
+        if (method == "PUT" and path in ("/api/crew/settings", "/api/factory/setup/commit-as")) or (
                 method == "POST" and _PERSONAL_LINES.match(path)):
-            return "ingest"  # a person's own crew settings and personal docs (TR-624): the
-                             # handler decides whose, from the credential's person. A read key
-                             # is refused here; admin implies ingest
+            return "ingest"  # a person's own crew settings, Commit as (TR-1426) and personal docs
+                             # (TR-624): the handler decides whose, from the credential's person.
+                             # A read key is refused here; admin implies ingest
         # /api/settings holds instance credentials (the Anthropic key): admin even to READ, since
         # a read tells you whether and where a credential is configured.
         if path in ("/api/factory/settings", "/api/factory/setup"):

@@ -985,6 +985,128 @@ async function waitFor(url, tries = 100) {
       await ctx.close();
     }
 
+    // "Commit as" (TR-1426), with GitHub. The seeded cell has no link address, so its own answer offers the bot only; the
+    // states Tares Cloud adds are put into that answer here, and the save is answered here too, to see what it sends.
+    console.log("== commit as ==");
+    {
+      const { ctx, page, writes } = await newPage(1440);
+      const select = page.getByTestId("commit-as-select");
+      const options = async () => {
+        await select.click();
+        const all = (await page.getByRole("option").allInnerTexts()).map((t) => t.trim()).join(" | ");
+        await page.keyboard.press("Escape");
+        await page.getByRole("option").first().waitFor({ state: "detached" });
+        return all;
+      };
+      const pick = async (name) => {
+        await select.click();
+        await page.getByRole("option", { name, exact: true }).click();
+        await settle(page);
+      };
+      const own = (await read(page)).tools.github.commit_as;
+      ck("a cell with no link address answers the bot, with nothing to link",
+        own.value === "bot" && own.linked === false && own.login === null && own.link_url === null, JSON.stringify(own));
+      await open(page, "github");
+      await page.getByTestId("commit-as").waitFor();
+      ck("so the row shows only the bot", (await text(select)) === "The Tares bot" && (await options()) === "The Tares bot"
+         && (await page.getByTestId("commit-as-link").count()) === 0 && (await page.getByTestId("commit-as-unchecked").count()) === 0
+         && (await page.getByTestId("commit-as-gone").count()) === 0);
+
+      let state = null, refusal = "", reads = 0, sent = "";
+      await page.route("**/api/factory/setup", async (r) => {
+        const d = await (await r.fetch()).json();
+        d.tools.github.commit_as = { ...state };
+        reads++;
+        await r.fulfill({ json: d });
+      });
+      await page.route("**/api/factory/setup/commit-as", async (r) => {
+        if (refusal) return r.fulfill({ status: 409, json: { detail: refusal } });
+        state.value = r.request().postDataJSON().value;
+        return r.fulfill({ json: { value: state.value } });
+      });
+      await page.route("https://connect.example.test/**", (r) => { sent = r.request().url(); return r.fulfill({ contentType: "text/html", body: "<p>link page</p>" }); });
+      const show = async (next) => { state = next; await open(page, null, "/setup?step=github"); await page.getByTestId("commit-as").waitFor(); };
+      const link = "https://connect.example.test/github/signin?workspace=northwind";
+
+      await show({ value: "bot", linked: true, login: "octo-dev", link_url: link });
+      ck("a linked account is offered by name, with nothing to link", (await options()) === "The Tares bot | Me (octo-dev)"
+         && (await page.getByTestId("commit-as-link").count()) === 0);
+      const before = reads;
+      writes.length = 0;
+      await pick("Me (octo-dev)");
+      ck("choosing me saves it", writes.length === 1 && writes[0].method === "PUT" && writes[0].path === "/api/factory/setup/commit-as"
+         && JSON.stringify(writes[0].body) === '{"value":"me"}', JSON.stringify(writes));
+      ck("and reads the cell again", reads === before + 1 && (await text(select)) === "Me (octo-dev)", `${reads - before} ${await text(select)}`);
+      await pick("The Tares bot");
+      ck("and so does going back to the bot", writes.length === 2 && JSON.stringify(writes[1].body) === '{"value":"bot"}' && (await text(select)) === "The Tares bot",
+         JSON.stringify(writes));
+      refusal = "This cell cannot commit as you.";
+      await pick("Me (octo-dev)");
+      ck("a refused save says why and keeps the saved choice", (await text(page.getByTestId("commit-as-error"))) === refusal
+         && (await text(select)) === "The Tares bot", await text(page.getByTestId("commit-as")));
+      refusal = "";
+      await checkWords(page, ck, "commit as, linked");
+      await shot(page, "commit-as-linked-1440.png");
+
+      writes.length = 0;
+      await show({ value: "me", linked: null, login: null, link_url: link });
+      ck("a link that could not be checked is said plainly, and the choice stays", (await text(select)) === "Me"
+         && (await text(page.getByTestId("commit-as-unchecked"))) === "Tares could not check the link to your GitHub just now. Your choice stays as it is."
+         && (await page.getByTestId("commit-as-link").count()) === 0 && writes.length === 0, await text(page.getByTestId("commit-as")));
+      await checkWords(page, ck, "commit as, not checked");
+
+      await show({ value: "me", linked: false, login: null, link_url: link });
+      ck("me without a linked account says the crew gets no token", (await text(select)) === "Me"
+         && (await text(page.getByTestId("commit-as-unlinked"))).includes("until you link it")
+        && (await page.getByTestId("commit-as-gone").count()) === 0, await text(page.getByTestId("commit-as")));
+      await checkWords(page, ck, "commit as, me not linked");
+
+      writes.length = 0;
+      await show({ value: "me", linked: false, login: null, link_url: null });
+      ck("a saved me with no connection left stays listed, beside the bot",
+        (await text(select)) === "Me" && (await options()) === "The Tares bot | Me", await text(page.getByTestId("commit-as")));
+      ck("and says the crew gets no token, with nothing to link",
+        (await text(page.getByTestId("commit-as-gone"))) === "No GitHub connection through Tares Cloud is left, so your crew gets no GitHub token while this is Me. Choose the Tares bot, or connect GitHub through Tares Cloud again."
+        && (await page.getByTestId("commit-as-link").count()) === 0 && (await page.getByTestId("commit-as-unlinked").count()) === 0
+        && (await page.getByTestId("commit-as-unchecked").count()) === 0 && writes.length === 0, await text(page.getByTestId("commit-as")));
+      await pick("The Tares bot");
+      ck("choosing the bot there saves it", writes.length === 1 && writes[0].method === "PUT"
+        && JSON.stringify(writes[0].body) === '{"value":"bot"}', JSON.stringify(writes));
+      ck("and the row is then as on any cell without me", (await text(select)) === "The Tares bot" && (await options()) === "The Tares bot"
+        && (await page.getByTestId("commit-as-gone").count()) === 0, await text(page.getByTestId("commit-as")));
+
+      await show({ value: "bot", linked: false, login: null, link_url: link });
+      ck("not linked: the bot only, and a button to link", (await options()) === "The Tares bot"
+         && (await text(page.getByTestId("commit-as-link"))) === "Link your GitHub" && (await page.getByTestId("commit-as-unlinked").count()) === 0);
+      await shot(page, "commit-as-unlinked-1440.png");
+      await page.getByTestId("commit-as-link").click();
+      await page.waitForURL((u) => u.hostname === "connect.example.test");
+      const to = new URL(sent), back = new URL(to.searchParams.get("return") || BASE);
+      ck("Link your GitHub opens the link page in this window, keeps its query and says where to come back to",
+        to.pathname === "/github/signin" && to.searchParams.get("workspace") === "northwind" && back.origin === BASE
+        && back.pathname === "/setup" && back.searchParams.get("step") === "github", sent);
+      await ctx.close();
+    }
+    await widths("commit as, no connection left", async ({ page }, width, name) => {
+      await page.route("**/api/factory/setup", async (r) => {
+        const d = await (await r.fetch()).json();
+        d.tools.github.commit_as = { value: "me", linked: false, login: null, link_url: null };
+        await r.fulfill({ json: d });
+      });
+      await open(page, null, "/setup?step=github");
+      await page.getByTestId("commit-as-gone").waitFor();
+      ck(`${name}: no sideways scroll`, (await overflow(page)) <= 0, String(await overflow(page)));
+      await checkWords(page, ck, name);
+      await shot(page, `commit-as-gone-${width}.png`);
+    });
+    await sampleState("commit as, not linked", "commit-as-cloud", "/setup?step=github&sample=cloud", async (page, width, name) => {
+      ck(`${name}: the button to link`, (await page.getByTestId("commit-as-link").isVisible()));
+    });
+    await sampleState("commit as, a long name", "commit-as-long", "/setup?step=github&sample=long", async (page, width, name) => {
+      ck(`${name}: the account is named`, (await text(page.getByTestId("commit-as-select"))) === "Me (northwind-platform-engineering-lead-42)",
+        await text(page.getByTestId("commit-as-select")));
+    });
+
     // where /setup opens from: the Setup card on top of the menu, while setup is not done
     console.log("== entry points ==");
     {
