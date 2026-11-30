@@ -34,6 +34,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Body, HTTPException, Request
 
 from .factory_api import caller
+from .deps import Deps
 
 KEY_ENV = "TARES_SECRETS_KEY"
 NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
@@ -148,15 +149,11 @@ def listing(store, uid: str) -> dict:
                          "readable": unseal(r["value"]) is not None} for r in rows]}
 
 
-def page_listing(store, h, p: dict, request) -> dict | None:
-    """For the project page's one read: the listing for a member, None for anyone else."""
-    return listing(store, p["id"]) if is_member(store, h, p, request) else None
-
-
 # ---------- the routes ----------
 
 
-def register(app, store, h):
+def register(app, h: Deps):
+    store = h.store
     def refuse(code: int, message: str):
         raise HTTPException(status_code=code, detail=message)
 

@@ -1,9 +1,6 @@
-import { countLine } from "@/components/ProgressRing";
 import type { StartBlock, StartStep } from "../StartChecklist.api";
-import type { HomeCrew, HomeCrewMember, HomeData, HomeItem, HomeOnboarding, HomeProject, OnboardingMember } from "./home.types";
+import type { HomeCrew, HomeCrewMember, HomeData, HomeItem, HomeOnboarding, OnboardingMember } from "./home.types";
 
-/** A row's ticket counts with their line, as the server sends them. */
-const counted = <T extends { merged: number; total: number }>(c: T) => ({ ...c, label: countLine(c) });
 
 // Sample bodies of the factory home, in the shape of GET /api/home. They show only behind the
 // sample flag (src/editions/sample.ts), never on a live cell. Every name here is invented.
@@ -56,38 +53,6 @@ const BUSY_WAITING: HomeItem[] = [
   }),
 ];
 
-export function project(id: string, over: Partial<HomeProject>): HomeProject {
-  return {
-    id, name: id, goal: "", state: "building", state_label: "Building", milestone: null,
-    tickets: counted({ merged: 0, closed: 0, queued: 0, stuck: 0, total: 0 }), repos: [], builders: 1, last_activity_at: null,
-    last_activity: null, meta: "", can_close: false, ...over,
-  };
-}
-
-const BUSY_PROJECTS: HomeProject[] = [
-  project("project-x", {
-    goal: "Publish 1,000 answer articles on the docs site.", meta: "Started 12 days ago",
-    milestone: "Now on M4: 1,000 articles live", tickets: counted({ merged: 15, closed: 0, queued: 3, stuck: 1, total: 21 }),
-  }),
-  project("docs-site", {
-    goal: "Give the console an edition for each kind of team.", meta: "Started 4 days ago",
-    milestone: "Now on M1: Foundations", tickets: counted({ merged: 34, closed: 0, queued: 22, stuck: 1, total: 61 }),
-  }),
-  project("project-y", {
-    goal: "Let a team share one crew.", state: "ready_to_close", state_label: "Ready to close",
-    meta: "Ready for 3 days", milestone: "All milestones done", tickets: counted({ merged: 27, closed: 0, queued: 0, stuck: 0, total: 27 }),
-    builders: 0, can_close: true,
-  }),
-  project("project-z", {
-    goal: "Show every pull request in one list.", state: "waiting_on_you", state_label: "Waiting for you",
-    meta: "Planned 1 day ago", milestone: "3 milestones", tickets: counted({ merged: 0, closed: 0, queued: 0, stuck: 0, total: 9 }), builders: 0,
-  }),
-  project("project-w", {
-    goal: "Move the settings page to the new layout.", state: "not_started", state_label: "Not started",
-    meta: "Planned 5 days ago", milestone: "2 milestones", tickets: counted({ merged: 0, closed: 0, queued: 0, stuck: 0, total: 0 }), builders: 0,
-  }),
-];
-
 const MEMBERS: HomeCrewMember[] = [
   { station: "crew-lead", role: "orchestrator", name: "Lead", state: "idle", since: "1 minute ago",
     doing: "Waiting for work", memory_pct: 82, memory: "memory 82% full" },
@@ -122,7 +87,7 @@ const BASE: HomeData = {
   edition: "factory",
   headline: "4 things wait for you. 2 projects are building and 1 is ready to close.",
   waiting_for_you: BUSY_WAITING, waiting_total: BUSY_WAITING.length,
-  projects: BUSY_PROJECTS, finished_count: 4, crew: CREW, plan: PLAN, now: NOW,
+  project_count: 5, finished_count: 4, crew: CREW, plan: PLAN, now: NOW,
 };
 
 const LONG_GOAL =
@@ -154,7 +119,7 @@ export const busy: HomeData = BASE;
 export const empty: HomeData = {
   ...BASE,
   headline: "No projects yet. Start one and hand it to the crew.",
-  waiting_for_you: [], waiting_total: 0, projects: [], finished_count: 0,
+  waiting_for_you: [], waiting_total: 0, project_count: 0, finished_count: 0,
   crew: {
     ...CREW, running: false, heard_at: null, heard: null, summary: "Not running",
     members: [{ station: "crew-lead", role: "orchestrator", name: "Lead", state: "ended", since: "",
@@ -173,7 +138,7 @@ export const crewQuiet: HomeData = {
 export const nothingWaiting: HomeData = {
   ...BASE,
   headline: "The crew is working on 5 tickets. Nothing waits for you.",
-  waiting_for_you: [], waiting_total: 0, projects: BUSY_PROJECTS.slice(0, 2),
+  waiting_for_you: [], waiting_total: 0, project_count: 2,
 };
 
 export const manyWaiting: HomeData = {
@@ -192,13 +157,7 @@ export const longGoals: HomeData = {
     }),
   ],
   waiting_total: 1,
-  projects: [
-    project(LONG_NAME, {
-      name: LONG_NAME, goal: LONG_GOAL, meta: "Started 12 days ago",
-      milestone: "Now on M1: A very long milestone name that should wrap and never push the bar out of its card",
-      tickets: counted({ merged: 3, closed: 0, queued: 10, stuck: 1, total: 15 }),
-    }),
-  ],
+  project_count: 1,
 };
 
 // The first-run steps, as the daemon words them (tares/start_steps.py): four steps, done ones in place

@@ -1,12 +1,13 @@
-"""A hook starts fast: `tares hook ship --dry-run` stays under 400 ms, and starting it loads
-nothing heavy (TR-1068).
+"""A hook starts fast: starting `tares hook ship --dry-run` loads nothing heavy (TR-1068).
 
 A hook runs at every tool call, so the start of `tares hook` must not pull in DuckDB, FastAPI, yaml,
-httpx or the daemon. This runs the command 7 times in a fresh interpreter, takes the median wall
-time and fails above LIMIT_MS, printing the time. It also imports tares.cli and tares.crew.hooks in
-one interpreter and fails when any heavy module appears in sys.modules.
+httpx or the daemon. This imports tares.cli and tares.crew.hooks in one interpreter, and runs the
+command through main(), and fails when any heavy module appears in sys.modules: that is the gate.
+It also runs the command 7 times in a fresh interpreter and prints the median wall time against
+LIMIT_MS, marked "timing, not a gate" (TR-1840); --enforce-timing makes it a check, on a quiet
+machine by hand.
 
-Run: python tests/test_hook_start.py
+Run: python tests/test_hook_start.py [--enforce-timing]
 """
 import os
 import statistics
@@ -17,6 +18,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _timing import timing  # noqa: E402
 LIMIT_MS = 400
 RUNS = 7
 
@@ -45,7 +48,8 @@ for _ in range(RUNS):
         break
 med = statistics.median(times)
 print(f"  `tares hook ship --dry-run`: median {med:.0f} ms over {len(times)} runs (min {min(times):.0f}, max {max(times):.0f}); limit {LIMIT_MS} ms")
-ck(f"the median start is under {LIMIT_MS} ms (it was {med:.0f} ms)", r.returncode == 0 and med < LIMIT_MS, (r.returncode, med))
+ck("`tares hook ship --dry-run` exits 0 every run", r.returncode == 0, (r.returncode, r.stderr[-300:]))
+timing(ck, f"the median start is under {LIMIT_MS} ms (it was {med:.0f} ms)", med < LIMIT_MS, med)
 
 print("imports")
 HEAVY = ["duckdb", "fastapi", "starlette", "uvicorn", "yaml", "httpx", "pydantic", "psutil", "keyring",

@@ -3,9 +3,8 @@
 One read answers the whole page about one ticket: its state, milestone, who works on it, what it
 depends on and what waits for it, its pull request, every review round with its findings, the
 checks, the calls and decisions, its history and its working notes. Nothing in the answer may name
-a station, a session or a folder of the crew's machine (the terminal command that opens the
-builder's session is the one place a station name appears), and every shown word passes the
-edition words list.
+a station, a session or a folder of the crew's machine, who holds it comes from the station's name
+with no crew session read (TR-1837), and every shown word passes the edition words list.
 
 Run: .venv/bin/python tests/test_factory_ticket_page.py
 """
@@ -26,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-ticket-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-ticket"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -75,7 +74,7 @@ async def main():
 
     def project(name, factory=True):
         uid = f"uc_{name.replace('-', '')}"
-        store.create_project(uid, "custom", name, {}, goal="A project for the test")
+        store.create_project(uid, name, goal="A project for the test")
         if factory:
             store.set_project_kind(uid, "software_factory")
         return uid
@@ -207,7 +206,7 @@ async def main():
             ck("the top level has exactly the fields of the page",
                set(a) == {"ref", "title", "state", "state_label", "milestone", "in", "url", "who",
                           "depends_on", "blocks", "pr", "reviews", "checks", "calls", "decisions",
-                          "history", "notes", "terminal", "project", "now", "blocked_reason"}, sorted(a))
+                          "history", "notes", "project", "now", "blocked_reason"}, sorted(a))
             ck("identity and state in words", a["ref"] == "T2" and a["title"] == "Add the footer"
                and a["state"] == "changes_asked" and a["state_label"] == "Changes asked",
                [a["ref"], a["state"], a["state_label"]])
@@ -286,21 +285,23 @@ async def main():
             ck("the working notes, the folder swapped", a["notes"] == f"## Progress\n\nThe footer is built in {REPO}/src.\n",
                a["notes"])
 
-            print("== the terminal command ==")
+            print("== who holds it, from the station's name, and no session command (TR-1837) ==")
             store.set_session_state("sess-b1", "working", None, now_utc())
-            a = (await cx.get(f"/api/factory/projects/{px}/tickets/T2")).json()
-            ck("offered while a builder works on the ticket",
-               a["terminal"] == [{"label": "Open the builder's session",
-                                  "command": factory_mod.attach_command(BUILDER)}], a["terminal"])
-            store.set_session_state("sess-b1", "ended", None, now_utc())
-            a = (await cx.get(f"/api/factory/projects/{px}/tickets/T2")).json()
-            ck("not offered once the builder's session ended", a["terminal"] == [], a["terminal"])
-            store.set_session_state("sess-b1", "working", None, now_utc())
+            asked = []
+            real_sessions = store.station_sessions
+            store.station_sessions = lambda *a_, **k_: asked.append(1) or real_sessions(*a_, **k_)
+            try:
+                a = (await cx.get(f"/api/factory/projects/{px}/tickets/T2")).json()
+            finally:
+                store.station_sessions = real_sessions
+            ck("a ticket a builder works on: Builder for M1, no command that opens its session, no session read",
+               a["who"] == "Builder for M1" and "terminal" not in a and "crew attach" not in json.dumps(a)
+               and asked == [], [a["who"], sorted(a), len(asked)])
             t1_ = (await cx.get(f"/api/factory/projects/{px}/tickets/T1")).json()
-            ck("not offered for a merged ticket, which nobody works on", t1_["terminal"] == [] and t1_["who"] == "Builder for M1"
+            ck("a merged ticket keeps the builder who finished it", t1_["who"] == "Builder for M1"
                and t1_["state_label"] == "Merged" and t1_["pr"]["state_text"] == "merged", t1_)
             t3_ = (await cx.get(f"/api/factory/projects/{px}/tickets/T3")).json()
-            ck("not offered when the lead holds the ticket", t3_["terminal"] == [] and t3_["who"] == "Lead"
+            ck("the lead holds this one", t3_["who"] == "Lead"
                and t3_["state_label"] == "Blocked" and t3_["depends_on"][0]["ref"] == "T2"
                and t3_["blocked_reason"] == "Waiting for T2, Add the footer.", t3_)
             t6_ = (await cx.get(f"/api/factory/projects/{px}/tickets/T6")).json()
@@ -351,14 +352,12 @@ async def main():
             print("== words and paths ==")
             r = await cx.get(f"/api/factory/projects/{px}/tickets/T2")
             a, text = r.json(), r.text
-            ck("the terminal command is there to be exempted", len(a["terminal"]) == 1, a["terminal"])
             bad = [(p, k, s) for p, k, s in strings(a)
                    if s[:1] in ("/", "~") and k not in ("url", "href")]
             ck("no value starts with / or ~ except a link", bad == [], bad)
             ck("no folder of the crew's machine", "/Users/" not in text and PATH not in text, text[:200])
-            shown = {k: v for k, v in a.items() if k != "terminal"}
-            hits = [n for n in [BUILDER, LEAD, REVIEWER] + SESSIONS if n in json.dumps(shown)]
-            ck("no station name and no session id, outside the command that opens a session", hits == [], hits)
+            hits = [n for n in [BUILDER, LEAD, REVIEWER] + SESSIONS if n in json.dumps(a)]
+            ck("no station name and no session id", hits == [], hits)
             raw = [(p, s) for p, k, s in strings(a) if k not in ("state", "id", "ref", "href", "url")
                    and re.search(r"\b(in_progress|changes_asked|ready_to_close|waiting_on_you|software_factory)\b", s)]
             ck("no raw state key in a shown string", raw == [], raw)
@@ -379,7 +378,7 @@ async def main():
                 ck(f"{label} is 404", e.status_code == 404, e.status_code)
             store.update_project(pd, status="draft")
             store.set_project_kind(pd, "software_factory")
-            ck("a draft project is 404 too", (await cx.get(f"/api/factory/projects/{pd}/tickets/T1")).status_code == 404)
+            ck("a draft project's ticket opens too (TR-1832)", (await cx.get(f"/api/factory/projects/{pd}/tickets/T1")).status_code == 200)
             store.update_project(pd, status="active")
             ck("and the same project is answered once it is past its setup",
                (await cx.get(f"/api/factory/projects/{pd}/tickets/T1")).status_code == 200)
@@ -388,15 +387,6 @@ async def main():
         async with cx_(None) as anon:
             e = await anon.get(f"/api/factory/projects/{px}/tickets/T2")
             ck("without a token it is refused", e.status_code in (401, 403), e.status_code)
-
-        print("== a platform cell still serves the page ==")
-        async with cx_() as cx:
-            r = await cx.put("/api/settings/edition", json={"edition": "platform"})
-            ck("the edition switches to platform", r.status_code == 200, r.text)
-            r = await cx.get(f"/api/factory/projects/{px}/tickets/T2")
-            ck("the route is served on a platform cell too", r.status_code == 200 and r.json()["ref"] == "T2",
-               r.status_code)
-            await cx.put("/api/settings/edition", json={"edition": "factory"})
 
 
 print("== the code under test ==")

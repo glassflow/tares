@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-start-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-start"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -281,13 +281,13 @@ async def main():
     from tares.daemon import make_app
     app = make_app()
     store = app.state.store
-    fx = factory_api.register(FastAPI(), store, SimpleNamespace(cc_source=lambda: "claude_code", hidden_ids=lambda: set()))
+    fx = factory_api.register(FastAPI(), SimpleNamespace(store=store, cc_source=lambda: "claude_code", hidden_ids=lambda: set()))
     mk = lambda token=TOKEN: httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://t",
         headers={"Authorization": f"Bearer {token}"} if token else {})
 
     def start_of():
-        fh._cache.clear()
+        fh.clear_cache()
         return fh.home(store, fx, fh.now_utc())["start"]
 
     def done_now():
@@ -347,7 +347,7 @@ async def main():
             ka = (await cx.post("/api/keys", json={"name": "key-a", "scopes": ["read"]})).json()["secret"]
             kb = (await cx.post("/api/keys", json={"name": "key-b", "scopes": ["admin"]})).json()["secret"]
         async with mk(ka) as ax, mk(kb) as bx, mk(None) as nx:
-            fh._cache.clear()
+            fh.clear_cache()
             a0 = (await ax.get("/api/home")).json()["start"]
             b0 = (await bx.get("/api/home")).json()["start"]
             ck("both see the block", a0["show"] is True and b0["show"] is True)
@@ -378,25 +378,10 @@ async def main():
                 ck("and key-a is not touched", (await ax.get("/api/home")).json()["start"]["show"] is True)
                 await rx.delete("/api/home/start/hide")
 
-        print("== other editions ==")
+        print("== the home ==")
         async with mk() as cx:
             body = (await cx.get("/api/home")).json()
-            ck("the factory home carries start", "start" in body and body["edition"] == "factory")
-            await cx.put("/api/settings/edition", json={"edition": "sre"})
-            sre = (await cx.get("/api/home")).json()
-            ck("the AI SRE home carries its own start block (TR-765, tests/test_sre_start.py)",
-               sre["edition"] == "sre" and "headline" in sre and sre["start"]["total"] == 5, list(sre))
-            r = await cx.post("/api/home/start/hide")
-            ck("hide on the AI SRE edition answers with its block",
-               r.status_code == 200 and r.json()["show"] is False, r.text)
-            await cx.delete("/api/home/start/hide")
-            await cx.put("/api/settings/edition", json={"edition": "platform"})
-            r = await cx.post("/api/home/start/hide")
-            ck("hide on the platform edition answers ok", r.status_code == 200 and r.json() == {"ok": True}, r.text)
-            await cx.delete("/api/home/start/hide")
-            r = await cx.get("/api/home")
-            ck("platform still has no home", r.status_code == 404)
-            await cx.put("/api/settings/edition", json={"edition": "factory"})
+            ck("the home carries start", "start" in body and body["edition"] == "factory")
 
 
 units()

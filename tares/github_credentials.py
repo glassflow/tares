@@ -12,6 +12,7 @@ never care which kind is behind it; github_app.py mints and caches App tokens.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 
 import httpx
@@ -63,7 +64,7 @@ async def get_token(store, ref: str | None, repo: str | None = None,
     with a message that names the cause, for the caller to surface (a source's last error, an MCP
     connect failure, a test button)."""
     name = credential_name(ref)
-    cred = store.get_github_credential(name) if name else None
+    cred = (await asyncio.to_thread(store.get_github_credential, name)) if name else None
     if not cred:
         raise ValueError(f"GitHub credential {name!r} not found (Settings > GitHub)")
     if is_app(cred):

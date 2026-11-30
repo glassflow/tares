@@ -4,8 +4,7 @@ Stateless: every tool call becomes one HTTP call to taresd. This is the only Tar
 agent sees.
 
 Two tool groups: the READ surface (read/catalog/list_*) and the WRITE/SETUP surface
-(subscribe/remember/discover_*/create_source/create_trigger/…), which lets an agent wire up its own
-data sources and the triggers over them, inside a project. The design doc keeps admin ops off the MCP surface; exposing them here is a
+(discover_*/create_source/…), which lets an agent wire up its own data sources inside a project. The design doc keeps admin ops off the MCP surface; exposing them here is a
 deliberate MVP test of agent-operable onboarding (no auth — the proxy talks to the local daemon).
 """
 from __future__ import annotations
@@ -144,69 +143,17 @@ def _cx(timeout: float = 10):
 # stdio (default) is what a local agent spawns. For remote agents (the demo / a server), run with
 # TARES_MCP_TRANSPORT=streamable-http (or sse) and the server listens on MCP_HOST:MCP_PORT — at
 # /mcp (streamable-http) or /sse (sse), proxying tool calls to taresd as usual.
-# What each edition's agent sees (TR-757). The low-level building-block tools stay off a factory
-# or AI SRE cell unless an admin turns them on; the crew's tools stay on everywhere.
-OBJECT_TOOLS = frozenset({
-    "read", "stats", "catalog_list", "catalog_describe", "list_connectors", "discover_source",
-    "discover_docker", "test_source", "create_source", "list_sources", "source_fields",
-    "create_trigger", "update_trigger", "subscribe"})
-SRE_KEEP = frozenset({"read"})   # the outside AI SRE investigator reads timelines
-# The outcome tools, listed first on a factory cell (tares/mcp_outcomes.py registers them).
-# The two that read the home page need the factory home, so they stay off platform and sre.
-FACTORY_TOOLS = frozenset({"what_needs_me", "how_is_project", "start_project",
+# The outcome tools (tares/mcp_outcomes.py registers them), listed first. Every other tool the
+# server defines is listed after them, unfiltered, except the ee ones below.
+OUTCOME_TOOLS = frozenset({"what_needs_me", "how_is_project", "start_project",
                            "hand_project_to_crew"})
-FACTORY_ONLY = frozenset({"what_needs_me", "how_is_project"})
-# The outcome tools of an AI SRE cell (tares/mcp_outcomes.py registers them); they stay off factory.
-SRE_TOOLS = frozenset({"what_is_broken", "how_is_service", "what_happened", "mark_incident"})
 # The tools an ee team adds (Team.mcp_tools(), registered by _register_ee_tools). They show only
-# while the cell's licence allows ee, for every caller, crew stations included. They are in none of
-# the sets above, so the edition filter leaves them alone.
+# while the cell's licence allows ee, for every caller, crew stations included.
 EE_TOOLS: set[str] = set()
 _LICENCE_TEXT = ("licence_required: This needs an enterprise licence. "
                  "https://docs.glassflow.ai/tares/enterprise")
 # what a Tares Cloud cell says instead (tares.licence.CLOUD_WORDS): no licence words, no link
 _CLOUD_TEXT = "This is not available on this workspace right now."
-_OFF = ("This tool is off on this Tares. An admin can turn on the building-block tools under "
-        "Settings, Access and API keys, Agent tools.")
-
-
-
-def _off_text(name: str, edition: str) -> str:
-    if name in OBJECT_TOOLS:
-        return _OFF
-    return f"This tool is not part of the {edition} edition of this Tares."
-
-
-# A tidy tool list, not a permission boundary: the daemon checks every call with the caller's own
-# key, and X-Tares-Role is a plain header any client can send. Hiding a tool only keeps the list
-# short for a person; it never decides what a caller may do.
-_SURFACES: dict[str, tuple[float, tuple[str, bool]]] = {}
-
-
-async def _surface() -> tuple[str, bool]:
-    """(edition, object tools on) as the daemon says for this caller's token, kept for
-    TARES_MCP_SURFACE_TTL seconds (30). Any error gives ("", True): an unknown edition shows every tool."""
-    tok = _caller("token")
-    now = time.monotonic()
-    hit = _SURFACES.get(tok)
-    try:
-        ttl = float(os.getenv("TARES_MCP_SURFACE_TTL", "30"))
-    except ValueError:
-        ttl = 30.0
-    if hit and now - hit[0] < ttl:
-        return hit[1]
-    try:
-        async with _cx(5) as cx:
-            r = await cx.get(f"{TARESD}/api/whoami")
-        r.raise_for_status()
-        who = r.json()
-        out = (str(who["edition"]), bool(who["mcp_object_tools"]))
-    except Exception:
-        return ("", True)
-    if len(_SURFACES) > 256:
-        _SURFACES.clear()
-    _SURFACES[tok] = (now, out)
-    return out
 
 
 _EE_ON: dict[str, tuple[float, bool]] = {}
@@ -252,44 +199,20 @@ async def _refusal_text() -> str:
     return _CLOUD_TEXT
 
 
-def _visible(name: str, edition: str, object_tools: bool, station: bool, ee_on: bool = True) -> bool:
-    """Whether a tool is listed (and runs) for this caller on this edition."""
-    if name in EE_TOOLS and not ee_on:
-        return False
-    if station or edition not in ("factory", "sre", "platform"):   # unknown edition: every tool
-        return True
-    if name in OBJECT_TOOLS:
-        return object_tools or (edition == "sre" and name in SRE_KEEP)
-    if name in FACTORY_ONLY:
-        return edition == "factory"
-    if name in FACTORY_TOOLS:
-        return edition in ("factory", "platform")
-    if name in SRE_TOOLS:
-        return edition in ("sre", "platform")
-    return True
-
-
 class TaresMCP(FastMCP):
-    """FastMCP that lists, and runs, only the tools the cell's edition shows its caller."""
+    """FastMCP that lists every tool it defines, the outcome tools first, and the ee tools only
+    while the licence allows ee. A tidy list, not a permission boundary: the daemon checks every
+    call with the caller's own key."""
 
     async def list_tools(self):
         tools = await super().list_tools()
-        ee_on = await _ee_on() if EE_TOOLS else True
-        if _caller("role"):   # a crew station sees every tool but the ee ones without a licence
-            return [t for t in tools if t.name not in EE_TOOLS or ee_on]
-        edition, object_tools = await _surface()
-        tools = [t for t in tools if _visible(t.name, edition, object_tools, False, ee_on)]
-        first = FACTORY_TOOLS if edition == "factory" else SRE_TOOLS if edition == "sre" else frozenset()
-        return sorted(tools, key=lambda t: t.name not in first)   # stable: outcome tools first
+        if EE_TOOLS and not await _ee_on():
+            tools = [t for t in tools if t.name not in EE_TOOLS]
+        return sorted(tools, key=lambda t: t.name not in OUTCOME_TOOLS)   # stable: outcome tools first
 
     async def call_tool(self, name, arguments):
         if name in EE_TOOLS and not await _ee_on():
             return types.CallToolResult(content=[TextContent(type="text", text=await _refusal_text())])
-        if not _caller("role"):
-            edition, object_tools = await _surface()
-            if not _visible(name, edition, object_tools, False):
-                # A CallToolResult skips the output check the server runs on a listed tool.
-                return types.CallToolResult(content=[TextContent(type="text", text=_off_text(name, edition))])
         return await super().call_tool(name, arguments)
 
 
@@ -305,217 +228,15 @@ def writable():
 
 
 @mcp.tool()
-async def read(selector: dict, window: str = "15m", include_payload: bool = False,
-               project: str = "", sources: list[str] | None = None) -> str:
-    """Read one correlated, time-ordered timeline of everything matching `selector` across all
-    sources, or only a `project`'s sources, or only the `sources` you name. `selector` is a
-    {label: value} conjunction, matched with strict AND, e.g. {"repo": "frontend"} or
-    {"service": "api-server", "endpoint": "/login"}. An event matches only if it carries every
-    named label with that value, so adding a label narrows and removing one widens. Use this to
-    investigate any entity on the fly; once you know which sources matter, create_trigger() over
-    them. Set `include_payload` when the one-line summaries aren't enough and you need each
-    event's full lossless record: the return becomes JSON {timeline, events[]} where each event
-    carries `raw`. With a project key the read covers that project only, its findings
-    included."""
-    body = {"selector": selector, "window": window, "client": "mcp",
-            "include_payload": include_payload}
-    if project:
-        body["project"] = project
-    if sources:
-        body["sources"] = sources
-    async with _cx(30) as cx:
-        r = await cx.post(f"{TARESD}/read", json=body)
-    data = r.json()
-    if r.status_code >= 400:
-        return r.text
-    if include_payload:
-        return json.dumps({"timeline": data["payload"], "events": data["rows"]}, default=str)
-    return data["payload"]
-
-
-def _trigger_body(name: str, sources: list[str], condition: dict, filters, key_field: str,
-                  emit, cooldown: str, project: str, description: str | None = None) -> dict:
-    body = {"name": name, "sources": sources, "filters": filters or [],
-            "key_field": key_field, "condition": condition, "emit": emit or {},
-            "cooldown": cooldown}
-    if project:
-        body["project"] = project
-    if description is not None:
-        body["description"] = description
-    return body
-
-
-@writable()
-async def create_trigger(name: str, sources: list[str], condition: dict,
-                         filters: list[dict] | None = None, key_field: str = "",
-                         emit: dict | None = None, cooldown: str = "5m",
-                         project: str = "", description: str | None = None) -> str:
-    """Create a trigger: a condition Tares evaluates continuously over one or more sources; when
-    it trips, subscribed agents are woken with the correlated timeline. `sources` names the
-    sources it watches (at least one). `filters` [{field, op, value}] (ops: eq, neq, in (a list), contains, gt,
-    lt, gte, lte) narrows them. `key_field` is the entity label (default: the primary label of the
-    first source). `condition` is {aggregate: any|avg|count|max|min|sum, field: numeric label to
-    aggregate (omit for count), predicate: e.g. '> 1.0' / '>= 5' / '== 0', window: detection
-    window e.g. '1m'}. `emit` is {kind: what a firing is called e.g. error_spike, context_window:
-    timeline the woken agent receives e.g. '15m'}. `project` is the project id the trigger belongs
-    to (default: the default project); its sources join that project. `description` (optional)
-    says in one plain line what wakes it, phrased to follow "When", e.g. "an alert fires in the
-    checkout service"; the project page uses it instead of the rule's own wording (at most 160
-    characters, one line). catalog_describe a source to confirm its labels first. Wire agents
-    to it with subscribe()."""
-    body = _trigger_body(name, sources, condition, filters, key_field, emit, cooldown, project,
-                         description)
-    async with _cx(10) as cx:
-        r = await cx.post(f"{TARESD}/api/triggers", json=body)
-    return r.text
-
-
-@writable()
-async def update_trigger(name: str, sources: list[str], condition: dict,
-                         filters: list[dict] | None = None, key_field: str = "",
-                         emit: dict | None = None, cooldown: str = "5m",
-                         project: str = "", description: str | None = None) -> str:
-    """Edit an EXISTING trigger in place: replace its sources, filters, key_field, condition,
-    emit and cooldown, and move it to another `project` when given. Create new triggers with
-    create_trigger(); this only updates one that already exists (renaming isn't supported, so
-    keep `name` the same). `description` left out keeps the current one, "" clears it. See
-    create_trigger for the shapes."""
-    body = _trigger_body(name, sources, condition, filters, key_field, emit, cooldown, project,
-                         description)
-    async with _cx(10) as cx:
-        r = await cx.put(f"{TARESD}/api/triggers/{name}", json=body)
-    return r.text
-
-
-@writable()
-async def subscribe(trigger: str, url: str) -> str:
-    """Register a webhook to be woken (pushed) when a trigger fires. Returns a subscription id."""
-    async with _cx(10) as cx:
-        r = await cx.post(f"{TARESD}/subscribe", json={"trigger": trigger, "url": url})
-    return r.json()["subscription_id"]
-
-
-@mcp.tool()
-async def catalog_list() -> str:
-    """List available sources, triggers and projects."""
-    async with _cx(10) as cx:
-        r = await cx.get(f"{TARESD}/catalog")
-    return r.text
-
-
-@mcp.tool()
-async def catalog_describe(handle: str) -> str:
-    """Describe one catalog entry in full: schema (event types + typed fields, inferred from
-    stored events), freshness, lineage, and sample records. Handles look like source:logs or
-    trigger:error_spike. Use this to discover label names before creating a trigger or reading
-    an unfamiliar source."""
-    async with _cx(10) as cx:
-        r = await cx.get(f"{TARESD}/catalog/{handle}")
-    return r.text
-
-
-@writable()
-async def remember(key: str, content: str, memory_type: str = "observation") -> str:
-    """Write an observation back to Tares's agent-memory lane. It becomes a source like any
-    other: joined into correlated reads, so what you learned this incident appears in the
-    timeline next time the same key acts up. memory_type: observation | aggregation | decision."""
-    async with _cx(10) as cx:
-        r = await cx.post(f"{TARESD}/remember",
-                          json={"key": key, "content": content, "memory_type": memory_type})
-    return r.text
-
-
-@mcp.tool()
 async def set_session_flow(flow: str = "challenger") -> str:
     """Mark this Claude Code session as running a named flow, e.g. "challenger" (a second model
-    challenges your plan and every commit; Tares keeps the whole exchange and writes the session
-    summary). Pass an empty string to clear it. Call it when the user asks for the flow at the
+    challenges your plan and every commit; Tares keeps the whole exchange). Pass an empty string to clear it. Call it when the user asks for the flow at the
     start of a session. This tool only acknowledges: the Tares plugin sees the call in the
     transcript and marks the session on both the laptop and Tares."""
     flow = (flow or "").strip()
     if flow:
         return f"noted: the Tares plugin will mark this session as a {flow} session"
     return "noted: the Tares plugin will clear this session's flow"
-
-
-# ── setup surface: an agent can wire up its own data sources ─────────────────
-
-@mcp.tool()
-async def list_connectors() -> str:
-    """List the connector types you can create a source with, each with its config fields, mode
-    (poll | push), and whether it supports discovery. Read this first to learn what you can ingest
-    and how to configure it."""
-    async with _cx(10) as cx:
-        r = await cx.get(f"{TARESD}/api/connectors")
-    return r.text
-
-
-@writable()
-async def discover_source(connector: str, config: dict) -> str:
-    """Introspect an upstream and get a proposed source config — no commitment. Works for
-    connectors that can introspect: e.g. prometheus given {"url": "http://..."}, or github given
-    {"repo": "owner/name"}. The returned `proposed_config` can be passed straight to create_source.
-    (Use list_connectors to see which connectors support discovery.)"""
-    async with _cx(20) as cx:
-        r = await cx.post(f"{TARESD}/api/sources/discover",
-                          json={"connector": connector, "config": config})
-    return r.text
-
-
-@writable()
-async def discover_docker() -> str:
-    """Scan the local Docker environment and get a list of proposed sources (one per container's
-    logs, plus a detected Prometheus). Each item's `config` is ready to pass to create_source."""
-    async with _cx(20) as cx:
-        r = await cx.get(f"{TARESD}/api/discover/environment", params={"provider": "docker"})
-    return r.text
-
-
-@writable()
-async def test_source(name: str, connector: str, config: dict, poll: str = "5s") -> str:
-    """Dry-run a source config without creating it: poll connectors do one live poll and return a
-    sample; push connectors return their ingest endpoint. Use before create_source to check the
-    config works."""
-    async with _cx(20) as cx:
-        r = await cx.post(f"{TARESD}/api/sources/test",
-                          json={"name": name, "connector": connector, "poll": poll, "config": config})
-    return r.text
-
-
-@writable()
-async def create_source(name: str, connector: str, config: dict, poll: str = "5s",
-                        project: str = "") -> str:
-    """Create a data source so Tares starts ingesting it immediately (no restart). `config` is
-    the connector's config (see list_connectors / discover_source); push connectors ignore `poll`.
-    `project` is the project id the source joins (default: the default project); other projects
-    can use it too. Returns {ok, name} or an error detail. After creating, use list_sources to
-    watch it ingest and catalog_describe("source:<name>") to see its labels."""
-    body = {"name": name, "connector": connector, "poll": poll, "config": config}
-    if project:
-        body["project"] = project
-    async with _cx(15) as cx:
-        r = await cx.post(f"{TARESD}/api/sources", json=body)
-    return r.text
-
-
-@mcp.tool()
-async def list_sources() -> str:
-    """List every configured source with its live health (status, events ingested, last error).
-    Use it to confirm a source you created is actually ingesting."""
-    async with _cx(10) as cx:
-        r = await cx.get(f"{TARESD}/api/sources")
-    return r.text
-
-
-@mcp.tool()
-async def source_fields(name: str, limit: int = 500) -> str:
-    """Profile a source's real fields from recent events: every candidate field with its coverage,
-    distinct count, and top values, plus which are already declared as labels/keys. Call this BEFORE
-    choosing labels for a source — a label's `field` MUST be one of these exact field names (never
-    invent one). The `labels` block echoes the source's current declared axes."""
-    async with _cx(15) as cx:
-        r = await cx.get(f"{TARESD}/api/sources/{name}/fields", params={"limit": limit})
-    return r.text
 
 
 # ── joining a project (TR-336): an outside agent works inside one project ────
@@ -553,121 +274,20 @@ async def _project_id(cx, project: str = "") -> tuple[str | None, str | None]:
 
 @mcp.tool()
 async def list_projects() -> str:
-    """List the projects you can work in: id, name, template and status. With a project key it is
+    """List the projects you can work in: id, name and status. With a project key it is
     the one project the key belongs to."""
     async with _cx(10) as cx:
         r = await cx.get(f"{TARESD}/api/projects")
     if r.status_code >= 400:
         return r.text
-    return json.dumps([{k: p.get(k) for k in ("id", "name", "template", "status")}
+    return json.dumps([{k: p.get(k) for k in ("id", "name", "status")}
                        for p in r.json().get("projects") or [] if not p.get("hidden")], default=str)
 
 
 @mcp.tool()
-async def join_project(url: str, project: str = "") -> str:
-    """Join a project: Tares POSTs every firing of every trigger in the project to `url` (your
-    agent's webhook), the triggers added later included. The body carries dispatch_id, trigger,
-    project, key (the entity), fired_at, payload (the timeline) and run_ids (the Tares agents it
-    woke). Returns the subscription id."""
-    async with _cx(10) as cx:
-        uid, why = await _project_id(cx, project)
-        if uid is None:
-            return why
-        r = await cx.post(f"{TARESD}/api/projects/{uid}/subscribe", json={"url": url})
-    return r.text
-
-
-@mcp.tool()
-async def stats(by: str, window: str = "30m", where: dict | None = None, top: int = 20,
-                sources: list[str] | None = None, project: str = "") -> str:
-    """Counts per value of the label `by` over the project's sources, the last `window` against
-    the window before, largest change first. `where` {label: value} narrows the events counted,
-    `sources` narrows the sources. Use it to see what moved before reading one entity."""
-    body = {"by": by, "window": window, "top": top}
-    if where:
-        body["where"] = where
-    if sources:
-        body["sources"] = sources
-    async with _cx(30) as cx:
-        uid, why = await _project_id(cx, project)
-        if uid is None:
-            return why
-        r = await cx.post(f"{TARESD}/api/projects/{uid}/stats", json=body)
-    return r.json()["stats"] if r.status_code == 200 else r.text
-
-
-@mcp.tool()
-async def list_skills(project: str = "") -> str:
-    """List the project's skills: name and description. Load one with get_skill before relying
-    on it, only when your task matches its description."""
-    async with _cx(10) as cx:
-        uid, why = await _project_id(cx, project)
-        if uid is None:
-            return why
-        r = await cx.get(f"{TARESD}/api/projects/{uid}/skills")
-    if r.status_code >= 400:
-        return r.text
-    return json.dumps([{"name": s["name"], "description": s["description"]} for s in r.json()])
-
-
-@mcp.tool()
-async def get_skill(name: str, project: str = "") -> str:
-    """The instructions of one of the project's skills, as markdown."""
-    async with _cx(10) as cx:
-        uid, why = await _project_id(cx, project)
-        if uid is None:
-            return why
-        r = await cx.get(f"{TARESD}/api/projects/{uid}/skills/{name}")
-    return r.json()["body"] if r.status_code == 200 else r.text
-
-
-@mcp.tool()
-async def list_findings(entity: str = "", agent: str = "", limit: int = 20,
-                        project: str = "") -> str:
-    """The findings recorded in the project, newest first: its Tares agents' and the ones
-    external agents recorded. `entity` and `agent` narrow them. Read them before concluding, so
-    you build on what is known instead of repeating it."""
-    params = {"limit": limit, **({"entity": entity} if entity else {}),
-              **({"agent": agent} if agent else {})}
-    async with _cx(10) as cx:
-        uid, why = await _project_id(cx, project)
-        if uid is None:
-            return why
-        r = await cx.get(f"{TARESD}/api/projects/{uid}/findings", params=params)
-    return json.dumps(r.json()["findings"], default=str) if r.status_code == 200 else r.text
-
-
-@mcp.tool()
-async def record_finding(entity: str, finding: str, verdict: str = "", label: str = "",
-                         project: str = "", headline: str = "", next_step: str = "") -> str:
-    """Record what you concluded about an entity (a service, a repo, a customer) in the project.
-    It lands on the entity's timeline next to the Tares agents' findings and in the project's
-    activity, under your key's name. `finding` is markdown; `verdict` one lowercase word (for
-    example rca or resolved); `label` the label the entity is a value of when it is not the
-    project's usual one (for example service). `headline` is one line (at most 100 characters)
-    saying what you found, and `next_step` what a person should do (empty when nothing needs
-    doing): both show on the project's Overview."""
-    body = {"entity": entity, "finding": finding}
-    if headline:
-        body["headline"] = headline
-    if next_step:
-        body["next_step"] = next_step
-    if verdict:
-        body["verdict"] = verdict
-    if label:
-        body["label"] = label
-    async with _cx(15) as cx:
-        uid, why = await _project_id(cx, project)
-        if uid is None:
-            return why
-        r = await cx.post(f"{TARESD}/api/projects/{uid}/findings", json=body)
-    return r.text
-
-
-@mcp.tool()
 async def project_timeline(limit: int = 20, project: str = "") -> str:
-    """What happened in the project, newest first: each firing with the runs it woke and their
-    findings, and the findings recorded without a firing (external agents' among them)."""
+    """What happened in the project, newest first: the hand-overs pushed through without every
+    area owner's sign-off."""
     async with _cx(15) as cx:
         uid, why = await _project_id(cx, project)
         if uid is None:
@@ -726,7 +346,7 @@ async def create_project(name: str, goal: str = "") -> str:
     what it is for. Then write its docs with write_doc and its tickets (write_ticket; when they
     live in Linear or GitHub, link_tickets first).
     Returns the project's id and name."""
-    body = {"template": "custom", "kind": "software_factory", "name": name.strip(), "objects": [],
+    body = {"kind": "software_factory", "name": name.strip(),
             **({"goal": goal.strip()} if goal.strip() else {})}
     async with _cx(15) as cx:
         r = await cx.post(f"{TARESD}/api/projects", json=body)
@@ -1313,7 +933,7 @@ class _CallerHeaders:
 
 
 from . import mcp_factory  # noqa: E402,F401  (registers the factory's tools on `mcp`)
-from . import mcp_outcomes  # noqa: E402,F401  (the outcome tools of the factory edition)
+from . import mcp_outcomes  # noqa: E402,F401  (the outcome tools)
 
 
 def _register_ee_tools() -> None:

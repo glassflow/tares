@@ -22,7 +22,7 @@ import licensed   # scrubs the machine's TARES_* settings and puts the repo and 
 licensed.install_test_root()
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-private-screens-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-private-screens"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -68,7 +68,7 @@ async def main():
             return await cx.request(method, path, json=body, params=params or None)
 
     async def get(who, path, **params):
-        fh._cache.clear()
+        fh.clear_cache()
         return await call(who, "GET", path, **params)
 
     async with app.router.lifespan_context(app):
@@ -125,8 +125,6 @@ async def main():
                                    "Atlas: write the docs page", [], now_utc())
 
         # Lee's crew has a builder on Vault
-        r = await call("root", "POST", "/api/sources", {"name": "claude_code", "connector": "claude_code",
-                                                         "poll": "10s", "config": {"push": True}})
         stamp = lambda m: (now_utc() - timedelta(minutes=m)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
         lines = [{"type": "session_station", "sessionId": "l1", "cwd": "/w/crew", "timestamp": stamp(3),
                   "station": "zephyrvault-build-m1", "role": "builder", "parent": "",

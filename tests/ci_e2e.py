@@ -27,7 +27,7 @@ UI = os.path.join(os.path.dirname(HERE), "ui")
 LIST = os.path.join(UI, "tests", "e2e_suites.txt")
 
 # Each suite starts up to three daemons on its port, +1 and +2, and an MCP port +20 from it, so
-# ports are 40 apart. The ones that set their own port (login-handoff, session-picker) ignore it.
+# ports are 40 apart. The ones that set their own port (login-handoff) ignore it.
 BASE_PORT = 9000
 PORT_STEP = 40
 # Ports fetch (undici) refuses as "bad port". A suite whose range holds one gets the next free
@@ -40,19 +40,17 @@ BLOCKED = {10080}
 DEFAULT_WEIGHT = 30
 WEIGHT = {
     "licence": 262, "team-home": 169, "licence-needed": 167, "factory-project": 129, "away-answer": 124,
-    "factory-settings": 113, "sre-timeline": 104, "factory-tickets": 59, "factory-merge-queue": 57,
-    "factory-setup": 56, "brain-ask": 53, "factory-reviews": 52, "sre-services": 51, "factory-home": 48,
-    "factory-crew": 48, "sre-home": 47, "factory-ticket": 45, "sre-runbooks": 40, "sre-settings": 36,
-    "brain-connect": 33, "edition-routes": 29, "projects-list": 28, "factory-projects": 28,
-    "factory-docs": 28, "edition-shell": 27, "brain-repos": 27, "choose-edition": 26, "crew-people": 25,
-    "brain-decisions": 22, "sre-incidents": 21, "factory-project-controls": 19, "ee-chunk": 18,
-    "sre-start": 17, "source-claude-code": 17, "other-project": 16, "connect": 15, "a11y": 13,
-    "source-form": 11, "explore": 11, "redirects": 9, "factory-secrets": 9,
-    "component-gallery": 9, "source-new": 8, "reads": 8, "project-idle": 8, "ee-project-access": 8,
-    "resources": 7, "factory-team": 7, "factory-github": 7, "catalog-import": 7, "catalog-export": 7,
-    "sre-guards": 6, "source-discover": 6, "source-detail": 6, "raise-limit": 6, "motion": 6,
-    "grants-declined": 6, "capped-runs": 6, "brain-folders": 5, "sources": 4, "factory-people": 4,
-    "settings-people": 3, "login-handoff": 3, "factory-new-project": 3, "session-picker": 2,
+    "factory-settings": 113, "factory-tickets": 59, "factory-merge-queue": 57,
+    "factory-setup": 56, "brain-ask": 53, "factory-reviews": 52, "factory-home": 48,
+    "factory-crew": 48, "factory-ticket": 45,
+    "brain-connect": 33, "edition-routes": 29, "factory-projects": 28,
+    "factory-docs": 28, "edition-shell": 27, "brain-repos": 27,
+    "brain-decisions": 22, "factory-project-controls": 19, "ee-chunk": 18, "other-project": 16, "a11y": 13,
+    "factory-secrets": 9,
+    "component-gallery": 9,
+    "factory-team": 7, "factory-github": 7, "motion": 6,
+    "brain-folders": 5, "factory-people": 4,
+    "login-handoff": 3, "factory-new-project": 3,
     "licence-words": 1,
 }
 

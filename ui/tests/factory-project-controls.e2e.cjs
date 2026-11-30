@@ -65,8 +65,9 @@ function seed(dir) {
       const allowed = lic.ee_allowed === true;
       ck(`${state}: the cell ${allowed ? "allows" : "does not allow"} ee`,
          allowed === (state !== "none"), JSON.stringify(lic));
-      const page_ = await (await fetch(`${d.base}/api/factory/projects/${uid}`)).json();
-      ck(`${state}: the page answer carries both flags as the licence says`,
+      // People and access reads its own (TR-1843): the flags are in its answer, not the Overview's
+      const page_ = await (await fetch(`${d.base}/api/factory/projects/${uid}/people`)).json();
+      ck(`${state}: the People and access answer carries both flags as the licence says`,
          page_.people.can_set_lead === allowed && page_.people.can_add === allowed,
          JSON.stringify({ lead: page_.people.can_set_lead, add: page_.people.can_add, allowed }));
 

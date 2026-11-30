@@ -5,10 +5,18 @@ https://docs.glassflow.ai/tares; this file is about the repo itself.
 
 ## Layout
 
-- `tares/` the package: `daemon.py` (HTTP API + console), `cli.py` (`tares up`, `tares mcp`),
-  `store.py` (DuckDB), `connectors/`, `agent*.py` (Tares agents), `models.py` (the model
-  provider adapter both agent loops call), `mcp*.py` (the MCP proxy),
-  `projects/` (projects and the Tares templates they start from).
+- `tares/` the package: `daemon.py` (`make_app()`, which builds the app from routers and adds the
+  console's catch-all last), `routes/` (one APIRouter per area: health, sessions, auth, settings,
+  slack, projects, docs, tickets, milestones, standup, home, console), `deps.py` (the `Deps` every
+  router and route module is given: the store, the projects and the caller helpers), `guard.py`
+  (the auth guard), `cli.py` (`tares up`, `tares mcp`),
+  `store.py` (every read and write, on the session store; its readers answer from `read_sets.py`, where
+  each table is a set read once per request at the scope a route declares with `read_sets.route(...)`,
+  and nothing read outlives the request but Home, kept 5 seconds per caller in `factory_home.py`), `session_store/` (SQLite or Postgres:
+  `tables.py` declares every table, the Alembic revisions make them, starting from `0001_baseline`;
+  a table change edits both and the list in `tests/test_baseline.py`), `providers.py` and `models.py` (the model provider layer the
+  standup, milestone and report summaries call), `mcp*.py` (the MCP proxy),
+  `factory_projects.py` (a project's row and its lifecycle).
 - `ui/` the console, a Vite + React app. The daemon serves `ui/dist` and the wheel bundles it.
 - `ee/` the enterprise code, the package `tares_ee`, under `ee/LICENSE`. It is loaded through the
   `tares.ee` entry point group and never imported by `tares/`.
@@ -26,14 +34,23 @@ one name per line); the `e2e` job runs them in shards (`tests/ci_e2e.py`, one po
 Browser suites locally: `cd ui && npm ci && npm run build && npx playwright install chromium`, then from the repo root
 `python tests/ci_e2e.py` (all) or `python tests/ci_e2e.py --list` (names).
 ee tests: `python tests/ci_run.py --suite ee` (the list is `ee/tests/ci_list.txt`).
-A licensed scratch daemon: `python ee/tests/licensed.py serve --port 8799 --data-dir $(mktemp -d) [--edition factory] [--auth] [--licence expired]`.
+A licensed scratch daemon: `python ee/tests/licensed.py serve --port 8799 --data-dir $(mktemp -d) [--auth] [--licence expired]`.
 `python tests/factory/otel_bg_probe.py file` (or `env`) is a by-hand check, not in CI, that a `claude --bg` station sends its OTLP logs, traces and metrics
 to a local receiver; it needs the `claude` CLI.
+`scripts/migrate_to_2.py` (the one-time 1.61.0 to 2.0 move, not in the wheel) runs through uv in an environment of
+its own, and so does its test, `scripts/tests/test_migrate_to_2.py`; `tests/test_migrate_to_2_script.py` runs it from the
+CI list with `uv run --with-editable .` (CI's test job installs uv; without uv the wrapper says so and passes).
 A Python test CI should not run goes in `tests/ci_skip.txt` as `name: reason`; `test_ci_list` fails for a
 `tests/test_*.py` in neither file.
+CI tests do not gate on wall-clock time: on a shared runner the same code reads very differently from run to
+run. Speed is judged by counts in CI (statements, round trips, git calls, process starts, requests) and by
+measuring on a cell. A test that still measures a time prints it through `timing()` in `tests/_timing.py`,
+marked "timing, not a gate"; `--enforce-timing` (or `TARES_ENFORCE_TIMING=1`, which the browser suites read)
+makes it a check, for a run by hand on a quiet machine. A check that a timeout fires (a hang, a cap) keeps
+a bound far above what it waits for, or checks the order of events instead.
 
 ```bash
-uv venv && uv pip install -e ".[otlp-grpc]"
+uv venv && uv pip install -e .
 python tests/test_cli.py
 ```
 
@@ -61,7 +78,9 @@ changes in the contract, not here.
 
 The console is paper: cream surfaces, brown ink, amber for action only. Its type voices are in the
 comment at the top of `ui/src/styles.css`. Copy from the edition screens (`ui/src/editions`), never
-from `ui/src/pages`, whose inline styles predate the kit.
+from the legacy components directly under `ui/src/components`, whose inline styles predate the kit.
+`ui/src/pages` holds only the component gallery (`pages/dev`); the platform and AI SRE consoles are
+deleted (TR-1820).
 
 - **Build from the kit.** Import from `@/components/edition` (barrel `index.ts`): `Button`,
   `Input`, `Select`, `Textarea`, `Checkbox`, `Switch`, `Dialog`, `Panel`, `ListSection`, `ListRow`,
@@ -79,8 +98,9 @@ from `ui/src/pages`, whose inline styles predate the kit.
   (`ui/src/editions`, `components/edition`, `ui/src/ee`) may break `kit-only` only while it is in
   the register (`ui/eslint-rules/kit-register.mjs`) with its reason: a value computed at run time
   (a bar's width), a control the kit has no primitive for yet, a native picker kept on purpose, or a
-  legacy panel waiting for its move. The legacy pages (`ui/src/pages` and the shared components
-  outside the kit) are frozen at their count in `ui/kit-contract.baseline.json`. A file that gets
+  legacy panel waiting for its move. The legacy components (the files directly under
+  `ui/src/components`, such as the usage, licence and sign-in panels) are frozen at their count
+  in `ui/kit-contract.baseline.json`. A file that gets
   cleaner lowers its count in the same PR with `npm run kit-baseline`, which never raises one
   without `--raise` and a reason in the PR.
 - **Colour.** The roles are listed under Colour budget in `.impeccable.md`, and the utilities come
@@ -89,13 +109,13 @@ from `ui/src/pages`, whose inline styles predate the kit.
   `:root` block of `ui/src/styles.css`. No `--kit-*` outside the token block.
   `npm run token-contract` runs through `ui/eslint-token-contract.config.mjs`; it scans every string
   in `ui/src` (CSS holds the definitions and is exempt).
-- **Words.** Edition screens use the words in `ui/src/editions/WORDS.md`. The platform pages are
+- **Words.** Edition screens use the words in `ui/src/editions/WORDS.md`. The legacy components are
   checked too, each held at its count in `ui/words-contract.baseline.json`: add none, and when you
   remove some, `npm run words-baseline` lowers the count in the same PR.
 - **Time** comes from `ui/src/lib/time.ts`: a UTC stamp (`formatStampUTC`) with "3h ago" in its
   tooltip (`formatDistance`), a day as `Nov 12, 2026` (`formatDayUTC`), a length in words
-  (`ageWords`, `spanWords`, `durationWords`, the same ladder as the server's `goal.py`). A grouped
-  number is `formatCount` from `ui/src/lib/number.ts`. The legacy pages keep their locale calls at
+  (`ageWords`, `spanWords`, `durationWords`). A grouped
+  number is `formatCount` from `ui/src/lib/number.ts`. The legacy usage panels keep their locale calls at
   the count in `ui/time-contract.baseline.json`, lowered with `npm run time-baseline`. Tests:
   `npm run test:time`.
 - **Motion** reads the classes in `ui/src/paper/paper-motion.css` (vendored; rule in
@@ -106,10 +126,10 @@ from `ui/src/pages`, whose inline styles predate the kit.
   on `motion.ts` drifting from the tokens and on a suite that loads playwright itself.
 - **Embedded in the Tares desktop.** The desktop opens the console with `?embed=desktop&theme=light|dark`
   (`ui/src/embed.ts`, and the boot script in `ui/index.html` before first paint). Embedded, the console
-  draws no header of its own (brand, cell name, workspace switcher, search box, account menu) and no
+  draws no header of its own (brand, cell name, workspace switcher, ask field, account menu) and no
   theme switch or sign out anywhere: the desktop shows the cell, owns the sign-in and sets the theme.
-  The menu stays, with search at its top; a page's header actions (`useHeaderSlots().actions`) sit in a
-  row above the page, and below 768px a slim bar keeps Menu and search. `theme` wins over a choice saved
+  The menu stays, with the ask button at its top on a cell with a Second Brain; a page's header actions (`useHeaderSlots().actions`) sit in a
+  row above the page, and below 768px a slim bar keeps Menu and the ask button. `theme` wins over a choice saved
   in a browser visit and is never saved; without it the console follows the OS. Both values are kept in
   `sessionStorage` for the tab, so a move inside the console keeps the mode; `?embed=` with another
   value leaves it. No user-agent sniffing. A browser visit without the params is unchanged.
@@ -117,8 +137,11 @@ from `ui/src/pages`, whose inline styles predate the kit.
   it in embedded mode too.
 - **Before you push** a console change:
   `cd ui && npx tsc --noEmit && npm run lint && npm run token-contract && npm run test:words &&
-  npm run test:time && npm run design-contract && npm run motion-contract && npm run build`,
-  and the gallery suite when you touched `components/edition`. `design-contract` runs through
+  npm run test:time && npm run design-contract && npm run motion-contract && npm run test:closure &&
+  npm run build`, and the gallery suite when you touched `components/edition`. `test:closure`
+  (`ui/tests/factory-closure.cjs`) walks the imports from `ui/src/main.tsx` and fails when an
+  import reaches `ui/src/pages` outside `pages/dev`, `ui/src/editions/sre` or the edition chooser,
+  so the deleted platform and AI SRE consoles stay gone. `design-contract` runs through
   `ui/eslint-design-contract.config.mjs`. An exception goes in the register with a reason, never in
   an `eslint-disable` comment (inline config is off).
 - A change to one of these conventions changes this section in the same PR, and the check that
@@ -130,42 +153,41 @@ Every knob is a `TARES_*` variable read at start. The ones you will meet most:
 
 | Variable | Meaning |
 |---|---|
-| `TARES_HOME` | data directory (default `~/.tares`); `--data-dir` overrides |
+| `TARES_HOME` | data directory (default `~/.tares`); `--data-dir` overrides. The daemon keeps `tares.sqlite` and the default archive there; `taresd` alone uses the current directory when it is unset |
+| `TARES_STATE_DSN` | a Postgres DSN: the session store (every table of the cell) lives there instead of `tares.sqlite` |
+| `TARES_DB_POOL` | the session store's Postgres pool as `size,overflow` (default `10,10`); with PgBouncer in front, its `max_client_conn` must allow size plus overflow for each cell |
 | `TARES_HOST`, `TARES_PORT` | daemon bind address (127.0.0.1:8787) |
 | `TARES_MCP_HOST`, `TARES_MCP_PORT`, `TARES_MCP_TRANSPORT` | the MCP endpoint (127.0.0.1:8788, streamable-http) |
 | `TARESD_URL` | where `tares-mcp` finds the daemon |
 | `TARES_AUTH_TOKEN` | turns auth on; also the token `tares-mcp` presents |
 | `TARES_KEYRING` | `on` lets `tares login` keep its key in the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service) instead of `login.json`; off by default, because the plugin's MCP header helper and `ship.py` still read the file |
-| `TARES_CATALOG` | a catalog file to import on first boot (only while the catalog is empty) |
-| `ANTHROPIC_API_KEY` | model key for Tares agents and Ask; a key saved in the console wins |
+| `ANTHROPIC_API_KEY` | model key for the cell's summaries (standup, milestones, report); a key saved in the console wins |
 | `ANTHROPIC_AUTH_TOKEN` | a bearer token instead of the key, for a gateway that wants `Authorization: Bearer`; beats the key when both are set |
 | `ANTHROPIC_BASE_URL` | an Anthropic-compatible gateway (LiteLLM, Portkey, a Bedrock or Vertex proxy) instead of api.anthropic.com; `TARES_ANTHROPIC_BASE` is the old name, still read |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | seed an OpenAI provider entry; a provider saved in the console wins |
 | `TARES_PLATFORM_PROVIDER_URL`, `TARES_PLATFORM_PROVIDER_KEY`, `TARES_PLATFORM_PROVIDER_NAME` | seed an OpenAI-compatible provider entry the deployment hands the cell (Tares Cloud's LiteLLM with a per-cell key); the default unless a console choice or `TARES_MODEL_PROVIDER` says otherwise; not editable in the console |
 | `TARES_MODEL_PROVIDER` | id of the default provider (`anthropic`, `openai`, or a saved endpoint's id) when none is chosen in the console |
-| `TARES_AGENT_MODEL` | model for Tares agents on the default provider |
-| `TARES_ARCHIVE_URL` | where the hourly job archives sessions idle for a week, and the one-time move writes older ones: `file:///path` or `s3://bucket/prefix/`; unset gives `<data dir>/archive/` on SQLite and nothing on Postgres |
+| `TARES_MODEL` | model the summaries use on the default provider; `TARES_AGENT_MODEL` is the old name, still read |
+| `TARES_ARCHIVE_URL` | where the hourly job archives sessions idle for a week: `file:///path` or `s3://bucket/prefix/`; unset gives `<data dir>/archive/` on SQLite and nothing on Postgres |
 | `TARES_ARCHIVE_ENDPOINT`, `TARES_ARCHIVE_REGION`, `TARES_ARCHIVE_ACCESS_KEY_ID`, `TARES_ARCHIVE_SECRET_ACCESS_KEY` | the S3 endpoint, region and keys for the archive (needs the `archive-s3` extra); unset, boto3's own credential chain applies |
-| `TARES_MAX_DB_SIZE` | storage limit `/api/usage` and `/health` measure against; unset = the volume the database sits on |
-| `TARES_INGEST_PAUSE_PCT` | share of the limit at which ingest is refused (507) and polls pause; default 95 |
+| `TARES_MAX_DB_SIZE` | storage limit `/api/usage`, `/health` and the metrics measure against: the session store (`tares.sqlite` and its WAL, or the tables of the cell's Postgres schema) plus the archive; unset = the volume the data directory sits on |
+| `TARES_INGEST_PAUSE_PCT` | share of the limit at which ingest is refused (507); default 95 |
 | `TARES_SLACK_BOT_TOKEN`, `TARES_SLACK_SIGNING_SECRET` | the Slack surface |
-| `TARES_EDITION` | the cell's edition on its first start: factory, sre or platform; after that the value saved in the cell wins and Settings, Edition changes it |
-| `TARES_SEED_PROJECT` | template of the project to seed on a brand-new cell, one with no projects yet; otherwise skipped (`TARES_SEED_USECASE` still read) |
-| `TARES_WEBHOOK_ALLOW_PRIVATE` | let a project key subscribe a webhook on an internal address (loopback, private, link-local); off by default |
-| `TARES_AGENT_DAILY_CAP` | runs per Tares agent per day (default 50); a value saved under Settings, Agents wins over it |
-| `TARES_TRACING_ENABLED` | agent tracing on/off (a console setting wins over it) |
-| `TARES_TRACING_PROVIDER`, `TARES_TRACING_ENDPOINT` | `rius` (endpoint preset) or `otlp` (any OTLP/HTTP endpoint) |
-| `TARES_TRACING_API_KEY`, `TARES_TRACING_HEADERS` | bearer key, or `k=v,k2=v2` headers for the exporter |
-| `TARES_PUBLIC_URL` | the address people reach the cell at, for the ingest URLs the guided setup shows; default the request's own |
-| `TARES_MCP_URL` | the MCP address the guided setup gives an outside agent; default `TARES_PUBLIC_URL` plus `/mcp` |
+| `TARES_WEBHOOK_ALLOW_PRIVATE` | let an integration's URL point at an internal address (loopback, private, link-local); off by default |
+| `TARES_TRACING_ENABLED` | station telemetry on/off: where the crew stations' Claude Code sends its OTLP logs, traces and metrics (the monitoring choice saved on the cell wins over it) |
+| `TARES_TRACING_PROVIDER`, `TARES_TRACING_ENDPOINT` | the station telemetry backend: `rius` (endpoint preset) or `otlp` (any OTLP/HTTP endpoint) |
+| `TARES_TRACING_API_KEY`, `TARES_TRACING_HEADERS` | bearer key, or `k=v,k2=v2` headers, the stations send to that backend |
+| `TARES_PUBLIC_URL` | the address people reach the cell at, for a GitHub App's webhook URL and the links in Slack; default the request's own |
 | `TARES_FACTORY_MCP_URL` | the crew's shared MCP endpoint, set by `tares factory` for stations and the spec session; the plugin connects there (default: local Tares gives 127.0.0.1:8788/mcp, a remote one its own `/mcp`) |
 | `TARES_FACTORY_CRED_FILE` | path of the crew's token file, read by the plugin's MCP header helper (`claude-plugin/scripts/mcp_headers.py`); same file as `TARES_FACTORY_TOKEN_FILE` |
 | `TARES_METRICS_TOKEN` | when set, `/metrics` wants `Authorization: Bearer <token>` and answers 401 without it; unset keeps it public (the cell's auth token is not accepted there) |
-| `TARES_INSTANCE_NAME` | prefix of the trace `service.name` (`<instance>/<agent>`); default the hostname |
+| `TARES_INSTANCE_NAME` | the instance name stations put on their telemetry (`service.name`); default the hostname |
 | `TARES_SECRETS_KEY` | turns on project secrets (TR-775): any long random string, from the cell's environment only; the values are sealed with a key made from it, so a changed one leaves stored secrets unreadable until they are set again |
 | `TARES_PLUGIN_DIR` | test hook: the Claude Code plugin `tares factory` and `python -m tares.crew` use instead of the one in the install or checkout |
 | `TARES_FAKE_STRAYS_DIR` | test hook: a folder whose `ps-table.json` (a list of process rows: pid, ppid, started, cmdline, session, cwd, crew) is the process table the strays scan reads (`tares factory doctor`, `crew status`, the watch); without the file the table is empty. `TARES_FAKE_PS_DIR` does the same when this is unset |
 | `TARES_FAKE_PS_DIR` | test hook: a folder a suite's fake `ps` (`tests/factory/fake-ps`) answers from, with `ps/<pid>.<field>` files and a `ps-list` file; the Python engine reads processes with psutil, which cannot see a fake `ps` on PATH, so with this set it reads those files instead of the machine's processes, and runs the `sort-hook` file once between `crew update`'s two spare checks; the strays scan (`tares/crew/strays.py`) reads `ps-table.json` there (a list of rows: pid, ppid, started, cmdline, session, cwd, crew), and an empty table when the file is missing |
+| `TARES_READS_STRICT` | test hook: `1` makes a read a route's scope does not cover (`tares/read_sets.py`) raise instead of running its own statement; the round-trip test runs with it |
+| `TARES_READS_TRACE` | test hook: `1` prints to stderr every set a request reads, every read outside its scope and every statement outside a set, with the code that made it |
 | `TARES_URL_LOG` | test hook: a file the Python crew engine appends each Tares request URL to, one per line; the idle wake scenarios read the file to check which addresses the watch asked for |
 
 `grep -rhoE "TARES_[A-Z_]+" tares/*.py | sort -u` is the authoritative list.
@@ -186,7 +208,7 @@ The `windows-crew` workflow runs the `tests/test_crew_*.py` scripts and the pari
 
 One push to a crew PR is hours of runner time, and main gets many merges, so the heavy checks run when asked for (TR-1233, TR-1235):
 
-| Event | Light Linux set (`console`, `test (duckdb)`, `wheel`, `secrets`) | Rest of the Linux set (`test` postgres and mit, `test-ee`, `e2e`, `wheel-clean`) | Linux parity | `parity-macos` | `windows-crew` |
+| Event | Light Linux set (`console`, `test (sqlite)`, `wheel`, `secrets`) | Rest of the Linux set (`test` postgres and mit, `test-ee`, `e2e`, `wheel-clean`) | Linux parity | `parity-macos` | `windows-crew` |
 |---|---|---|---|---|---|
 | Push to main | yes | no | no | no | no |
 | Draft PR | yes | no | yes | no | no (check green, skipped) |

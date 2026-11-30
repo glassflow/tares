@@ -1,12 +1,16 @@
 """What waits for you on the factory home (TR-769): the `waiting_for_you` of GET /api/home.
 
-Six kinds (and the rule proposals of TR-1275), built from what the cell stores, oldest first: pull requests the reviewer passed,
-projects ready to hand to the crew, calls the crew made without you, questions and permission
-requests on the desk, and milestones whose tickets all merged. Each ends when the person
+Five kinds (and the rule proposals of TR-1275), built from what the cell stores, oldest first: pull
+requests the merge queue asks you to merge, projects ready to start (TR-1832: active, no hand-over),
+questions and permission requests on the desk (a batch of the crew's answers among them). A
+milestone whose tickets all merged is the orchestrator's to bring to the person, not an item (TR-1835). Each ends when the person
 answers it (or the work moves on), and nothing is kept for them. The same texts, action shapes
 and ids are checked as the page reads them, and the whole body against the words list.
 
-Run: .venv/bin/python tests/test_factory_home_waiting.py
+The cost of a read is a count: home() runs the same statements after 50 more projects and their
+waiting items. Its time is printed, not a gate (TR-1840).
+
+Run: .venv/bin/python tests/test_factory_home_waiting.py [--enforce-timing]
 """
 import asyncio
 import json
@@ -19,13 +23,14 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _env import scrub_os_environ
+from _timing import statements_of, timing
 scrub_os_environ()
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-home-waiting-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-waiting"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -39,6 +44,7 @@ from tares import factory as factory_mod
 from tares import factory_api
 from tares import factory_home as fh
 from tares import factory_waiting as fw
+from tares import merge_queue as mq
 from tares import words
 from tares.store import now_utc
 
@@ -56,7 +62,7 @@ async def main():
     from tares.daemon import make_app
     app = make_app()
     store = app.state.store
-    fx = factory_api.register(FastAPI(), store, SimpleNamespace(cc_source=lambda: "claude_code", hidden_ids=lambda: set()))
+    fx = factory_api.register(FastAPI(), SimpleNamespace(store=store, cc_source=lambda: "claude_code", hidden_ids=lambda: set()))
     cx_ = lambda: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                     headers={"Authorization": f"Bearer {TOKEN}"})
 
@@ -71,16 +77,13 @@ async def main():
             with store.sessions_db.begin() as conn:
                 conn.execute(update(tickets_t).where(tickets_t.c.id == key).values({col: ago(**kw)}))
             return
-        if table == "docs":                      # in the session store (TR-1610)
-            with store.sessions_db.begin() as conn:
-                conn.execute(text(sql), {"at": ago(**kw), "key": key})
-            return
-        with store._swrite:
-            store.sc.execute(sql.replace(":at", "?").replace(":key", "?"), [ago(**kw), key])
+        with store.sessions_db.begin() as conn:  # every other table is in the session store too
+            conn.execute(text(sql), {"at": ago(**kw), "key": key})
 
-    def project(name, factory=True, goal="A project for the test"):
+    def project(name, factory=True, goal="A project for the test", status="draft"):
+        # a project starts as a draft (TR-1832); one whose spec is complete is active
         uid = f"uc_{name.replace('-', '')}"
-        store.create_project(uid, "custom", name, {}, goal=goal)
+        store.create_project(uid, name, goal=goal, status=status)
         if factory:
             store.set_project_kind(uid, "software_factory")
         return uid
@@ -94,6 +97,16 @@ async def main():
     def spec(uid, **kw):
         did = store.create_doc(uid, "spec", "Spec", "What to build.")
         back("docs", did, "created_at", **kw)
+
+    def merge_ask(uid, tid, number, **kw):
+        """The merge queue's row for the ticket, waiting for the person's yes with its question
+        on the desk (merge_queue._ask), asked `kw` ago."""
+        t = store.get_ticket(uid, tid)
+        row = store.merge_queue_add("example-org/docs-site", "main", number, "aaaaaaa1111", tid, uid)
+        mq._ask(store, row, t)
+        row = next(r for r in store.merge_queue_open() if r["id"] == row["id"])
+        back("desk_items", row["desk_item"], "created_at", **kw)
+        return row
 
     def in_review(uid, title, head, verdict, **kw):
         tid = ticket(uid, title, repo="example-org/docs-site", stage="review",
@@ -121,13 +134,13 @@ async def main():
         h = await get_home()
         ck("nothing waits", h["waiting_for_you"] == [] and h["waiting_total"] == 0, h["waiting_for_you"])
         ck("the builders are registered once", [f.__name__ for f in fh.WAITING_BUILDERS] == [
-            "prs_to_review", "ready_to_start", "calls_to_confirm", "desk_items", "milestones_to_check",
-            "projects_to_close", "rules_to_decide", "stations_waiting"],
+            "prs_to_review", "ready_to_start", "desk_items",
+            "rules_to_decide", "stations_waiting"],
            [f.__name__ for f in fh.WAITING_BUILDERS])
 
-        # project-x: two passed pull requests (one holds up a milestone), two that do not wait for
-        # the person, a permission request from its builder
-        px = project("project-x")
+        # project-x: two pull requests the merge queue asks the person to merge, two in review it
+        # has not queued, a permission request from its builder
+        px = project("project-x", status="active")
         store.set_handover(px, [{"path": "/w/docs-site", "name": "example-org/docs-site"}], None, None,
                            now_utc())
         async with cx_() as cx:
@@ -142,14 +155,17 @@ async def main():
         back("tickets", t2, "updated_at", hours=5)
         back("tickets", t3, "updated_at", days=6)
         back("tickets", t4, "updated_at", days=6)
+        q1 = merge_ask(px, t1, 14, days=3)
+        q2 = merge_ask(px, t2, 15, hours=5)
         pq = store.add_desk_item(
             px, "project-x-build-m1 was refused a command. Allow it?", "", [],
             "project-x-build-m1 may read the status of a commit", "it needs it to wait for CI", "",
             [], False, "crew-orchestrator", [], ago(days=4),
             station="project-x-build-m1", command="gh api repos/example-org/docs-site/statuses/abc")
 
-        # project-y: a spec and a plan, not handed over
-        py = project("project-y")
+        # project-y: its spec is complete (active), not handed over
+        py = project("project-y", status="active")
+        back("projects", py, "updated_at", days=2)
         spec(py, days=2)
         ticket(py, "Export the posts", owner="github")
         ticket(py, "Import the posts", owner="github")
@@ -200,7 +216,7 @@ async def main():
         store.close_desk_item(gone["id"], "answered", None, now_utc())
 
         # what must show nothing: a closed project and a project that is not a factory one
-        pd = project("project-d")
+        pd = project("project-d", status="active")
         spec(pd, days=30)
         ticket(pd, "Old work", stage="merged", status="done")
         store.add_assumption(pd, "Old question?", "old choice", "old", "", [], "d-build",
@@ -221,66 +237,69 @@ async def main():
         got = [(i["kind"], (i["project"] or {}).get("name")) for i in w]
         # TR-1021: what holds the crew up first (the refused commands, the PRs waiting for your
         # merge), then the rest, oldest first in each
-        ck("nine items, what holds the crew up first, six kinds", got == [
+        ck("eight items, what holds the crew up first, four kinds", got == [
             ("permission", "project-x"), ("prs_to_review", "project-x"), ("prs_to_review", "project-x"),
             ("permission", None),
-            ("ready_to_start", "project-y"), ("calls_to_confirm", "project-z"), ("question", "project-w"),
-            ("milestone_to_check", "project-w"), ("question", None)], got)
-        ck("waiting_total counts them", h["waiting_total"] == 9, h["waiting_total"])
+            ("ready_to_start", "project-y"), ("question", "project-w"),
+            ("question", "project-z"), ("question", None)], got)
+        ck("waiting_total counts them", h["waiting_total"] == 8, h["waiting_total"])
         ck("every item has the shape of the frame", all(set(i) == {
             "id", "kind", "label", "title", "detail", "meta", "project", "repo", "from", "since",
             "waited", "actions", "tickets", "blocking", "older", "question", "lines", "ask", "holds_up",
             "checks", "for_people", "for_admin", "no_lead", "desk_labels"} for i in w))
-        ck("their ids are all different", len({i["id"] for i in w}) == 9, [i["id"] for i in w])
+        ck("their ids are all different", len({i["id"] for i in w}) == 8, [i["id"] for i in w])
         ck("waited is in words, oldest first within each group", [i["waited"] for i in w] == [
-            "4 days", "3 days", "5 hours", "40 minutes", "2 days", "1 day", "10 hours", "6 hours", "20 minutes"],
+            "4 days", "3 days", "5 hours", "40 minutes", "2 days", "10 hours", "1 hour", "20 minutes"],
            [i["waited"] for i in w])
         ck("the headline says how many and for how long",
-           h["headline"].endswith("9 things wait for you, the oldest for 4 days."), h["headline"])
+           h["headline"].endswith("8 things wait for you, the oldest for 4 days."), h["headline"])
         k = by_kind(h)
 
         print("== pull requests to review ==")
         pr, pr2 = k["prs_to_review"]
-        ck("one item per pull request, only the passed ones on their current commit (TR-1450)",
+        ck("one item per pull request the merge queue asks the person to merge (TR-1832)",
            len(k["prs_to_review"]) == 2 and pr["label"] == "PR to review"
            and pr["title"] == "project-x, Add the footer"
-           and pr["detail"] == "T1, Add the footer. It holds up a milestone."
-           and pr2["detail"] == "T2, Add the sitemap.", k["prs_to_review"])
+           and pr["detail"] == "T1, Add the footer, PR 14."
+           and pr2["detail"] == "T2, Add the sitemap, PR 15.", k["prs_to_review"])
         ck("it says how long and where", pr["meta"] == "Waiting 3 days · example-org/docs-site"
            and pr["repo"] == "example-org/docs-site" and pr["id"] == f"prs_to_review:{px}:T1"
            and pr["tickets"] == ["T1"], pr)
-        ck("checks never read say so (TR-1449)", pr["checks"] == {
-            "ci": None, "behind_by": None, "line": "Checks not read yet."}, pr["checks"])
+        ck("the queue asks only once checks pass", pr["checks"] == {
+            "ci": "passing", "behind_by": None, "line": "Checks pass."}, pr["checks"])
         ck("no other item carries checks", all(i["checks"] is None for i in w if i["kind"] != "prs_to_review"))
-        ck("one action: review, a link", pr["actions"] == [
-            {"label": "Review", "primary": True, "href": f"/reviews?project={px}"}], pr["actions"])
-        ck("the changes and the older-commit verdicts are not in it",
+        ck("merge in one tap, or review it", pr["actions"] == [
+            {"label": "Merge", "primary": True, "do": "approve_merge", "queue": q1["id"]},
+            {"label": "Review", "primary": False, "href": f"/reviews?project={px}"}], pr["actions"])
+        ck("the item stands for the queue's question, which is not a second item",
+           pr["desk_labels"] == [store.get_desk_item(q1["desk_item"])["label"]]
+           and all(i["id"] != f"question:{pr['desk_labels'][0]}" for i in w), pr["desk_labels"])
+        ck("the pull requests the queue has not asked about are not in it",
            "search box" not in pr["detail"] and "news page" not in pr["detail"])
 
         print("== ready to start ==")
         rs = k["ready_to_start"][0]
-        ck("a spec and tickets, not handed over", len(k["ready_to_start"]) == 1 and rs["label"] == "Ready to start"
+        ck("an active project nobody started (TR-1832)", len(k["ready_to_start"]) == 1 and rs["label"] == "Ready to start"
            and rs["title"] == "project-y" and rs["detail"] ==
-           "Spec and plan written, 2 tickets in GitHub. The crew has not picked it up."
-           and rs["meta"] == "Spec written 2 days ago" and rs["id"] == f"ready_to_start:{py}", rs)
+           "Its spec and plan are written. Nobody has started building it."
+           and rs["meta"] == "Spec finished 2 days ago" and rs["id"] == f"ready_to_start:{py}", rs)
         ck("three actions: read the spec, keep it for later, copy the command", rs["actions"] == [
             {"label": "Read the spec", "primary": False, "href": f"/projects/{py}"},
             {"label": "Later", "primary": False, "do": "later", "project": py},
             {"label": "Copy the hand-over command", "primary": True, "do": "copy",
              "text": "/tares:ship project-y"}], rs["actions"])
+        ck("a draft is never ready to start", all(i["project"]["id"] not in (pz, pw) for i in k["ready_to_start"]))
 
-        print("== crew answers to confirm ==")
-        cc = k["calls_to_confirm"][0]
-        ck("the open calls of a project, the kept one left out", len(k["calls_to_confirm"]) == 1
-           and cc["label"] == "2 crew answers to confirm" and cc["title"] == "project-z"
-           and cc["detail"] == "The crew decided without you:" and cc["lines"] == ["ISO dates", "the standard one"]
-           and cc["meta"] == "Made by the builder and the reviewer" and cc["id"] == f"calls_to_confirm:{pz}", cc)
-        ck("read them, or keep them all in one click", cc["actions"] == [
-            {"label": "Read them", "primary": False, "href": f"/projects/{pz}/calls"},
-            {"label": "Keep both", "primary": True, "do": "keep_assumptions", "project": pz,
-             "refs": ["A1", "A2"]}], cc["actions"])
-        ck("the desk batch of the same calls is not a second item",
-           all(i["id"] != f"question:{batch['label']}" for i in w))
+        print("== crew answers to confirm, as their desk question ==")
+        cc = next(i for i in k["question"] if i["project"] and i["project"]["id"] == pz)
+        ck("the batch on the desk, the kept call left out (TR-1832)",
+           "calls_to_confirm" not in k and cc["label"] == "2 crew answers to confirm" and cc["title"] == "project-z"
+           and cc["detail"] == "Keep these assumptions?" and cc["lines"] == ["ISO dates", "the standard one"]
+           and cc["id"] == f"question:{batch['label']}", cc)
+        ck("change some on the page, or keep them all in one click", cc["actions"] == [
+            {"label": "Change some", "primary": False, "href": f"/projects/{pz}/calls"},
+            {"label": "Keep both", "primary": True, "do": "keep_batch", "desk": batch["label"],
+             "kept": ["A1", "A2"]}], cc["actions"])
 
         print("== the desk ==")
         qb = fw.desk_question({"label": "D9", "options": ["a", "b"], "recommendation": "a",
@@ -289,7 +308,7 @@ async def main():
            qb == {"desk": "D9", "options": ["a", "b"], "recommendation": "a", "why": "it is cheaper", "blocks": "T1"}, qb)
         ck("a question without a why sends none", fw.desk_question({"label": "D9", "options": ["a"]})["why"] is None)
         qs = {i["id"]: i for i in k["question"]}
-        q = qs[next(i for i in qs if i.startswith("question:D") and qs[i]["project"])]
+        q = qs[next(i for i in qs if i.startswith("question:D") and (qs[i]["project"] or {}).get("id") == pw)]
         ck("a question for a project: its text, who asked, one primary link", q["label"] == "Question for you"
            and q["title"] == "project-w" and q["detail"] == "Which colour for the links?"
            and q["meta"] == "Asked by the crew, 10 hours ago" and q["project"]["id"] == pw
@@ -317,25 +336,14 @@ async def main():
            cp["actions"][-1].get("may_limit") is False and px_perm["actions"][-1]["may_limit"] is True)
         ck("the answered question is not there", all("Which font?" not in i["detail"] for i in w))
 
-        print("== milestones to check ==")
-        mc = k["milestone_to_check"][0]
-        ck("every ticket merged (the canceled one does not count), its unrecorded crew checks counted (TR-1017)",
-           len(k["milestone_to_check"]) == 1 and mc["label"] == "Milestone to check"
-           and mc["title"] == "project-w, M1: styles"
-           and mc["detail"] == "Every ticket of this milestone merged, but the crew has not recorded its 2 checks. Accept it as it is, or ask the crew."
-           and mc["meta"] == "Merged 6 hours ago" and mc["id"] == f"milestone_to_check:{pw}:{mws['M1']}", mc)
-        ck("accept in one tap (TR-1450), or check it on the milestone", mc["actions"] == [
-            {"label": "Accept", "primary": True, "do": "accept_milestone", "project": pw,
-             "milestone": mws["M1"]},
-            {"label": "Check it", "primary": False, "href": f"/projects/{pw}#milestone-{mws['M1']}"}],
-           mc["actions"])
-        ck("a milestone with an open ticket, and one with only canceled tickets, show nothing",
-           [i["title"] for i in k["milestone_to_check"]] == ["project-w, M1: styles"])
+        print("== no milestone to check (TR-1835) ==")
+        ck("a milestone whose tickets all merged is no item: the orchestrator brings it to the person",
+           "milestone_to_check" not in k, sorted(k))
 
         print("== the ask: the decision, verb first (TR-1447) ==")
         asks = {i["id"]: i["ask"] for i in w}
         ck("every item has an ask", all(isinstance(x, str) and x for x in asks.values()), asks)
-        ck("a PR item merges its pull request", pr["ask"] == "Merge Add the footer", pr["ask"])
+        ck("a PR item merges its pull request", pr["ask"] == "Merge PR 14", pr["ask"])
         ck("one PR is merged by its number, else by its ticket's title",
            fw.ask_prs([{"number": 336, "title": "Add the footer"}], "x") == "Merge PR 336"
            and fw.ask_prs([{"number": None, "title": "Add the footer"}], "x") == "Merge Add the footer")
@@ -346,19 +354,10 @@ async def main():
         ck("a question's ask is the question", q["ask"] == "Which colour for the links?", q["ask"])
         ck("a permission's ask is what the crew wants to run",
            px_perm["ask"] == "Allow `gh api repos/example-org/docs-site/statuses/abc`", px_perm["ask"])
-        ck("a milestone is checked by its number", mc["ask"] == "Check M1 of project-w", mc["ask"])
 
         print("== what it holds up (TR-1448) ==")
-        ck("a PR that closes its milestone holds the milestone up", pr["holds_up"] == "M1: pages", pr["holds_up"])
-        ck("a project not started holds its tickets", rs["holds_up"] == "2 tickets", rs["holds_up"])
-        ck("a milestone holds the next one", mc["holds_up"] == "M2: search", mc["holds_up"])
-        # M2 accepted out of order: M1 holds up the next one still waiting, M3
-        store.accept_milestone(pw, mws["M2"], "Vladimir", None, now_utc())
-        mc2 = next(i for i in (await get_home())["waiting_for_you"] if i["kind"] == "milestone_to_check")
-        ck("a milestone accepted already is not the one held up", mc2["holds_up"] == "M3: dropped", mc2["holds_up"])
-        with store.sessions_db.begin() as conn:
-            conn.execute(text("DELETE FROM milestone_acceptances WHERE milestone = :m"),
-                         {"m": mws["M2"]})
+        ck("a PR item and a project to start name nothing they hold up",
+           pr["holds_up"] is None and rs["holds_up"] is None, (pr["holds_up"], rs["holds_up"]))
         ck("a refused command holds its station's work",
            px_perm["holds_up"] == "the builder's work", px_perm["holds_up"])
         ck("calls and a question that names nothing hold nothing",
@@ -368,38 +367,31 @@ async def main():
            and fw.holds_desk({"blocks": "", "tickets": ["T4", "T5"]}) == "T4 and T5"
            and fw.holds_desk({"blocks": None, "tickets": [], "command": None}) is None)
         ck("many tickets are counted", fw.holds_tickets(["T4", "T5", "T6"]) == "T4 and 2 more tickets")
-        dep = [{"id": "a", "identifier": "T1", "status": "in_progress", "depends_on": []},
-               {"id": "b", "identifier": "T2", "status": "todo", "depends_on": ["a"]},
-               {"id": "c", "identifier": "T3", "status": "done", "depends_on": ["a"]}]
-        ck("a PR holds the open tickets that depend on its own, before its milestone",
-           fw.holds_prs([{"ticket": "T1", "blocks_milestone": True, "milestone": "m"}], dep,
-                        [{"id": "m", "name": "M1: pages"}]) == "T2")
 
         print("== who it is not for ==")
         names = {(i["project"] or {}).get("name") for i in w}
         ck("a closed project and a project that is not a factory one show nothing",
            "project-d" not in names and "plain-project" not in names, names)
 
-        print("== the project's state ==")
-        by = {p["name"]: p for p in h["projects"]}
-        ck("a question on the desk puts project-w first: waiting on you",
-           by["project-w"]["state"] == "waiting_on_you" and by["project-x"]["state"] == "waiting_on_you", by)
-
         print("== the words ==")
         ck("no forbidden word or dash in any item", words.offenders_in(w) == [], words.offenders_in(w))
         ck("the whole body is clean", words.offenders_in(h) == [], words.offenders_in(h))
-        ck("no scheduled kind: only the six", {i["kind"] for i in w} == {
-            "prs_to_review", "ready_to_start", "calls_to_confirm", "question", "permission",
-            "milestone_to_check"})
+        ck("no scheduled kind: only the four", {i["kind"] for i in w} == {
+            "prs_to_review", "ready_to_start", "question", "permission"})
 
-        print("== a long list of calls ==")
+        print("== a long batch of calls ==")
+        refs = ["A1", "A2"]
         for n, c in enumerate(("a very long choice " * 12, "choice three", "choice four")):
-            store.add_assumption(pz, f"Q{n}?", c, "why", "", [], "z-build-m1", "builder", ago(hours=2))
-        cc = by_kind(await get_home())["calls_to_confirm"][0]
+            refs.append(store.add_assumption(pz, f"Q{n}?", c, "why", "", [], "z-build-m1", "builder",
+                                             ago(hours=2))["label"])
+        big = store.add_desk_item(pz, "Keep these five?", "", [], "keep them", "defaults", "", [], False,
+                                  "crew-orchestrator", refs, ago(minutes=50))
+        cc = next(i for i in by_kind(await get_home())["question"] if i["id"] == f"question:{big['label']}")
         ck("five calls: three shown, one line each, the rest counted, keep all", cc["label"] == "5 crew answers to confirm"
            and len(cc["lines"]) == 4 and cc["lines"][-1] == "2 more" and cc["lines"][2].endswith("choice a…")
-           and cc["actions"][1]["label"] == "Keep all" and len(cc["actions"][1]["refs"]) == 5, cc)
+           and cc["actions"][1]["label"] == "Keep all" and len(cc["actions"][1]["kept"]) == 5, cc)
         ck("the long choice is cut", len(cc["lines"][2]) <= 140, len(cc["lines"][2]))
+        store.close_desk_item(big["id"], "withdrawn", None, now_utc())
 
         print("== what the person does ends it ==")
         async with cx_() as cx:
@@ -407,8 +399,10 @@ async def main():
                 r = await cx.post(f"/api/projects/{pz}/assumptions/{ref}/state", json={"state": "kept"})
                 assert r.status_code == 200, r.text
             k = by_kind(await get_home())
-            ck("keeping the calls ends the item; the desk batch stays open", "calls_to_confirm" not in k
-               and store.get_desk_item(batch["id"])["state"] == "open")
+            left = next(i for i in k["question"] if i["id"] == f"question:{batch['label']}")
+            ck("kept one by one, the desk batch stays open with nothing left to keep",
+               store.get_desk_item(batch["id"])["state"] == "open" and left["lines"] == []
+               and left["label"] == "0 crew answers to confirm", left)
             r = await cx.post(f"/api/desk/{pq['label']}/allow", json={
                 "words": "project-x-build-m1 may read the status of a commit", "scope": "project"})
             ck("allowing the permission", r.status_code == 200, r.text)
@@ -423,80 +417,36 @@ async def main():
             store.set_handover(py, [{"path": "/w/y", "name": "example-org/y"}], None, None, now_utc())
             k = by_kind(await get_home())
             ck("handed over, the project is no longer ready to start", "ready_to_start" not in k)
-            store.update_ticket(t1, pr={"url": "https://github.com/example-org/docs-site/pull/14",
-                                        "repo": "example-org/docs-site", "head": "ccccccc3333"})
-            pr = by_kind(await get_home())["prs_to_review"][0]
-            ck("a new commit makes the old pass stale: one pull request left",
-               len(by_kind(await get_home())["prs_to_review"]) == 1 and pr["detail"] == "T2, Add the sitemap."
-               and pr["meta"].startswith("Waiting 5 hours"), pr)
-            store.update_ticket(t2, stage="merged", status="done")
-            ck("merged, it is gone", "prs_to_review" not in by_kind(await get_home()))
+            mq.approve(store, next(r for r in store.merge_queue_open() if r["id"] == q1["id"]), None)
+            prs = by_kind(await get_home())["prs_to_review"]
+            ck("approved, the merge queue has it: one pull request left",
+               len(prs) == 1 and prs[0]["detail"] == "T2, Add the sitemap, PR 15."
+               and prs[0]["meta"].startswith("Waiting 5 hours"), prs)
+            mq.approve(store, next(r for r in store.merge_queue_open() if r["id"] == q2["id"]), None)
+            ck("approved too, it is gone", "prs_to_review" not in by_kind(await get_home()))
             for tw in store.tickets_by_project([pw])[pw]:
                 if tw["status"] == "todo":
                     store.update_ticket(tw["id"], status="canceled")
             r = await cx.post(f"/api/projects/{pw}/finish", json={"words": "done"})
-            ck("closing the project ends its milestone item", r.status_code == 200
-               and "milestone_to_check" not in by_kind(await get_home()), r.text)
+            ck("closing the project ends what waited on it", r.status_code == 200
+               and pw not in {(i["project"] or {}).get("id") for i in (await get_home())["waiting_for_you"]}, r.text)
         h = await get_home()
         ck("one permission is left, for every project", [i["kind"] for i in h["waiting_for_you"]] == ["permission"]
            and h["headline"].endswith("1 thing waits for you, for 40 minutes."), h["headline"])
 
-        print("== projects to close ==")
-        pv = project("project-v")
-        v1 = ticket(pv, "Build it", stage="merged", status="done")
-        v2 = ticket(pv, "Test it", stage="merged", status="done")
-        v3 = ticket(pv, "Dropped idea", status="canceled")
-        back("tickets", v1, "updated_at", hours=5)
-        back("tickets", v2, "updated_at", hours=27)
-        back("tickets", v3, "updated_at", hours=49)
-        pu = project("project-u")
+        print("== no project to close (TR-1832) ==")
+        pv = project("project-v", status="active")
+        ticket(pv, "Build it", stage="merged", status="done")
+        pu = project("project-u", status="active")
         ticket(pu, "Build it", stage="merged", status="done")
         ticket(pu, "Still open")
-        pt = project("project-t")
-        ticket(pt, "Dropped idea", status="canceled")
-        pq1 = project("project-q")
-        ticket(pq1, "Only one", stage="merged", status="done")
         k = by_kind(await get_home())
-        sv = {i["project"]["name"]: i for i in k.get("signoff", [])}
-        ck("only a project with every ticket finished and one delivered offers Close",
-           sorted(sv) == ["project-q", "project-v"], sorted(sv))
-        so = sv["project-v"]
-        ck("the row: label, title, count without the canceled ticket, wait from the last ticket to finish",
-           so["label"] == "Close the project?" and so["title"] == "project-v" and so["id"] == f"signoff:{pv}"
-           and so["detail"] == "All 2 tickets are merged. Close the project when you have checked the result."
-           and so["meta"] == "Ready for 5 hours" and so["waited"] == "5 hours", so)
-        ck("a project ready to close sorts after what holds the crew up, however long it has waited",
-           [i["kind"] for i in (await get_home())["waiting_for_you"]][-2:].count("signoff") == 2
-           and [i["kind"] for i in (await get_home())["waiting_for_you"]][0] == "permission",
-           [i["kind"] for i in (await get_home())["waiting_for_you"]])
-        ck("the headline age is the oldest thing that holds the crew up, not a sign-off",
-           (await get_home())["headline"].endswith("3 things wait for you, the oldest for 40 minutes."),
-           (await get_home())["headline"])
-        ck("a headline with only sign-offs gives no age", fh._headline(
-            {"running": True, "desk_open": 0}, [{}], 0, 0, [so, sv["project-q"]], None).endswith(
-            "2 things wait for you.") and fh._headline(
-            {"running": True, "desk_open": 0}, [{}], 0, 0, [so], None).endswith("1 thing waits for you."))
-        ps = project("project-s")
-        s1 = ticket(ps, "Built", stage="merged", status="done")
-        s2 = ticket(ps, "Dropped later", status="canceled")
-        back("tickets", s1, "updated_at", hours=30)
-        back("tickets", s2, "updated_at", hours=2)
-        ss = {i["project"]["name"]: i for i in by_kind(await get_home()).get("signoff", [])}["project-s"]
-        ck("the wait counts from the last ticket to finish, a canceled one too",
-           ss["waited"] == "2 hours" and ss["meta"] == "Ready for 2 hours", ss)
-        ck("one ticket reads in the singular", sv["project-q"]["detail"]
-           == "Its ticket is merged. Close the project when you have checked the result.", sv["project-q"])
-        ck("open the project, or close it", so["actions"] == [
-            {"label": "Open project", "primary": False, "href": f"/projects/{pv}"},
-            {"label": "Close project", "primary": True, "do": "close"}], so["actions"])
-        ck("a project ready to close is closed (TR-1447)", so["ask"] == "Close project-v", so["ask"])
-        ck("the project row says so too", {p["name"]: p for p in (await get_home())["projects"]}
-           ["project-v"]["can_close"] is True)
+        ck("a project whose work is all merged asks nothing: closing is on its Settings",
+           "signoff" not in k and pv not in {(i["project"] or {}).get("id") for i in (await get_home())["waiting_for_you"]
+                                              if i["kind"] != "ready_to_start"}, sorted(k))
         async with cx_() as cx:
-            r = await cx.post(f"/api/projects/{pv}/finish", json={"words": "Closed from the home page"})
-        ck("closing it ends the item", r.status_code == 200
-           and "project-v" not in {i["project"]["name"] for i in by_kind(await get_home()).get("signoff", [])},
-           r.text)
+            r = await cx.post(f"/api/projects/{pv}/finish", json={"words": "Closed from the project page"})
+        ck("the person closes it", r.status_code == 200 and store.get_project(pv)["status"] == "done", r.text)
 
         store.add_desk_item(pu, "crew-reviewer was refused a command. Allow it?", "", [],
                             "crew-reviewer may comment on a pull request", "it posts its verdict",
@@ -540,8 +490,10 @@ async def main():
         ck("deciding them ends the items", "rule" not in by_kind(await get_home()))
 
         print("== the cost of a read ==")
+        before = len(store.list_projects())
+        small = statements_of(store.sessions_db.engine, lambda: fh.home(store, fx, now_utc()))
         for i in range(50):
-            uid = project(f"load-{i:02d}")
+            uid = project(f"load-{i:02d}", status="active")
             for j in range(4):
                 ticket(uid, f"Task {j}")
             if i % 3 == 0:
@@ -556,6 +508,11 @@ async def main():
                                     "crew-orchestrator", [], ago(hours=4))
         n = len(fh.waiting_items(store, fx, now_utc()))
         ck("many items are waiting while it is timed", n >= 40, n)
+        # the count is the gate (TR-1840): a waiting list that asks once per project or item grows with the cell
+        big = statements_of(store.sessions_db.engine, lambda: fh.home(store, fx, now_utc()))
+        ck(f"home() runs the same {len(small)} statements over {len(store.list_projects())} projects and {n} waiting "
+           f"items as over {before} projects", len(big) == len(small) and len(small) > 0,
+           f"{len(small)} then {len(big)}: " + " | ".join(" ".join(x.split())[:120] for x in big[len(small):][:3]))
         took = []
         for _ in range(20):
             t0 = time.perf_counter()
@@ -563,20 +520,17 @@ async def main():
             took.append((time.perf_counter() - t0) * 1000)
         p95 = sorted(took)[18]
         print(f"       home() over 55 projects, {n} waiting: p95 {p95:.0f} ms, slowest {max(took):.0f} ms")
-        # 500 ms, not 300 (TR-1467): a laptop takes 100 to 250 ms, a GitHub runner anywhere from 180 to
-        # 315 ms for the same code. This catches a slowdown of a few ms per project or more (5 ms per
-        # project reaches 500 ms on a laptop), not one more query per project (about 20 ms over these
-        # 55). What catches that is a count of the statements Home runs, not a stopwatch (TR-1501,
-        # ee/tests/test_factory_query_budget.py, on its way to main with the factory-perf work).
-        ck("p95 under 500 ms", p95 < 500, f"{p95:.0f} ms")
+        # a report, not a gate (TR-1840): a laptop takes 100 to 250 ms, a GitHub runner anywhere from 180
+        # to 315 ms for the same code (TR-1467). One more query per project is caught by the statement
+        # count above; --enforce-timing makes the 500 ms a check, on a quiet machine by hand.
+        timing(ck, "p95 under 500 ms", p95 < 500, f"{p95:.0f} ms")
         h2 = fh.waiting_items(store, fx, now_utc())
-        rest = [i for i in h2 if i["kind"] != "signoff"]
         key = lambda i: (not i["blocking"], i["older"], i["kind"] == "signoff", i["since"])
         ck("a time written with another offset is given in UTC",
            fh._iso("2026-11-25T21:28:44+01:00") == "2026-11-25T20:28:44+00:00", fh._iso("2026-11-25T21:28:44+01:00"))
         ck("every since is in UTC, wherever it was read from",
            all(i["since"].endswith("+00:00") for i in h2), [i["since"] for i in h2 if not i["since"].endswith("+00:00")][:3])
-        ck("the list is still in order: what holds the crew up, the rest, ready-to-close rows last",
+        ck("the list is still in order: what holds the crew up, then the rest",
            [key(i) for i in h2] == sorted(key(i) for i in h2), [(i["kind"], i["blocking"]) for i in h2])
 
 

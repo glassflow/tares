@@ -9,24 +9,24 @@ value written here is made up (a project is "Lantern billing", a person "Ada Qui
 NOW, so two runs write the same rows.
 
 What it makes, in the order it runs (each group prints its seconds):
-  people and crews       people, keys, crews, grants, members, connections, the catalog
+  people and crews       people, keys, crews, grants, members, connections
   projects               projects (one through the Store API), their objects and log, hand-overs
   tickets                milestones, tickets with their history, checks and milestone checks
   the desk               desk items, decisions, assumptions, answers, spec questions
   reviews                reviews, findings, rule proposals, the merge queue
   docs                   docs and the links that put them in projects
-  brain and usage        brain repos and calls, repo maps, model usage, the query log
-  events                 300 session lines through `Store.append`, the rest as one INSERT ... SELECT
-                         (DuckDB writes a million rows in seconds; row by row it would take an hour)
-  sessions               the sessions database: sessions, lines, facts, stations, states, usage
-  event counts           source_stats, entity_counts
+  brain and usage        brain repos and calls, repo maps, model usage
+  session lines          300 session lines through `Store.append`; the plan of the other sessions
+  sessions               the sessions, their stored lines, facts, stations, states and usage, made
+                         here a line at a time from the plan (`_lines`) and written in chunks
 
-Rows go in with `executemany` (state tables) or SQLAlchemy Core `insert()` (the sessions database),
-never one Store call per row: only the first project, its three tickets, one review, one desk item
-and 300 session lines go through the Store API, so a change to what the API writes shows here too.
+Rows go in with SQLAlchemy Core `insert()` into the session store, never one Store call per row:
+only the first project, its three tickets, one review, one desk item and 300 session lines go through
+the Store API, so a change to what the API writes shows here too. A session that is not complete
+holds fewer stored lines than it counts, as a cell whose lines were not all kept does.
 
-The counts hold on both backends (state in DuckDB with sessions in SQLite, or state and sessions in
-Postgres). `counts(store)` reads them back; `seed` returns the ids a test can ask a page about.
+The counts hold on both backends (SQLite or Postgres). `counts(store)` reads them back; `seed`
+returns the ids a test can ask a page about.
 """
 import hashlib
 import json
@@ -40,40 +40,41 @@ NOW = datetime(2026, 11, 24, 10, 0, tzinfo=timezone.utc)
 SEED = 1124
 
 # Row counts of a real factory cell, 2026-11-24. Tables that held no rows are in "zero" and are not
-# seeded (the store makes the 2 metadata tables itself).
+# seeded (the store makes the 2 metadata tables itself). The tables of the source catalog, the query
+# log, Ask, triggers and agents are left out: Tares 2.0 makes none of them (TR-1810, TR-1811), and the
+# rows of the project parts table that named a source, a trigger or an agent with them. The tables
+# go by their 2.0 names (TR-1816): `projects`, `project_log`, and `project_docs` for the doc rows of
+# the project parts table.
 SHAPE = {
     "date": "2026-11-24",
     "tables": {
-        "answers": 20, "api_keys": 37, "ask_sessions": 1, "assumptions": 323, "brain_calls": 19,
-        "brain_repo_updates": 39, "brain_repos": 3, "catalog_agents": 1, "catalog_sources": 3,
-        "catalog_triggers": 1, "challenges": 2, "crews": 9, "decisions": 360, "desk_items": 415,
-        "docs": 899, "entity_counts": 17435, "entity_label_state": 1, "github_credentials": 2,
+        "answers": 20, "api_keys": 37, "assumptions": 323, "brain_calls": 19,
+        "brain_repo_updates": 39, "brain_repos": 3,
+        "challenges": 2, "crews": 9, "decisions": 360, "desk_items": 415,
+        "docs": 899, "github_credentials": 2,
         "grants": 22, "handovers": 21, "integration_choices": 1, "integration_connections": 2,
         "merge_queue": 271, "milestone_check_results": 191, "milestones": 121, "model_usage": 20,
         "people": 5, "project_members": 4, "project_required_checks": 3, "project_sessions": 2270,
-        "project_wiring": 1, "query_log": 8, "repo_map_history": 50, "repo_maps": 7,
+        "repo_map_history": 50, "repo_maps": 7,
         "review_findings": 2762, "reviews": 1602, "rule_proposals": 25, "session_commands": 94023,
-        "session_files": 2603, "session_ingest_marks": 4, "session_lines": 262977,
+        "session_files": 2603, "session_lines": 262977,
         "session_messages": 5150, "session_meters": 2050, "session_said": 6225,
         "session_states": 2123, "session_stations": 2091, "session_turns": 27918,
-        "session_usage": 219361, "sessions": 2145, "settings": 30, "source_stats": 3,
+        "session_usage": 219361, "sessions": 2145, "settings": 30,
         "spec_questions": 3, "ticket_checks": 4052, "ticket_history": 3387, "ticket_numbers": 29,
-        "tickets": 858, "usecase_log": 65, "usecase_objects": 1029, "usecases": 33, "waiting_told": 23,
+        "tickets": 858, "project_log": 65, "project_docs": 969, "projects": 33, "waiting_told": 23,
     },
-    # rows of `events` by source; the claude_code lines are the lines of the sessions
-    "events": {"claude_code": 1413287, "github": 37215, "linear": 3540},
     "zero": [
-        "agent_runs", "brain_repo_folders", "cursors", "dispatch_deliveries", "dispatch_log",
-        "dispatch_projects", "finding_feedback", "guardrail_pairs", "guardrail_rules",
-        "handover_overrides", "incident_log", "incident_notes", "incidents", "mcp_servers",
+        "brain_repo_folders", "finding_feedback", "guardrail_pairs", "guardrail_rules",
+        "handover_overrides", "incident_log", "incident_notes", "incidents",
         "milestone_acceptances", "pending_memory", "pending_writeback", "project_integrations",
-        "project_merge_method", "project_secrets", "run_projects", "services",
-        "session_archive_parts", "session_store_copies", "shared_skills", "signoffs", "skills",
-        "subscriptions", "trigger_state", "watch_state",
+        "project_merge_method", "project_secrets", "services",
+        "session_archive_parts", "shared_skills", "signoffs",
+        "watch_state",
     ],
     # how the rows are cut, so the pages find the same mix of work as the real cell's
     "mix": {
-        "usecase_status": {"done": 19, "active": 12, "later": 2},     # 31 factory, 1 challenger, 1 default
+        "project_status": {"done": 19, "active": 12, "later": 2},     # 31 factory, 1 challenger, 1 default
         "projects_with_tickets": 29, "projects_with_desk": 21, "projects_with_reviews": 19,
         "tickets": {"owner_linear": 794, "with_pr": 555, "with_depends_on": 554,
                     "with_assignee": 470, "with_working_doc": 717, "repos": 13},
@@ -86,6 +87,7 @@ SHAPE = {
                            "P1/fixed": 28},
         "findings_blocking": 441,
         "merge_queue_states": {"merged": 268, "sent_back": 3}, "merge_queue_with_desk_item": 25,
+        "handovers_finished": 14,
         "desk_states": {"answered": 360, "withdrawn": 53, "open": 2}, "desk_with_person": 232,
         "decisions_scope_all": 2,
         "assumption_states": {"kept": 310, "overturned": 8, "open": 5},
@@ -93,7 +95,6 @@ SHAPE = {
                       "spec": 25, "memory": 16, "grants": 12, "personal_agents": 2,
                       "personal_memory": 1},
         "doc_links_beyond_first": 73,
-        "usecase_objects": {"doc": 969, "source": 58, "agent": 1, "trigger": 1},
         "api_keys_with_person": 25,
         "stations": 120,
         "station_roles": {"builder": 547, "reviewer": 711, "releaser": 561, "orchestrator": 272},
@@ -113,16 +114,6 @@ SHAPE = {
     "sessions": {"total": 2145, "last_7_days": 1792, "complete": 868, "complete_lines": 260024,
                  "incomplete_lines": 1153263, "partial": 14, "partial_lines": 2953,
                  "tool_calls_per_line": 0.2, "coordination_per_tool_call": 0.34},
-    # entity_counts rows by source and label; what is left of a source's total goes to the last label
-    "entity_labels": {
-        "claude_code": {"key_value": 2145, "session": 2145, "repo": 1409, "subagent": 1238,
-                        "branch": 628, "station": 120, "tares_project": 53, "type": 26, "crew": 7,
-                        "machine": 6, "model": 5, "tares_person": 3, "tag": 5},
-        "github": {"sha": 4074, "branch": 1349, "title": 1338, "key_value": 1172, "release_tag": 111,
-                   "base": 58, "workflow": 30, "action": 22, "author": 12, "repo": 9,
-                   "conclusion": 5, "state": 2, "draft": 2, "on_default_branch": 2},
-        "linear": {"key_value": 705, "ticket": 705, "project": 25, "linear_project": 24},
-    },
 }
 
 ANCHOR_SESSIONS = 3          # the sessions whose lines go through Store.append
@@ -245,49 +236,25 @@ def _words(rng: random.Random, size: int) -> str:
 
 
 def session_table(name: str):
-    """The session store's table of that name, or None when the table lives elsewhere. Read from the
-    store's own table list, so a table moved there later (TR-1480 moves `settings`) is found with
-    no edit here. `session_store_copies` is the store's ledger of the move and stays counted where
-    it was."""
+    """The session store's table of that name (every table of the cell is there)."""
     from tares.session_store import tables as T
-    return None if name == "session_store_copies" else T.metadata.tables.get(name)
+    return T.metadata.tables[name]
 
 
 def _have(store, table: str) -> int:
-    """Rows in `table` now, wherever the table lives."""
-    from tares.state_db import EVENT_TABLES
-    t = session_table(table)
-    if t is not None:
-        from sqlalchemy import func, select
-        with store.sessions_db.begin() as c:
-            return c.execute(select(func.count()).select_from(t)).scalar_one()
-    if table in EVENT_TABLES:
-        with store._lock:
-            return store.con.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-    with store._swrite:
-        return store.sc.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+    """Rows in `table` now."""
+    from sqlalchemy import func, select
+    with store.sessions_db.begin() as c:
+        return c.execute(select(func.count()).select_from(session_table(table))).scalar_one()
 
 
 def counts(store, shape=SHAPE) -> dict:
-    """Rows now by table (`events` by source as `events/<source>`), for every table SHAPE names."""
-    out = {t: _have(store, t) for t in shape["tables"]}
-    for src in shape["events"]:
-        out[f"events/{src}"] = _events(store, src)
-    return out
-
-
-def _events(store, source) -> int:
-    """The lines of `source`: the events rows, and those only the session store holds (the anchor
-    sessions' lines, written through the app, in a factory cell with an archive)."""
-    from tares import session_events
-    held = session_events.held_count(store, source)
-    with store._lock:
-        return held + store.con.execute(
-            "SELECT count(*) FROM events WHERE source = ?", [source]).fetchone()[0]
+    """Rows now by table, for every table SHAPE names."""
+    return {t: _have(store, t) for t in shape["tables"]}
 
 
 def expected(shape=SHAPE) -> dict:
-    return {**shape["tables"], **{f"events/{s}": n for s, n in shape["events"].items()}}
+    return dict(shape["tables"])
 
 
 class _Gen:
@@ -315,23 +282,11 @@ class _Gen:
             raise RuntimeError(f"{table} already holds more rows than SHAPE says")
         return n
 
-    def put(self, table: str, cols: str, rows: list, tail: str = "") -> None:
-        """executemany on the state connection: DuckDB, or Postgres when the store has it."""
-        if not rows:
-            return
-        marks = ", ".join("?" * (cols.count(",") + 1))
-        with self.store._swrite:
-            self.store.sc.executemany(f"INSERT INTO {table} ({cols}) VALUES ({marks}){tail}", rows)
-
     def put_t(self, table: str, cols: str, rows: list, tail: str = "") -> None:
-        """`put`, for a table that may have moved to the session store (people, api_keys,
-        project_members since TR-1608): there it goes through Core, so a JSON column takes the list
-        itself and not its text. `tail` is for the state connection only."""
-        t = session_table(table)
-        if t is None:
-            return self.put(table, cols, rows, tail)
+        """Rows given as lists in the order of `cols`, into the session store through Core (a JSON
+        column takes the list itself and not its text). `tail` is not used: the rows are new."""
         names = [c.strip() for c in cols.split(",")]
-        self.put_s(t, [dict(zip(names, r)) for r in rows])
+        self.put_s(session_table(table), [dict(zip(names, r)) for r in rows])
 
     def put_s(self, table, rows: list, chunk: int = 20000) -> None:
         """SQLAlchemy Core insert() into a table of the sessions database."""
@@ -406,29 +361,26 @@ class _Gen:
                          self.people[i % len(self.people)] if with_person else None])
         self.put_t("api_keys", "id, name, prefix, hash, scopes, created_at, last_used_at, revoked_at, "
                                "project, person_id", rows)
-        # settings: harmless keys of their own
-        rows = [[f"seed.note_{i:02d}", str(i), NOW - timedelta(days=i)] for i in range(self.need("settings"))]
-        t = session_table("settings")
-        if t is not None:           # once settings has moved to the session store
-            self.put_s(t, [dict(zip(("key", "value", "updated_at"), r)) for r in rows])
-        else:
-            self.put("settings", "key, value, updated_at", rows)
+        # settings: harmless keys of their own, and one left for `default_project` (projects_group)
+        rows = [[f"seed.note_{i:02d}", str(i), NOW - timedelta(days=i)]
+                for i in range(self.need("settings") - 1)]
+        self.put_s(session_table("settings"), [dict(zip(("key", "value", "updated_at"), r)) for r in rows])
 
     # ── projects: one through the Store API, the rest as rows ─────────────────────────────────
     def projects_group(self):
         rng, st = self.rng, self.store
-        total = self.shape["tables"]["usecases"]
+        total = self.shape["tables"]["projects"]
         status = []
-        for s, n in self.mix["usecase_status"].items():
+        for s, n in self.mix["project_status"].items():
             status += [s] * n
         # 29 factory projects with tickets (19 done, 10 active), 2 later without, then the 2 others
         tp = self.mix["projects_with_tickets"]
-        done_n = self.mix["usecase_status"]["done"]
+        done_n = self.mix["project_status"]["done"]
         order = ["done"] * done_n + ["active"] * (tp - done_n)
         rng.shuffle(order)
         order.remove("active")
         order.insert(0, "active")                                  # project 0 is the one the API makes
-        order += ["later"] * self.mix["usecase_status"]["later"]
+        order += ["later"] * self.mix["project_status"]["later"]
         order += ["active"] * (total - len(order) - 1) + ["active"]
         weights = [1 / (i + 1) ** 0.9 for i in range(tp)]
         for i in range(total):
@@ -447,28 +399,25 @@ class _Gen:
                 "crew": i % len(self.crews)})
         # project 0 through the Store API (its tickets, review and desk item follow below)
         p0 = self.projects[0]
-        st.create_project(p0["uid"], "custom", p0["name"], {}, goal=f"Make {p0['name']} fast and clear.")
+        st.create_project(p0["uid"], p0["name"], goal=f"Make {p0['name']} fast and clear.")
         st.set_project_kind(p0["uid"], "software_factory")
         rows = []
         for p in self.projects[1:]:
-            rows.append([p["uid"], "custom" if p["kind"] != "challenger_workflow" else "challenger_workflow",
-                         p["name"], {}, p["status"], p["created"], p["updated"], None,
-                         f"Make {p['name']} fast and clear.", None, None, None, p["kind"],
+            rows.append([p["uid"], p["name"], p["status"], p["created"], p["updated"],
+                         f"Make {p['name']} fast and clear.", None, None, p["kind"],
                          p["lead"], "team", ["\U0001f9ed", "\U0001f9e0", "\U0001f3ce️", "\U0001f41e"][p["i"] % 4] if p["i"] in (31, 32, 30, 29) else None])
-        self.projects[32]["recipe_default"] = True
-        self.put_t("usecases", "id, recipe, name, params, status, created_at, updated_at, last_error, goal, "
-                               "setup, linear, github_issues, kind, lead_person_id, scope, icon", rows)
+        self.put_t("projects", "id, name, status, created_at, updated_at, goal, linear, github_issues, kind, "
+                               "lead_person_id, scope, icon", rows)
         # the anchor's own row keeps the dates the others have
         from sqlalchemy import update
-        from tares.session_store.tables import usecases as projects_t
+        from tares.session_store.tables import projects as projects_t
         with st.sessions_db.begin() as c:
             c.execute(update(projects_t).where(projects_t.c.id == p0["uid"]).values(
                 created_at=p0["created"], updated_at=p0["updated"], lead_person_id=p0["lead"]))
             # the project with no kind: the default one
             c.execute(update(projects_t).where(projects_t.c.id == self.projects[total - 1]["uid"]).values(
-                recipe="default", kind=None))
-        # objects, log
-        self.catalog_names = [f"seed-source-{k}" for k in range(self.shape["tables"]["catalog_sources"])]
+                kind=None))
+        st.set_setting("default_project", self.projects[total - 1]["uid"])
 
     # ── tickets ────────────────────────────────────────────────────────────────────────────────
     def tickets_group(self):
@@ -586,6 +535,10 @@ class _Gen:
                               "working_doc, created_at, updated_at, milestone, depends_on, number, holder, stage, "
                               "stage_reason, pr, repo, assignee_person_id, assignee_raw, pr_repo, "
                               "pr_number", rows)
+        # a milestone records when it is done (TR-1839): the rows above went in by Core, not through
+        # the ticket writes that keep `done_at`, so it is filled once, as scripts/migrate_to_2.py does
+        with st.sessions_db.begin() as conn:
+            st._keep_milestones_done(conn, [m for p in projects for m in self.milestones[p["uid"]]])
         self.tickets = tickets
         self.ticket_projects = projects
         # the project's own times move with its tickets, as they do on the real cell
@@ -845,6 +798,34 @@ class _Gen:
         have_r = {r["ticket"] for r in reviews}
         pick = next((t for t in tickets if t["id"] in have_r), tickets[0])
         self.out["big_project"], self.out["big_ticket"] = pick["project"], pick["id"]
+        # each ticket's bounce state (TR-1847): the reviews and history above went in by Core, not
+        # through the writes that keep it, so it is filled once, as scripts/migrate_to_2.py does
+        self.fill_bounces()
+
+    def fill_bounces(self) -> None:
+        from sqlalchemy import select, update
+        from tares.factory import bounce_state
+        rv, fd, hs, tk = (session_table(x) for x in ("reviews", "review_findings", "ticket_history", "tickets"))
+        reviews: dict = {}
+        history: dict = {}
+        with self.store.sessions_db.read() as c:
+            finds: dict = {}
+            for r in c.execute(select(fd.c.review, fd.c.blocking, fd.c.text).order_by(fd.c.review, fd.c.number)):
+                finds.setdefault(r.review, []).append({"blocking": bool(r.blocking), "text": r.text})
+            for r in c.execute(select(rv.c.id, rv.c.ticket, rv.c.verdict, rv.c.by_station, rv.c.reviewed_at)
+                               .order_by(rv.c.ticket, rv.c.round)):
+                reviews.setdefault(r.ticket, []).append({"verdict": r.verdict, "by": r.by_station,
+                                                         "at": r.reviewed_at, "findings": finds.get(r.id, [])})
+            for r in c.execute(select(hs.c.ticket, hs.c.field, hs.c.value, hs.c.reason, hs.c.changed_at)
+                               .where(hs.c.field.in_(("send_back", "ladder")))):
+                history.setdefault(r.ticket, []).append({"field": r.field, "value": r.value, "reason": r.reason,
+                                                         "at": r.changed_at})
+        with self.store.sessions_db.begin() as c:
+            for tid in sorted(set(reviews) | set(history)):
+                b = bounce_state(reviews.get(tid, []), history.get(tid, []))
+                if b["count"] or b["step"]:
+                    c.execute(update(tk).where(tk.c.id == tid).values(
+                        bounce_count=b["count"], bounce_reason=b["reason"] or None, ladder_step=b["step"]))
 
     # ── docs ───────────────────────────────────────────────────────────────────────────────────
     def docs_group(self):
@@ -884,47 +865,48 @@ class _Gen:
             raise RuntimeError(f"{len(rows)} docs planned, SHAPE has {self.shape['tables']['docs']}")
         self.put_t("docs", "id, kind, title, body, made_by, updated_by, created_at, updated_at, owner", rows)
         # links: each doc in its project, then the extras in a second one
-        want = self.shape["tables"]["usecase_objects"]
-        orows = [[uid, "doc", f"doc:{did}", did, False, at] for uid, did, at in links]
+        want = self.shape["tables"]["project_docs"]
+        orows = [[uid, did, at] for uid, did, at in links]
         extra = mix["doc_links_beyond_first"]
         for k in range(extra):
             uid, did, at = links[(k * 11) % len(links)]
             other = projects[(next(i for i, p in enumerate(projects) if p["uid"] == uid) + 1 + k) % len(projects)]
-            orows.append([other["uid"], "doc", f"doc:{did}", did, False, at])
-        o = mix["usecase_objects"]
-        for k in range(o["source"]):
-            orows.append([projects[k % len(projects)]["uid"], "source", f"source:{self.catalog_names[k % 3]}",
-                          self.catalog_names[k % 3], False, NOW - timedelta(days=k % 50)])
-        orows.append([projects[0]["uid"], "agent", "agent:seed-agent", "seed-agent", False, NOW - timedelta(days=9)])
-        orows.append([projects[0]["uid"], "trigger", "trigger:seed-trigger", "seed-trigger", False, NOW - timedelta(days=9)])
+            orows.append([other["uid"], did, at])
         seen, uniq = set(), []
         for r in orows:
-            if (r[0], r[1], r[2]) not in seen:
-                seen.add((r[0], r[1], r[2]))
+            if (r[0], r[1]) not in seen:
+                seen.add((r[0], r[1]))
                 uniq.append(r)
         # fill what duplicates removed with links to one more project
         k = 0
         while len(uniq) < want:
             uid, did, at = links[(k * 7 + 3) % len(links)]
             other = projects[(k * 3 + 2) % len(projects)]
-            key = (other["uid"], "doc", f"doc:{did}")
+            key = (other["uid"], did)
             k += 1
             if key not in seen and other["uid"] != uid:
                 seen.add(key)
-                uniq.append([other["uid"], "doc", f"doc:{did}", did, False, at])
-        self.put_t("usecase_objects", "usecase_id, kind, key, name, customized, created_at", uniq[:want])
+                uniq.append([other["uid"], did, at])
+        self.put_t("project_docs", "project, doc, created_at", uniq[:want])
         # the project log: two rows each, and one automatic
-        n = self.need("usecase_log")
+        n = self.need("project_log")
         rows = []
         for k, p in enumerate(self.projects):
             rows.append([p["uid"], p["created"], "create", None])
             rows.append([p["uid"], p["created"] + timedelta(seconds=1), "created", None])
         rows.append([self.projects[0]["uid"], NOW - timedelta(days=2), "auto", None])
-        self.put_t("usecase_log", "usecase_id, logged_at, action, detail", rows[:n])
+        self.put_t("project_log", "project, logged_at, action, detail", rows[:n])
         # hand-overs, grants, members, checks, wiring
         n = self.need("handovers")
         rows = []
-        for p in self.ticket_projects[:n]:
+        # the hand-overs go to projects with tickets: `handovers_finished` of the finished projects
+        # (the person said they are done) and the rest of the ones still open
+        k = min(self.mix.get("handovers_finished", n), n)
+        done = [p for p in self.ticket_projects if p["status"] == "done"]
+        open_ = [p for p in self.ticket_projects if p["status"] != "done"]
+        handed = done[:k] + open_[:n - k]
+        handed += [p for p in self.ticket_projects if p not in handed][:n - len(handed)]
+        for p in sorted(handed, key=self.ticket_projects.index):
             at = p["created"] + timedelta(hours=2)
             done = p["status"] == "done"
             c = self.crews[p["crew"]]
@@ -932,11 +914,11 @@ class _Gen:
                          [{"path": f"/work/{p['repo'].split('/')[1]}", "name": p["repo"]}], "L3",
                          p["updated"] if done else None, "All tickets merged." if done else None,
                          "done" if done else None, "crew" if done else None, None, None, None, None, p["lead"],
-                         None, None, c["name"], None, None, None])
+                         None, None, c["name"], None, None, None, "crew"])
         self.put_t("handovers", "project, repo, handed_by, handed_at, repos, autonomy, finished_at, finished_words, "
                               "finished_decision, finished_by, taken_at, taken_words, taken_by, released_at, "
                               "person_id, finished_person_id, taken_person_id, crew, override_reason, override_at, "
-                              "override_person_id", rows)
+                              "override_person_id, handed_to", rows)
         n = self.need("grants")
         top = _have(st, "grants")
         rows = [[f"G{k + 1 + top}", "project" if k < n - 1 else "personal", self.ticket_projects[k]["uid"] if k < n - 1 else None,
@@ -952,33 +934,11 @@ class _Gen:
         self.put_t("project_required_checks", "project, commands, updated_at, updated_by",
                  [[self.ticket_projects[k]["uid"], ["npm run lint", "python tests/test_cart.py"],
                    NOW - timedelta(days=k + 1), "Ada Quill"] for k in range(n)])
-        n = self.need("project_wiring")
-        self.put("project_wiring", "project, kind, trigger, agent, from_agent, verdict, cooldown, enabled, created_at",
-                 [[self.ticket_projects[0]["uid"], "trigger", "seed-trigger", "seed-agent", None, None, "10m", False,
-                   NOW - timedelta(days=9)] for _ in range(n)])
-
     # ── brain, usage and the small tables ──────────────────────────────────────────────────────
     def small_group(self):
         rng, st = self.rng, self.store
         pr = self.ticket_projects
         repos = sorted({t["repo"] for t in self.tickets})
-        n = self.need("catalog_sources")
-        self.put_t("catalog_sources", "name, type, connector, poll, config, paused, created_at, updated_at, ingest_key, "
-                                      "owned_by, customized",
-                 [[self.catalog_names[k], "poll", "claude_code", "5m", {}, True, NOW - timedelta(days=40),
-                   NOW - timedelta(days=40), None, None, False] for k in range(n)])
-        self.put("catalog_triggers", "name, sources, filters, key_field, condition, emit, cooldown, created_at, "
-                                     "updated_at, paused, owned_by, customized, description",
-                 [["seed-trigger", json.dumps([self.catalog_names[0]]), "[]", "key_value", "{}", "{}", "10m",
-                   NOW - timedelta(days=40), NOW - timedelta(days=40), True, None, False, "A trigger of the seed."]
-                  for _ in range(self.need("catalog_triggers"))])
-        self.put("catalog_agents", "name, trigger, prompt, slack_webhook, created_at, updated_at, model, slack_channel, "
-                                   "webhook_url, webhook_token, mcp_servers, max_rounds, budget_usd, budget_period, "
-                                   "daily_cap, owned_by, customized, webhook_key_label, provider, handoffs, concludes, "
-                                   "github, verdicts",
-                 [["seed-agent", "seed-trigger", "Say what changed.", None, NOW - timedelta(days=40), NOW - timedelta(days=40),
-                   None, None, None, None, "[]", 5, None, None, 50, None, False, None, None, "[]", False, None, "[]"]
-                  for _ in range(self.need("catalog_agents"))])
         self.put_t("github_credentials", "name, kind, token, api_url, account, created_at, updated_at, config",
                  [[f"seed-github-{k}", "pat", "not-a-token", "https://api.github.com", "example-org",
                    NOW - timedelta(days=30), NOW - timedelta(days=30), "{}"] for k in range(self.need("github_credentials"))])
@@ -989,9 +949,6 @@ class _Gen:
         self.put_t("challenges", "source, key_value, event_time, event_type, branch, tares_project, payload",
                  [["github", f"example-org/x#{k}", NOW - timedelta(days=k + 1), "challenge", "main", pr[0]["uid"], "{}"]
                   for k in range(self.need("challenges"))])
-        self.put("ask_sessions", "id, title, state, created_at, updated_at, person_id",
-                 [[self.id("ask"), "A question about exports", "open", NOW - timedelta(days=2), NOW - timedelta(days=2),
-                   self.people[0]] for _ in range(self.need("ask_sessions"))])
         # the brain
         n = self.need("brain_repos")
         self.put_t("brain_repos", "repo, repo_source_id, state, files_done, files_total, indexed_commit, last_synced, "
@@ -1020,13 +977,10 @@ class _Gen:
         self.put_t("model_usage", "id, ts, surface, agent, run_id, model, calls, input_tokens, output_tokens, "
                                   "cache_creation_input_tokens, cache_read_input_tokens, cost_usd, key_source, provider",
                    rows)
-        rows = [[self.id("ql"), "events", f"key-{k}", "1h", rng.randint(0, 50), "mcp", NOW - timedelta(hours=k * 9), None]
-                for k in range(self.need("query_log"))]
-        self.put("query_log", "id, scope, key_value, time_window, rows_returned, client, queried_at, project", rows)
 
-    # ── events ─────────────────────────────────────────────────────────────────────────────────
-    def events_group(self):
-        """300 lines through Store.append, then the rest of the events with one INSERT ... SELECT."""
+    # ── session lines ──────────────────────────────────────────────────────────────────────────
+    def lines_group(self):
+        """300 lines through Store.append, then the plan of the other sessions."""
         from tares.envelope import Envelope
         rng, st = self.rng, self.store
         p0, crew0 = self.projects[0], self.crews[0]
@@ -1050,7 +1004,10 @@ class _Gen:
             c.execute(update(T.sessions).where(T.sessions.c.session.in_(self.session_ids[:ANCHOR_SESSIONS]))
                       .values(lines_complete=True))
         self.plan_sessions()
-        self.load_events()
+        by_session_project = self.assign_projects()
+        for s in self.sessions:
+            s["project"] = by_session_project.get(s["id"])
+            s["person"] = self.people[int(s["id"][:4], 16) % len(self.people)]
 
     def plan_sessions(self):
         """Who the 2142 other sessions are, how long, when, and how many of their lines are stored."""
@@ -1093,44 +1050,6 @@ class _Gen:
         sess.sort(key=lambda s: s["last"])
         self.sessions = sess
 
-    def load_events(self):
-        rng, st, mix = self.rng, self.store, self.mix
-        # staging table the SQL below reads
-        with st._lock:
-            c = st.con
-            c.execute("DROP TABLE IF EXISTS _seed_s")
-            c.execute("CREATE TEMP TABLE _seed_s (session TEXT, t0 TIMESTAMPTZ, step BIGINT, n INTEGER, "
-                      "stored INTEGER, project TEXT, labels TEXT, person TEXT)")
-        by_session_project = self.assign_projects()
-        rows = []
-        for s in self.sessions:
-            proj = by_session_project.get(s["id"])
-            s["project"] = proj
-            s["person"] = self.people[hash(s["id"]) % len(self.people)] if False else self.people[int(s["id"][:4], 16) % len(self.people)]
-            lab = json.dumps({"tares_project": proj}) if proj else "{}"
-            rows.append([s["id"], s["t0"], s["step"], s["n"], s["stored"], proj, lab, s["person"]])
-        with st._lock:
-            c = st.con
-            c.executemany("INSERT INTO _seed_s VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
-            c.execute(_VIEW_L)
-            c.execute(_VIEW_E)
-            c.execute("INSERT INTO events (source, source_type, key_value, event_type, text, payload, labels, "
-                      "event_time, ingest_time) SELECT 'claude_code', 'claude_code', session, type, text, "
-                      "payload::JSON, labels::JSON, ts, ts + INTERVAL 2 SECOND FROM _seed_e")
-            # github and linear
-            for src, label in (("github", "pr"), ("linear", "ticket")):
-                n = self.shape["events"][src] - c.execute("SELECT count(*) FROM events WHERE source = ?", [src]).fetchone()[0]
-                types = _GH_TYPES if src == "github" else _LIN_TYPES
-                keys = 1172 if src == "github" else 705
-                c.execute(
-                    "INSERT INTO events (source, source_type, key_value, event_type, text, payload, labels, "
-                    "event_time, ingest_time) SELECT ?, ?, ? || (i % ?), (" + _q(types) + ")[1 + i % " + str(len(types)) + "], "
-                    "'seed event ' || i, ('{\"n\": ' || i || '}')::JSON, '{}'::JSON, "
-                    "?::TIMESTAMPTZ - to_microseconds(CAST(5184000000000.0 * pow((i * 0.6180339887) % 1.0, 3.5) AS BIGINT)), "
-                    "?::TIMESTAMPTZ - to_microseconds(CAST(5184000000000.0 * pow((i * 0.6180339887) % 1.0, 3.5) AS BIGINT)) "
-                    "+ INTERVAL 2 SECOND FROM range(?) r(i)",
-                    [src, src, "example-org/app#" if src == "github" else "TR-", keys, NOW, NOW, n])
-
     def assign_projects(self) -> dict:
         """The session -> project link the project_sessions rows and the lines' labels share."""
         rng, mix = self.rng, self.mix
@@ -1149,7 +1068,6 @@ class _Gen:
         from sqlalchemy import update
         from tares.session_store import tables as T
         rng, st, mix, sh = self.rng, self.store, self.mix, self.shape["sessions"]
-        con = st.con
         # sessions
         rows = []
         for s in self.sessions:
@@ -1159,21 +1077,23 @@ class _Gen:
                          "line_count": n, "tool_calls": tc, "coordination_calls": int(tc * sh["coordination_per_tool_call"]),
                          "lines_complete": s["complete"], "updated_at": s["last"]})
         self.put_s(T.sessions, rows)
-        # lines
-        with st._lock:
-            lines = con.execute(
-                "SELECT session, i + 1, key, ts, type, payload FROM _seed_e WHERE i < stored").fetchall()
+        # the stored lines
         flags = json.dumps({"include_thinking": False, "redact": True})
-        for k in range(0, len(lines), 50000):
-            self.put_s(T.session_lines, [
-                {"session": a, "seq": b, "line_key": c_, "at": d, "type": e, "labels": "{}", "render": flags,
-                 "payload": f} for a, b, c_, d, e, f in lines[k:k + 50000]])
-        del lines
+        chunk = []
+        for ln in self._lines():
+            if ln["i"] >= ln["stored"]:
+                continue
+            chunk.append({"session": ln["session"], "seq": ln["i"] + 1, "line_key": ln["key"], "at": ln["ts"],
+                          "type": ln["type"], "labels": "{}", "render": flags,
+                          "payload": _payload(ln["type"], ln["session"], ln["i"], ln["key"])})
+            if len(chunk) >= 50000:
+                self.put_s(T.session_lines, chunk)
+                chunk = []
+        self.put_s(T.session_lines, chunk)
         # facts: from the tool_use, user and assistant lines, a different pick for each table
         n = self.need("session_commands")
-        with st._lock:
-            r = con.execute("SELECT key, session, ts, cmd, i FROM _seed_e WHERE type = 'tool_use' "
-                            "ORDER BY hash(key || 'c') LIMIT ?", [n]).fetchall()
+        r = [(x["key"], x["session"], x["ts"], x["cmd"], x["i"])
+             for x in self._pick("tool_use", "c", n)]
         none = mix["commands_without_result"]
         rows = []
         for k, (key, sid, ts, cmd, i) in enumerate(r):
@@ -1183,40 +1103,35 @@ class _Gen:
                          "result_at": ts + timedelta(seconds=2) if res else None})
         self.put_s(T.session_commands, rows)
         n = self.need("session_turns")
-        with st._lock:
-            r = con.execute("SELECT session, key, ts, person, text FROM _seed_e WHERE type = 'user' "
-                            "ORDER BY hash(key || 't') LIMIT ?", [n]).fetchall()
+        r = [(x["session"], x["key"], x["ts"], x["person"], x["text"]) for x in self._pick("user", "t", n)]
         self.put_s(T.session_turns, [{"session": a, "line_key": b, "source": "claude_code", "at": c_, "person": d, "text": e}
                                      for a, b, c_, d, e in r])
         n = self.need("session_said")
-        with st._lock:
-            r = con.execute("SELECT session, key, ts, text FROM _seed_e WHERE type = 'assistant' "
-                            "ORDER BY hash(key || 's') LIMIT ?", [n]).fetchall()
+        r = [(x["session"], x["key"], x["ts"], x["text"]) for x in self._pick("assistant", "s", n)]
         self.put_s(T.session_said, [{"session": a, "line_key": b, "source": "claude_code", "at": c_, "text": d}
                                     for a, b, c_, d in r])
         n = self.need("session_messages")
         types = [t for t, c in mix["session_message_types"].items() for _ in range(c)]
         types += ["FYI"] * (n - len(types)) if n > len(types) else []
         rng.shuffle(types)
-        with st._lock:
-            r = con.execute("SELECT key, session, ts FROM _seed_e WHERE type = 'tool_use' "
-                            "ORDER BY hash(key || 'm') LIMIT ?", [n]).fetchall()
+        r = [(x["key"], x["session"], x["ts"]) for x in self._pick("tool_use", "m", n)]
         stations = [x for c in self.crews for x in (c["orchestrator"], c["reviewer"], c["releaser"])]
         self.put_s(T.session_messages, [
             {"tool_use_id": "tm_" + key, "source": "claude_code", "session": sid, "at": ts,
              "to_station": stations[k % len(stations)], "type": types[k % len(types)],
              "text": f"[TF:{types[k % len(types)]}] {rng.choice(REPLIES)}"} for k, (key, sid, ts) in enumerate(r)])
         n = self.need("session_files")
-        with st._lock:
-            r = con.execute(
-                "SELECT session, 'src/mod_' || (i % 40) || '.py' AS path, max(ts) FROM _seed_e WHERE type = 'tool_use' "
-                "GROUP BY 1, 2 ORDER BY hash(session || path) LIMIT ?", [n]).fetchall()
+        touched: dict = {}
+        for x in self._lines():
+            if x["type"] == "tool_use":
+                k = (x["session"], f"src/mod_{x['i'] % 40}.py")
+                touched[k] = max(touched.get(k, x["ts"]), x["ts"])
+        r = [(sid, path, touched[(sid, path)]) for sid, path in
+             sorted(touched, key=lambda k: _order(k[0] + k[1]))[:n]]
         self.put_s(T.session_files, [{"session": a, "path": b, "source": "claude_code", "last_at": c_} for a, b, c_ in r])
         # usage: one row per assistant reply
         n = self.need("session_usage")
-        with st._lock:
-            r = con.execute("SELECT session, key, ts, project, i FROM _seed_e WHERE type = 'assistant' "
-                            "ORDER BY hash(key || 'u') LIMIT ?", [n]).fetchall()
+        r = [(x["session"], x["key"], x["ts"], x["project"], x["i"]) for x in self._pick("assistant", "u", n)]
         models = [m for m, c in mix["usage_models"].items() for _ in range(1)]
         mw = list(mix["usage_models"].values())
         sub = mix["usage_with_subagent"] / max(n, 1)
@@ -1234,13 +1149,6 @@ class _Gen:
         self.put_s(T.session_usage, rows)
         # who runs which session
         self.stations_and_states()
-        # the marks that say the sessions database is caught up
-        from tares import session_ingest as si
-        from sqlalchemy import delete, insert
-        with st.sessions_db.begin() as c:
-            c.execute(delete(T.session_ingest_marks))
-            c.execute(insert(T.session_ingest_marks), [{"name": m, "at": NOW} for m in
-                      (si.MARK, si.CAUGHT_UP, si.FACTS_MARK, si.TURNS_MARK)][:self.shape["tables"]["session_ingest_marks"]])
         # the hourly usage totals a cell builds in the background after its first start (TR-1632)
         from tares import claude_usage_hourly
         claude_usage_hourly.fill(st)
@@ -1271,6 +1179,10 @@ class _Gen:
             p = self.session_project.get(s["id"]) or rng.choice(self.session_project_list)
             c = self.crews[p["crew"]]
             station = rng.choice(c["builders"]) if role == "builder" else c[role]
+            if c is self.crews[0] and station == self.out["station"]:
+                # the anchor station's sessions are the three whose lines went through Store.append:
+                # a planned session whose lines are not stored would be its current one
+                station = next(x for x in c["builders"] if x != station)
             proj = None
             if left[role] > 0:
                 left[role] -= 1
@@ -1320,52 +1232,37 @@ class _Gen:
                 rows.append({"project": p["uid"], "session": sid, "repo": p["repo"], "linked_at": self._by_id()[sid]["last"]})
         self.put_s(T.project_sessions, rows[:n])
 
+    def _lines(self):
+        """Every line of the planned sessions, the stored ones and the others, a dict at a time, in
+        session and line order: what the rows of the session tables are made from."""
+        for s in self.sessions:
+            sid, t0, step = s["id"], s["t0"], s["step"]
+            for i in range(s["n"]):
+                kind = _TYPES[i % 10]
+                yield {"session": sid, "i": i, "ts": t0 + timedelta(microseconds=i * step), "type": kind,
+                       "stored": s["stored"], "project": s["project"], "person": s["person"],
+                       "key": f"{sid}:{i}", "cmd": COMMANDS[(i // 3) % len(COMMANDS)], "text": _text(kind, i)}
+
+    def _pick(self, kind: str, salt: str, n: int) -> list:
+        """`n` lines of `kind`, the same ones on every run: those whose key hashes lowest."""
+        import heapq
+        return [x for _, x in heapq.nsmallest(n, ((_order(x["key"] + salt), x) for x in self._lines()
+                                                  if x["type"] == kind), key=lambda p: p[0])]
+
     def _by_id(self):
         if not hasattr(self, "_idx"):
             self._idx = {s["id"]: s for s in self.sessions}
         return self._idx
 
-    # ── event counts ───────────────────────────────────────────────────────────────────────────
-    def event_counts_group(self):
-        rng, st = self.rng, self.store
-        sh = self.shape
-        totals = {s: _events(st, s) for s in sh["events"]}
-        with st._lock:
-            con = st.con
-            for s, n in totals.items():
-                con.execute("INSERT INTO source_stats (source, events, last_ingest) VALUES (?, ?, ?) "
-                            "ON CONFLICT (source) DO UPDATE SET events = excluded.events, last_ingest = excluded.last_ingest",
-                            [s, n, NOW - timedelta(minutes=1)])
-            rows = []
-            for src, labels in sh["entity_labels"].items():
-                for label, want in labels.items():
-                    have = con.execute("SELECT count(*) FROM entity_counts WHERE source = ? AND label = ?",
-                                       [src, label]).fetchone()[0]
-                    if src == "claude_code" and label in ("key_value", "session"):
-                        # the 3 sessions Store.append counted come last: they are the ones already there
-                        values = [(s["id"], s["n"]) for s in self.sessions] + \
-                                 [(sid, ANCHOR_LINES) for sid in self.session_ids[:ANCHOR_SESSIONS]]
-                    else:
-                        values = [(f"{label}-{k:05d}", 1 + (k * 7) % 30) for k in range(want)]
-                    for v, e in values[:max(want - have, 0)]:
-                        rows.append([src, label, v, e, NOW - timedelta(minutes=rng.randint(1, 80000))])
-            con.executemany("INSERT INTO entity_counts (source, label, value, events, last_ingest) VALUES (?, ?, ?, ?, ?) "
-                            "ON CONFLICT DO NOTHING", rows)
-            con.execute("INSERT INTO entity_label_state (source, label, truncated) VALUES ('claude_code', 'cwd', TRUE) "
-                        "ON CONFLICT DO NOTHING")
-            for v in ("_seed_e", "_seed_l"):
-                con.execute(f"DROP VIEW IF EXISTS {v}")
-            con.execute("DROP TABLE IF EXISTS _seed_s")
 
 
-# the claude_code lines, from the sessions staged in _seed_s: ten kinds in a fixed order
+# the claude_code lines of a planned session: ten kinds in a fixed order
 _TYPES = ["user", "assistant", "tool_use", "tool_result", "system", "tool_use", "assistant", "tool_result", "assistant", "system"]
-_GH_TYPES = ["push", "pull_request", "check_run", "pull_request_review", "issue_comment", "workflow_run"]
-_LIN_TYPES = ["issue_created", "issue_updated", "comment_added", "status_changed"]
 
 
-def _q(items):
-    return "[" + ", ".join("'" + x.replace("'", "''") + "'" for x in items) + "]"
+def _order(text: str) -> int:
+    """A number that orders lines the same way on every run (the seed's stand-in for a random pick)."""
+    return int.from_bytes(hashlib.md5(text.encode()).digest()[:8], "big")
 
 
 def _text(kind: str, i: int) -> str:
@@ -1381,7 +1278,7 @@ def _text(kind: str, i: int) -> str:
 
 
 def _payload(kind: str, sid: str, i: int, key: str) -> str:
-    """The JSON of a line, the same text the SQL view builds."""
+    """The JSON text of a line."""
     head = f'{{"uuid": "{key}", "type": "{kind}", "sessionId": "{sid}", '
     if kind == "user":
         return head + f'"message": {{"role": "user", "content": "{_text(kind, i)}"}}}}'
@@ -1398,26 +1295,6 @@ def _payload(kind: str, sid: str, i: int, key: str) -> str:
     return head + '"subtype": "note"}'
 
 
-_VIEW_L = ("CREATE OR REPLACE TEMP VIEW _seed_l AS SELECT s.session AS session, r.i AS i, "
-           "s.t0 + to_microseconds(r.i * s.step) AS ts, (" + _q(_TYPES) + ")[1 + r.i % 10] AS type, "
-           "s.stored AS stored, s.project AS project, s.labels AS labels, s.person AS person "
-           "FROM _seed_s s, range(s.n) r(i)")
-_VIEW_E = (
-    "CREATE OR REPLACE TEMP VIEW _seed_e AS SELECT session, i, ts, type, stored, project, labels, person, "
-    "session || ':' || i AS key, (" + _q(COMMANDS) + ")[1 + (i // 3) % " + str(len(COMMANDS)) + "] AS cmd, "
-    "CASE type WHEN 'user' THEN (" + _q(PROMPTS) + ")[1 + i % " + str(len(PROMPTS)) + "] "
-    "WHEN 'assistant' THEN (" + _q(REPLIES) + ")[1 + i % " + str(len(REPLIES)) + "] "
-    "WHEN 'tool_use' THEN 'Bash: ' || (" + _q(COMMANDS) + ")[1 + (i // 3) % " + str(len(COMMANDS)) + "] "
-    "WHEN 'tool_result' THEN (" + _q(OUTPUTS) + ")[1 + i % " + str(len(OUTPUTS)) + "] ELSE 'session note' END AS text, "
-    "'{\"uuid\": \"' || session || ':' || i || '\", \"type\": \"' || type || '\", \"sessionId\": \"' || session || '\", ' || "
-    "CASE type "
-    "WHEN 'user' THEN '\"message\": {\"role\": \"user\", \"content\": \"' || (" + _q(PROMPTS) + ")[1 + i % " + str(len(PROMPTS)) + "] || '\"}}' "
-    "WHEN 'assistant' THEN '\"message\": {\"id\": \"msg_' || session || ':' || i || '\", \"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"' || (" + _q(REPLIES) + ")[1 + i % " + str(len(REPLIES)) + "] || '\"}]}}' "
-    "WHEN 'tool_use' THEN '\"message\": {\"content\": [{\"type\": \"tool_use\", \"id\": \"tu_' || session || ':' || i || '\", \"name\": \"Bash\", \"input\": {\"command\": \"' || (" + _q(COMMANDS) + ")[1 + (i // 3) % " + str(len(COMMANDS)) + "] || '\"}}]}}' "
-    "WHEN 'tool_result' THEN '\"message\": {\"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"tu_' || session || ':' || (CASE WHEN i % 10 = 3 THEN i - 1 ELSE i - 2 END) || '\", \"content\": \"' || (" + _q(OUTPUTS) + ")[1 + i % " + str(len(OUTPUTS)) + "] || '\"}]}}' "
-    "ELSE '\"subtype\": \"note\"}' END AS payload FROM _seed_l")
-
-
 def seed(store, shape=SHAPE, log=print) -> dict:
     """Fill `store` until every table holds what `shape` says. Returns the ids a test can ask pages
     about (`anchor_project`, `anchor_ticket`, `big_project`, `big_ticket`) and the seconds per group."""
@@ -1427,8 +1304,7 @@ def seed(store, shape=SHAPE, log=print) -> dict:
     for name, fn in (("people and crews", g.people_and_crews), ("projects", g.projects_group),
                      ("tickets", g.tickets_group), ("the desk", g.desk_group), ("reviews", g.reviews_group),
                      ("docs and links", g.docs_group), ("brain and usage", g.small_group),
-                     ("events", g.events_group), ("sessions", g.sessions_group),
-                     ("event counts", g.event_counts_group)):
+                     ("session lines", g.lines_group), ("sessions", g.sessions_group)):
         t = time.time()
         fn()
         seconds[name] = time.time() - t

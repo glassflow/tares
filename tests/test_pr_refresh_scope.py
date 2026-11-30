@@ -5,9 +5,13 @@ The ticket list (also what MCP list_tickets answers from) and the project's GitH
 from the pull request state kept so far: no GitHub call, no wait. A single ticket, its review
 brief and its builder brief refresh that ticket's own pull request and no other, wait for it at
 most a moment, and share one refresh per pull request between reads that ask together. GitHub is
-a fake that records its calls and answers a pull request only after 5 seconds.
+a fake that records its calls and answers a pull request only after 30 seconds.
 
-Run: .venv/bin/python tests/test_pr_refresh_scope.py
+The gates are counts and order (TR-1840): which pull requests GitHub was asked for, and that a read
+which waits for GitHub answered before GitHub did (its cap is REFRESH_WAIT, 2.5 s, against GitHub's
+30). The times are printed, not a gate; --enforce-timing makes them checks, on a quiet machine by hand.
+
+Run: .venv/bin/python tests/test_pr_refresh_scope.py [--enforce-timing]
 """
 import asyncio
 import os
@@ -18,13 +22,14 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _env import scrub_os_environ
+from _timing import timing
 scrub_os_environ()
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-pr-scope-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-pr-scope"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -47,9 +52,10 @@ def ck(label, cond, detail=""):
 
 
 REPO = "acme/api"
-SLOW = 5           # seconds GitHub takes to answer a pull request
-FAST = 0.5         # a read that makes no GitHub call answers well inside this
-CAPPED = 3.0       # a ticket read waits REFRESH_WAIT (2.5) for GitHub, with a little room
+SLOW = 30          # seconds GitHub takes to answer a pull request: far past REFRESH_WAIT (2.5), so a read that
+                   # answers before GitHub did was capped, on any machine
+FAST = 0.5         # a read that makes no GitHub call answers well inside this (printed, not a gate)
+CAPPED = 3.0       # a ticket read waits REFRESH_WAIT (2.5) for GitHub, with a little room (printed, not a gate)
 
 
 def old():
@@ -64,10 +70,11 @@ def pr(n, **kw):
 
 class GitHub:
     """A GitHub that records every pull request read (a path ending /pulls/N) and answers it
-    after SLOW seconds; a 500 for the pull requests in `broken`."""
+    after SLOW seconds (noted in `answered` once it has); a 500 for the pull requests in `broken`."""
 
     def __init__(self):
         self.pulls: list[int] = []
+        self.answered: list[int] = []
         self.broken: set[int] = set()
 
     async def handler(self, req: httpx.Request):
@@ -76,6 +83,7 @@ class GitHub:
             n = int(path.rsplit("/", 1)[1])
             self.pulls.append(n)
             await asyncio.sleep(SLOW)
+            self.answered.append(n)
             if n in self.broken:
                 return httpx.Response(500, json={"message": "boom"})
             return httpx.Response(200, json={
@@ -100,7 +108,7 @@ async def main():
                            headers={"Authorization": f"Bearer {TOKEN}"}, timeout=30)
 
     uid = "uc_prscope"
-    store.create_project(uid, "custom", "pr-scope", {}, goal="A goal")
+    store.create_project(uid, "pr-scope", goal="A goal")
     store.set_project_kind(uid, "software_factory")
 
     def ticket(title, **fields):
@@ -128,10 +136,10 @@ async def main():
     print("== the lists answer from what is stored ==")
     r, took = await timed(f"/api/projects/{uid}/tickets")
     ck("the ticket list answers", r.status_code == 200 and len(r.json()["tickets"]) == len(tid) + 6, r.text[:200])
-    ck(f"the ticket list is quick ({took:.2f}s)", took < FAST, took)
+    timing(ck, f"the ticket list is quick ({took:.2f}s)", took < FAST, took)
     r, took = await timed(f"/api/factory/projects/{uid}/github")
     ck("the GitHub page answers", r.status_code == 200 and r.json()["counts"]["open"] >= 7, r.text[:200])
-    ck(f"the GitHub page is quick ({took:.2f}s)", took < FAST, took)
+    timing(ck, f"the GitHub page is quick ({took:.2f}s)", took < FAST, took)
     ck("neither called GitHub", gh.pulls == [], gh.pulls)
 
     print("== a ticket read refreshes its own pull request ==")
@@ -145,7 +153,8 @@ async def main():
         expect.append(n)
         r, took = await timed(path)
         ck(f"{label} answers", r.status_code == 200, r.text[:300])
-        ck(f"{label} waits for GitHub at most a moment ({took:.2f}s)", took < CAPPED, took)
+        ck(f"{label} answers before GitHub does: its wait is capped", n not in gh.answered, gh.answered)
+        timing(ck, f"{label} waits for GitHub at most a moment ({took:.2f}s)", took < CAPPED, took)
         ck(f"{label} read only its own pull request, once", gh.pulls == expect,
            f"read {gh.pulls}, wanted {expect}")
     ck("the pull requests nobody asked about were never read", not {5, 6, 9} & set(gh.pulls), gh.pulls)
@@ -157,7 +166,8 @@ async def main():
                                 cx.get(f"/api/factory/projects/{uid}/tickets/{tid[5]}"))
     took = time.monotonic() - t0
     ck("both answer", a.status_code == 200 and b.status_code == 200, (a.text[:200], b.text[:200]))
-    ck(f"both inside the cap ({took:.2f}s)", took < CAPPED, took)
+    ck("both answer before GitHub does", 5 not in gh.answered, gh.answered)
+    timing(ck, f"both inside the cap ({took:.2f}s)", took < CAPPED, took)
     ck("one GitHub call for the two", gh.pulls[len(before):] == [5], gh.pulls[len(before):])
 
     print("== nothing to read, nothing to wait for ==")
@@ -168,8 +178,9 @@ async def main():
                      f"/api/projects/{uid}/tickets/{ref}/brief",
                      f"/api/projects/{uid}/tickets/{ref}/builder-brief"):
             r, took = await timed(path)
-            ck(f"{label}: {path.split(uid + '/')[1].split('/')[0]} {path.rsplit('/', 1)[1][:12]} answers quickly",
-               r.status_code == 200 and took < FAST, (r.status_code, took, r.text[:200]))
+            where = f"{label}: {path.split(uid + '/')[1].split('/')[0]} {path.rsplit('/', 1)[1][:12]}"
+            ck(f"{where} answers", r.status_code == 200, (r.status_code, r.text[:200]))
+            timing(ck, f"{where} answers quickly", took < FAST, took)
     ck("no GitHub call for any of them", gh.pulls == before, gh.pulls[len(before):])
 
     print("== a read that has something to write refreshes even a fresh pull request ==")
@@ -191,13 +202,14 @@ async def main():
        r.status_code == 200 and r.json()["stage"] == "review" and 31 not in gh.pulls[len(before):],
        (r.status_code, r.text[:160], gh.pulls[len(before):]))
     r, took = await timed(f"/api/projects/{uid}/tickets/{idle}")
-    ck("a fresh pull request with nothing to follow is not read", 32 not in gh.pulls and took < FAST,
-       (gh.pulls[len(before):], took))
+    ck("a fresh pull request with nothing to follow is not read", 32 not in gh.pulls, gh.pulls[len(before):])
+    timing(ck, "...and the read is quick", took < FAST, took)
 
     print("== a failure never fails the read ==")
     r, took = await timed(f"/api/projects/{uid}/tickets/{broke}")
-    ck(f"GitHub answering 500 gives the ticket, as cached ({took:.2f}s)", r.status_code == 200 and took < CAPPED,
-       (r.status_code, took))
+    ck("GitHub answering 500 gives the ticket, as cached, before GitHub answers", r.status_code == 200
+       and 7 not in gh.answered, (r.status_code, gh.answered))
+    timing(ck, f"...inside the cap ({took:.2f}s)", took < CAPPED, took)
 
     async def raises(*a, **k):
         raise RuntimeError("the refresh broke")
@@ -209,7 +221,7 @@ async def main():
         factory_github.read_pr = real
     ck("a refresh that raises gives the ticket too", r.status_code == 200 and r.json()["id"] == boom,
        (r.status_code, r.text[:200]))
-    ck("and does not wait", took < FAST, took)
+    timing(ck, "and does not wait", took < FAST, took)
 
     ck("no refresh is left registered for a finished one", all(not t.done() for t in factory_api._REFRESHING_PR.values()),
        factory_api._REFRESHING_PR)

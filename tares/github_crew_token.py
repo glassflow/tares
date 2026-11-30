@@ -14,6 +14,7 @@ as. Nothing here prints a token or puts one in an error.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import ipaddress
 import re
@@ -56,7 +57,7 @@ async def token_for_repo(store, h, request, repo_param: str) -> dict:
     _check_caller(h, request)
     repo = _parse_repo(repo_param)
     # a credential for another GitHub host is never used: its token must not travel to github.com
-    creds = [c for c in store.list_github_credentials() if _on_github_com(c)]
+    creds = [c for c in await asyncio.to_thread(store.list_github_credentials) if _on_github_com(c)]
     if not creds:
         raise Refused(404, "no github.com credential is stored (Settings > GitHub)",
                       "no_credential")

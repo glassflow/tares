@@ -1,7 +1,7 @@
 # Tares enterprise licence, see ee/LICENSE
 """The factory project page's lead and member controls need a licence (TR-1079).
 
-`GET /api/factory/projects/{uid}` says in `people` whether the caller may change the lead
+`GET /api/factory/projects/{uid}/people` (the People and access tab's read, TR-1843) says in `people` whether the caller may change the lead
 (`can_set_lead`: an admin, or the lead) and add a member (`can_add`: the lead, or the crew's own
 key). Both routes behind those flags answer 402 without an enterprise licence, so the console must
 not offer them: without a licence, or with one that has no enterprise feature, both flags are false
@@ -23,7 +23,7 @@ import licensed   # scrubs the machine's TARES_* settings and puts the repo and 
 licensed.install_test_root()
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-project-controls-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-project-controls"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -70,7 +70,7 @@ async def main():
         uid = r.json()["id"]
 
         async def people(who):
-            r = await call(who, "GET", f"/api/factory/projects/{uid}")
+            r = await call(who, "GET", f"/api/factory/projects/{uid}/people")
             assert r.status_code == 200, (who, r.status_code, r.text[:200])
             return r.json()["people"]
 

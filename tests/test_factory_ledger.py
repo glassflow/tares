@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-ledger-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-ledger"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -121,9 +121,6 @@ async def main():
 
     async with app.router.lifespan_context(app):
         shop = json.loads(await m.create_project("Shop", "Sell things"))["id"]
-        async with mk() as cx:
-            await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                "poll": "10s", "config": {"push": True}, "project": shop})
         await mf.write_milestone("Store", "A shop", [{"check": "curl /", "expect": "200"}], project="Shop")
         for t in ("Catalog", "Cart", "Checkout"):
             await m.write_ticket(t, milestone="Store", project="Shop")
@@ -174,11 +171,13 @@ async def main():
         ck("a PR that is not one is refused", "pull request's URL" in bad, bad)
         as_station()
         # T2's PR appears on GitHub on its factory branch; Tares links it on its own
-        store.append([Envelope(source="github_shop", source_type="event_stream", key_value="acme/shop#8",
-                               event_type="pull_request", text="PR #8 opened",
-                               event_time=datetime.now(timezone.utc), payload={},
-                               labels={"repo": "acme/shop", "number": "8", "branch": "factory/T2",
-                                       "action": "opened"})])
+        # a GitHub source's stored pull request goes through the GitHub tail into pr_events (TR-1807)
+        from tares.github_webhook import after_store
+        after_store(store, "github_shop", [Envelope(source="github_shop", source_type="event_stream",
+                                                     key_value="acme/shop#8", event_type="pull_request",
+                                                     text="PR #8 opened", event_time=datetime.now(timezone.utc),
+                                                     payload={}, labels={"repo": "acme/shop", "number": "8",
+                                                                         "branch": "factory/T2", "action": "opened"})])
         # the list shows what the sync kept (TR-1474); the daemon's sync links and reads
         await factory_api._shared(store, shop)
         lt = {t["label"]: t for t in json.loads(await m.list_tickets(project="Shop"))["tickets"]}

@@ -22,7 +22,7 @@ from _env import scrub_os_environ
 scrub_os_environ()
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-start-joiner-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-start-joiner"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -130,9 +130,6 @@ async def main():
             def person(name):
                 return store.create_person(f"{name.title()} Example", f"{name}@example.test")["id"]
 
-            r = await cx.post("/api/sources", headers=root, json={
-                "name": "claude_code", "connector": "claude_code", "poll": "10s", "config": {"push": True}})
-            assert r.status_code < 300, r.text
 
             print("== not joining: the owner's four steps ==")
             ana, ben, cat, dee, eve = (person(n) for n in ("ana", "ben", "cat", "dee", "eve"))

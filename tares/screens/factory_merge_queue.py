@@ -36,6 +36,8 @@ Every string is worded for people: no state key, no stage name, no em dash.
 """
 from __future__ import annotations
 
+from .. import read_sets as reads
+
 import re
 
 from fastapi import HTTPException, Request
@@ -46,6 +48,7 @@ from .. import status_words
 from ..envelope import now_utc
 from ..factory_home import _dt, plain_ago
 from ..integrations import registry
+from ..deps import Deps
 
 MERGED_SHOWN = 3               # merged pull requests listed under a group
 MERGED_WINDOW = 3 * 86400      # seconds a merged pull request stays in that list (the mock shows 2 days)
@@ -114,7 +117,8 @@ def _upper(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
-def register(app, store, h, ctx):
+def register(app, h: Deps):
+    store = h.store
     def guard_name(name: str) -> str:
         """A guardrail as a person reads it: its title, else its key with spaces."""
         name = (name or "").strip()
@@ -272,17 +276,19 @@ def register(app, store, h, ctx):
         return one if len(one) <= limit else one[:limit - 3].rstrip() + "..."
 
     @app.get("/api/projects/{uid}/merge-queue")
+    @reads.route(reads.PROJECT, "uid")
     def merge_queue_page(uid: str, request: Request):
         """The merge queue page in one read (404 for a project that is not a software factory
-        project, for a draft, and for a private project the caller is not on)."""
+        project, and for a private project the caller is not on). A draft opens too (TR-1832)."""
         p = store.get_project(uid)
-        if (p is None or p.get("kind") != "software_factory" or p.get("status") == "draft"
+        if (p is None or p.get("kind") != "software_factory"
                 or not h.can_see(p)):
             raise HTTPException(404, f"unknown project {uid!r}")
         now = now_utc()
         me = who_am_i(request)
         tickets = store.list_tickets(uid)
         by_id = {t["id"]: t for t in tickets}
+        bounced = store.bounce_counts(uid)     # each ticket's stored count since its last pass (TR-1847)
         g = {"by_id": by_id, "ms": {m["id"]: m["position"] for m in store.list_milestones(uid)}}
         level = merge_queue.autonomy_of(store, uid)
         handover = store.get_handover(uid) or {}
@@ -375,7 +381,7 @@ def register(app, store, h, ctx):
                     status = {"lead": "Blocked:", "text": f"Blocked: {_sentence(_first_line(reason) or 'no reason was given')}",
                               "note": ""}
             elif state == "sent_back":
-                n = merge_queue.bounces(store, row["ticket"])
+                n = bounced.get(row["ticket"], 0)
                 step = 0 if n < 3 else (1 if n < 5 else 2)
                 chip = {"key": "sent_back", "text": "Sent back"}
                 why = _first_line(reason) or "it needs changes"

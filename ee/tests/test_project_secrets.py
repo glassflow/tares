@@ -26,7 +26,7 @@ import licensed   # scrubs the machine's TARES_* settings and puts the repo and 
 licensed.install_test_root()
 
 TMP = tempfile.mkdtemp(prefix="tares-secrets-")
-os.environ["TARES_DB"] = os.path.join(TMP, "t.duckdb")
+os.environ["TARES_HOME"] = os.path.join(TMP, "t")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
 os.environ["TARES_LICENSE"] = licensed.test_licence()
@@ -107,10 +107,13 @@ async def main():
     app.state.store.set_project_kind(uid, "software_factory")
     pg = await call("bob", "GET", f"/api/factory/projects/{uid}")
     ck("the project page's read has no secrets for someone not on it",
-       pg.status_code == 200 and pg.json().get("secrets") is None and VALUE not in pg.text, pg.text[:200])
+       pg.status_code == 200 and "secrets" not in pg.json() and VALUE not in pg.text, pg.text[:200])
     pg = await call("ann", "GET", f"/api/factory/projects/{uid}")
-    ck("and the names for a member, never a value",
-       pg.json()["secrets"]["secrets"][0]["name"] == "CELL_KEY" and VALUE not in pg.text, pg.text[:200])
+    ck("nor for a member: the People and access tab reads them itself (TR-1843)",
+       pg.status_code == 200 and "secrets" not in pg.json() and VALUE not in pg.text, pg.text[:200])
+    pg = await call("ann", "GET", base)
+    ck("the tab's read: the names for a member, never a value",
+       pg.json()["secrets"][0]["name"] == "CELL_KEY" and VALUE not in pg.text, pg.text[:200])
     app.state.store.add_project_member(uid, pid["bob"], added_by="ann") if hasattr(app.state, "store") else None
     r = await call("bob", "GET", base)
     ck("once bob is a member he sees the list", r.status_code == 200 and r.json()["secrets"][0]["name"] == "CELL_KEY", r.text)
@@ -162,8 +165,8 @@ async def main():
     app.state.store.set_secret(uid, "LATER", ps.seal("added-after-cache-789"), "Ann")
     ck("a secret added later is replaced too (the cache follows changes)",
        "added-after-cache-789" not in json.dumps(ps.scrub("x added-after-cache-789 y", ps.scrub_pairs(app.state.store))))
-    from tares.connectors.claude_code import ClaudeCodeConnector
-    conn = ClaudeCodeConnector.__new__(ClaudeCodeConnector)
+    from tares.session_map import ClaudeCodeLines
+    conn = ClaudeCodeLines.__new__(ClaudeCodeLines)
     conn.store = app.state.store
     got = conn._scrub_secrets([{"type": "user", "message": {"content": "use replaced-value-456 now"}}])
     ck("the session connector scrubs before anything is stored", "replaced-value-456" not in json.dumps(got), json.dumps(got))

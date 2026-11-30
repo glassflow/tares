@@ -19,7 +19,7 @@ import licensed   # scrubs the machine's TARES_* settings and puts the repo and 
 licensed.install_test_root()
 
 TMP = tempfile.mkdtemp(prefix="tares-factory-crew-cache-team-")
-os.environ["TARES_DB"] = os.path.join(TMP, "t.duckdb")
+os.environ["TARES_HOME"] = os.path.join(TMP, "t")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_LICENSE"] = licensed.test_licence()
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-crew-cache-team"
@@ -27,8 +27,8 @@ os.environ["TARES_EDITION"] = "factory"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
 
 import httpx
-
 from tares import factory_home as fh
+
 
 P = F = 0
 
@@ -71,7 +71,7 @@ async def main():
             keys[who] = {"Authorization": f"Bearer {r['secret']}"}
             pids[who] = r["person"]["id"]
         store = app.state.store
-        store.create_project("prj-q", "software_factory", "Project Quiet", {}, goal="Build it")
+        store.create_project("prj-q", "Project Quiet", goal="Build it")
         store.set_project_kind("prj-q", "software_factory")
         store.set_project_lead("prj-q", pids["alex"])
         store.set_project_scope("prj-q", "private")
@@ -114,14 +114,25 @@ async def main():
         await after("and made private again", "kim", lambda: send(
             "alex", "PATCH", "/api/projects/prj-q", {"scope": "private"}), True, False)
 
-        print("== a change to the people drops the kept pages ==")
+        print("== a change to the people shows on the next read (nothing is kept, TR-1828) ==")
+
+        # the Crew page names no people, so what is checked is that the read after the write goes to
+        # the database (its people included) instead of being answered from anything kept
+        from sqlalchemy import event
+        ran: list = []
+
+        def count(conn, cursor, statement, *a):
+            ran.append(statement)
+        event.listen(store.sessions_db.engine, "before_cursor_execute", count)
 
         async def drops(label, write):
-            fh.clear_cache()
-            await page("alex")
-            held = bool(fh._cache)
+            before = await page("alex")
             out = await write()
-            ck(label, held and not fh._cache, (held, list(fh._cache)))
+            ran.clear()
+            after = await page("alex")
+            people = [x for x in ran if "people" in x.lower()]
+            ck(label, before is not None and isinstance(after, dict) and "builders" in after and people,
+               (len(ran), len(people)))
             return out
 
         await drops("someone added from the People page", lambda: send(

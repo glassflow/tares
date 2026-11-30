@@ -27,7 +27,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-merge-queue-rerun-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-merge-queue-rerun"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -179,7 +179,7 @@ async def main():
     store.upsert_github_credential("main", "tok-main")
     store.set_choice("ci", "github", {"no_ci": False}, "test")     # the factory's CI is GitHub
     person = store.create_person("Priya", email="priya@example.com")
-    print(f"state: {type(store.sc).__module__}.{type(store.sc).__name__}")
+    print(f"state: {store.sessions_db.dialect}")
 
     class Case:
         """A project with one ticket in review and its pull request, reviewed and with a green
@@ -190,7 +190,7 @@ async def main():
             self.n = n
             self.uid = uid or "uc_" + name.replace("-", "")
             if uid is None:
-                store.create_project(self.uid, "custom", name, {}, goal="A project for the test")
+                store.create_project(self.uid, name, goal="A project for the test")
                 store.set_project_kind(self.uid, "software_factory")
                 store.set_handover(self.uid, [{"path": "/w/a", "name": name}], autonomy, None,
                                    now_utc(), person_id=person["id"])
@@ -315,9 +315,12 @@ async def main():
         last = a.hist("stage")[-1]
         ck("a: history says why, by the merge queue", (last["value"], last["by"], last["reason"])
            == ("review", "merge-queue", f"CI is green again on {a.head[:7]}"), last)
+        row = store.pull_request(a.repo, a.n) or {}
+        ck("a: its pull request waits from that move (in_review_since, TR-1849)",
+           row.get("in_review_since") == last["at"], (row.get("in_review_since"), last["at"]))
         ck("a: the status is written for review", (a.tid, "review") in STATUS, STATUS)
-        ck("a: the bounce count still counts the one send-back", merge_queue.bounces(store, a.tid) == 1,
-           merge_queue.bounces(store, a.tid))
+        ck("a: the bounce count still counts the one send-back", store.bounce_of(a.tid)["count"] == 1,
+           store.bounce_of(a.tid)["count"])
         n = len(store.ticket_history(a.tid))
         await a.tick()
         ck("a: a further tick changes nothing", len(store.ticket_history(a.tid)) == n
@@ -528,8 +531,8 @@ async def main():
         await f.tick()
         ck("f: sent back again", await f.shape() == ("changes", False, [("sent_back", "head")])
            and f.reason() == f.failing() and len(f.hist("send_back")) == 2, f.seen())
-        ck("f: both send-backs are bounces", merge_queue.bounces(store, f.tid) == 2,
-           merge_queue.bounces(store, f.tid))
+        ck("f: both send-backs are bounces", store.bounce_of(f.tid)["count"] == 2,
+           store.bounce_of(f.tid)["count"])
         f.run("success")
         await f.tick()
         ck("f: and returns again when green", await f.shape()

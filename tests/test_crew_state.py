@@ -27,6 +27,8 @@ sys.path.insert(0, str(ROOT))
 
 from tares.crew import CrewError, CrewPaths, StationLockedError, locks, state  # noqa: E402
 from tares.crew.paths import CREW_NAME_RULE  # noqa: E402
+sys.path.insert(0, str(ROOT / "tests"))
+from _timing import timing  # noqa: E402
 
 TEMPLATES = ROOT / "claude-plugin" / "templates"
 
@@ -884,7 +886,7 @@ ck("importing tares.crew pulls in no duckdb, fastapi, tares.daemon or other heav
 ck("...and nothing outside the standard library", info.get("extra") == [], short(info.get("extra")))
 ck("...and only the tares.crew modules and tares itself", set(info.get("tares", [])) <= {"tares", "tares.crew", "tares.crew.errors", "tares.crew.paths", "tares.crew.state", "tares.crew.locks", "tares.crew.perms"},
    short(info.get("tares")))
-ck("...in well under a second", info.get("secs", 99) < 1.0, str(info.get("secs")))
+timing(ck, "...in well under a second", info.get("secs", 99) < 1.0, str(info.get("secs")))   # the module list above is the gate
 init_src = (ROOT / "tares" / "__init__.py").read_text(encoding="utf-8")
 ck("tares/__init__.py itself imports nothing heavy", "import" not in init_src.replace('"""', ""), init_src[:200])
 pkg = sorted(p.name for p in (ROOT / "tares" / "crew").iterdir() if p.suffix == ".py")

@@ -14,7 +14,7 @@ from datetime import date, datetime, timedelta, timezone
 home, port, mcp, dist, tares = sys.argv[1:6]
 env = {**os.environ, "PYTHONPATH": os.getcwd(), "TARES_HOME": home, "TARES_PORT": port, "TARES_MCP_PORT": mcp,
        "TARES_UI_DIST": dist, "TARES_EDITION": "factory", "TARES_OTLP_GRPC_PORT": "off"}
-for k in ("TARES_AUTH_TOKEN", "TARES_DB", "TARES_CATALOG", "TARESD_URL"):
+for k in ("TARES_AUTH_TOKEN", "TARES_CATALOG", "TARESD_URL"):
     env.pop(k, None)
 base = f"http://127.0.0.1:{port}"
 
@@ -88,10 +88,10 @@ finally:
 sys.path.insert(0, os.getcwd())
 from sqlalchemy import update  # noqa: E402
 
-from tares.session_store.tables import docs as docs_table, usecases  # noqa: E402
+from tares.session_store.tables import docs as docs_table, projects  # noqa: E402
 from tares.store import Store  # noqa: E402
 
-store = Store(os.path.join(home, "tares.duckdb"))
+store = Store(home)
 today = date.today()
 stamp = lambda days, who: f"({(today - timedelta(days=days)).isoformat()}, {who})"
 
@@ -106,7 +106,7 @@ big = [(max(2, (BIG - i) // 4 + 2), authors[i % 4], f"Memory line {i + 1}: a fac
 store.update_doc(ids["project-x-memory"], body=memory_body("project-x", X_MEMORY), by="crew-builder-1")
 store.update_doc(ids["project-y-memory"], body=memory_body("project-y", big), by="crew-reviewer")
 with store.sessions_db.begin() as c:
-    c.execute(update(usecases).where(usecases.c.id == ids["project-y"]).values(status="done"))
+    c.execute(update(projects).where(projects.c.id == ids["project-y"]).values(status="done"))
 # the whole documents were last changed a while ago, by different people
 for key, days, who in (("project-x-spec", 20, "crew-orchestrator"), ("project-x-plan", 14, "console"),
                        ("project-x-agents", 8, "crew-reviewer"), ("project-x-memory", 1, "crew-builder-1"),
@@ -114,5 +114,5 @@ for key, days, who in (("project-x-spec", 20, "crew-orchestrator"), ("project-x-
     with store.sessions_db.begin() as c:
         c.execute(update(docs_table).where(docs_table.c.id == ids[key]).values(
             updated_at=datetime.now(timezone.utc) - timedelta(days=days), updated_by=who))
-store.con.close()
+store.close()
 print(json.dumps(ids))

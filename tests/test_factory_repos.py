@@ -2,7 +2,8 @@
 
 Tickets carry the GitHub repo they change; the hand-over keeps every repo a project spans (a later
 one adds, never replaces) and the autonomy it was handed over at; /api/crew/projects is the list
-the orchestrator works from (repos with their tickets, progress, the milestone it is on); the
+the orchestrator works from (the hand-over's repos; progress and the milestone it is on only when
+asked for, TR-1846); the
 project's repos and the review queue name each ticket's repo; a station reaches the Tares in
 TARES_FACTORY_URL with the token in TARES_FACTORY_TOKEN_FILE, whatever the plugin option says.
 
@@ -24,7 +25,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "claude-plugin", "scripts"))
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-repos-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-repos"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -254,15 +255,18 @@ async def main():
         print("== the crew's projects ==")
         async with mk() as cx:
             ps = (await cx.get("/api/crew/projects")).json()["projects"]
+            with_progress = (await cx.get("/api/crew/projects?progress=1")).json()["projects"]
         ck("both projects, oldest hand-over first", [p["name"] for p in ps] == ["Shop", "Notes"], ps)
         shop_row = ps[0]
-        ck("progress: none of three done", (shop_row["tickets_done"], shop_row["tickets_total"])
-           == (0, 3), shop_row)
-        ck("the milestone it is on", (shop_row["milestone"] or {}).get("name") == "API", shop_row)
+        ck("no progress unless asked for (TR-1846)", "tickets_done" not in shop_row
+           and "milestone" not in shop_row, sorted(shop_row))
+        ck("asked for: none of three done", (with_progress[0]["tickets_done"], with_progress[0]["tickets_total"])
+           == (0, 3), with_progress[0])
+        ck("the milestone it is on", (with_progress[0]["milestone"] or {}).get("name") == "API", with_progress[0])
         by_name = {r["name"]: r for r in shop_row["repos"]}
-        ck("each repo lists its tickets",
-           by_name["glassflow/factory-test-api"]["tickets"] == ["T1", "T3"]
-           and by_name["glassflow/factory-test-web"]["tickets"] == ["T2"], shop_row["repos"])
+        ck("each repo is the hand-over's, with no ticket or pull request list (TR-1846)",
+           sorted(by_name) == ["glassflow/factory-test-api", "glassflow/factory-test-web"]
+           and all(set(r) == {"path", "name"} for r in shop_row["repos"]), shop_row["repos"])
         ck("with its folder on the crew's machine",
            by_name["glassflow/factory-test-api"]["path"] == "/w/api", by_name)
         ck("and the autonomy", shop_row["autonomy"] == "L3-review", shop_row)
@@ -354,9 +358,6 @@ async def main():
                   "timestamp": "2026-10-12T10:01:00.000Z", "factory_station": "shop-build-m1-web",
                   "message": {"role": "assistant", "content": "Opening the PR for T2"}}]
         async with mk() as cx:
-            r = await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                    "poll": "10s", "config": {"push": True},
-                                                    "project": shop})
             r = await cx.post("/ingest/claude_code",
                               content="\n".join(json.dumps(x) for x in lines) + "\n",
                               headers={"Content-Type": "application/x-ndjson"})
@@ -386,7 +387,8 @@ async def main():
                               json={"stage": "blocked", "reason": "no payment keys yet"})
             ck("a station can say a ticket is blocked", r.status_code == 200, r.text)
             ps = {p["name"]: p for p in (await cx.get("/api/projects")).json()["projects"]}
-            crew = {p["name"]: p for p in (await cx.get("/api/crew/projects")).json()["projects"]}
+            crew = {p["name"]: p for p in (await cx.get("/api/crew/projects?progress=1")).json()["projects"]}
+            plain = (await cx.get("/api/crew/projects")).json()
         ck("merged and the Linear one merged are merged, review is doing, a station's blocked is "
            "stuck and a ticket waiting on it queued, canceled stays out of the total",
            ps["Shop"].get("progress") == {"merged": 2, "closed": 0, "doing": 1, "stuck": 1, "queued": 1, "todo": 1, "canceled": 1, "total": 6}, ps["Shop"].get("progress"))
@@ -394,20 +396,18 @@ async def main():
            ps["Notes"].get("progress") == {"merged": 0, "closed": 0, "doing": 0, "stuck": 0, "queued": 0, "todo": 0, "canceled": 0, "total": 0}, ps["Notes"].get("progress"))
         ck("an ordinary project carries none", "progress" not in ps["Empty"], ps["Empty"])
         row = crew["Shop"]
-        ck("the crew's list keeps its fields",
-           set(row) == {"id", "name", "tickets_done", "tickets_total", "stages", "milestone",
-                        "progress", "repos", "autonomy", "handed_over_at", "handed_over_by",
-                        "handed_over_person"},
-           sorted(row))
-        ck("and the ring's count, the same as the projects list's",
-           row["progress"] == ps["Shop"]["progress"] == {"merged": 2, "closed": 0, "doing": 1, "stuck": 1, "queued": 1, "todo": 1, "canceled": 1, "total": 6},
-           row.get("progress"))
-        ck("a project with no tickets has an empty one",
-           crew["Notes"].get("progress") == {"merged": 0, "closed": 0, "doing": 0, "stuck": 0, "queued": 0, "todo": 0, "canceled": 0, "total": 0}, crew["Notes"].get("progress"))
+        base = {"id", "name", "repos", "autonomy", "handed_over_at", "handed_over_by", "handed_over_person"}
+        ck("the crew's every-minute list holds what the crew reads, and nothing of the tickets (TR-1846)",
+           set(plain) == {"projects", "releasing", "now"}
+           and all(set(p) == base for p in plain["projects"]), plain)
+        ck("asked for progress, it adds the counts and the milestone, no stages and no ring",
+           set(row) == base | {"tickets_done", "tickets_total", "milestone"}, sorted(row))
         ck("and its counts: canceled counts as done there, in a total of every ticket",
            (row["tickets_done"], row["tickets_total"]) == (3, 7)
-           and row["stages"] == {"merged": 2, "review": 1, "todo": 2, "done": 1, "blocked": 1}
            and row["milestone"] == {"name": "API", "done": 1, "total": 2}, row)
+        ck("a project with no tickets: none of none, and no milestone",
+           (crew["Notes"]["tickets_done"], crew["Notes"]["tickets_total"], crew["Notes"]["milestone"])
+           == (0, 0, None), crew["Notes"])
 
         print("== a project name the crew's stations own is refused at hand-over (TR-1071) ==")
 
