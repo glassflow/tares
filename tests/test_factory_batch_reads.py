@@ -318,7 +318,7 @@ def main():
         asked = []
 
         def keep(conn, cursor, statement, parameters, context, executemany):
-            if "FROM challenges" in statement:
+            if "FROM challenges" in statement or "JOIN challenges" in statement:   # TR-1849: the refs drive a join
                 asked.append((statement, parameters))
 
         for what, some in (("one ticket", asks[:1]), ("several tickets", asks)):
