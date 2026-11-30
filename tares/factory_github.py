@@ -285,7 +285,10 @@ def _unread(read: str, resp=None, error: Exception | None = None, more: bool = F
         msg = str((resp.json() or {}).get("message") or "")
     except Exception:
         msg = ""
-    limited = resp.status_code in (403, 429) and resp.headers.get("x-ratelimit-remaining") == "0"
+    # a spent limit, the secondary one too (retry-after, or only its message), as merge_pr tells it
+    limited = resp.status_code in (403, 429) and (
+        resp.headers.get("x-ratelimit-remaining") == "0" or bool(resp.headers.get("retry-after"))
+        or "rate limit" in msg.lower())
     return {"read": read, "status": resp.status_code, "message": " ".join(msg.split())[:160],
             "limited": limited, "more": more}
 

@@ -68,9 +68,11 @@ def reset(statuses=None, runs=None, workflows=(200, [{"type": "file", "name": "c
 
 
 def refusal(code):
-    """A CI read GitHub answers with `code`: its message (`msg`) and, with `limited`, a spent rate limit."""
-    return httpx.Response(code, json={"message": G["msg"]} if G["msg"] else {},
-                          headers={"x-ratelimit-remaining": "0"} if G["limited"] else {})
+    """A CI read GitHub answers with `code`: its message (`msg`) and, with `limited`, a spent rate limit
+    (`"secondary"`: GitHub's secondary limit, a retry-after with requests still left in the hour)."""
+    headers = ({"retry-after": "60", "x-ratelimit-remaining": "4321"} if G["limited"] == "secondary"
+               else {"x-ratelimit-remaining": "0"} if G["limited"] else {})
+    return httpx.Response(code, json={"message": G["msg"]} if G["msg"] else {}, headers=headers)
 
 
 def handler(req: httpx.Request):
@@ -706,6 +708,12 @@ reset(runs_code=403, msg="API rate limit exceeded", limited=True)
 ck("a spent rate limit is said as one, not as a missing permission",
    ci().unread == "GitHub's rate limit is spent, so the check runs were not read; they are read again later",
    ci().unread)
+SPENT = "GitHub's rate limit is spent, so the check runs were not read; they are read again later"
+reset(runs_code=403, msg="You have exceeded a secondary rate limit. Please wait a few minutes.", limited="secondary")
+ck("GitHub's secondary rate limit (retry-after, requests left) is a spent limit too", ci().unread == SPENT,
+   ci().unread)
+reset(runs_code=403, msg="You have exceeded a secondary rate limit.")
+ck("...and so is its message alone, with no header", ci().unread == SPENT, ci().unread)
 reset(runs=[run("test")], runs_total=250)
 ck("more check runs than one page: said, as pending", ci().unread == "GitHub holds more check runs than the one "
    "page of 100 Tares reads" and ci().state == "pending", ci())
