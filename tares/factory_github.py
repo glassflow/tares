@@ -269,21 +269,73 @@ def _review_of(statuses: list[dict], runs: list[dict]) -> dict | None:
     return max(found, key=lambda x: x[0])[1]   # the later one; equal stamps keep the first read
 
 
+# The permission each CI read needs, as a fine-grained token and a GitHub App name it (TR-1862)
+CI_READ_PERMISSION = {"commit statuses": "Commit statuses: read", "check runs": "Checks: read",
+                      "workflow runs": "Actions: read"}
+
+
+def _unread(read: str, resp=None, error: Exception | None = None, more: bool = False) -> dict:
+    """One CI read that gave nothing or only part, as `read_pr` keeps it in `ci_unread`: which read
+    (a key of CI_READ_PERMISSION), GitHub's HTTP status (0: no answer), its message, whether the rate
+    limit was spent, and `more` when GitHub holds more entries than the one page read."""
+    if resp is None:
+        return {"read": read, "status": 0, "message": type(error).__name__ if error else "",
+                "limited": False, "more": more}
+    try:
+        msg = str((resp.json() or {}).get("message") or "")
+    except Exception:
+        msg = ""
+    limited = resp.status_code in (403, 429) and resp.headers.get("x-ratelimit-remaining") == "0"
+    return {"read": read, "status": resp.status_code, "message": " ".join(msg.split())[:160],
+            "limited": limited, "more": more}
+
+
+def ci_unread_text(unread) -> str:
+    """One plain sentence on the CI reads of a commit that gave nothing or only part (`read_pr`'s
+    `ci_unread`): which read, what GitHub answered and, for a refused one, the permission the
+    cell's GitHub credential needs. "" when every read worked (TR-1862)."""
+    parts: list[str] = []
+    for u in unread if isinstance(unread, list) else []:
+        if not isinstance(u, dict):
+            continue
+        read = str(u.get("read") or "CI")
+        try:
+            status = int(u.get("status") or 0)
+        except (TypeError, ValueError):
+            status = 0
+        msg = str(u.get("message") or "")
+        if u.get("more"):
+            parts.append(f"GitHub holds more {read} than the one page of 100 Tares reads")
+        elif u.get("limited"):
+            parts.append(f"GitHub's rate limit is spent, so the {read} were not read; they are read again later")
+        elif status in (401, 403, 404):
+            need = CI_READ_PERMISSION.get(read)
+            parts.append(f"GitHub refused to read the {read} (HTTP {status}" + (f": {msg}" if msg else "")
+                         + ")" + (f"; the cell's GitHub credential needs the {need} permission" if need else ""))
+        elif status:
+            parts.append(f"GitHub answered HTTP {status} to the {read} read; it is read again later")
+        else:
+            parts.append(f"GitHub did not answer the {read} read" + (f" ({msg})" if msg else "")
+                         + "; it is read again later")
+    return "; ".join(dict.fromkeys(parts))
+
+
 async def _replaced_of(cx, api: str, repo: str, head: str,
-                       check_runs: list[dict]) -> tuple[set[int], list[dict], bool]:
-    """(`_replaced_runs`, `_waiting_runs`, whether the read failed) for the commit, asked of GitHub
-    only when a job was cancelled. A read that fails answers nothing replaced, so a cancel counts
-    as before; it needs the `actions: read` permission, which the check-runs read does not."""
+                       check_runs: list[dict]) -> tuple[set[int], list[dict], dict | None]:
+    """(`_replaced_runs`, `_waiting_runs`, the read that failed as `_unread` gives it, None when it
+    worked) for the commit, asked of GitHub only when a job was cancelled. A read that fails answers
+    nothing replaced, so a cancel counts as before; it needs the `actions: read` permission, which the
+    check-runs read does not."""
     if not head or not any(r.get("conclusion") == "cancelled" and _run_id(r) for r in check_runs or []):
-        return set(), [], False
+        return set(), [], None
     try:
         resp = await cx.get(f"{api}/repos/{repo}/actions/runs", params={"head_sha": head, "per_page": 100})
         if resp.status_code != 200:
-            return set(), [], True
+            return set(), [], _unread("workflow runs", resp)
         wr = resp.json().get("workflow_runs")
-        return _replaced_runs(wr, head), _waiting_runs(wr, head, check_runs), False
-    except Exception:
-        return set(), [], True
+        return _replaced_runs(wr, head), _waiting_runs(wr, head, check_runs), None
+    except Exception as e:
+        return set(), [], _unread("workflow runs", error=e)
 
 
 async def _tokens(store, repo: str) -> list[tuple[str, str]]:
@@ -328,27 +380,41 @@ async def read_pr(store, repo: str, number: int, prev: dict | None = None) -> di
                 head = (pr.get("head") or {}).get("sha") or ""
                 statuses, check_runs, replaced, waiting = [], [], set(), []
                 partial = False   # a CI read that did not give everything (see ci_partial below)
+                unread: list[dict] = []   # which reads, and why (see ci_unread below)
+                reading = "commit statuses"
                 try:   # CI and the verdict are extra: the PR itself is already read
                     st = await cx.get(f"{api}/repos/{repo}/commits/{head}/status",
                                       params={"per_page": 100})
+                    reading = "check runs"
                     runs = await cx.get(f"{api}/repos/{repo}/commits/{head}/check-runs",
                                         params={"per_page": 100})
                     if st.status_code == 200:
+                        reading = "commit statuses"
                         body = st.json()
                         statuses = body.get("statuses") or []
-                        partial = partial or _more_than_read(body.get("total_count"), statuses)
+                        if _more_than_read(body.get("total_count"), statuses):
+                            partial = True
+                            unread.append(_unread("commit statuses", more=True))
                     else:
                         partial = True
+                        unread.append(_unread("commit statuses", st))
                     if runs.status_code == 200:
+                        reading = "check runs"
                         body = runs.json()
                         check_runs = body.get("check_runs") or []
-                        partial = partial or _more_than_read(body.get("total_count"), check_runs)
+                        if _more_than_read(body.get("total_count"), check_runs):
+                            partial = True
+                            unread.append(_unread("check runs", more=True))
                         replaced, waiting, failed = await _replaced_of(cx, api, repo, head, check_runs)
-                        partial = partial or failed
+                        if failed:
+                            partial = True
+                            unread.append(failed)
                     else:
                         partial = True
-                except Exception:
+                        unread.append(_unread("check runs", runs))
+                except Exception as e:
                     partial = True
+                    unread.append(_unread(reading, error=e))
             review = _review_of(statuses, check_runs)
             out.update({
                 "title": pr.get("title"), "branch": (pr.get("head") or {}).get("ref"),
@@ -360,6 +426,8 @@ async def read_pr(store, repo: str, number: int, prev: dict | None = None) -> di
                 # True when a status, check-run or workflow-run read failed or GitHub holds more than was read:
                 # `ci` and `ci_checks` then show only part of the commit's checks
                 "ci_partial": partial,
+                # each of those reads as `_unread` gives it; `ci_unread_text` says them in a sentence (TR-1862)
+                "ci_unread": unread,
                 # what the change was, for the project's GitHub page: the same read, no extra call
                 "created_at": pr.get("created_at"), "closed_at": pr.get("closed_at"),
                 "author": (pr.get("user") or {}).get("login"),

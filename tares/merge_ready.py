@@ -127,11 +127,16 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
         inst = cls(store, source=source) if eff.integration == "local" else cls(store)
         with metrics.phase(ROUTE, "ci"):
             c = await inst.state(ref, [])
-        ci.update({"state": c.state, "failing": list(c.failing), "summary": c.summary, "url": c.url})
+        unread = str(getattr(c, "unread", "") or "")
+        ci.update({"state": c.state, "failing": list(c.failing), "summary": c.summary or unread,
+                   "url": c.url})
         if c.state == "failure":
             names = ", ".join(c.failing)
             reasons.append(f"CI is failing on {short}" + (f": {names}" if names else "") +
                            (f" ({c.summary})" if c.summary and not names else ""))
+        elif c.state == "pending" and unread:
+            # not "not finished": a refused read stays refused, and waiting does not change it (TR-1862)
+            reasons.append(f"CI could not be read in full on {short}: {unread}")
         elif c.state == "pending":
             reasons.append(f"CI is not finished on {short}" + (f": {c.summary}" if c.summary else ""))
     except ValueError as e:
