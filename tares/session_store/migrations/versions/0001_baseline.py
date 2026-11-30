@@ -1008,6 +1008,7 @@ def upgrade() -> None:
     op.create_index("tickets_project_status_stage", "tickets", ["project", "status", "stage"], unique=False)
     op.create_index("tickets_milestone", "tickets", ["milestone"], unique=False)
     op.create_index("tickets_holder", "tickets", ["holder"], unique=False)
+    op.create_index("tickets_project_updated_at", "tickets", ["project", "updated_at"], unique=False)
     op.create_table("waiting_told",
         sa.Column("person_id", sa.Text(), nullable=False),
         sa.Column("item", sa.Text(), nullable=False),

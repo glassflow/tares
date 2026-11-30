@@ -617,6 +617,8 @@ Index("tickets_assignee", tickets.c.assignee_person_id)
 Index("tickets_project_status_stage", tickets.c.project, tickets.c.status, tickets.c.stage)
 Index("tickets_milestone", tickets.c.milestone)
 Index("tickets_holder", tickets.c.holder)
+# the Tickets board sorts a project's tickets by their last change, and finds its newest (TR-1850)
+Index("tickets_project_updated_at", tickets.c.project, tickets.c.updated_at)
 
 # Every change to a ticket's holder or stage (factory_store.py). No key: two lines can be alike
 ticket_history = Table(
