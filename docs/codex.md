@@ -10,8 +10,8 @@ troubleshooting.
 | | |
 | -- | -- |
 | Codex CLI | 0.171.0, the version the crew was tested on. An older one is refused at a station's start; a newer one starts with a note. |
-| Codex login | The login file `codex login` writes (`~/.codex/auth.json`, or `$CODEX_HOME/auth.json`). A login kept in the system keyring and an API key in the environment are not supported yet. |
-| Platforms | Measured on macOS (arm64). Linux has not been run end to end. Windows cannot run a Codex station: a station listens on a Unix socket. |
+| Codex login | A ChatGPT sign-in saved in a file: `codex login` writes it to `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`). Not supported in this version: an API key, in the environment or saved with `codex login --with-api-key`, and a login kept in the system keyring. Do not start a crew on an API key saved in the file: Tares does not refuse it yet, and it was never tested. |
+| Platforms | Measured on macOS (arm64). Linux has not been run end to end. Windows is not supported in this version: a station listens on a Unix socket, and a Codex station refuses to start there. |
 | Runtime per crew | A crew keeps the runtime it was started on. A crew whose stations recorded no runtime is on Claude Code. |
 
 ## Setup
@@ -89,7 +89,9 @@ message to a stopped station waits and is delivered when it runs again. A messag
 `tares factory spec` and `tares factory session` start your own `codex` with the spec or session manual and the
 crew's Tares MCP endpoint. The reviewer's second look (`tares factory second-look`) is a separate, fresh,
 read-only Codex session on the same model unless `stations.reviewer.second_look_model` names another; the answer
-says which. The optional challenger does not run on Codex stations yet.
+says which. The optional challenger (the second model that checks every commit) is not supported on Codex crews in
+this version: with it on, nothing checks a commit before the crew reviewer, and `tares factory doctor` warns. The
+second look does not replace it.
 
 ## Seeing the crew
 
@@ -116,7 +118,7 @@ says which. The optional challenger does not run on Codex stations yet.
 | -- | -- |
 | `codex` not found | Install it, or set `CODEX_BIN`. |
 | An older Codex is refused | Install 0.171.0 or newer. |
-| No Codex login | Run `codex login`. A keyring login or an API key is not supported yet. |
+| No Codex login | Run `codex login` and sign in with ChatGPT. An API key or a keyring login is not supported. |
 | "this crew runs on Claude Code, and Tares now gives ... a launch for Codex" | A crew never moves to another runtime. Set the runtime back, or start a Codex crew in a crew home of its own. |
 | A station "cannot reach an MCP server it is started with" | `tares factory doctor`: the Tares address, the crew's key, the endpoint. |
 | A station says Tares does not answer | Tares is up; the station's sandbox has no network. It asks for more, and its rules decide. |
