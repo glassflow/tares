@@ -691,7 +691,7 @@ def start_stations(client: TaresClient, env: dict, roles: list, claude: str | No
             continue
         launch.launch(client, station, r, "", "", "", cwd,
                       state.ccfg("stations", r, "model", paths=paths), state.ccfg("stations", r, "effort", paths=paths),
-                      launch.boot_prompt(client, r), claude=claude, platform=platform)
+                      launch.boot_prompt(client, r), claude=claude)
         if r == "orchestrator":
             try:
                 pause = float(env.get("FACTORY_PAUSE") or 5)

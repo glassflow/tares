@@ -169,7 +169,7 @@ def revive(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str
         # what it had started and left running when it died: ended, so nothing runs twice, and said
         prompt = _with_cut_off(prompt, codex_station.end_leftovers(paths, station))
     launch.launch(client, station, role, parent, project, repo, cwd, model, effort, prompt,
-                  "" if fresh else session, claude=claude_bin, platform=platform)
+                  "" if fresh else session, claude=claude_bin)
     # Resuming starts a copy under a new id; drop the stopped original so the agent view shows one row,
     # and keep it in the station's history so Tares and status show it as an earlier session.
     new_id = get("id")
@@ -244,7 +244,7 @@ def restart(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: st
         time.sleep(1)
     if claude.is_alive(station, "", claude_bin, paths):
         raise CrewError(f"{station} did not stop within {_stop_wait_text(client.env)}s; try again")
-    revive(client, paths, [station, *args[1:]], claude_bin=claude_bin, platform=platform)
+    revive(client, paths, [station, *args[1:]], claude_bin=claude_bin)
 
 
 def _codex_station(paths: CrewPaths, station: str) -> bool:
@@ -311,7 +311,7 @@ def _restart_codex(client: TaresClient, paths: CrewPaths, station: str, rest: li
                 f"compared with the guard's record ({pending.get('why')}). `tares factory revive {station}` starts "
                 f"it in its own conversation, where the comparison is made first; `tares factory revive {station} "
                 "--fresh` starts it in a new one without the comparison")
-    revive(client, paths, [station, *rest], claude_bin=claude_bin, platform=platform)
+    revive(client, paths, [station, *rest], claude_bin=claude_bin)
 
 
 def _launched_as_now(client: TaresClient, paths: CrewPaths, station: str) -> bool:

@@ -216,7 +216,7 @@ def spawn(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin=None,
     else:
         prompt = helper_prompt(paths, plan["parent"], plan["task"])
     launch.launch(client, station, plan["role"], plan["parent"], plan["project"], plan["repo"], cwd,
-                  plan["model"], plan["effort"], prompt, claude=claude_bin, platform=platform)
+                  plan["model"], plan["effort"], prompt, claude=claude_bin)
 
 
 def cmd_spawn(argv: list, env: dict) -> int:

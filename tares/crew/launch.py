@@ -961,7 +961,7 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
         cx.start(client, station, plan, cwd, prompt, {
             "role": role, "parent": parent, "project": project, "repo": repo, "cwd": cwd, "sessionId": resume,
             "model": model, "effort": effort, "settings": settings, "kit": kit_version(kd), "plugin": kd,
-            "grants": gsum, "grants_tried": None}, drop_env=KEPT_FROM_CHILDREN, platform=platform)
+            "grants": gsum, "grants_tried": None}, drop_env=KEPT_FROM_CHILDREN)
         if gsum:
             state.atomic_write_text(paths.station_file(station, "grants"), grants + "\n")
         return
