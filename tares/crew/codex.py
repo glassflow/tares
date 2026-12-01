@@ -30,7 +30,9 @@
 What happens to a station after its start (is it alive, where is it in its turn, the next prompt, the stop)
 is tares.crew.codex_station (TR-1593).
 
-Unix only: the app-server listens on a Unix socket. psutil and the standard library.
+Unix only: the app-server listens on a Unix socket. On Windows a Codex station is refused before anything of
+it is written (refuse_windows, TR-1852): `crew up` asks first (up.codex_ready), then spawn, revive, restart and
+launch, and `start` last. psutil and the standard library.
 """
 from __future__ import annotations
 
@@ -51,7 +53,7 @@ import psutil
 from . import state
 from .codex_wire import Wire, WireError
 from .errors import CrewError, GuardOffError, NeverComparedError
-from .paths import CrewPaths, home_dir
+from .paths import ME, CrewPaths, home_dir
 
 RUNTIME = "codex"
 TESTED_VERSION = (0, 171, 0)
@@ -61,12 +63,33 @@ VERSION_TIMEOUT = 30
 # The longest path a Unix socket takes, in bytes: the address holds 104 on macOS and 108 on Linux, with
 # the zero that ends it.
 SOCKET_MAX = 103 if sys.platform == "darwin" else 107
+# Codex runs on macOS and Linux only (TR-1789). What a start on Windows says, and what the doctor says there.
+WINDOWS_WHY = ("a crew on Codex does not run on Windows: a Codex station listens on a Unix socket, which Tares "
+               "does not set up on Windows yet")
+WINDOWS_FIX = (f"run the crew on macOS or Linux; on Windows a crew runs on Claude Code ({ME} runtime claude_code, "
+               "before its first crew up)")
+WINDOWS_TEXT = f"{WINDOWS_WHY}. {WINDOWS_FIX[:1].upper()}{WINDOWS_FIX[1:]}."
 
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?")
 
 
 def _dotted(version: tuple) -> str:
     return ".".join(str(n) for n in version)
+
+
+# ---------- the platform ----------
+
+
+def on_windows(platform: str | None = None) -> bool:
+    """Is this Windows? `platform` is for tests ("win32"), as in tares.crew.claude."""
+    return (sys.platform if platform is None else platform) == "win32"
+
+
+def refuse_windows(platform: str | None = None) -> None:
+    """Dies on Windows, where no Codex station starts (WINDOWS_TEXT). Every way a station on Codex starts calls
+    it before it writes anything of the crew's or the station's."""
+    if on_windows(platform):
+        raise CrewError(WINDOWS_TEXT)
 
 
 # ---------- the codex program ----------
@@ -436,16 +459,16 @@ def _put_back(paths: CrewPaths, station: str, before) -> None:
 
 
 def start(client, station: str, plan: dict, cwd: str, prompt: str, row: dict, *, drop_env=(), codex: str | None = None,
-          sleep=time.sleep) -> None:
+          sleep=time.sleep, platform: str | None = None) -> None:
     """Start the station's app-server, record it and hand it its first prompt (see the module's note for the
     steps). `plan` is `launch.launch_plan`'s answer for the Codex runtime. `row` is what the caller records of
     a station whatever its runtime (role, parent, project, repo, cwd, model, effort, settings, kit, plugin,
     grants, sessionId: the conversation to carry on, "" for a new one). `prompt` may be "" for a station
     that is to get no turn yet. `drop_env` names variables of this process the station must not inherit.
     Dies (CrewError) for anything that stops a start; an app-server that came up wrong, or would not take
-    its prompt, is stopped first and the station's record is left as it was."""
-    if sys.platform == "win32":
-        raise CrewError("a Codex station listens on a Unix socket, which a start does not set up on Windows yet")
+    its prompt, is stopped first and the station's record is left as it was. `platform` is for tests ("win32"):
+    on Windows the start is refused before anything is written, the last of the checks that refuse it earlier."""
+    refuse_windows(platform)
     from . import codex_station   # here: it imports this module
     from .github_access import shell_path
     paths = client.paths
