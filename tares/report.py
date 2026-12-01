@@ -858,8 +858,11 @@ def pr_figures(store, ids: list[str], weeks: list[date], section: dict) -> dict 
     for i, its in enumerate(section["weeks"]):
         its.update(prs_merged=total(f"merged{i}"), prs_opened=total(f"opened{i}"))
     section.update(prs_merged=sum(w["prs_merged"] for w in section["weeks"]), prs_open=total("open"))
+    before = total("before")
+    if before and not section["previous"]:      # merges alone are figures of the weeks before
+        section["previous"] = _delivered_figures([])
     if section["previous"]:
-        section["previous"]["prs_merged"] = total("before")
+        section["previous"]["prs_merged"] = before
     if not rows:
         return None
     good = [r["good"] for r in rows if r["good"]]

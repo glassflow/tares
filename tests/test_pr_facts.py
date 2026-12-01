@@ -813,6 +813,7 @@ async def figures():
     real = factory_github._transport
     async with cell() as (store, cx):
         a, b, empty, unread = (project(store, u) for u in ("uc_a", "uc_b", "uc_empty", "uc_unread"))
+        only = project(store, "uc_only")                    # pull requests and no ticket
         when = store.create_ticket(a, "tares", "t")        # a delivery in the weeks before
         store.add_ticket_history(when, a, "stage", "merged", None, None, None, monday(2) + 12 * HOUR)
         report.rebuild_all(store)
@@ -839,7 +840,8 @@ async def figures():
             pr(10, monday(9), monday(9), repo="org/three", facts_at=later),  # read since
             pr(11, monday(9), monday(9), repo="org/four", facts_at=latest,
                facts_error="GitHub has no pull request #11 in org/four"),
-            pr(12, monday(0), project_=unread, repo="org/new", state_seen=None))
+            pr(12, monday(0), project_=unread, repo="org/new", state_seen=None),
+            pr(13, monday(3), monday(2), project_=only, repo="org/only", facts_at=read))
         sent = []
 
         def refuse(request):
@@ -880,6 +882,11 @@ async def figures():
         new = await page(f"project:{unread}")
         ck("before the first read the page says there was none",
            new.get("pr_facts") == {"read_at": None, "unreadable": []}, new.get("pr_facts"))
+        d = (await page(f"project:{only}"))["sections"]["delivered"]
+        before = d.get("previous") or {}
+        ck("merged pull requests in the weeks before are figures of them, with no ticket there",
+           (before.get("prs_merged"), before.get("merged")) == (1, 0) and d["prs_merged"] == 0,
+           (d.get("prs_merged"), d.get("previous")))
         ck("a page load calls GitHub for nothing", sent == [], sent)
     factory_github._transport = real
 
