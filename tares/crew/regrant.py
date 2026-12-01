@@ -71,7 +71,7 @@ def _only_preamble(paths: CrewPaths, station: str, now: str) -> bool:
     kept = paths.station_file(station, "grants")
     if not kept.is_file():
         return False
-    old = state.read_text(kept).rstrip("\n").split("\n")
+    old = [x.rstrip("\r") for x in state.read_text(kept).rstrip("\r\n").split("\n")]   # a CRLF file reads the same
     new = now.rstrip("\n").split("\n")
     changed = [x for x in new if x not in old] + [x for x in old if x not in new]
     return bool(changed) and all(_preamble(x) for x in changed)

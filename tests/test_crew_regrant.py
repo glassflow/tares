@@ -92,26 +92,31 @@ OLD = ("# Grants\n\nWhat the person allows a tares-factory crew to do in every p
 NEW = A + "\n@project " + B + "@project \n"
 paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop"}})
 (paths.home / "stations").mkdir(exist_ok=True)
-paths.station_file("s", "grants").write_text(OLD, encoding="utf-8")
+paths.station_file("s", "grants").write_bytes(OLD.encode())   # LF, as launch writes it
 check("the same grants without the old heading and introduction are no change",
       not regrant.regranted(paths, Client(NEW), "s"))
 check("... the new fingerprint is kept, so the next round has nothing to compare",
       state.stations_get("s", "grants", paths=paths) == str(grants_sum(NEW)))
 check("... and so is the new text, which the guard hook reads",
-      paths.station_file("s", "grants").read_text(encoding="utf-8") == NEW)
+      paths.station_file("s", "grants").read_bytes() == NEW.encode())
 check("... and the next round is no change either", not regrant.regranted(paths, Client(NEW), "s"))
 paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop"}})
 (paths.home / "stations").mkdir(exist_ok=True)
-paths.station_file("s", "grants").write_text(OLD, encoding="utf-8")
+paths.station_file("s", "grants").write_bytes(OLD.encode())   # LF, as launch writes it
 check("a grant gone with the heading is a change", regrant.regranted(paths, Client(A), "s"))
 check("... and the fingerprint it started with is kept", state.stations_get("s", "grants", paths=paths) == str(grants_sum(OLD)))
 check("a grant more is a change", regrant.regranted(paths, Client(NEW + '- "may read in shop" (2026-02-05)\n'), "s"))
 paths = crew({"s": {"grants": str(grants_sum(OLD))}})
 check("without the kept text a different fingerprint is a change", regrant.regranted(paths, Client(NEW), "s"))
+paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop"}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_bytes(OLD.replace("\n", "\r\n").encode())   # a file someone edited on Windows
+check("a kept text with CRLF line ends reads the same: the same grants are no change",
+      not regrant.regranted(paths, Client(NEW), "s"))
 KEPT = "Bash(git status:*)\n"
 paths = crew({"s": {"grants": str(grants_sum(KEPT))}})
 (paths.home / "stations").mkdir(exist_ok=True)
-paths.station_file("s", "grants").write_text(KEPT, encoding="utf-8")
+paths.station_file("s", "grants").write_bytes(KEPT.encode())
 check("a line of any other shape added is a change, not a preamble",
       regrant.regranted(paths, Client(KEPT + "Bash(ls:*)\n"), "s"))
 
