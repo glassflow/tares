@@ -26,6 +26,7 @@ test_codex_record
 test_codex_reviews
 test_codex_round_marks
 test_codex_usage
+test_commit_as
 test_core_single_person
 test_crew_adopt
 test_crew_capabilities
@@ -33,6 +34,7 @@ test_crew_cc_update
 test_crew_claude
 test_crew_client
 test_crew_codex_challenger
+test_crew_codex_login
 test_crew_codex_mail
 test_crew_codex_pace
 test_crew_codex_planning
@@ -202,6 +204,7 @@ test_metrics
 test_migrate_to_2_script
 test_milestone_checks
 test_milestone_done
+test_milestone_targets
 test_model_provider
 test_model_providers
 test_monitoring_integration

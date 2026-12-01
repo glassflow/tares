@@ -12,7 +12,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import timedelta
+from datetime import date, timedelta
 
 from sqlalchemy import (Integer, Text, and_, bindparam, case, cast, delete, false, func, insert,
                         literal, null, or_, select, type_coerce, union_all, update)
@@ -638,7 +638,8 @@ class FactoryStore:
 
     @staticmethod
     def _insert_milestone(conn, project: str, name: str, goal: str, checks: list[dict] | None,
-                          position: float | None, owner: str, external_id: str | None) -> str:
+                          position: float | None, owner: str, external_id: str | None,
+                          target: date | None = None) -> str:
         """A new row, after the project's last when no position is given. In the caller's
         transaction."""
         t = milestones_table
@@ -650,16 +651,17 @@ class FactoryStore:
         ts = now_utc()
         conn.execute(insert(t).values(
             id=mid, project=project, owner=owner, external_id=external_id, name=name,
-            goal=goal or "", checks=checks or [], position=float(position), created_at=ts,
-            updated_at=ts))
+            goal=goal or "", checks=checks or [], position=float(position), target=target,
+            created_at=ts, updated_at=ts))
         return mid
 
     def create_milestone(self, project: str, name: str, goal: str = "",
                          checks: list[dict] | None = None, position: float | None = None,
-                         owner: str = "tares", external_id: str | None = None) -> str:
+                         owner: str = "tares", external_id: str | None = None,
+                         target: date | None = None) -> str:
         with self._swrite, self.sessions_db.begin() as conn:
             return self._insert_milestone(conn, project, name, goal, checks, position, owner,
-                                          external_id)
+                                          external_id, target)
 
     def adopt_milestone(self, project: str, owner: str, external_id: str, name: str,
                         goal: str | None, checks: list[dict] | None = None,
@@ -699,7 +701,7 @@ class FactoryStore:
             return found
 
     def update_milestone(self, mid: str, **fields) -> None:
-        allowed = {"name", "goal", "checks", "position", "owner", "external_id"}
+        allowed = {"name", "goal", "checks", "position", "owner", "external_id", "target"}
         values: dict = {"updated_at": now_utc()}
         for col, v in fields.items():
             if col not in allowed:

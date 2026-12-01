@@ -24,7 +24,8 @@ HTTP face of both.
   GET    /api/projects/{uid}/required-checks        the commands the local ci integration requires
   PUT    /api/projects/{uid}/required-checks        admin or the project's lead: {commands: [...]}
   GET    /api/factory/github/token?repo=owner/name  a person's key, stations included: a GitHub token for one
-                                                    repository and who to commit as (github_crew_token.py)
+                                                    repository and who to commit as (github_crew_token.py);
+                                                    a person who commits as themselves gets their own user token
 
 An integration is connected when it has a connection, takes no integration settings, or is the
 slot's default. memory, monitoring and runtime keep exactly one connection: connecting another
@@ -271,7 +272,8 @@ def register(app, h: Deps):
         """A GitHub token for `repo` (owner/name) and who to commit as, for the crew, stations
         included. Needs the ingest scope and, but for the system credential, a key with a person;
         the repository must be one a project they can see names. A personal token goes to an admin
-        key only. Never cached."""
+        key only. A person who commits as themselves gets their own user token, or 409
+        `user_not_linked`. Never cached."""
         try:
             answer = await github_crew_token.token_for_repo(store, h, request, repo)
         except github_crew_token.Refused as e:
