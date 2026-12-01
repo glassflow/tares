@@ -467,7 +467,8 @@ async def scopes():
             report.rebuild_all(s)
             raw = ["all_stage_changes", "all_reviews", "all_review_findings", "usage_by_week",
                    "list_desk", "milestones_by_project", "milestone_acceptances", "tickets_by_project",
-                   "get_ticket", "repo_findings", "all_holder_changes", "ticket_replies"]
+                   "get_ticket", "repo_findings", "all_holder_changes", "ticket_replies",
+                   "report_tickets", "report_desk", "findings_since"]
             touched = []
 
             def trap(name):
