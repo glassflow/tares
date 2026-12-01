@@ -22,7 +22,7 @@ from . import claude_usage_hourly as hourly
 from . import session_ingest
 from .pricing import cost_usd
 from . import read_sets as reads
-from .session_store.tables import (project_sessions, session_meters, session_stations,
+from .session_store.tables import (plan_readings, project_sessions, session_meters, session_stations,
                                    session_usage, session_usage_hourly)
 
 PLAN_SETTING = "claude_plan"          # the plan's limits as /usage last reported them
@@ -186,8 +186,21 @@ class ClaudeUsageStore:
             index_elements=["session"],
             set_={"status": x.status, "status_at": x.status_at, "status_person": x.status_person},
             where=(m.c.status_at.is_(None)) | (x.status_at >= m.c.status_at))
+        limits = status.get("rate_limits") if isinstance(status, dict) else None
+        reading = None
+        if isinstance(limits, dict) and limits and at is not None:
+            # the person's plan reading (TR-1857): the newest report that carried the limits wins
+            p = plan_readings
+            reading = self.sessions_db.upsert(p).values(
+                person_id=person_id or "local", at=at, rate_limits=json.dumps(limits))
+            reading = reading.on_conflict_do_update(
+                index_elements=["person_id"],
+                set_={"at": reading.excluded.at, "rate_limits": reading.excluded.rate_limits},
+                where=(p.c.at.is_(None)) | (reading.excluded.at >= p.c.at))
         with self.sessions_db.begin() as conn:
             conn.execute(stmt)
+            if reading is not None:
+                conn.execute(reading)
 
     def set_session_context(self, session: str, context: dict, at) -> None:
         m = session_meters
@@ -242,35 +255,43 @@ class ClaudeUsageStore:
                              "context_at": r[4], "context_asked_at": r[5]}
         return out
 
-    def latest_rate_limits(self) -> tuple | None:
-        """(when, rate_limits, person id or None) from the newest status line report that carried
-        the plan's limits. Read once per request: the request's read context keeps the answer."""
+    def plan_reading(self, person_id: str) -> tuple | None:
+        """(when, rate_limits, person id) of the person's newest status line report that carried the
+        plan's limits, from its one saved row (TR-1857); `local` is the person of a report that named
+        nobody. Read once per request and person: the request's read context keeps the answer."""
         ctx = reads.current()
-        key = (id(self.sessions_db), "latest_rate_limits")
+        key = (id(self.sessions_db), "plan_reading", person_id)
         if ctx is not None and ctx.on and key in ctx.kept:
             return reads.own(ctx.kept[key])
-        got = self._latest_rate_limits()
+        p = plan_readings
+        with self.sessions_db.read() as conn:
+            row = conn.execute(select(p.c.at, p.c.rate_limits).where(p.c.person_id == person_id)).first()
+        limits = _json(row[1]) if row is not None else None
+        got = (row[0], limits, person_id) if isinstance(limits, dict) else None
         if ctx is not None and ctx.on:
             ctx.kept[key] = got
         return reads.own(got)
 
-    def _latest_rate_limits(self) -> tuple | None:
-        m = session_meters
-        q = (select(m.c.status_at, m.c.status, m.c.status_person)
-             .where(m.c.status.like('%"rate_limits"%'))
-             .order_by(m.c.status_at.desc().nulls_last()))
-        # the JSON is read here, not in SQL (the two databases spell JSON paths differently); the
-        # newest report nearly always carries the limits, so the first batch is the only one read
-        for offset in range(0, 10_000, 20):
-            with self.sessions_db.read() as conn:
-                rows = conn.execute(q.limit(20).offset(offset)).all()
-            for at, status, person in rows:
-                limits = (_json(status) or {}).get("rate_limits") if isinstance(_json(status), dict) else None
-                if isinstance(limits, dict):
-                    return (at, limits, person)
-            if len(rows) < 20:
-                break
-        return None
+    def crews_week(self, crew_ids, since) -> list[dict] | None:
+        """What the sessions of `crew_ids` spent from the first whole hour at or after `since` on, by the
+        project the replies count for (`project`, None for none): {project, sessions, replies,
+        cost_usd, unpriced_replies}, the most first. From the kept hourly totals alone, by the index on
+        (crew_id, hour), each bucket labelled with its crew and project when it was counted (TR-1857).
+        None while the totals are still being built."""
+        if not hourly.ready(self):
+            return None
+        ids = sorted({c for c in crew_ids if c})
+        if not ids:
+            return []
+        h = session_usage_hourly
+        q = (select(h.c.counts_for, func.count(distinct(h.c.session)), func.sum(h.c.replies),
+                    func.sum(h.c.cost_usd), func.sum(h.c.unpriced))
+             .where(h.c.crew_id.in_(ids), h.c.hour >= hourly.first_whole_hour(since))
+             .group_by(h.c.counts_for).order_by(func.sum(h.c.cost_usd).desc().nulls_last()))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        return [{"project": r[0], "sessions": int(r[1] or 0), "replies": int(r[2] or 0),
+                 "cost_usd": float(r[3] or 0), "unpriced_replies": int(r[4] or 0)} for r in rows]
 
     @staticmethod
     def _total_cols(t) -> list:

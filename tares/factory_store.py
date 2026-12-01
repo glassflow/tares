@@ -418,6 +418,7 @@ class FactoryStore:
         machine and the bare record goes. Only when the person has exactly one crew of that name with
         a machine; with several it can't be told which. One transaction."""
         t = crews_table
+        moved: list[str] = []
         with self.sessions_db.begin() as conn:
             self._lock_numbering(conn, "tares_crews")
             groups: dict = {}
@@ -432,12 +433,15 @@ class FactoryStore:
                 firsts = [c.first_seen for c in [keep, *bare] if c.first_seen is not None]
                 lasts = [c.last_seen for c in [keep, *bare] if c.last_seen is not None]
                 for b in bare:
+                    moved += conn.execute(select(session_stations.c.session).where(
+                        session_stations.c.crew_id == b.id)).scalars().all()
                     conn.execute(update(session_stations).where(session_stations.c.crew_id == b.id)
                                  .values(crew_id=keep.id))
                     conn.execute(delete(t).where(t.c.id == b.id))
                 conn.execute(update(t).where(t.c.id == keep.id).values(
                     first_seen=min(firsts) if firsts else None,
                     last_seen=max(lasts) if lasts else None))
+        hourly.restamp(self, moved)   # their usage counts for the crew they moved to (TR-1857)
 
     def _first_override_entries(self) -> None:
         """An override kept before the log existed is its first entry (TR-640). One with no time of
@@ -467,8 +471,11 @@ class FactoryStore:
         if bare:
             cid = self._crew_id("crew", "local", "", now_utc())
             with self.sessions_db.begin() as conn:
+                joined = conn.execute(select(session_stations.c.session).where(
+                    session_stations.c.crew_id.is_(None))).scalars().all()
                 conn.execute(update(session_stations).where(session_stations.c.crew_id.is_(None))
                              .values(crew_id=cid))
+            hourly.restamp(self, joined)   # their usage counts for that crew (TR-1857)
         self._merge_split_crews()
         self._first_override_entries()
         t, n = tickets_table, numbers_table
@@ -926,6 +933,9 @@ class FactoryStore:
             conn.execute(stmt)
             if crew_id:
                 self._station_reported(conn, session, station, crew_id, new)
+        # the session's usage counts for its crew, and the station's project, from here on and back to its
+        # first reply (TR-1857)
+        hourly.restamp(self, [session])
 
     def _station_reported(self, conn, session: str, station: str, crew_id: str, new: bool) -> None:
         """A station's session reported in (TR-1856). Its crew runs again unless that session has ended,

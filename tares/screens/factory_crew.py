@@ -34,14 +34,16 @@ from .. import read_sets as reads
 from ..envelope import now_utc
 from ..factory_api import (CREW_SETTING, blank_session, cell_wide, crew_settings, own_crew_ids, readable_offers,
                            stored_crew_setting)
-from ..factory_home import (_STALE_MINUTES, _count, _dt, _how_far, _minutes, _plan,
-                            _resets, crew_member, for_caller, heard_ago, plain_wait)
+from ..factory_home import (_STALE_MINUTES, _count, _dt, _how_far, _iso, _minutes, _resets, crew_member,
+                            for_caller, heard_ago, plain_wait)
 from .factory_docs import ago
 from ..deps import Deps
 
 _SHOWN_ROLES = ("orchestrator", "reviewer", "releaser", "builder")
 _NO_PROJECT = {"id": None, "name": "Not on a project yet"}
 _MAX_BY_PROJECT = 6
+_LIMITS = {"session": "Current 5 hours", "weekly_all": "This week"}   # the plan's limits the page shows
+NO_READING = "No Claude plan reading from this crew yet."
 GRANTS_PAGE = 50   # the Grants tab's page (TR-1860)
 SENDS_PAGE = 20    # the Standup tab's page of standups sent (TR-1858)
 _DESK_ANSWER = re.compile(r"^(D\d+)(?:\s+\S{1,20})?$")   # a grant that only answers a desk question
@@ -130,7 +132,7 @@ def register(app, h: Deps):
     def by_project(names: dict, week: list[dict]) -> list[dict]:
         out = []
         for r in week:
-            if r.get("kind") != "project" or r.get("project") not in names or r.get("share") is None:
+            if r.get("project") not in names or r.get("share") is None:
                 continue
             if round(r["share"] * 100) < 1:
                 continue
@@ -138,6 +140,33 @@ def register(app, h: Deps):
                         "cost_text": _cost(r.get("cost_usd")), "_share": r["share"]})
         out.sort(key=lambda x: -x["_share"])
         return [{k: v for k, v in x.items() if k != "_share"} for x in out[:_MAX_BY_PROJECT]]
+
+    def plan_limits(plan: dict | None, now) -> list[dict]:
+        """The 5-hour window and the week of a plan as the section says them."""
+        out = []
+        for x in (plan or {}).get("limits") or []:
+            if x["kind"] not in _LIMITS:
+                continue
+            at = None if x.get("reset") else claude_usage._when(x.get("resets_at"))
+            pct = 0 if x.get("reset") else round(x.get("percent") or 0)
+            resets = _resets(at, now)
+            out.append({"kind": x["kind"], "label": _LIMITS[x["kind"]], "pct": pct, "resets": resets,
+                        "resets_at": _iso(at), "text": f"{pct}% used" + (f", resets {resets}" if resets else "")})
+        return out
+
+    def plan_of(person: str, crews: list[dict], me, names: dict, hidden, now) -> dict:
+        """One person's Claude plan (TR-1857): the limits of their own saved reading, titled with their
+        name or "Your", and what their crews spent over 7 days by project, from the hourly totals of
+        those crews alone."""
+        name = next(((c.get("person") or {}).get("name") for c in crews if (c.get("person") or {}).get("name")), None)
+        if me and person == me:
+            title = "Your Claude plan"
+        else:
+            title = f"{name}'s Claude plan" if name else "Claude plan"
+        limits = plan_limits(claude_usage.plan_for(store, person), now)
+        week = claude_usage.crews_week(store, [c["id"] for c in crews], now, hidden) or []
+        return {"person": person, "title": title, "known": bool(limits), "limits": limits,
+                "empty_text": None if limits else NO_READING, "by_project": by_project(names, week)}
 
     def viewer(request) -> str | None:
         """Whose crews are "your crews": the caller's person, `local` with auth off and for the system
@@ -185,8 +214,9 @@ def register(app, h: Deps):
         return {"me": me, "crews": crews, "by_person": by_person, "people": people, "chosen": chosen}
 
     def build(request, person: str = "") -> dict:
-        """The Crew tab (TR-1856): the chosen person's crew lines, and the crew's plan. It reads `crews`
-        and `people`, never a session of a crew line, and nothing of the standup (TR-1858)."""
+        """The Crew tab (TR-1856): the chosen person's crew lines, and that person's Claude plan (TR-1857).
+        It reads `crews` and `people`, the person's one saved plan reading and their crews' hourly totals
+        of the last 7 days, never a session of a crew line, and nothing of the standup (TR-1858)."""
         now = now_utc()
         fx_ = for_caller(fx, request)
         w = whose(request, person)
@@ -198,15 +228,18 @@ def register(app, h: Deps):
         lines.sort(key=lambda c: (c["ended"], -(datetime.fromisoformat(c["last_seen"]).timestamp()
                                                  if c["last_seen"] else float("-inf")), c["id"]))
         hidden = h.hidden_ids()
-        names = {p["id"]: p["name"] for p in store.list_projects(kind="software_factory", exclude_ids=hidden)}
-        week = claude_usage.week_by_project(store, now, hidden)   # once for both blocks that show it
-        plan = _plan(store, now, names, hidden, week=week)
-        for lim in plan["limits"]:
-            lim["text"] = f"{lim['pct']}% used" + (f", resets {lim['resets']}" if lim["resets"] else "")
-        plan["by_project"] = by_project(names, week)
+        # whose plan: the chosen person's, or under All crews the one person they all belong to (TR-1857);
+        # none for crews of more than one person, and none for a person with no crew
+        owners = {c.get("person_id") for c in picked}
+        person = next(iter(owners)) if picked and len(owners) == 1 else None
+        plan = pacing = None
+        if person is not None:
+            names = {p["id"]: p["name"] for p in store.list_projects(kind="software_factory", exclude_ids=hidden)}
+            plan = plan_of(person, picked, me, names, hidden, now)
+            pacing = _pacing(fx_.pace() if me and person == me else fx_.pace_of(person), now)
         return {"person": chosen, "mine": bool(me) and chosen == me, "crews_total": len(crews), "crews": lines,
                 "rules_open": store.open_rule_count(hidden),
-                "pacing": _pacing(fx_.pace(), now), "plan": plan,
+                "pacing": pacing, "plan": plan,
                 "now": now.isoformat()}
 
     def build_people(request, person: str = "") -> dict:
@@ -544,7 +577,14 @@ def register(app, h: Deps):
         `last_active` is "Last active 3 hours ago"; `machine_shown` is true when that person has more than
         one crew. What a crew's members do is read when it is opened: GET /api/factory/crew/{crew_id}.
         `rules_open` counts the open rule proposals (the Rules tab's own read is GET
-        /api/factory/crew/rules). `pacing` is a sentence while the plan presses on the crew, else null.
+        /api/factory/crew/rules). `plan` is the Claude plan of the person whose crews are shown (TR-1857):
+        {person, title ("Your Claude plan", "Kim's Claude plan"), known, limits (the 5-hour window and the
+        week from that person's newest reading, each {kind, label, pct, resets, resets_at, text}),
+        empty_text ("No Claude plan reading from this crew yet." while there is none, else null),
+        by_project (what that person's crews spent over 7 days, the largest first, each {name,
+        share_text, cost_text})}; null under All crews when the crews belong to more than one person,
+        and for a person with no crew. `pacing` is a sentence while that person's plan presses on
+        their crews under their settings, else null.
         The standup is the Standup tab's (GET /api/factory/crew/standup): nothing of it is read here.
         Read afresh on every call (TR-1828)."""
         return build(request, person)

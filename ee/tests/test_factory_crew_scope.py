@@ -161,9 +161,12 @@ async def main():
         print("== pacing follows the saved value ==")
         from datetime import timedelta
         soon = (now_utc() + timedelta(hours=1)).isoformat()
+        # the /usage reading Alex's crew sent: it paces Alex's crew only, and the Crew page says so while
+        # Alex has a crew (TR-1857)
+        store.resolve_crew("crew", pids["alex"], "alex-mbp", now_utc())
         store.set_setting(claude_usage.PLAN_SETTING, json.dumps({"at": now_utc().isoformat(), "plan": {"limits": [
             {"kind": "session", "label": "5-hour", "percent": 96, "resets_at": soon,
-             "severity": "high", "active": True}]}}))
+             "severity": "high", "active": True}]}, "person_id": pids["alex"]}))
         fh_clear = __import__("tares.factory_home", fromlist=["clear_cache"]).clear_cache
         fh_clear()
         a = (await call("alex", "GET", "/api/factory/settings")).json()["crew"]

@@ -194,10 +194,9 @@ async def main():
                a["crews"] == [] and a["crews_total"] == 0 and a["person"] == "local" and a["mine"] is True
                and p["person"] == "local"
                and p["people"] == [{"id": "local", "name": None, "crews": 0, "you": True}], (a, p))
-            ck("no pacing, no rules, the plan unknown",
+            ck("no pacing, no rules, and no plan section for a person with no crew (TR-1857)",
                a["pacing"] is None and a["rules_open"] == 0 and (await rules(cx))["rule_proposals"] == []
-               and a["plan"]["known"] is False and a["plan"]["limits"] == []
-               and a["plan"]["by_project"] == [], a["plan"])
+               and a["plan"] is None, a["plan"])
             au = (await cx.get("/api/factory/crew/autonomy")).json()
             ck("the Autonomy tab: the cell's own person's settings are the cell's, changed here, no team line",
                au["whose"] == "mine" and au["person"] == "local" and au["title"] == "Your autonomy"
@@ -526,11 +525,17 @@ async def private_shares():
         spent = {"secret": 800, "a": 60, "b": 34, "c": 26, "d": 22, "e": 18, "f": 14, "g": 12,
                  "h": 8, "i": 0.6}
         wait_usage_ready(store)   # a seed written while the start-up fill runs is missed by it
+        # the week the page shows is the crews' (TR-1857): every session is a builder of the cell's own crew
+        crew = store.resolve_crew("crew", None, "", an_hour_ago)
+
+        def crew_usage(sid, mid, project=None, cost=0.0):
+            store.set_session_station(sid, f"{sid}-build", "builder", "crew-orchestrator", None, an_hour_ago, crew)
+            seed_usage(store, sid, mid, project=project, replied_at=an_hour_ago, cost_usd=cost)
         for n, cost in spent.items():
             store.create_project(f"uc_{n}", f"project-{n}", goal="A project with a cost")
             store.set_project_kind(f"uc_{n}", "software_factory")
-            seed_usage(store, f"s-{n}", f"m-{n}", project=f"uc_{n}", replied_at=an_hour_ago, cost_usd=cost)
-        seed_usage(store, "s-own", "m-own", replied_at=an_hour_ago, cost_usd=5.4)   # "Other sessions"
+            crew_usage(f"s-{n}", f"m-{n}", f"uc_{n}", cost)
+        crew_usage("s-own", "m-own", None, 5.4)   # no project
         store.set_project_scope("uc_secret", "private")
         mia = store.create_person("Mia", "mia@example.com")["id"]
         bo = store.create_person("Bo", "bo@example.com")["id"]
@@ -546,39 +551,33 @@ async def private_shares():
             return [{"name": f"project-{n}", "share_text": f"{pct}%", "cost_text": f"${usd} at API prices"}
                     for n, pct, usd in xs]
 
-        everything = (rows(("secret", 80, 800), ("a", 6, 60), ("b", 3, 34), ("c", 3, 26), ("d", 2, 22),
-                           ("e", 2, 18)), "This week: project-secret 80%, project-a 6%")
-        # over 200: g (6%) passes the 5% line, h (4%) does not, and the list still stops at six
-        without = (rows(("a", 30, 60), ("b", 17, 34), ("c", 13, 26), ("d", 11, 22), ("e", 9, 18),
-                        ("f", 7, 14)),
-                   "This week: project-a 30%, project-b 17%, project-c 13%, project-d 11%, "
-                   "project-e 9%, project-f 7%, project-g 6%")
+        everything = rows(("secret", 80, 800), ("a", 6, 60), ("b", 3, 34), ("c", 3, 26), ("d", 2, 22), ("e", 2, 18))
+        # over 200, and the list stops at six
+        without = rows(("a", 30, 60), ("b", 17, 34), ("c", 13, 26), ("d", 11, 22), ("e", 9, 18), ("f", 7, 14))
         async with mk() as cx:
             async def read(headers):
-                r = await cx.get("/api/factory/crew", headers=headers)
+                # every crew: they are the cell's own person's, so the page shows that person's plan
+                r = await cx.get("/api/factory/crew?person=all", headers=headers)
                 assert r.status_code == 200, r.text
                 return r
 
             for who, headers in (("the cell's token", {}), ("a person on every project", key("kmia", mia))):
                 plan = (await read(headers)).json()["plan"]
                 ck(f"{who}: by project, over all the cost, the six biggest",
-                   plan["by_project"] == everything[0], plan["by_project"])
-                ck(f"{who}: the week's line, over all the cost", plan["share_text"] == everything[1],
-                   plan["share_text"])
+                   plan["by_project"] == everything, plan["by_project"])
+                ck(f"{who}: no week line beside it (TR-1857)", "share_text" not in plan, sorted(plan))
             for who, headers in (("a person not on it", key("kbo", bo)),
                                  ("a key with no person", key("knobody")),
                                  ("the cell's token narrowed to the team", {"x-tares-viewer": "public"})):
                 r = await read(headers)
                 plan = r.json()["plan"]
                 ck(f"{who}: by project, over the cost in view, the six biggest",
-                   plan["by_project"] == without[0], plan["by_project"])
-                ck(f"{who}: the week's line, over the cost in view, from 5% up",
-                   plan["share_text"] == without[1], plan["share_text"])
+                   plan["by_project"] == without, plan["by_project"])
                 ck(f"{who}: neither the private name nor its id",
                    "project-secret" not in r.text and "uc_secret" not in r.text, r.text)
             # a lot more spent on project-a: every other project in view falls under half a percent,
             # and the list has room for six, so only the 1% line keeps them off
-            seed_usage(store, "s-a2", "m-a2", project="uc_a", replied_at=an_hour_ago, cost_usd=10000)
+            crew_usage("s-a2", "m-a2", "uc_a", 10000)
             factory_home.clear_cache()   # written to the store directly, past the page's 5 s (TR-1630)
             plan = (await read(key("kbo2", bo))).json()["plan"]
             got = [(x["name"], x["share_text"]) for x in plan["by_project"]]

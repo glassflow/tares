@@ -121,8 +121,8 @@ not woken, and neither is one stopped on a question or a permission prompt: a re
 the wake (and the pace note) waits until it answers or moves on. Turn the setting off and each station is told once to arm its tick again.
 
 The crew setting `pace` (off by default; `set_crew_settings(pace=True)` or the Crew page) slows the crew before the plan's
-limit instead of hitting it and restarting every station at once. The watch reads the plan usage Tares keeps
-(`GET /api/claude-code/usage`, through `GET /api/crew/pace`) once a round. At 85% of the 5-hour window or 90% of the week no new
+limit instead of hitting it and restarting every station at once. The watch reads its own person's plan usage, which
+Tares keeps per person (`GET /api/crew/pace`), once a round: another person's crew never paces it. At 85% of the 5-hour window or 90% of the week no new
 builder starts (`tares factory spawn builder` refuses and says until when; helpers are not affected) and every station ticks every
 45 minutes: each is told once, in its own conversation (with `idle_wake` on the liveness wake simply waits 45 minutes). At 95% of
 the window a builder also finishes the step it is on, pushes, writes in its report where it is and waits; with `idle_wake` on it

@@ -142,7 +142,7 @@ async def main():
                             "", [], False, "crew-orchestrator", [], ago(hours=1))
         one = await home("root")
         ck("no summary key", "summary" not in one, sorted(one))
-        ck("a cell of one reads Your Claude plan, even with no reading", one["plan"]["title"] == "Your Claude plan", one["plan"])
+        ck("Home has no Claude plan: it is the Crew page's, per person (TR-1857)", "plan" not in one, sorted(one))
         ck("the single-person kinds, not the team ones", {i["kind"] for i in one["waiting_for_you"]}
            == {"permission", "question"}, [i["kind"] for i in one["waiting_for_you"]])
         real = th.team_home
@@ -609,18 +609,8 @@ async def main():
         await push("lee", [st_line("l1", "l-orchestrator", "orchestrator", 2 * 24 * 60, "l", "m2"),
                            state_line("l1", "idle", 2 * 24 * 60)])
         h = await home_of("alex")
-        names = [c["name"] for c in h["crews"]]
-        ck("Alex: his own crew first, then Kim's; Lee's, silent for two days, is named apart",
-           names == ["Your crew", "Kim's crew"] and h["crews_quiet"] == ["Lee's crew"], (names, h["crews_quiet"]))
-        ids = [c["id"] for c in h["crews"]]
-        ck("every crew row carries its crew id, and no two are the same", all(ids) and len(set(ids)) == len(ids), ids)
-        mine_c = h["crews"][0]
-        ck("his crew: machine, person, how many work, and what they are doing",
-           mine_c["machine"] == "m1" and mine_c["person"] == {"id": pid["alex"], "name": "Alex"}
-           and mine_c["working"] == 1 and mine_c["doing"] == "Building Atlas."
-           and mine_c["heard"] == "4 minutes ago" and mine_c["last_seen"], mine_c)
-        ck("Kim's crew is idle", h["crews"][1]["doing"] == "Idle." and h["crews"][1]["working"] == 0
-           and h["crews"][1]["person"] == {"id": pid["kim"], "name": "Kim"}, h["crews"][1])
+        ck("Home lists no team's crews and no quiet line: they are the Crew page's (TR-1857)",
+           "crews" not in h and "crews_quiet" not in h, sorted(h))
         members = lambda h: sorted(m["station"] for m in h["crew"]["members"])
         ck("Alex's Your crew card holds his own stations only, not Kim's or Lee's orchestrator",
            members(h) == ["a-build-m1", "a-orchestrator"], members(h))
@@ -628,30 +618,16 @@ async def main():
            h["crew"]["running"] and h["crew"]["heard"] == "10 minutes ago", h["crew"])
         ck("Kim's card holds her orchestrator only", members(await home_of("kim")) == ["k-orchestrator"],
            members(await home_of("kim")))
-        h = await home_of("lee")
-        ck("Lee sees his own silent crew as 'Your crew' among the quiet ones",
-           [c["name"] for c in h["crews"]] == ["Alex's crew", "Kim's crew"], [c["name"] for c in h["crews"]])
-        ck("... and the quiet list says it is his", h["crews_quiet"] == ["Your crew"], h["crews_quiet"])
-        h = await home_of("kim")
-        ck("Kim: her crew first, Alex's second, Lee's quiet",
-           [c["name"] for c in h["crews"]] == ["Your crew", "Alex's crew"]
-           and h["crews_quiet"] == ["Lee's crew"], ([c["name"] for c in h["crews"]], h["crews_quiet"]))
-
         print("== part two: a crew on a project the reader cannot see ==")
         # Kim's builder station worked on Atlas, which everyone sees, and now works on Vault
         await push("kim", [st_line("k2a", "k-build-x", "builder", 9, "k", "m3", project=atlas),
                            state_line("k2a", "idle", 9),
                            st_line("k2b", "k-build-x", "builder", 3, "k", "m3", project=vault),
                            state_line("k2b", "waiting", 3, "Waiting for the Vault launch codes")])
-        kim_doing = lambda h: next(c for c in h["crews"] if c["person"]["id"] == pid["kim"])["doing"]
         h = await home_of("alex")
-        ck("Alex: Kim's crew waits on a project he cannot see, and its line says only that",
-           kim_doing(h) == "Waiting for an answer.", kim_doing(h))
-        ck("... nothing of the project's name or its reason is in his home",
+        ck("Alex: nothing of the project's name or its reason is in his home",
            not any(w in json.dumps(h) for w in ("Vault", "launch codes")),
            [w for w in ("Vault", "launch codes") if w in json.dumps(h)])
-        ck("Lee leads the project: he reads the reason word for word",
-           kim_doing(await home_of("lee")) == "Waiting for the Vault launch codes", kim_doing(await home_of("lee")))
         print("== part two: a station stuck on a prompt in its terminal (TR-1461) ==")
         stuck = lambda h: [i for i in h["waiting_for_you"] if i["kind"] == "terminal"]
         k_items = stuck(await home("kim"))
@@ -682,10 +658,7 @@ async def main():
         await push("kim", [state_line("k2b", "working", 2)])
         ck("the builder at work again: nothing is left", stuck(await home("kim")) == [])
         h = await home_of("alex")
-        ck("Alex: the same crew at work on it reads 'At work.', never 'Building Vault.'",
-           kim_doing(h) == "At work." and "Vault" not in json.dumps(h), kim_doing(h))
-        ck("Lee reads 'Building Vault.'", kim_doing(await home_of("lee")) == "Building Vault.",
-           kim_doing(await home_of("lee")))
+        ck("Alex: the same crew at work on it, and no word of Vault", "Vault" not in json.dumps(h))
         await push("kim", [state_line("k2b", "ended", 1)])
 
         print("== part two: the crew's work is the caller's person's ==")
@@ -728,16 +701,13 @@ async def main():
                            state_line("k3b", "waiting", 3, "Waiting for the Vault pager number")])
         h = await home_of("alex")
         ck("Alex: no word of Vault in his home, though the station now sits on a project he sees",
-           "Vault" not in json.dumps(h) and "pager" not in json.dumps(h), kim_doing(h))
-        ck("... it reads as waiting for an answer", kim_doing(h) == "Waiting for an answer.", kim_doing(h))
+           "Vault" not in json.dumps(h) and "pager" not in json.dumps(h))
         await push("kim", [state_line("k3b", "ended", 1)])
         # an orchestrator has no project: another crew's reason on it is not shown either
         await push("kim", [state_line("k1", "waiting", 1, "Which Vault key do you want?")])
         h = await home_of("alex")
-        ck("Alex: Kim's orchestrator waits with a reason that names Vault; his home says only that it waits",
-           "Vault" not in json.dumps(h) and kim_doing(h) == "Waiting for an answer.", kim_doing(h))
-        ck("Kim reads her own reason word for word",
-           kim_doing(await home_of("kim")) == "Which Vault key do you want?", kim_doing(await home_of("kim")))
+        ck("Alex: Kim's orchestrator waits with a reason that names Vault; his home says nothing of it",
+           "Vault" not in json.dumps(h))
         await push("kim", [state_line("k1", "idle", 0)])
 
         print("== part two: how far a crew may go ==")
@@ -774,7 +744,7 @@ async def main():
         print("== part two: the new keys pass the same checks ==")
         for who in ("alex", "kim", "lee"):
             body = await home_of(who)
-            for k_ in ("you_are_waiting_on", "crews", "crews_quiet", "crew_limit", "areas", "project_count"):
+            for k_ in ("you_are_waiting_on", "crew_limit", "areas", "project_count"):
                 ck(f"{who.capitalize()}: {k_} is in the body", k_ in body)
             for e in body["you_are_waiting_on"]:
                 for a in e["actions"]:
@@ -782,7 +752,7 @@ async def main():
                        (("href" in a) != ("do" in a)) and ("do" not in a or a["do"] in fh.ACTIONS), a)
         part2 = []
         for body in BODIES:
-            for k_ in ("you_are_waiting_on", "crews", "crews_quiet", "crew_limit", "areas", "summary"):
+            for k_ in ("you_are_waiting_on", "crew_limit", "areas", "summary"):
                 if k_ in body:
                     part2.append(body[k_])
             part2.append((body.get("team") or {}).get("hidden_summary") or "")
@@ -912,61 +882,6 @@ async def main():
            len(rec) == 1 and rec[0]["project"] is None and vault not in json.dumps(rec), rec)
         rec_k = [a for a in (await call("kim", "GET", "/api/answers")).json()["answers"] if a["id"] == g["id"]]
         ck("someone else not on the project does not see it", rec_k == [], rec_k)
-
-        print("== the Claude plan says whose it is (TR-1020) ==")
-        stamp = lambda minutes: ago(minutes=minutes).isoformat().replace("+00:00", "Z")
-        title = lambda h: h["plan"]["title"]
-
-        async def usage_line(who, minutes):
-            limits = [{"kind": "session", "percent": 27, "severity": "normal", "is_active": True},
-                      {"kind": "weekly_all", "percent": 5, "severity": "normal", "is_active": False}]
-            r = await call(who, "POST", "/ingest/claude_code",
-                           {"type": "claude_plan", "timestamp": stamp(minutes),
-                            "usage_report": {"rate_limits": {"limits": limits}}})
-            assert r.status_code < 300, r.text
-
-        async def status_line(who, minutes, windows):
-            r = await call(who, "POST", "/ingest/claude_code",
-                           {"type": "session_status", "sessionId": "plan-status", "timestamp": stamp(minutes),
-                            "status": {"rate_limits": {w: {"used_percentage": 40} for w in windows}}})
-            assert r.status_code < 300, r.text
-
-        before = await home("alex")
-        ck("no reading yet: neutral, never Your", not before["plan"]["known"] and title(before) == "Claude plan", before["plan"])
-        await usage_line("kim", 20)
-        k, a, l = await home("kim"), await home("alex"), await home("lee")
-        ck("the person whose Claude reported reads Your Claude plan", title(k) == "Your Claude plan", k["plan"])
-        ck("a teammate reads the owner's name", title(a) == "Kim's Claude plan" and title(l) == "Kim's Claude plan", a["plan"])
-        ck("the limits are the same for everyone", a["plan"]["limits"] == k["plan"]["limits"] and k["plan"]["known"], a["plan"])
-        r = (await call("root", "GET", "/api/home")).json()
-        ck("the cell's own token is nobody's: it reads the owner's name", title(r) == "Kim's Claude plan", r["plan"])
-
-        real_person = store.get_person
-        store.get_person = lambda p: {**(real_person(p) or {}), "name": None}
-        try:
-            fh._cache.clear()
-            a = await home("alex")
-        finally:
-            store.get_person = real_person
-        ck("an owner with no name to show: neutral", title(a) == "Claude plan", a["plan"])
-
-        await usage_line("root", 15)
-        k, a = await home("kim"), await home("alex")
-        ck("a reading that names nobody: neutral for everyone, never Your",
-           title(k) == "Claude plan" and title(a) == "Claude plan", (k["plan"], a["plan"]))
-
-        await status_line("alex", 10, ["five_hour", "seven_day"])
-        k, a = await home("kim"), await home("alex")
-        ck("a newer status line for both limits makes it the sender's plan",
-           title(a) == "Your Claude plan" and title(k) == "Alex's Claude plan", (a["plan"], k["plan"]))
-
-        await usage_line("kim", 5)
-        k, a = await home("kim"), await home("alex")
-        ck("a newer /usage reading takes it back", title(k) == "Your Claude plan" and title(a) == "Kim's Claude plan", (k["plan"], a["plan"]))
-
-        await status_line("alex", 2, ["five_hour"])
-        k, a = await home("kim"), await home("alex")
-        ck("limits from two people: neutral for both", title(k) == "Claude plan" and title(a) == "Claude plan", (k["plan"], a["plan"]))
 
         print("== kinds, actions and words ==")
         items = [i for i in SEEN.values() if "kind" in i]

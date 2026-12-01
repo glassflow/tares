@@ -1,7 +1,7 @@
 """GET /api/home on a factory cell (TR-729): the frame of the factory home in one call.
 
-A headline, the things that wait for the person, the open projects, the crew, the Claude plan and
-the connected tools, all worded for people: every string is shown as it is, so durations are in
+A headline, the things that wait for the person, the open projects, the crew and the connected
+tools, all worded for people: every string is shown as it is, so durations are in
 plain words ("6 days", never "9007 min") and tests/test_factory_home.py checks the body against
 tares/words.py.
 
@@ -16,7 +16,6 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import claude_usage
 from . import factory as factory_mod
 from . import factory_owners as owners_mod
 from . import status_words
@@ -322,57 +321,13 @@ def _headline(crew: dict, projects: list[dict], finished: int, working: int, wai
     return part + f" {n} things wait for you, the oldest for {waited}."
 
 
-# ── the plan and the tools ────────────────────────────────────────────────────
-
-_LIMITS = {"session": "Current 5 hours", "weekly_all": "This week"}
-
+# ── when a limit resets (the Crew page's plan and pacing say it) ────────────────
 
 def _resets(at: datetime | None, now: datetime) -> str | None:
     if not at:
         return None
     at, now = at.astimezone(timezone.utc), now.astimezone(timezone.utc)
     return at.strftime("%H:%M") if at.date() == now.date() else _DAYS[at.weekday()]
-
-
-def _plan_title(store, owner: str | None, fx, request) -> str:
-    """Whose plan the section says it is. On a cell of one person it is theirs. Otherwise it is
-    "Your" only for the person who sent the reading, the person's name for anyone else, and
-    neutral when the cell cannot tell (TR-1020)."""
-    if store.only_local_person():
-        return "Your Claude plan"
-    if owner is None:
-        return "Claude plan"
-    read_caller = getattr(fx, "caller_person", None)
-    caller = read_caller(request) if read_caller is not None and request is not None else None
-    if caller and caller.get("id") == owner:
-        return "Your Claude plan"
-    name = (store.get_person(owner) or {}).get("name")
-    return f"{name}'s Claude plan" if name else "Claude plan"
-
-
-def _plan(store, now: datetime, names: dict, hidden, fx=None, request=None,
-          week: list | None = None) -> dict:
-    """The plan's limits and who used it this week. `hidden` is the ids of the projects the caller
-    cannot see: their cost is no part of any share. `week` is the 7-day usage by project, hidden
-    ones left out, when the caller has it already (Crew shows it twice)."""
-    plan = claude_usage.plan(store)
-    if week is None:
-        week = claude_usage.week_by_project(store, now, hidden)
-    limits = []
-    shown = [x for x in (plan or {}).get("limits") or [] if x["kind"] in _LIMITS]
-    for x in shown:
-        at = None if x.get("reset") else claude_usage._when(x.get("resets_at"))
-        pct = 0 if x.get("reset") else round(x.get("percent") or 0)
-        resets = _resets(at, now)
-        limits.append({"kind": x["kind"], "label": _LIMITS[x["kind"]], "pct": pct, "resets": resets,
-                       "resets_at": _iso(at),
-                       "text": f"{pct}% used" + (f" · resets {resets}" if resets else "")})
-    shares = [f"{names[r['project']]} {round(r['share'] * 100)}%"
-              for r in week
-              if r["kind"] == "project" and r["project"] in names and (r["share"] or 0) >= 0.05]
-    return {"known": plan is not None, "limits": limits,
-            "share_text": "This week: " + ", ".join(shares) if shares else None,
-            "title": _plan_title(store, claude_usage.plan_person(shown), fx, request)}
 
 
 # ── the page ──────────────────────────────────────────────────────────────────
@@ -581,8 +536,8 @@ def joiner_team(store, stations: list[dict], open_ps: list[dict], me: str, hidde
 
 
 def home(store, fx, now, credential_key: str = "open", request=None, hidden=None) -> dict:
-    """Everything the home page shows, from one read of the open projects' tickets, the stations,
-    the plan and the desk. On a cell with more than one person, `fx.team_home(request)` adds what
+    """Everything the home page shows, from one read of the open projects' tickets, the stations
+    and the desk. No Claude plan and no usage: those are the Crew page's, per person (TR-1857). On a cell with more than one person, `fx.team_home(request)` adds what
     is addressed to the caller's person (TR-739); its keys replace the single-person ones.
     `joiner` says whether the caller is joining a factory someone else set up (TR-1719); if so,
     `start` holds a new member's steps and `joiner.team` the people and open projects (TR-1646).
@@ -632,7 +587,6 @@ def home(store, fx, now, credential_key: str = "open", request=None, hidden=None
             "waiting_for_you": waiting, "waiting_total": len(waiting), "project_count": len(open_ps),
             "finished_count": len(projects) - len(open_ps) - later_count, "later_count": later_count,
             "crew": crew,
-            "plan": _plan(store, now, {p["id"]: p["name"] for p in projects}, hidden, fx, request),
             # how a project is planned with the crew: the home's empty Projects list shows it
             "plan_command": start_steps.SPEC_COMMAND,
             "start": _start(store, onboarding, joiner, who["me"],

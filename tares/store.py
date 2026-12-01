@@ -52,8 +52,10 @@ from .session_store.tables import pending_writeback as writeback_table
 from .session_store.tables import session_archive_parts, session_files, session_said
 from .session_store.tables import sessions as sessions_table
 
-# the setting that remembers the deleted private projects (Store.deleted_private_projects)
-_DELETED_PRIVATE = "deleted_private_projects"
+# the setting that remembers the deleted private projects (Store.deleted_private_projects); the hourly
+# usage labels read it too (claude_usage_hourly.labels)
+from . import claude_usage_hourly as hourly  # noqa: E402
+from .claude_usage_hourly import DELETED_PRIVATE as _DELETED_PRIVATE  # noqa: E402
 _DELETED_PRIVATE_LOCK = threading.Lock()   # two deletes at once must not lose one
 
 
@@ -742,10 +744,13 @@ class Store(FactoryStore, ClaudeUsageStore):
                 conn.execute(delete(projects_table).where(projects_table.c.id == uid))
         self._usage_forget_project(uid, private)   # before a team project's links go, below
         over = sorted({uid, *self.deleted_private_projects()})   # their links keep no state
+        unlinked: list[str] = []
         with self.sessions_db.begin() as conn:
             # a private project's session links stay (TR-1708): they mark what its sessions
             # recorded as not to be read, by the same tests as while it was there
             if not private:
+                unlinked = conn.execute(select(project_sessions.c.session).where(
+                    project_sessions.c.project == uid)).scalars().all()
                 conn.execute(delete(project_sessions).where(project_sessions.c.project == uid))
             # its weekly figures (report.py); a pass running now sees the project gone, above
             conn.execute(delete(report_weeks).where(report_weeks.c.project == uid))
@@ -757,6 +762,8 @@ class Store(FactoryStore, ClaudeUsageStore):
                 session_states.c.session.not_in(select(session_stations.c.session))))
             conn.execute(delete(report_texts).where(report_texts.c.kind == "milestone",
                                                     report_texts.c.key.in_(milestones)))
+        # the sessions that counted for it through a link count by their other links now (TR-1857)
+        hourly.restamp(self, unlinked)
 
     # ── texts Tares writes from its figures (TR-1645, report_words.py) ──
     def get_report_text(self, kind: str, key: str) -> dict | None:
@@ -1421,7 +1428,10 @@ class Store(FactoryStore, ClaudeUsageStore):
             project=project, session=session, repo=repo, linked_at=now_utc()
         ).on_conflict_do_nothing(index_elements=["project", "session"])
         with self.sessions_db.begin() as conn:
-            return conn.execute(stmt).rowcount == 1
+            new = conn.execute(stmt).rowcount == 1
+        if new:   # its replies may count for this project now (TR-1857)
+            hourly.restamp(self, [session])
+        return new
 
     def sessions_of_projects(self, projects: list[str]) -> list[str]:
         """The sessions linked to any of the projects."""

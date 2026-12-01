@@ -16,7 +16,12 @@ How it stays right:
   is the database's order of the ids (the one `_next_sessions` walks), so `_covers` compares in SQL:
   Python's order differs under a Postgres collation such as en_US.UTF-8 (TR-1661).
 - The readers use the buckets only once the fill has checked them against the raw rows and set
-  `ready_at`; until then they scan, as before. The mark is never unset.
+  `ready_at`; until then they scan, as before (the Crew page's week by crew shows nothing until then).
+  The mark is never unset.
+- Each bucket carries its session's crew and the project its replies count for (`labels`, TR-1857),
+  written as it is built. When a session's station, crew or project links change after its replies were
+  counted, its buckets are labelled again (`restamp`), so the Crew page sums a person's crews' week
+  from the buckets alone, by (crew_id, hour).
 - On Postgres, `pg_advisory_xact_lock` only (transaction level, so PgBouncer's transaction mode
   is fine). SQLite's writers already take turns (`BEGIN IMMEDIATE`), so both locks do nothing there.
 
@@ -35,12 +40,14 @@ Lock order, for every transaction that writes the usage rows or their buckets (T
 """
 from __future__ import annotations
 
+import json
 import zlib
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete, func, insert, select, text, update
 
-from .session_store.tables import session_rollup_state, session_usage, session_usage_hourly
+from .session_store.tables import (project_sessions, session_rollup_state, session_stations, session_usage,
+                                   session_usage_hourly, settings)
 
 NAME = "usage_hourly"              # the fill's row in session_rollup_state
 CHUNK = 50                         # sessions rebuilt in one transaction; writers wait for it
@@ -51,6 +58,8 @@ STRIPES = 256                      # session locks there are, so the most one tr
 NO_TIME = datetime(1970, 1, 1, tzinfo=timezone.utc)    # the hour of a reply with no time (counted in
                                                        # all-time totals only, as the row scan does)
 HOUR = timedelta(hours=1)
+CREW_ROLES = ("orchestrator", "reviewer", "releaser", "comms")   # claude_usage_store.CREW_ROLES
+DELETED_PRIVATE = "deleted_private_projects"   # the setting the deleted private projects are kept in (store.py)
 
 
 def hour_of(t: datetime | None) -> datetime:
@@ -137,15 +146,91 @@ def lock_covered(store, conn, sessions) -> list[str]:
 
 
 # ── rebuilding buckets ───────────────────────────────────────────────────────────────────────
-def _buckets(rows) -> list[dict]:
+# ── what a session's buckets are labelled with (TR-1857) ───────────────────────────────────────
+def _deleted_private(conn) -> list[str]:
+    raw = conn.execute(select(settings.c.value).where(settings.c.key == DELETED_PRIVATE)).scalar()
+    try:
+        got = json.loads(raw) if raw else {}
+    except ValueError:
+        got = {}
+    return sorted(got) if isinstance(got, dict) else []
+
+
+def labels(conn, sessions) -> dict[str, tuple]:
+    """{session: (crew id, the project its unstamped replies count for)} of `sessions`, read in the
+    caller's transaction: the station's crew; the station's project, else for a session that is no crew
+    member's the lowest project it is linked to that is no deleted private one (the rule of
+    `_replies_by_project`, claude_usage_store.py). A session with neither has (None, None)."""
+    sessions = sorted(set(sessions))
+    if not sessions:
+        return {}
+    ss, ps = session_stations, project_sessions
+    deleted = None   # read only when a session goes by its links
+    out: dict[str, tuple] = {}
+    for i in range(0, len(sessions), CHUNK * 10):
+        part = sessions[i:i + CHUNK * 10]
+        stations = {r[0]: r[1:] for r in conn.execute(
+            select(ss.c.session, ss.c.crew_id, ss.c.project, ss.c.role).where(ss.c.session.in_(part)))}
+        # a station's project, or a crew member's none, is the answer; the rest go by their links
+        by_link = [s for s in part if not (stations.get(s) or (None, None, None))[1]
+                   and (stations.get(s) or (None, None, None))[2] not in CREW_ROLES]
+        linked: dict = {}
+        if by_link:
+            if deleted is None:
+                deleted = _deleted_private(conn)
+            q = select(ps.c.session, func.min(ps.c.project)).where(ps.c.session.in_(by_link)).group_by(ps.c.session)
+            if deleted:
+                q = q.where(ps.c.project.not_in(deleted))
+            linked = dict(conn.execute(q).all())
+        for s in part:
+            crew, project, role = stations.get(s, (None, None, None))
+            out[s] = (crew, project or (None if role in CREW_ROLES else linked.get(s)))
+    return out
+
+
+def _counts_for(stamped: str, session_default: str | None) -> str | None:
+    return stamped or session_default or None
+
+
+def restamp(store, sessions) -> None:
+    """The station, the crew or the project links of `sessions` changed (committed already): their
+    buckets take the labels they give now, in a transaction of their own under the session locks, so a
+    rebuild running at the same time is either seen or sees the change. A session the fill has not
+    reached yet is left to it."""
+    sessions = sorted({s for s in sessions if s})
+    if not sessions:
+        return
+    db, h = store.sessions_db, session_usage_hourly
+    for i in range(0, len(sessions), CHUNK * 10):
+        part = sessions[i:i + CHUNK * 10]
+        with db.begin() as conn:
+            hold(store, conn)
+            covered = lock_covered(store, conn, part)
+            if not covered:
+                continue
+            have = conn.execute(select(h.c.session, h.c.project).where(h.c.session.in_(covered))
+                                .distinct()).all()
+            if not have:   # nothing counted yet: its buckets take the labels when they are built
+                continue
+            got = labels(conn, {r[0] for r in have})
+            for session, stamped in have:
+                crew, default = got.get(session, (None, None))
+                conn.execute(update(h).where(h.c.session == session, h.c.project == stamped).values(
+                    crew_id=crew, counts_for=_counts_for(stamped, default)))
+
+
+def _buckets(rows, labelled: dict | None = None) -> list[dict]:
     out: dict[tuple, dict] = {}
+    labelled = labelled or {}
     for session, at, project, i, o, cw, cr, cost in rows:
         key = (session, hour_of(at), project or "")
         b = out.get(key)
         if b is None:
+            crew, default = labelled.get(session, (None, None))
             b = out[key] = {"session": key[0], "hour": key[1], "project": key[2], "replies": 0,
                             "input_tokens": 0, "output_tokens": 0, "cache_write_tokens": 0,
-                            "cache_read_tokens": 0, "cost_usd": None, "unpriced": 0}
+                            "cache_read_tokens": 0, "cost_usd": None, "unpriced": 0,
+                            "crew_id": crew, "counts_for": _counts_for(key[2], default)}
         b["replies"] += 1
         b["input_tokens"] += i or 0
         b["output_tokens"] += o or 0
@@ -177,7 +262,7 @@ def rebuild(db, conn, sessions, hour: datetime | None = None) -> None:
         elif hour == NO_TIME:
             qq, dd = qq.where(u.c.replied_at.is_(None)), dd.where(h.c.hour == NO_TIME)
         conn.execute(dd)
-        rows = _buckets(conn.execute(qq).all())
+        rows = _buckets(conn.execute(qq).all(), labels(conn, part))
         for j in range(0, len(rows), 1000):
             conn.execute(insert(h), rows[j:j + 1000])
 

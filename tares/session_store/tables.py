@@ -110,8 +110,15 @@ session_usage_hourly = Table(
     Column("cache_read_tokens", BigInteger, nullable=False),
     Column("cost_usd", Double),
     Column("unpriced", BigInteger, nullable=False),
+    # the session's crew (and so its person) and the project the bucket's replies count for (TR-1857),
+    # written as the bucket is built and again when the session's station or project links change
+    # (claude_usage_hourly.py), so the Crew page sums a person's week with no join at read time
+    Column("crew_id", Text),
+    Column("counts_for", Text),
 )
 Index("session_usage_hourly_hour", session_usage_hourly.c.hour)
+# a person's crews over the last 7 days, the Crew page's plan section (TR-1857)
+Index("session_usage_hourly_crew_hour", session_usage_hourly.c.crew_id, session_usage_hourly.c.hour)
 
 # How far the fill of `session_usage_hourly` has got (TR-1632): one row, `usage_hourly`. `cursor` is
 # the last session rebuilt (sessions go in order; null before the first chunk), `ready_at` is set
@@ -134,6 +141,16 @@ session_meters = Table(
     Column("context_at", UTCDateTime),
     Column("context_asked_at", UTCDateTime),
     Column("status_person", Text),
+)
+
+# Each person's newest status line report that carried the plan's limits (claude_usage_store.py,
+# TR-1857): `rate_limits` is its JSON, `person_id` the person of the credential that sent it (`local`
+# for one that names nobody). The Crew page and pacing read one row per person, never the meters.
+plan_readings = Table(
+    "plan_readings", metadata,
+    Column("person_id", Text, primary_key=True),
+    Column("at", UTCDateTime),
+    Column("rate_limits", Text),
 )
 
 # What a session's lines add up to (session_ingest.py): written as each claude_code line is

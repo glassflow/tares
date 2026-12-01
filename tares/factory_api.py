@@ -1315,12 +1315,20 @@ def register(app, h: Deps) -> SimpleNamespace:
             return asked
         return integrations_resolve.effective("runtime", None, store=store).integration
 
-    def pace(request: Request | None = None, runtime: str = "") -> dict:
-        """The pace under the caller's settings (a person's own `pace` over the cell's). A crew on Codex is
-        paced from the Codex account's limits (tares/codex_usage.py), never from Claude's plan."""
+    def pace(request: Request | None = None, runtime: str = "", person: str | None = None) -> dict:
+        """The pace under the caller's settings (a person's own `pace` over the cell's), against the
+        caller's person's Claude plan (TR-1857): a crew is paced on its own person's reading, never on
+        another person's. `person` asks for that person's pace instead (their settings and their plan;
+        the Crew page shows another person's crews). A crew on Codex is paced from the Codex account's
+        limits (tares/codex_usage.py), never from Claude's plan."""
+        if person is None:
+            mine = settings(request)
+            who = caller_person_id(request) if request is not None else "local"
+        else:
+            mine, who = crew_settings(store, {"id": person}), person
         if crew_runtime(runtime) == "codex":
-            return codex_usage.pace(store, settings(request), now_utc(), factory_mod.pace_now)
-        return factory_mod.pace_now(settings(request), claude_usage.plan(store), now_utc())
+            return codex_usage.pace(store, mine, now_utc(), factory_mod.pace_now)
+        return factory_mod.pace_now(mine, claude_usage.plan_for(store, who), now_utc())
 
     def caller_person_id(request: Request) -> str:
         """The person whose crews the caller means by "mine". A recording with no person (the
@@ -1493,6 +1501,10 @@ def register(app, h: Deps) -> SimpleNamespace:
         a limit is full and has not reset; `state` is off, ok, slow, hold or limit; `until` is when
         the limits behind it reset; `known` is false when no plan reading has arrived. The factory
         watch reads this (TR-674); a person's own `pace` setting counts for that person.
+
+        The limits are those of the caller's person (TR-1857): their newest status line report that
+        carried the plan's limits, and the factory watch's /usage reading when they sent it. Another
+        person's reading never paces this crew.
 
         `runtime` (a query parameter) names the runtime the asking crew runs on; without it the
         cell's own runtime counts. For `codex` the pace comes from the Codex account's limits (TR-1597)
@@ -3866,7 +3878,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         return report_mod.rebuild_all(store)
 
     fx = SimpleNamespace(stations=stations, station_states=station_states, queue=queue_all, pace=pace,
-                         settings=settings,
+                         pace_of=lambda person: pace(None, person=person), settings=settings,
                          team_home=team_home, project_waiting=project_waiting,
                          waiting_for_person=waiting_for_person,
                          own_stations=own_stations,
@@ -3882,7 +3894,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         default, the scope `PUT /api/crew/settings` writes. A screen that shows the crew's
         settings reads them through this, or it shows the default and the control snaps back."""
         return SimpleNamespace(**{**vars(fx), "settings": lambda: settings(request),
-                                  "pace": lambda: pace(request)})
+                                  "pace": lambda: pace(request),
+                                  "pace_of": lambda person: pace(request, person=person)})
 
     fx.for_request = for_request
     return fx

@@ -121,7 +121,7 @@ TABLES_2 = [
     "guardrail_rules", "handover_overrides", "handovers", "integration_choices", "integration_connections",
     "integration_keys", "merge_queue", "merge_records", "milestone_acceptances", "milestone_check_results",
     "milestones", "model_usage", "pending_memory", "pending_writeback", "people",
-    "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
+    "plan_readings", "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
     "project_merge_method", "project_required_checks", "project_secrets", "project_sessions", "project_skills",
     "projects", "pull_requests", "repo_map_history", "repo_maps", "report_texts", "report_weeks",
     "review_findings", "reviews", "rule_proposals", "session_archive_parts", "session_commands",
