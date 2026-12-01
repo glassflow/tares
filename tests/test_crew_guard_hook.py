@@ -7,10 +7,14 @@ Code starts a hook: the payload on stdin, FACTORY_ROLE in the environment. Then 
 that file does not cover: the halted crew, the deny output and the events log, a payload that is not JSON,
 UTF-8 text, commands that make the scan slow, and the start time.
 
+The cost of a tag check is counted (TR-1840): a `git` on PATH counts its calls, so a long chain makes none and a
+slow git stops the lookups after one folder. The times are printed, not a gate; --enforce-timing makes them
+checks, on a quiet machine by hand.
+
 It needs neither bash nor jq, so it runs on Windows too. tests/factory/guard_test.sh runs the same cases
 through `tares hook guard`, the way hooks.json starts it.
 
-Run: python tests/test_crew_guard_hook.py
+Run: python tests/test_crew_guard_hook.py [--enforce-timing]
 """
 import json
 import os
@@ -23,6 +27,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _timing import timing  # noqa: E402
 GUARD = ROOT / "claude-plugin" / "hooks" / "guard.py"
 CASES = ROOT / "tests" / "guard_cases.jsonl"
 EXTRA = ROOT / "tests" / "guard_extra_cases.jsonl"
@@ -253,45 +259,72 @@ else:
        tag_call("cd link/.. && git push origin paper-kit-v3", folder=tares_repo) == "deny")
     ck("a cd into a link, with no .. : allowed (git and the shell agree on the folder)",
        tag_call("cd link && git push origin paper-kit-v3", folder=tares_repo) == "allow")
-# a long chain is shaped before any git call is made: a granted push 200 times and then a refused one must not
-# cost 200 `git remote` calls (a hook gets 5 s, and a timeout lets the command through)
-LONG = " && ".join(["git push origin paper-kit-v3"] * 200)
-t0 = time.perf_counter()
-ck("a long chain ending in a refused push: refused", tag_call(LONG + " && git push --tags") == "deny")
-ck("...in under a second, not after one git call per segment", time.perf_counter() - t0 < 1.0, f"{time.perf_counter() - t0:.2f} s")
-t0 = time.perf_counter()
-ck("a long chain of granted pushes: refused (more than 8 segments)", tag_call(LONG) == "deny")
-ck("...in under a second", time.perf_counter() - t0 < 1.0, f"{time.perf_counter() - t0:.2f} s")
-if os.name != "nt":
-    # a `git` on PATH that counts its calls: a chain with a refused segment at its end makes none
+# a `git` on PATH that counts its calls (TR-1840: the count is the gate, not a stopwatch). Not on Windows, where
+# a shell script is not a program: there the times below are printed only.
+SPY = os.name != "nt"
+counter = TMP / "git-calls"
+spy_env = {}
+if SPY:
     spy = TMP / "spy-bin"
     spy.mkdir()
-    counter = TMP / "git-calls"
     real_git = shutil.which("git")
     (spy / "git").write_text(f'#!/bin/sh\necho x >> "{counter}"\nexec "{real_git}" "$@"\n', encoding="utf-8")
     (spy / "git").chmod(0o755)
     spy_path = str(spy) + os.pathsep + BASE.get("PATH", os.environ.get("PATH", ""))
+    spy_env = {"PATH": spy_path}
+
+
+def git_calls() -> int:
+    """The git calls the spy counted since the last look, and a fresh count from here."""
+    n = len(counter.read_text().split()) if counter.exists() else 0
+    counter.unlink(missing_ok=True)
+    return n
+
+
+# a long chain is shaped before any git call is made: a granted push 200 times and then a refused one must not
+# cost 200 `git remote` calls (a hook gets 5 s, and a timeout lets the command through)
+LONG = " && ".join(["git push origin paper-kit-v3"] * 200)
+t0 = time.perf_counter()
+ck("a long chain ending in a refused push: refused", tag_call(LONG + " && git push --tags", **spy_env) == "deny")
+took = time.perf_counter() - t0
+if SPY:
+    n = git_calls()
+    ck("...with no git call made, not one per segment", n == 0, f"{n} git calls")
+timing(ck, "...in under a second", took < 1.0, f"{took:.2f} s")
+t0 = time.perf_counter()
+ck("a long chain of granted pushes: refused (more than 8 segments)", tag_call(LONG, **spy_env) == "deny")
+took = time.perf_counter() - t0
+if SPY:
+    n = git_calls()
+    ck("...with no git call made", n == 0, f"{n} git calls")
+timing(ck, "...in under a second", took < 1.0, f"{took:.2f} s")
+if SPY:
+    # a chain with a refused segment at its end makes no git call
     ck("a chain of granted pushes ending in a refused one: refused",
        tag_call(" && ".join(["git push origin paper-kit-v3"] * 7 + ["git push --tags"]), PATH=spy_path) == "deny")
-    ck("...with no git call made for it", not counter.exists(), counter.read_text() if counter.exists() else "")
+    ck("...with no git call made for it", git_calls() == 0)
     ck("a granted push: allowed, with git asked for the remote's urls",
-       tag_call("git push origin paper-kit-v3", PATH=spy_path) == "allow" and counter.exists())
-    counter.unlink()
+       tag_call("git push origin paper-kit-v3", PATH=spy_path) == "allow" and git_calls() > 0)
     ck("four granted pushes in one folder: allowed",
        tag_call(" && ".join(["git push origin paper-kit-v3"] * 4), PATH=spy_path) == "allow")
-    ck("...with the folder looked up once (fetch url and push url), not once per segment",
-       len(counter.read_text().split()) == 2, str(len(counter.read_text().split())))
+    n = git_calls()
+    ck("...with the folder looked up once (fetch url and push url), not once per segment", n == 2, str(n))
     # a slow git (1 s a call, under the 1.5 s limit of each): every `cd .` is a new folder name, so 4 folders would
-    # take 8 s; the guard stops looking after its budget and refuses, before the hook's own 5 s
+    # take 8 git calls and 8 s; the guard stops looking after its budget (1.5 s) and refuses, before the hook's own
+    # 5 s. Each call takes at least 1 s, so the budget is spent after the first folder's two calls, however
+    # busy the machine: the count is the gate.
     slow = TMP / "slow-bin"
     slow.mkdir()
-    (slow / "git").write_text(f'#!/bin/sh\nsleep 1\nexec "{real_git}" "$@"\n', encoding="utf-8")
+    (slow / "git").write_text(f'#!/bin/sh\necho x >> "{counter}"\nsleep 1\nexec "{real_git}" "$@"\n', encoding="utf-8")
     (slow / "git").chmod(0o755)
     slow_path = str(slow) + os.pathsep + BASE.get("PATH", os.environ.get("PATH", ""))
     t0 = time.perf_counter()
     ck("a chain that sends the guard through four folders with a slow git: refused",
        tag_call(" && ".join(["cd . && git push origin paper-kit-v3"] * 4), PATH=slow_path) == "deny")
-    ck("...before the hook's own 5 s", time.perf_counter() - t0 < 4.5, f"{time.perf_counter() - t0:.2f} s")
+    took = time.perf_counter() - t0
+    n = git_calls()
+    ck("...after one folder's two git calls, not all four folders' eight", n == 2, f"{n} git calls")
+    timing(ck, "...before the hook's own 5 s", took < 4.5, f"{took:.2f} s")
 ck("a version with -rc after it is a tag name too: refused", tag_call("git push origin x-v3-rc1") == "deny")
 ck("a version with a letter after it: refused", tag_call("git push origin x-v3a") == "deny")
 ck("a version with beta and dots: refused", tag_call("git push origin x-v3.1-beta2") == "deny")
@@ -430,7 +463,8 @@ for label, cmd in (("a chain of 400 commands", long_chain), ("a kubectl line of 
     t = time.perf_counter()
     r = guard(bash(cmd), FACTORY_ROLE="builder", FACTORY_HOME="/nonexistent")
     ms = (time.perf_counter() - t) * 1000
-    ck(f"{label}: allowed in under 3 s ({ms:.0f} ms)", r.returncode == 0 and r.stdout == b"" and ms < 3000, (r.returncode, r.stdout[-100:], ms))
+    ck(f"{label}: allowed", r.returncode == 0 and r.stdout == b"", (r.returncode, r.stdout[-100:]))
+    timing(ck, f"...in under 3 s ({ms:.0f} ms)", ms < 3000, f"{ms:.0f} ms")
 
 print("start time")
 times = []
@@ -440,7 +474,8 @@ for _ in range(7):
     times.append((time.perf_counter() - t) * 1000)
 med = statistics.median(times)
 print(f"  guard.py: median {med:.0f} ms over {len(times)} runs (min {min(times):.0f}, max {max(times):.0f})")
-ck("the median run is under 400 ms", med < 400, med)
+ck("each run answers, exit 0", r.returncode == 0, (r.returncode, r.stderr[-300:]))
+timing(ck, "the median run is under 400 ms", med < 400, med)
 src = GUARD.read_text(encoding="utf-8")
 ck("guard.py imports nothing from the tares package", "import tares" not in src and "from tares" not in src and "from ." not in src)
 

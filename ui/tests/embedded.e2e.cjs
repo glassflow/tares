@@ -1,13 +1,13 @@
 /*
  * Browser e2e for TR-1553: the console's embedded mode. The Tares desktop opens the console with
  * ?embed=desktop&theme=light|dark; the console then leaves out its own header (brand, cell name,
- * workspace switcher, search box, account menu with its theme row and sign out), keeps its menu with
- * search at the top of it, and paints the desktop's theme without keeping it as the browser's choice.
+ * workspace switcher, ask field, account menu with its theme row and sign out), keeps its menu with
+ * the ask button at the top of it when the cell has a brain, and paints the desktop's theme without keeping it as the browser's choice.
  * The mode lasts for the tab (sessionStorage), across moves inside the console and a reload.
  * A browser visit with no params is unchanged, and ?embed= with another value leaves the mode.
  *
- * Starts two scratch daemons with an empty cell each (TARES_EDITION factory, platform) on
- * TARES_E2E_PORT (default 8871) and +1, each with a fresh data directory, and stops only those.
+ * Starts one scratch daemon with an empty cell on
+ * TARES_E2E_PORT (default 8871), with a fresh data directory, and stops only that one.
  * Run:  npm run build && TARES_E2E_PORT=<free port> node tests/embedded.e2e.cjs
  * Set SHOTS_DIR to keep screenshots. TARES_E2E_CHROME points Playwright at another Chrome binary.
  */
@@ -23,7 +23,7 @@ const { chromium } = require("./browser.cjs");
 
 const PORT = Number(process.env.TARES_E2E_PORT || 8871);
 const SHOTS = process.env.SHOTS_DIR;
-const EDITIONS = ["factory", "platform"];
+const EDITIONS = ["factory"];   // the platform console went with TR-1813
 const base = (e) => `http://127.0.0.1:${PORT + EDITIONS.indexOf(e)}`;
 
 let pass = 0, fail = 0;
@@ -54,7 +54,7 @@ async function waitFor(url, tries = 150) {
                     TARES_MCP_PORT: String(PORT + 20 + i), TARES_UI_DIST: dist,
                     PYTHONPATH: REPO };   // the venv installs the main checkout; this runs the code under test
       for (const k of ["TARES_SLACK_BOT_TOKEN", "TARES_SLACK_SIGNING_SECRET", "TARES_SLACK_CONNECT_URL", "TARES_AUTH_TOKEN",
-                       "TARES_DB", "TARES_CATALOG", "TARESD_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) delete env[k];
+                       "TARES_CATALOG", "TARESD_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) delete env[k];
       daemons[e] = spawn(tares, ["up", "--port", String(PORT + i), "--data-dir", homes[e]], { cwd: REPO, stdio: "ignore", env, detached: true });
       console.log(`  daemon ${e}: pid ${daemons[e].pid}, port ${PORT + i}`);
     });
@@ -65,7 +65,8 @@ async function waitFor(url, tries = 150) {
 
     // A fresh tab whose browser already holds a key (so Sign out would show) and a saved theme choice,
     // set once before the first load only: a later write by the page must stay visible to the checks.
-    const open = async (width, saved) => {
+    // `brain`: GET /api/brain says the cell has a brain (the scratch cell has none), so the ask field shows
+    const open = async (width, saved, brain = true) => {
       const ctx = await browser.newContext({ viewport: { width, height: 900 } });
       await ctx.addInitScript((s) => {
         if (sessionStorage.getItem("e2e-seeded")) return;
@@ -73,7 +74,9 @@ async function waitFor(url, tries = 150) {
         localStorage.setItem("tares_token", "scratch-key-not-real");
         localStorage.setItem("tares-theme", s);
       }, saved);
-      return { ctx, page: await ctx.newPage() };
+      const page = await ctx.newPage();
+      if (brain) await page.route("**/api/brain", (r) => r.fulfill({ status: 200, json: { configured: true, repos: [] } }));
+      return { ctx, page };
     };
     const go = async (page, e, to) => {
       await page.goto(`${base(e)}${to}`, { waitUntil: "load" });
@@ -122,10 +125,13 @@ async function waitFor(url, tries = 150) {
          (await page.getByTestId("embed-actions").evaluate((n) => n.getBoundingClientRect().height)) === 0);
       await shot(page, "embedded-light-1440.png");
 
+      ck("embedded: the ask button on top of the menu says Ask the Second Brain",
+         (await page.getByTestId("menu-search").innerText()).trim() === "Ask the Second Brain");
       await page.getByTestId("menu-search").click();
-      ck("embedded: search on top of the menu opens Ask",
-         await page.getByRole("dialog", { name: "Ask your data" }).isVisible());
-      await page.keyboard.press("Escape");
+      await page.waitForURL(/\/brain\/ask/);
+      ck("embedded: the ask button on top of the menu opens the Second Brain's Ask page",
+         new URL(page.url()).pathname === "/brain/ask", page.url());
+      ck("embedded: on Ask, still no header", (await count(page, "edition-header")) === 0);
 
       // a move inside the console drops the query; the mode stays
       await page.getByTestId("menu-tickets").click();
@@ -144,6 +150,16 @@ async function waitFor(url, tries = 150) {
       await page.getByTestId("edition-header").waitFor();
       ck("leaving: ?embed=none brings the header back", (await count(page, "edition-header")) === 1);
       ck("leaving: and the browser's saved theme", (await attr(page, "data-theme")) === "dark" && (await attr(page, "data-embed")) === null);
+      await ctx.close();
+    }
+
+    // 2b. embedded, on a cell with no brain: no ask button in the menu, none in the phone bar
+    for (const w of [1440, 390]) {
+      const { page, ctx } = await open(w, "light", false);
+      await go(page, "factory", "/crew?embed=desktop&theme=light");
+      await page.getByTestId(w === 390 ? "embed-bar" : "edition-menu").waitFor();
+      ck(`embedded ${w}, no brain: no ask button`,
+         (await count(page, "menu-search")) === 0 && (await count(page, "edition-search-button")) === 0 && (await count(page, "edition-search")) === 0);
       await ctx.close();
     }
 
@@ -171,7 +187,7 @@ async function waitFor(url, tries = 150) {
       await go(page, "factory", "/crew?embed=desktop&theme=light");
       await page.getByTestId("embed-bar").waitFor();
       ck("embedded 390: a slim bar, not the header", (await count(page, "edition-header")) === 0);
-      ck("embedded 390: the bar has Menu and search",
+      ck("embedded 390: the bar has Menu and the ask button",
          await page.getByTestId("menu-button").isVisible() && await page.getByTestId("edition-search-button").isVisible());
       ck("embedded 390: no brand, cell name or account button",
          (await count(page, "brand-mark")) === 0 && (await count(page, "edition-name")) === 0 && (await count(page, "account-button")) === 0);
@@ -179,25 +195,6 @@ async function waitFor(url, tries = 150) {
       await page.getByTestId("edition-menu").waitFor();
       ck("embedded 390: the drawer opens with the pages", await page.getByTestId("edition-menu").getByTestId("menu-tickets").isVisible());
       await shot(page, "embedded-390.png");
-      await ctx.close();
-    }
-
-    // 5. the platform edition: its sidebar keeps the pages and loses brand, theme switch and Sign out
-    {
-      const { page, ctx } = await open(1440, "dark");
-      await go(page, "platform", "/projects");
-      await page.locator(".sidebar").waitFor();
-      ck("platform browser: brand, theme switch and Sign out are there",
-         (await page.locator(".sidebar .brand").count()) === 1
-         && (await page.locator('.sidebar [title="Toggle light / dark"]').count()) === 1 && (await signOuts(page)) === 1);
-      await go(page, "platform", "/projects?embed=desktop&theme=light");
-      await page.locator(".sidebar").waitFor();
-      ck("platform embedded: no brand, no theme switch, no Sign out",
-         (await page.locator(".sidebar .brand").count()) === 0
-         && (await page.locator('.sidebar [title="Toggle light / dark"]').count()) === 0 && (await signOuts(page)) === 0);
-      ck("platform embedded: the pages stay", await page.getByRole("link", { name: "Sources", exact: true }).isVisible());
-      ck("platform embedded: the desktop's theme is painted", (await attr(page, "data-theme")) === "light");
-      await shot(page, "platform-embedded-1440.png");
       await ctx.close();
     }
   } finally {

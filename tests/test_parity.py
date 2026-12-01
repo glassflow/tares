@@ -451,7 +451,9 @@ if parity.fcntl is not None:
     owner = locked(lockfile, "own")
     ck("one that starts a visible process waits until the others end",
        owner.stdout.readline().strip() == "running" and owner.stdout.readline().strip() == "owned"
-       and time.time() - t0 > 1.5 and holder.poll() is not None, f"{time.time() - t0:.1f}s")
+       # the holder lets go of the lock as it closes its files on exit, a moment before it can be
+       # reaped, so wait for it briefly rather than polling once
+       and time.time() - t0 > 1.5 and holder.wait(timeout=5) is not None, f"{time.time() - t0:.1f}s")
     owner.wait(timeout=10)
     seen = []
     with mock.patch.object(parity, "PROCESS_LOCK", work / "run_side.lock"), \

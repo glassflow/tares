@@ -26,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-reviews-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-reviews"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -88,7 +88,7 @@ async def main():
 
     def project(name):
         uid = f"uc_{name.replace('-', '')}"
-        store.create_project(uid, "custom", name, {}, goal="A project for the test")
+        store.create_project(uid, name, goal="A project for the test")
         store.set_project_kind(uid, "software_factory")
         return uid
 
@@ -119,7 +119,7 @@ async def main():
         return r.json()
 
     async def home_prs(cx):
-        fh._cache.clear()
+        fh.clear_cache()
         r = await cx.get("/api/home")
         assert r.status_code == 200, r.text
         return [i for i in r.json()["waiting_for_you"] if i["kind"] == "prs_to_review"]
@@ -128,13 +128,15 @@ async def main():
         return [(r["project"]["name"], r["ticket"]["title"]) for r in rows]
 
     async def agree(cx, label, query=""):
-        """Home's PRs to review, per project, name the same pull requests this page lists as waiting."""
+        """Home's PRs to review are the merges the merge queue asks for (TR-1832), each one a pull
+        request this page lists as waiting for you; the page may list more, until the queue's tick
+        has asked for them."""
         a = await reviews(cx, query)
         # one Home item per pull request (TR-1450)
         home = sorted((i["project"]["id"], i["tickets"][0]) for i in await home_prs(cx))
         want = sorted((r["project"]["id"], r["ticket"]["ref"]) for r in a["waiting_for_you"])
-        same = home == want
-        ck(f"{label}: the home page and the Reviews page list the same pull requests", same,
+        same = set(home) <= set(want)
+        ck(f"{label}: every pull request the home page lists waits for you on the Reviews page", same,
            (sorted(home), sorted(want)))
         return a
 

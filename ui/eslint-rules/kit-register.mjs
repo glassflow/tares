@@ -48,7 +48,6 @@ export const KIT_REGISTER = {
   'src/ee/home/Sender.tsx': RUNTIME,
   'src/ee/home/Side.tsx': RUNTIME,
 
-  'src/editions/ChooseEdition.tsx': NO_PRIMITIVE,
   'src/editions/Shell.tsx': NO_PRIMITIVE,
   'src/editions/StartChecklist.tsx': NO_PRIMITIVE,
   'src/editions/factory/BrainAsk.tsx': NO_PRIMITIVE,
@@ -67,17 +66,9 @@ export const KIT_REGISTER = {
   'src/editions/factory/FactoryTicket.tsx': NO_PRIMITIVE,
   'src/editions/factory/FactoryTickets.tsx': `${NO_PRIMITIVE}; ${RUNTIME} (board columns from the lanes shown)`,
   'src/editions/factory/ProjectIcon.tsx': NO_PRIMITIVE,
-  'src/editions/factory/ProjectShell.tsx': NO_PRIMITIVE,
   'src/editions/factory/SetupParts.tsx': `${NO_PRIMITIVE}; ${NATIVE}`,
-  'src/editions/sre/Incidents.tsx': NO_PRIMITIVE,
-  'src/editions/sre/Runbooks.tsx': `${NO_PRIMITIVE}; ${NATIVE}`,
-  'src/editions/sre/Settings.tsx': NO_PRIMITIVE,
-  'src/editions/sre/Timeline.tsx': NO_PRIMITIVE,
 
   'src/ee/people/SettingsPeople.tsx': LEGACY_PANEL,
-  'src/ee/project/access.tsx': LEGACY_PANEL,
-  'src/ee/project/grants.tsx': LEGACY_PANEL,
-  'src/ee/project/signoffs.tsx': LEGACY_PANEL,
   'src/ee/settings/AreasPanel.tsx': LEGACY_PANEL,
 }
 

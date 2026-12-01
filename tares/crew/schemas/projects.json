@@ -10,16 +10,16 @@
       "description": "Empty when no project is handed to the crew. A list Tares refuses to give is an error, never an empty list.",
       "type": "array",
       "items": {
-        "description": "A row of Tares's crew project list (GET /api/crew/projects, tares/factory_api.py) passed through, plus `builders`, which the crew adds. Only `name` and `builders` are guaranteed here; the other keys are Tares's and are typed when present.",
+        "description": "A row of Tares's crew project list (GET /api/crew/projects?progress=1, tares/factory_api.py) passed through, plus `builders`, which the crew adds. Only `name` and `builders` are guaranteed here; the other keys are Tares's and are typed when present. The row holds the project, its repos from the hand-over, who handed it over and when, and (asked for with progress) tickets done of all and the milestone it is on; no ticket or pull request list (TR-1846).",
         "type": "object",
         "required": ["name", "builders"],
         "properties": {
           "id": {"type": "string"},
           "name": {"type": "string"},
-          "tickets_done": {"type": "integer", "minimum": 0},
-          "tickets_total": {"type": "integer", "minimum": 0},
+          "tickets_done": {"description": "Tickets done, merged or canceled.", "type": "integer", "minimum": 0},
+          "tickets_total": {"description": "Every ticket of the project.", "type": "integer", "minimum": 0},
           "milestone": {
-            "description": "The milestone the project is on; null when it has none.",
+            "description": "The first milestone with tickets that is not done (its stored done time, TR-1839), with its tickets done of all; null when none is left.",
             "oneOf": [
               {"type": "null"},
               {
@@ -39,6 +39,10 @@
               "additionalProperties": true
             }
           },
+          "autonomy": {"description": "The autonomy the project was handed over at, when stricter than the crew's.", "type": ["string", "null"]},
+          "handed_over_at": {"description": "When it was last handed to the crew.", "type": ["string", "null"]},
+          "handed_over_by": {"description": "Who handed it over, as they are named.", "type": ["string", "null"]},
+          "handed_over_person": {"description": "The person who handed it over ({id, name}), when one did.", "type": ["object", "null"]},
           "builders": {"description": "How many active builder stations the crew has on the project.", "type": "integer", "minimum": 0}
         },
         "additionalProperties": true

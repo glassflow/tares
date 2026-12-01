@@ -26,7 +26,7 @@ from datetime import timedelta
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 _TMP = tempfile.mkdtemp(prefix="tares-gh-api-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-github"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -199,10 +199,10 @@ async def sync(store, uid):
 
 def fresh(name="Edge", label=LABEL):
     """A new store with one linked project, for the checks that need a known starting point."""
-    store = Store(os.path.join(tempfile.mkdtemp(prefix="tares-gh-edge-"), "t.duckdb"))
+    store = Store(os.path.join(tempfile.mkdtemp(prefix="tares-gh-edge-"), "t"))
     store.upsert_github_credential("cred-a", "tok-a")
     uid = "uc_edge"
-    store.create_project(uid, "custom", name, {"objects": []})
+    store.create_project(uid, name)
     store.set_project_github(uid, {"repo": "acme/app", "issue_label": label,
                                    "url": "https://github.com/acme/app"})
     return store, uid
@@ -427,10 +427,10 @@ async def edges():
 
 async def main():
     reset()
-    store = Store(os.path.join(tempfile.mkdtemp(prefix="tares-gh-tickets-"), "t.duckdb"))
+    store = Store(os.path.join(tempfile.mkdtemp(prefix="tares-gh-tickets-"), "t"))
     store.upsert_github_credential("cred-a", "tok-a")
     uid = "uc_gh"
-    store.create_project(uid, "custom", "Invoices", {"objects": []})
+    store.create_project(uid, "Invoices")
     ck("a project starts with no GitHub link, tickets with Tares", store.get_project_github(uid) is None
        and store.project_ticket_home(uid) is None)
     link = {"repo": "acme/app", "issue_label": LABEL, "url": "https://github.com/acme/app"}
@@ -467,42 +467,11 @@ async def main():
     ck("(l) project and repo labels, issue label in the payload",
        all(e.labels["project"] == "Invoices" and e.labels["repo"] == "acme/app"
            and e.payload["repo"] == "acme/app" and e.payload["issue_label"] == LABEL for e in envs))
-    ck("(l) the source is made once", gt.ensure_source(store) is True and gt.ensure_source(store) is False
-       and any(s["name"] == "github_issues" for s in store.list_catalog_sources()))
     ck("a second sync with nothing new emits nothing", await gt.sync_project(store, uid) == [])
 
-    print("== (r) the connector is registered ==")
-    from tares.config import CatalogError, catalog_from_db, validate_source_dict
-    from tares.connectors import REGISTRY, SPECS
-    from tares.connectors.github_issues import GitHubIssuesConnector
-    row = next(x for x in store.list_catalog_sources() if x["name"] == "github_issues")
-    ck("(r) the stored source names the connector github_issues, polling every 60s",
-       row["connector"] == "github_issues" and row["poll"] == "60s" and row["type"] == "event_stream", row)
-    ck("(r) the registry key equals that name", REGISTRY.get("github_issues") is GitHubIssuesConnector)
-    try:
-        validate_source_dict(row)
-        valid = True
-    except CatalogError as e:
-        valid = str(e)
-    ck("(r) the stored row passes the validation the catalog uses", valid is True, valid)
-    try:
-        validate_source_dict({**row, "connector": "github_issue"})
-        ck("(r) and an unknown connector name still fails it", False)
-    except CatalogError:
-        ck("(r) and an unknown connector name still fails it", True)
-    ck("(r) internal, polled, labeled for the picker", SPECS["github_issues"]["internal"] is True
-       and SPECS["github_issues"]["mode"] == "poll" and SPECS["github_issues"]["poll"] == "60s"
-       and SPECS["github_issues"]["label"] == "GitHub issues (tickets)", SPECS.get("github_issues"))
-    labels = {x["name"]: x for x in row["config"]["labels"]}
-    ck("(r) labels ticket (the key), project and repo, read from the event payload",
-       set(labels) == {"ticket", "project", "repo"} and labels["ticket"].get("primary")
-       and labels["repo"]["field"] == "repo", labels)
-    cat = catalog_from_db(store)
-    ck("(r) the catalog builds it as a github_issues source", cat.sources["github_issues"].connector
-       == "github_issues" and isinstance(REGISTRY[cat.sources["github_issues"].connector](
-           cat.sources["github_issues"], store), GitHubIssuesConnector))
+    print("== (r) the linked projects ==")
     cur = store.get_project_github(uid)
-    store.create_project("uc_plain", "custom", "Plain", {"objects": []})
+    store.create_project("uc_plain", "Plain")
     ck("(r) github_projects lists the linked project, not one without a link",
        store.github_projects() == [(uid, cur)])
     store.set_project_github(uid, None)
@@ -686,8 +655,25 @@ async def main():
 
 
 async def api():
-    from tares.config import SourceCfg
-    from tares.connectors.github_issues import GitHubIssuesConnector
+
+    class GitHubIssuesPoll:
+        """What the 1.x GitHub Issues connector's poll did, kept here: every linked project synced
+        through tares.github_tickets.sync_project, the change events returned."""
+
+        def __init__(self, store):
+            self.store = store
+
+        async def poll(self):
+            out, errors = [], []
+            for uid, _link in self.store.github_projects():
+                try:
+                    out.extend(await gt.sync_project(self.store, uid))
+                except gt.GitHubTicketsError as e:
+                    errors.append(str(e))
+            if errors and not out:
+                raise gt.GitHubTicketsError(errors[0])
+            return out
+
     from tares.daemon import make_app
     reset()
     app = make_app()
@@ -720,14 +706,8 @@ async def api():
         ck("(A) the link records repo, issue label, url, credential and the sync",
            lk["repo"] == "acme/app" and lk["issue_label"] == "tares:p" and lk["url"] == "https://github.com/acme/app"
            and lk["credential"] == "cred-a" and lk["synced_at"] and lk["error"] is None and lk["issues"] == 4, lk)
-        ck("(A) the github_issues source exists and is in the project",
-           "github_issues" in app.state.runtime.catalog.sources and "github_issues" in store.project_sources(uid))
-        with store._lock:                    # the source's first poll writes under this lock, from its own thread
-            n = store.con.execute("SELECT count(*) FROM events WHERE source = 'github_issues' AND "
-                                  "event_type = 'ticket_created'").fetchone()[0]
-        ck("(A) one event per ticket found", n == 4, n)
-        await asyncio.sleep(0.3)             # the source's own first poll, then the checks drive the polls
-        app.state.runtime._stop("github_issues")
+        ck("(A) linking makes no source: the sync runner keeps the tickets in step (TR-1806)",
+           not hasattr(app.state, "runtime"))
         r = await cx.get(f"/api/projects/{uid}/tickets")
         ck("(A) GET tickets shows the github link, and no linear one", r.json()["github"]["repo"] == "acme/app"
            and r.json()["github"]["issue_label"] == "tares:p" and r.json()["linear"] is None
@@ -824,8 +804,7 @@ async def api():
         r = await cx.put(f"/api/projects/{second}/tickets/link", json={"integration": "github", "link_fields": {"repo": "acme/app", "issue_label": "tares:q"}})
         ck("(D) a second project links with its own issue label", r.status_code == 200
            and [t["identifier"] for t in r.json()["tickets"]] == ["GH-21", "GH-22"], r.text)
-        conn = GitHubIssuesConnector(SourceCfg(name="github_issues", type="event_stream",
-                                               connector="github_issues", poll_seconds=60, config={}), store)
+        conn = GitHubIssuesPoll(store)
         ck("(D) a poll with nothing new emits nothing", await conn.poll() == [])
         gh(3).update(state="CLOSED", stateReason="NOT_PLANNED")
         gh(22)["labels"] = ["in progress", "tares:q"]

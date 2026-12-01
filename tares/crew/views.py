@@ -372,6 +372,7 @@ def _stopped_codex(paths: CrewPaths) -> list:
 def cmd_status(argv: list, env: dict) -> int:
     """`status` and `crew status`."""
     paths, client = _start(env, local_only=False)
+    client.want_progress = True     # the project lines below print each one's progress (TR-1846)
     state.require_crew(paths)
     js = contract.wants_json(argv)
     out = io.StringIO() if js else sys.stdout  # --json builds the document below; the text goes nowhere

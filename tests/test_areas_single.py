@@ -22,7 +22,7 @@ from _env import scrub_os_environ
 scrub_os_environ()
 
 TMP = tempfile.mkdtemp(prefix="tares-areas-single-")
-os.environ["TARES_DB"] = os.path.join(TMP, "t.duckdb")
+os.environ["TARES_HOME"] = os.path.join(TMP, "t")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = AUTH = "root-token-areas-single"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -100,7 +100,7 @@ async def routes():
         ck("... and is refused the cell's area list, as before", r.status_code == 403, f"{r.status_code}")
         r = await cx.get("/api/people")
         ck("people still answer", r.status_code == 200, f"{r.status_code} {r.text[:100]}")
-        h = app.state.host
+        h = app.state.deps
         ck("area_owner answers None on this cell", h.area_owner("acme/web") is None)
         ck("the team has no areas", team_mod.get().areas(h.store) == [])
 

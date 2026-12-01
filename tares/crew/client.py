@@ -204,6 +204,9 @@ class TaresClient:
         self.mcp_state = ""        # MCP_STATE
         self._caps = None          # CAPS: what /health lists, read once per command
         self._projects = None      # CREW_PROJECTS
+        # a command that prints each project's progress (status, projects, session) asks for it with the list
+        # itself, so the list stays one request (TR-1846); the watch never does
+        self.want_progress = False
         self.projects_err = ""     # CREW_PROJECTS_ERR
         self._settings = None      # SETTINGS
         self._http = None
@@ -488,10 +491,12 @@ class TaresClient:
 
     def crew_projects(self) -> list:
         """The projects handed to the crew, as Tares lists them (cached), each repo with the folder this
-        crew handed over (`crew`). When Tares can't say, an empty list, and `projects_err` holds why."""
+        crew handed over (`crew`), and each project's progress when `want_progress` is set. When Tares can't
+        say, an empty list, and `projects_err` holds why."""
         if self._projects is None:
             try:
-                out = self.tares_http("GET", f"/api/crew/projects?crew={quote(state.crew_name(self.paths), safe='')}")
+                url = f"/api/crew/projects?crew={quote(state.crew_name(self.paths), safe='')}"
+                out = self.tares_http("GET", url + ("&progress=1" if self.want_progress else ""))
             except TaresHTTPError as e:
                 self._projects, self.projects_err = [], (str(e).splitlines() or [""])[-1]
                 return self._projects

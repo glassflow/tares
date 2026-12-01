@@ -1,6 +1,7 @@
 """The factory Tickets list (TR-806): GET /api/factory/tickets.
 
-One read answers the page: a page of tickets across every factory project, the count of each state
+One read answers the page: a page of the open tickets (TR-1850: merged and canceled ones when the
+state asks) across every factory project, the count of each state
 for the filters chosen, the projects and milestones to choose from, and how many canceled tickets
 are hidden. The filters (project, milestone, state, text), the four sorts and the paging are the
 server's. Nothing in the answer may name a station, a session or a folder of the crew's machine,
@@ -25,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-tickets-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-tickets"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -79,7 +80,7 @@ async def main():
 
     def project(name, factory=True):
         uid = f"uc_{name.replace('-', '')}"
-        store.create_project(uid, "custom", name, {}, goal="A project for the test")
+        store.create_project(uid, name, goal="A project for the test")
         if factory:
             store.set_project_kind(uid, "software_factory")
         return uid
@@ -128,7 +129,7 @@ async def main():
         for tid, h in ((t1, 300), (t2, 1), (t3, 2), (t4, 3), (t5, 4), (t6, 5), (t7, 50), (t8, 6), (t9, 7), (t10, 8)):
             changed(tid, ago(hours=h))
 
-        # ── project-y: two tickets; project-z: only a canceled one; a draft; a platform project
+        # ── project-y: two tickets; project-z: only a canceled one; a platform project
         py = project("project-y")
         ty1 = ticket(py, "Export the posts")
         ty2 = ticket(py, "Import the posts", depends_on=[ty1])
@@ -136,9 +137,6 @@ async def main():
             changed(tid, ago(hours=h))
         pz = project("project-z")
         ticket(pz, "Old idea", status="canceled")
-        pd = project("project-d")
-        ticket(pd, "In a draft")
-        store.update_project(pd, status="draft")
         pw = project("project-w", factory=False)
         ticket(pw, "In a project of another kind")
 
@@ -149,7 +147,9 @@ async def main():
             def refs(r):
                 return [t["ref"] for t in r.json()["tickets"]]
 
-            by_title = {t["title"]: t for t in (await get("?limit=200")).json()["tickets"]}
+            # every ticket but the canceled ones: the open ones, and the merged ones asked for
+            by_title = {t["title"]: t for t in (await get("?limit=200")).json()["tickets"]
+                        + (await get("?limit=200&state=merged")).json()["tickets"]}
 
             print("== the whole list ==")
             r = await get("")
@@ -157,12 +157,11 @@ async def main():
             ck("200 and the shape", r.status_code == 200 and all(
                 k in a for k in ("tickets", "total", "offset", "limit", "more", "counts", "projects",
                                  "milestones", "hidden_canceled", "now")), list(a))
-            ck("canceled tickets are hidden by default",
-               all(t["state"] != "canceled" for t in a["tickets"]) and "Drop the old theme" not in by_title
+            ck("canceled and merged tickets are hidden by default (TR-1850)",
+               all(t["state"] not in ("canceled", "merged") for t in a["tickets"]) and "Drop the old theme" not in by_title
                and "Old idea" not in by_title)
-            ck("the total counts the tickets shown (9 in project-x, 2 in project-y)", a["total"] == 11, a["total"])
-            ck("a draft and a project of another kind have no tickets here",
-               "In a draft" not in by_title and "In a project of another kind" not in by_title)
+            ck("the total counts the open tickets (8 in project-x, 2 in project-y)", a["total"] == 10, a["total"])
+            ck("a project of another kind has no tickets here", "In a project of another kind" not in by_title)
             ck("two canceled tickets are hidden", a["hidden_canceled"] == 2, a["hidden_canceled"])
             ck("newest change first", [t["title"] for t in a["tickets"]][:3]
                == ["Add the footer", "Add the sitemap", "Add the search box"],
@@ -218,7 +217,7 @@ async def main():
             ck("a project", set(t["project"]["name"] for t in (await get(f"?project={py}")).json()["tickets"])
                == {"project-y"})
             ck("a milestone", sorted(t["title"] for t in (await get(f"?project={px}&milestone={m1}")).json()["tickets"])
-               == ["Add the footer", "Add the header", "Add the sitemap"])
+               == ["Add the footer", "Add the sitemap"])
             for spelled in ("in review", "in-review", "in_review", "IN REVIEW"):
                 ck(f"state {spelled!r}", refs(await get(f"?state={spelled.replace(' ', '%20')}")) == [foot["ref"]])
             mv = (await get("?state=moving")).json()
@@ -231,10 +230,10 @@ async def main():
             ck("text matches the title, any case", refs(await get("?q=ADD%20THE%20SITEMAP")) == [site["ref"]])
             tidy = by_title["Tidy the readme"]
             ck("text matches the ref", refs(await get(f"?q={tidy['ref']}")) == [tidy["ref"]], tidy["ref"])
-            ck("text matches the title as shown: the repo's name finds the ticket",
-               refs(await get("?q=example-org/docs-site/docs")) == [by_title[f"Fix links under {REPO}/docs"]["ref"]])
-            ck("text does not match the crew's folder, which no one sees",
-               (await get("?q=alex/code")).json()["tickets"] == [] and (await get("?q=project-x/docs")).json()["tickets"] == [])
+            # the search reads the stored title (TR-1850): the folder finds the ticket, which shows the repo
+            ck("text matches the stored title: the crew's folder finds the ticket, shown with the repo",
+               [t["title"] for t in (await get("?q=alex/code")).json()["tickets"]] == [f"Fix links under {REPO}/docs"]
+               and (await get("?q=example-org/docs-site/docs")).json()["tickets"] == [])
             ck("text with nothing matching gives an empty page and keeps the lists",
                (await get("?q=zzzz")).json()["tickets"] == [] and len((await get("?q=zzzz")).json()["projects"]) == 3)
             ck("filters combine", refs(await get(f"?project={px}&milestone={m1}&state=merged")) == [by_title["Add the header"]["ref"]])
@@ -242,14 +241,16 @@ async def main():
 
             print("== sorts and paging ==")
             old = (await get("?sort=old")).json()["tickets"]
-            ck("oldest change first", old[0]["title"] == "Add the header", old[0]["title"])
+            ck("oldest change first", old[0]["title"] == "Import the posts", old[0]["title"])
+            ck("oldest change first, merged ones asked for",
+               (await get("?sort=old&state=merged")).json()["tickets"][0]["title"] == "Add the header")
             byref = (await get("?sort=ref")).json()["tickets"]
             ck("by project, then the number in the ref",
                [t["project"]["name"] for t in byref] == sorted(t["project"]["name"] for t in byref))
             nums = [int(t["ref"].lstrip("T")) for t in byref if t["project"]["id"] == px]
             ck("the number in the ref is a number: T2 comes before T10", nums == sorted(nums) and nums[-1] == 10
-               and len(nums) == 9 and nums.index(2) < nums.index(10), nums)
-            opn = (await get("?sort=open")).json()["tickets"]
+               and len(nums) == 8 and nums.index(2) < nums.index(10), nums)
+            opn = (await get("?sort=open&state=")).json()["tickets"] + (await get("?state=merged")).json()["tickets"]
             states = [t["state"] for t in opn]
             ck("open first: every merged ticket comes after every other one",
                "merged" in states and all(st == "merged" for st in states[states.index("merged"):]), states)
@@ -259,23 +260,27 @@ async def main():
             few = (await get("?sort=open&limit=3")).json()["tickets"]
             ck("open first: a small limit still takes open tickets before merged ones",
                all(t["state"] != "merged" for t in few), [t["state"] for t in few])
+            merged_last = (await get(f"?sort=open&project={px}&milestone={m1}&limit=200&state=merged")).json()["tickets"]
+            ck("merged tickets show when the state asks for them", [t["title"] for t in merged_last] == ["Add the header"])
             p1 = (await get("?limit=4")).json()
             p2 = (await get("?limit=4&offset=4")).json()
             p3 = (await get("?limit=4&offset=8")).json()
-            ck("a page is the limit, with more to come", len(p1["tickets"]) == 4 and p1["more"] and p1["total"] == 11)
+            ck("a page is the limit, with more to come", len(p1["tickets"]) == 4 and p1["more"] and p1["total"] == 10)
             ck("pages do not overlap and the last says there is no more",
                not set(refs_ := [t["ref"] + t["project"]["id"] for t in p1["tickets"]]) &
-               set(t["ref"] + t["project"]["id"] for t in p2["tickets"]) and len(p3["tickets"]) == 3 and not p3["more"])
+               set(t["ref"] + t["project"]["id"] for t in p2["tickets"]) and len(p3["tickets"]) == 2 and not p3["more"])
 
             print("== the lists to choose from ==")
             ck("the projects, the ones with tickets, with their counts",
                {p["name"]: p["count"] for p in a["projects"]} == {"project-x": 9, "project-y": 2, "project-z": 0},
                a["projects"])
-            ck("the projects in the Projects page order: by state, then the latest change",
-               [p["name"] for p in a["projects"]] == ["project-x", "project-z", "project-y"],
+            ck("the projects in the Projects page order: by status, then the latest change (all open, made z last)",
+               [p["name"] for p in a["projects"]] == ["project-z", "project-y", "project-x"],
                [p["name"] for p in a["projects"]])
-            ck("the milestones of every project, numbered", [(m["number"], m["name"]) for m in a["milestones"]]
-               == [("M1", "M1: pages"), ("M2", "M2: search"), ("M3", f"M3: the docs under {REPO}")], a["milestones"])
+            ck("no project chosen: no milestones to choose (TR-1850)", a["milestones"] == [], a["milestones"])
+            pxm = (await get(f"?project={px}")).json()["milestones"]
+            ck("the chosen project's milestones, numbered", [(m["number"], m["name"], m["project"]) for m in pxm]
+               == [("M1", "M1: pages", px), ("M2", "M2: search", px), ("M3", f"M3: the docs under {REPO}", px)], pxm)
             only = (await get(f"?project={py}")).json()
             ck("a project with no milestone has none to choose", only["milestones"] == [])
 
@@ -327,9 +332,17 @@ async def main():
                sorted(t["title"] for t in mine["tickets"]) == ["Add the footer", "Add the sitemap"]
                and mine["me"] == ann["id"] and mine["assignees"][0]["id"] == ann["id"], r.text[:300])
 
+            print("== a draft lists its tickets (TR-1832) ==")
+            pd = project("project-d")
+            ticket(pd, "In a draft")
+            store.update_project(pd, status="draft")
+            d = await get(f"?project={pd}")
+            ck("a project being specced shows its tickets", d.status_code == 200
+               and [t["title"] for t in d.json()["tickets"]] == ["In a draft"], d.text[:300])
+
             print("== bad requests ==")
             for q_, want in (("?state=nonsense", 400), ("?sort=random", 400), ("?limit=0", 400), ("?limit=201", 400),
-                             ("?offset=-1", 400), ("?project=uc_nothing", 404), (f"?project={pd}", 404),
+                             ("?offset=-1", 400), ("?project=uc_nothing", 404),
                              (f"?project={pw}", 404)):
                 ck(f"{q_} is {want}", (await get(q_)).status_code == want, (await get(q_)).status_code)
 
@@ -362,10 +375,6 @@ async def main():
                e["tickets"] == [] and e["projects"] == [] and e["total"] == 0 and e["counts"]["total"] == 0, e)
             for uid in (px, py, pz):
                 store.set_project_kind(uid, "software_factory")
-            r = await cx.put("/api/settings/edition", json={"edition": "platform"})
-            ck("the edition switches to platform", r.status_code == 200, r.text)
-            ck("the route is served on a platform cell too", (await get("")).status_code == 200)
-            await cx.put("/api/settings/edition", json={"edition": "factory"})
 
             print("== auth ==")
             async with cx_("wrong-token") as bad_cx:

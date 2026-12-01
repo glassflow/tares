@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "ai.glassflow/tares",
   "title": "Tares",
-  "description": "Always-on AI agents: a software factory for Claude Code, or an AI SRE that watches your systems.",
+  "description": "Open-source software factory for Claude Code and Codex: from a spec to pull requests merged on main.",
   "version": "1.59.0",
   "websiteUrl": "https://docs.glassflow.ai/tares",
   "repository": {

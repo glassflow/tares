@@ -1,32 +1,37 @@
 """Storage for the software factory on Tares (P-TR-176, M2 onward), mixed into Store.
 
-Validation lives in tares/factory.py; these methods trust what they are handed. Every method takes
-the store's lock, like the rest of Store. Tables are created after Store's own schema and
-migrations (FACTORY_SCHEMA), so they can refer to columns those add.
+Validation lives in tares/factory.py; these methods trust what they are handed. The tables are in
+the session store (session_store/tables.py); a write takes the store's `_swrite`, like the rest of
+Store.
 """
 from __future__ import annotations
+
+from collections.abc import Mapping
 
 import json
 import logging
 import re
 import uuid
+from datetime import timedelta
 
 from sqlalchemy import (Integer, Text, and_, bindparam, case, cast, delete, false, func, insert,
-                        literal, null, or_, select, type_coerce, update)
+                        literal, null, or_, select, type_coerce, union_all, update)
+from sqlalchemy import literal_column
 from sqlalchemy import text as sql_text
 
 from . import claude_usage_hourly as hourly
-from . import metrics, session_ingest
+from . import metrics
 from .envelope import now_utc
 from .integrations import SLOTS
-from .request_memo import kept
-from .session_store.pr_columns import pr_columns
+from . import read_sets as reads
+from .session_store.pr_columns import CARD as PR_CARD, card_facts, pr_columns, pr_key
 from .session_store.tables import (project_sessions, session_commands, session_messages,
                                    session_states, session_stations, session_turns, session_usage,
-                                   session_usage_hourly)
+                                   session_meters, session_usage_hourly)
 from .session_store.tables import sessions as sessions_table
-from .session_store.tables import usecases as projects_table
-from .session_store.tables import people as people_table
+from .session_store.tables import pr_events as pr_events_table
+from .session_store.tables import pull_requests as prs_table
+from .session_store.tables import integration_keys as integration_keys_table
 from .session_store.tables import ticket_history as history_table
 from .session_store.tables import ticket_numbers as numbers_table
 from .session_store.tables import tickets as tickets_table
@@ -47,6 +52,7 @@ from .session_store.tables import grants as grants_table
 from .session_store.tables import pending_memory as pending_table
 from .session_store.tables import crews as crews_table
 from .session_store.tables import spec_questions as questions_table
+from .session_store.tables import people as people_table
 from .session_store.tables import signoffs as signoffs_table
 from .session_store.tables import answers as answers_table
 from .session_store.tables import waiting_told as told_table
@@ -104,23 +110,6 @@ def challenge_json(text):
     raise ValueError("nested too deeply")
 
 
-FACTORY_SCHEMA = [
-    # Which station a Claude Code session plays (TR-418, TR-420), from the plugin's
-    # `session_station` line: the station's stable name, its role, the station that started it
-    # (builders and helpers), and the project it was started for (TARES_PROJECT, builders).
-    # A station is played over time by a chain of sessions; the newest live one is current.
-    """CREATE TABLE IF NOT EXISTS session_stations (
-      session     TEXT PRIMARY KEY,
-      station     TEXT,
-      role        TEXT,
-      parent      TEXT,
-      project     TEXT,
-      seen_at     TIMESTAMPTZ
-    )""",
-    # The crew (TR-628) the station line belongs to: a row of `crews` (session_store/tables.py).
-    "ALTER TABLE session_stations ADD COLUMN IF NOT EXISTS crew_id TEXT",
-]
-
 # The slots a project may choose for itself; the others are the factory's alone (TR-839).
 PROJECT_SLOTS = ("tickets", "review", "ci")
 
@@ -152,19 +141,242 @@ class MapChanged(Exception):
         self.current = current
 
 
+
+# the bounce ladder (TR-1092): the bounces at which a ticket climbs a step, the orchestrator's and then
+# the desk's; the merge queue's own pass is written under this name (factory.MERGE_QUEUE)
+BOUNCE_LADDER = (3, 5)
+BOUNCE_REASON_KEPT = 2000
+MERGE_QUEUE_BY = "merge-queue"
+
+# ── the sets of the small factory tables (TR-1828): each read whole, once per request ──
+reads.define("crews", lambda scope: select(crews_table).order_by(
+    crews_table.c.last_seen.desc().nulls_last(), crews_table.c.id))
+reads.define("handovers", lambda scope: select(handovers_table).order_by(
+    handovers_table.c.handed_at.asc().nulls_last(), handovers_table.c.project))
+reads.define("overrides", lambda scope: select(overrides_table).order_by(
+    overrides_table.c["at"].asc().nulls_last(), overrides_table.c.handed_by.asc().nulls_last(),
+    overrides_table.c.person_id.asc().nulls_last(), overrides_table.c.reason.asc().nulls_last()))
+
+reads.define("integrations", lambda scope: union_all(
+    select(literal("connection").label("kind"), connections_table.c.slot, connections_table.c.name,
+           connections_table.c.settings, connections_table.c.updated_at, connections_table.c.updated_by),
+    select(literal("default").label("kind"), choices_table.c.slot, choices_table.c.name,
+           null().label("settings"), choices_table.c.updated_at, choices_table.c.updated_by)))
+reads.define("questions", lambda scope: select(questions_table).order_by(
+    questions_table.c.asked_at.asc().nulls_last(), questions_table.c.project,
+    cast(func.substr(questions_table.c.id, 2), Integer)))
+reads.define("grants", lambda scope: select(grants_table))
+reads.define("guardrail_rules", lambda scope: select(rules_table))
+reads.define("guardrail_pairs", lambda scope: select(pairs_table))
+reads.define("project_integrations", lambda scope: select(picks_table))
+reads.define("required_checks", lambda scope: select(required_table))
+reads.define("merge_methods", lambda scope: select(method_table))
+
+# ── the work tables (TR-1828): read at the request's scope, by project ──
+def _work_set(name: str, table, *order, base=None):
+    """A work set's statement: `base` (every column of `table`) at the scope, in `order`."""
+    return lambda scope: reads.where(base if base is not None else select(table), name, scope,
+                                     table).order_by(*order)
+
+
+reads.define("milestones", lambda scope: reads.where(select(milestones_table), "milestones", scope,
+                                                     milestones_table).order_by(*FactoryStore._ms_order()),
+             column="project")
+reads.define("milestone_results", _work_set(
+    "milestone_results", milestone_results_table, milestone_results_table.c.checked_at.asc().nulls_last(),
+    milestone_results_table.c.id), column="project", key_column="milestone")
+reads.define("milestone_acceptances", _work_set(
+    "milestone_acceptances", acceptances_table, acceptances_table.c.milestone),
+    column="project", key_column="milestone")
+
+
+def _latest_reviews(scope):
+    """The newest round of each ticket's reviews, and the newest of the merge queue's own, at the
+    scope: the rounds `last_reviews` chooses the standing one from (TR-657). The same window on
+    both databases."""
+    from .factory import MERGE_QUEUE
+    r = reviews_table
+    ranked = reads.where(select(
+        r, func.row_number().over(
+            partition_by=[r.c.ticket, case((r.c.by_station == MERGE_QUEUE, 1), else_=0)],
+            order_by=r.c.round.desc().nulls_last()).label("rn")), "latest_reviews", scope, r).subquery()
+    return select(*[c for c in ranked.c if c.name != "rn"]).where(ranked.c.rn == 1).order_by(
+        ranked.c.round.asc().nulls_last(), ranked.c.id)
+
+
+reads.define("ticket_history", _work_set("ticket_history", history_table,
+                                         history_table.c.changed_at.nulls_last()),
+             column="project", ticket_column="ticket", key_column="ticket")
+reads.define("stage_history", lambda scope: reads.where(
+    select(history_table.c.ticket, history_table.c.value, history_table.c.changed_at).where(
+        history_table.c.field == "stage"), "stage_history", scope, history_table),
+    column="project", ticket_column="ticket", key_column="ticket")
+reads.define("ticket_checks", _work_set("ticket_checks", checks_table, checks_table.c.checked_at.desc().nulls_last(),
+                                        checks_table.c.id.desc()),
+             column="project", ticket_column="ticket", key_column="ticket")
+reads.define("reviews", _work_set("reviews", reviews_table, reviews_table.c.round.asc().nulls_last(),
+                                  reviews_table.c.id),
+             column="project", ticket_column="ticket", key_column="ticket")
+reads.define("latest_reviews", _latest_reviews, column="project", ticket_column="ticket", key_column="ticket")
+
+
+def _latest_findings(scope):
+    """The findings of the latest reviews at the scope (raised in one, or fixed in one): what
+    `last_reviews` shows of a standing round, without every finding of every round."""
+    latest = _latest_reviews(scope).subquery()
+    f = findings_table
+    return select(f).where(or_(f.c.review.in_(select(latest.c.id)), f.c.fixed_in.in_(select(latest.c.id)))
+                           ).order_by(f.c.number.asc().nulls_last(), f.c.id)
+
+
+reads.define("latest_findings", _latest_findings, column="project", ticket_column="ticket",
+             key_column="ticket")
+reads.define("findings", _work_set("findings", findings_table, findings_table.c.number.asc().nulls_last(),
+                                   findings_table.c.id),
+             column="project", ticket_column="ticket", key_column="ticket")
+
+reads.define("assumptions", _work_set("assumptions", assumptions_table,
+                                      assumptions_table.c.number.asc().nulls_last()), column="project")
+reads.define("open_assumptions", lambda scope: select(assumptions_table).where(
+    assumptions_table.c.state == "open").order_by(
+    assumptions_table.c.made_at.asc().nulls_last(), assumptions_table.c.project.asc().nulls_last(),
+    assumptions_table.c.number.asc().nulls_last()))
+reads.define("open_desk", lambda scope: select(desk_table).where(desk_table.c.state == "open").order_by(
+    desk_table.c.blocking.desc().nulls_last(), desk_table.c.created_at.asc().nulls_last(),
+    desk_table.c.number.asc().nulls_last()))
+
+
+def _decisions(scope):
+    """A project's decisions and the cell-wide ones (asked with no project), each with its desk
+    item's number, newest first."""
+    d, k = decisions_table, desk_table
+    q = select(d, k.c.number.label("desk_number")).select_from(d.outerjoin(k, k.c.id == d.c.desk_item))
+    cond = reads.condition(reads.SETS["decisions"], scope, d)
+    if cond is not None:
+        q = q.where(or_(cond, d.c.project.is_(None)))
+    return q.order_by(d.c.decided_at.desc().nulls_last())
+
+
+reads.define("decisions", _decisions, column="project")
+
+# every repo's chosen decision folders (a small table: a few folders per connected repo), so the
+# brain's list reads them once for all its repos
+reads.define("brain_folders", lambda scope: select(
+    brain_folders_table.c.repo, brain_folders_table.c.path, brain_folders_table.c.chosen_by,
+    brain_folders_table.c.chosen_at).order_by(brain_folders_table.c.repo, brain_folders_table.c.path))
+
+reads.define("open_merges", lambda scope: select(queue_table).where(
+    queue_table.c.state.in_(FactoryStore.MERGE_OPEN)).order_by(*FactoryStore._mq_order()))
+
+# ── what waits for a person (TR-1832) ──
+# Home reads the waiting list's rows of the whole cell (the small sets above); a project's page reads
+# only its project's, from these, so its waiting list costs the same however big the cell is.
+def _waiting_set(name: str, table, base, *order):
+    return lambda scope: reads.where(base, name, scope, table).order_by(*order)
+
+
+reads.define("open_desk_of", _waiting_set(
+    "open_desk_of", desk_table, select(desk_table).where(desk_table.c.state == "open"),
+    desk_table.c.blocking.desc().nulls_last(), desk_table.c.created_at.asc().nulls_last(),
+    desk_table.c.number.asc().nulls_last()), column="project")
+reads.define("open_questions_of", _waiting_set(
+    "open_questions_of", questions_table, select(questions_table).where(questions_table.c.state == "open"),
+    questions_table.c.asked_at.asc().nulls_last(), questions_table.c.project,
+    cast(func.substr(questions_table.c.id, 2), Integer)), column="project")
+# what waits of the whole cell (Home): only the open questions and the waiting project grants (TR-1835)
+reads.define("open_questions", lambda scope: select(questions_table).where(questions_table.c.state == "open").order_by(
+    questions_table.c.asked_at.asc().nulls_last(), questions_table.c.project,
+    cast(func.substr(questions_table.c.id, 2), Integer)))
+reads.define("waiting_grants", lambda scope: select(grants_table).where(
+    grants_table.c.state == "waiting", grants_table.c.kind == "project").order_by(grants_table.c.id))
+reads.define("waiting_grants_of", _waiting_set(
+    "waiting_grants_of", grants_table, select(grants_table).where(
+        grants_table.c.state == "waiting", grants_table.c.kind == "project"), grants_table.c.id),
+    column="project")
+reads.define("waiting_merges_of", lambda scope: reads.where(select(queue_table).where(
+    queue_table.c.state == "waiting_approval"), "waiting_merges_of", scope, queue_table).order_by(
+    *FactoryStore._mq_order()), column="project_uid")
+
+
+def _stuck_stations(name: str):
+    """The sessions stopped at a prompt in their terminal (`waiting`, TR-1461) that are their
+    station's newest session, by the order the Crew page's roll-up keeps (its newest line, else
+    when it was first seen, then the session id): an old session left waiting, whose station has
+    started a new one since, is not stuck. Each with its station, crew, crew's person and when it
+    last wrote. One statement; the project's page names its project (session_stations.project)."""
+    def make(scope):
+        from .session_map import SOURCE
+        ss, st, sx, cr, ps = session_stations, session_states, sessions_table, crews_table, project_sessions
+        s2, x2 = ss.alias("newer"), sx.alias("newer_lines")
+        # the project the session last named (project_sessions): a station with none of its own
+        # says nothing of its reason to a reader who cannot see that project
+        named = (select(ps.c.project).where(ps.c.session == ss.c.session)
+                 .order_by(ps.c.linked_at.desc()).limit(1).scalar_subquery())
+        # the session worked in a project since deleted: its reason may name it, so it is not told
+        from .session_store.tables import projects as projects_t
+        gone = (select(ps.c.session).where(ps.c.session == ss.c.session,
+                                           ps.c.project.not_in(select(projects_t.c.id)))).exists()
+
+        def lines(t, s):
+            return and_(t.c.session == s.c.session, t.c.source == SOURCE, t.c.line_count > 0)
+        last = func.coalesce(sx.c.last_line_at, ss.c.seen_at)
+        last2 = func.coalesce(x2.c.last_line_at, s2.c.seen_at)
+        newer = (select(s2.c.session).select_from(s2.outerjoin(x2, lines(x2, s2)))
+                 .where(s2.c.station == ss.c.station, s2.c.session != ss.c.session,
+                        or_(s2.c.crew_id == ss.c.crew_id, and_(s2.c.crew_id.is_(None), ss.c.crew_id.is_(None))),
+                        or_(last2 > last, and_(last2 == last, s2.c.session > ss.c.session),
+                            and_(last.is_(None), last2.is_not(None)))))
+        q = (select(ss.c.session, ss.c.station, ss.c.role, ss.c.project, ss.c.crew_id, st.c.reason,
+                    st.c.state_at, last.label("last_at"), cr.c.person_id, named.label("named"),
+                    gone.label("gone"))
+             .select_from(st.join(ss, ss.c.session == st.c.session).outerjoin(sx, lines(sx, ss))
+                          .outerjoin(cr, cr.c.id == ss.c.crew_id))
+             .where(st.c.state == "waiting", ~newer.exists()))
+        return reads.where(q, name, scope, ss).order_by(st.c.state_at.asc().nulls_last(), ss.c.session)
+    return make
+
+
+reads.define("stuck_stations", _stuck_stations("stuck_stations"))
+reads.define("stuck_stations_of", _stuck_stations("stuck_stations_of"), column="project")
+
+reads.define("project_sessions", _work_set("project_sessions", project_sessions,
+                                           project_sessions.c.linked_at, project_sessions.c.session),
+             column="project")
+
+
+# a project's pull requests (TR-1838): the rows that name a ticket, for the project page, which has
+# the tickets already; and the same rows with only their tickets' ref, title, stage and pull request,
+# read by id in the same statement, for the project's Pull requests tab, which reads no other ticket.
+# A row whose ticket links another pull request now is the reader's to leave out
+# (screens/factory_project.links_it): the row keeps its ticket until another ticket's link takes it
+def _pull_requests(scope):
+    p = prs_table
+    return reads.where(select(p).where(p.c.ticket.is_not(None)), "pull_requests", scope, p).order_by(
+        p.c.repo, p.c.number)
+
+
+def _pull_request_cards(scope):
+    p, t = prs_table, tickets_table
+    q = (select(p, t.c.identifier.label("ticket_identifier"), t.c.number.label("ticket_number"),
+                t.c.title.label("ticket_title"), t.c.stage.label("ticket_stage"), t.c.pr.label("ticket_pr"))
+         .join(t, and_(t.c.id == p.c.ticket, t.c.project == p.c.project)))
+    # in the order of the project's ticket list, as the cards were made from it
+    return reads.where(q, "pull_request_cards", scope, p).order_by(
+        t.c.position.nulls_last(), t.c.created_at.nulls_last(), t.c.number.nulls_last(), t.c.id,
+        p.c.repo, p.c.number)
+
+
+reads.define("pull_requests", _pull_requests, column="project")
+reads.define("pull_request_cards", _pull_request_cards, column="project")
+
 class FactoryStore:
-    """Methods Store gains for the factory. Expects self.con and self._lock."""
+    """Methods Store gains for the factory. Expects self.sessions_db and self._swrite."""
 
     # ── the person behind a record (TR-619) ───────────────────────────────────
     def _person_refs(self, ids) -> dict[str, dict]:
         """{id: {id, name}} for the people among `ids`. Call without the lock held."""
-        ids = sorted({i for i in ids if i})
-        if not ids:
-            return {}
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(people_table.c.id, people_table.c.name).where(
-                people_table.c.id.in_(ids))).all()
-        return {r[0]: {"id": r[0], "name": r[1]} for r in rows}
+        by = self._rows("people").by("id")
+        return {i: {"id": i, "name": by[i][0]["name"]} for i in sorted({i for i in ids if i}) if i in by}
 
     def _with_people(self, rows: list[dict], by_key: str | None = "by") -> list[dict]:
         """Each row's `person_id` becomes `person` ({id, name} or None), and `by_label` says who
@@ -367,7 +579,7 @@ class FactoryStore:
                       acceptances_table, reviews_table, findings_table, assumptions_table,
                       desk_table, grants_table, decisions_table, handovers_table, overrides_table,
                       questions_table, signoffs_table, rules_table, secrets_table,
-                      required_table, method_table):
+                      required_table, method_table, prs_table):
                 conn.execute(delete(t).where(t.c.project == uid))
             for t in (pairs_table, picks_table, queue_table):
                 conn.execute(delete(t).where(t.c.project_uid == uid))
@@ -377,7 +589,47 @@ class FactoryStore:
     # ── milestones (TR-411) ───────────────────────────────────────────────────
     @staticmethod
     def _ms_row(r) -> dict:
-        return {**r._mapping, "goal": r.goal or "", "checks": r.checks or []}
+        m = reads.own(dict(r if isinstance(r, Mapping) else r._mapping))
+        return {**m, "goal": m["goal"] or "", "checks": m["checks"] or []}
+
+    @staticmethod
+    def _keep_milestones_done(conn, milestones) -> None:
+        """Set or clear `done_at` of `milestones` from their tickets, in the caller's write
+        transaction (TR-1839): the one place a milestone's done state is worked out. Done is
+        factory.milestone_done (every ticket that is not canceled merged or closed); a milestone
+        that becomes done keeps the moment it first did until it stops being done. Every ticket
+        write that can change it calls this for the milestones it touched: a ticket made in one, a
+        stage, status or pull request that changed, a ticket moved in or out, one deleted."""
+        from .factory import milestone_done
+        ids = sorted({m for m in milestones if m})
+        if not ids:
+            return
+        t, m = tickets_table, milestones_table
+        # the milestones with their done_at and their tickets, in one statement; a write only when
+        # one of them changes
+        was: dict[str, object] = {}
+        by: dict[str, list[dict]] = {}
+        for r in conn.execute(select(m.c.id, m.c.done_at, t.c.id.label("ticket"), t.c.stage, t.c.status, t.c.pr)
+                              .select_from(m.outerjoin(t, t.c.milestone == m.c.id)).where(m.c.id.in_(ids))).all():
+            was[r.id] = r.done_at
+            if r.ticket is not None:
+                by.setdefault(r.id, []).append({"stage": r.stage, "status": r.status, "pr": r.pr})
+        done = [i for i in was if milestone_done(by.get(i, [])) and was[i] is None]
+        undone = [i for i in was if not milestone_done(by.get(i, [])) and was[i] is not None]
+        if done:
+            conn.execute(update(m).where(m.c.id.in_(done)).values(done_at=now_utc()))
+        if undone:
+            conn.execute(update(m).where(m.c.id.in_(undone)).values(done_at=None))
+
+    def milestone_ticket_states(self, milestone: str) -> list[dict]:
+        """The tickets of one milestone with only what counts them (id, stage, status, pull
+        request), in one statement of that milestone's rows: the Overview's Milestones box counts
+        its current milestone from these, not from a walk over the project's tickets (TR-1839)."""
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(t.c.id, t.c.stage, t.c.status, t.c.pr)
+                                .where(t.c.milestone == milestone)).all()
+        return [{"id": r.id, "stage": r.stage, "status": r.status, "pr": r.pr} for r in rows]
 
     @staticmethod
     def _ms_order():
@@ -470,12 +722,9 @@ class FactoryStore:
         """{milestone: {index: the latest result {result, note, by_kind, by_name, at}}}."""
         if not milestones:
             return {}
-        t = milestone_results_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(
-                t.c.milestone, t.c.idx, t.c.result, t.c.note, t.c.by_kind, t.c.by_name,
-                t.c.person_id, t.c.checked_at).where(t.c.milestone.in_(list(milestones)))
-                .order_by(t.c.checked_at.asc().nulls_last(), t.c.id)).fetchall()
+        want = set(milestones)
+        rows = [reads.Row(r) for r in self._rows("milestone_results", self._milestone_projects(milestones))
+                if r["milestone"] in want]
         out: dict[str, dict[int, dict]] = {}
         for r in rows:
             out.setdefault(r.milestone, {})[int(r.idx)] = {
@@ -495,33 +744,79 @@ class FactoryStore:
     def milestone_acceptances(self, milestones: list[str]) -> dict[str, dict]:
         if not milestones:
             return {}
-        t = acceptances_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t.c.milestone, t.c.by_name, t.c.person_id, t.c.accepted_at)
-                                .where(t.c.milestone.in_(list(milestones)))).fetchall()
-        return {r.milestone: {"by": r.by_name, "person_id": r.person_id, "at": r.accepted_at}
-                for r in rows}
+        want = set(milestones)
+        return {r["milestone"]: {"by": r["by_name"], "person_id": r["person_id"], "at": r["accepted_at"]}
+                for r in self._rows("milestone_acceptances", self._milestone_projects(milestones))
+                if r["milestone"] in want}
+
+    def _milestone_projects(self, milestones) -> "reads.Scope":
+        """The ask for the projects of `milestones`: their projects, found in the request's
+        `milestones` set (the rows these milestones came from), else every project, read once."""
+        return self._projects_of("milestones", milestones)
+
+    def _projects_of(self, name: str, keys) -> "reads.Scope":
+        """The ask for the rows that belong to `keys` (milestone or ticket ids): their projects,
+        found in the request's `name` set, or in what it read of it already, else the keys."""
+        ctx = reads.current()
+        if ctx is None:
+            return reads.keys(keys)
+        found = ([self._rows(name, ctx.scope)] if ctx.scope.kind in ("open", "handed", "project")
+                 else ctx.read_rows(self.sessions_db, name))
+        project: dict = {}
+        for rows in found:
+            for k, rs in rows.by("id").items():
+                project.setdefault(k, rs[0]["project"])
+        if keys and all(k in project for k in keys):
+            if ctx.scope.kind in ("open", "handed", "project"):
+                return reads.ids(project[k] for k in keys)
+            # a CELL route: every project the request read these rows of, so a later ask about
+            # another of them is answered from this one read
+            return reads.ids(set(project.values()))
+        return reads.keys(keys)
+
+    def _ticket_projects(self, tickets) -> "reads.Scope":
+        """The ask for the rows of `tickets` in a table of ticket rows: their projects, found in the
+        request's `tickets` set, else the tickets themselves."""
+        return self._projects_of("tickets", tickets)
 
     def list_milestones(self, project: str) -> list[dict]:
-        t = milestones_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t).where(t.c.project == project)
-                                .order_by(*self._ms_order())).fetchall()
-        return [self._ms_row(r) for r in rows]
+        return [self._ms_row(r) for r in
+                self._rows("milestones", reads.PROJECT(project)).where("project", project)]
 
-    @kept
+    def milestones_in(self, projects: list[str]) -> dict[str, list[dict]]:
+        """{project: its milestones in order} for `projects`, in one statement of only their rows,
+        the same statement however many projects it names (the crew's project list, TR-1846)."""
+        if not projects:
+            return {}
+        m = milestones_table
+        out: dict[str, list[dict]] = {}
+        with self.sessions_db.read() as conn:
+            for r in conn.execute(select(m).where(m.c.project.in_(sorted(set(projects))))
+                                  .order_by(m.c.project, *self._ms_order())):
+                out.setdefault(r.project, []).append(self._ms_row(r))
+        return out
+
+    def milestones_to_check(self, projects: list[str]) -> dict[str, list[dict]]:
+        """{project: its milestones that are done (`done_at`, TR-1839) and not accepted, in order}
+        for `projects`, in one statement of only those rows: no ticket is read (TR-1847)."""
+        m, a = milestones_table, acceptances_table
+        # the statement runs with no project too (the id no project has), so the crew's check-in
+        # makes the same statements whatever the person leads
+        q = (select(m).where(m.c.project.in_(sorted(set(projects)) or [""]), m.c.done_at.is_not(None),
+                             ~select(a.c.milestone).where(a.c.milestone == m.c.id).exists())
+             .order_by(m.c.project, *self._ms_order()))
+        out: dict[str, list[dict]] = {}
+        with self.sessions_db.read() as conn:
+            for r in conn.execute(q):
+                out.setdefault(r.project, []).append(self._ms_row(r))
+        return out
+
     def milestones_by_project(self, projects: list[str]) -> dict[str, list[dict]]:
         """{project: its milestones in order} in one query (the home page)."""
         if not projects:
             return {}
-        t = milestones_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t).where(t.c.project.in_(list(projects)))
-                                .order_by(*self._ms_order())).fetchall()
-        out: dict[str, list[dict]] = {p: [] for p in projects}
-        for r in rows:
-            out[r.project].append(self._ms_row(r))
-        return out
+        by = self._rows("milestones", reads.ids(projects)).by("project")
+        return {p: [self._ms_row(r) for r in by.get(p, [])] for p in projects}
 
     def get_milestone(self, project: str, ref: str) -> dict | None:
         """A milestone of the project by id, Linear id, or name (any case)."""
@@ -583,17 +878,13 @@ class FactoryStore:
             return self._crew_id((name or "").strip() or "crew", person_id or "local",
                                  (machine or "").strip(), at)
 
-    @kept
     def list_crews(self) -> list[dict]:
         """Every crew the cell has seen, with its person's name, newest activity first."""
-        t = crews_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t).order_by(t.c.last_seen.desc().nulls_last(), t.c.id)
-                                ).fetchall()
-        refs = self._person_refs(r.person_id for r in rows)
-        return [{"id": r.id, "name": r.name, "machine": r.machine or "", "first_seen": r.first_seen,
-                 "last_seen": r.last_seen, "person_id": r.person_id,
-                 "person": refs.get(r.person_id) or {"id": r.person_id, "name": None}}
+        rows = self._rows("crews").all
+        refs = self._person_refs(r["person_id"] for r in rows)
+        return [{"id": r["id"], "name": r["name"], "machine": r["machine"] or "",
+                 "first_seen": r["first_seen"], "last_seen": r["last_seen"], "person_id": r["person_id"],
+                 "person": refs.get(r["person_id"]) or {"id": r["person_id"], "name": None}}
                 for r in rows]
 
     # ── stations (TR-418, TR-420) ─────────────────────────────────────────────
@@ -623,6 +914,17 @@ class FactoryStore:
                 t.c.session == session)).first()
         return {"station": r[0], "role": r[1], "parent": r[2], "project": r[3]} if r else None
 
+    def newest_session_line_at(self, source: str = "claude_code"):
+        """When the newest line of a Claude Code session on `source` was written, from the sessions
+        table; None when the cell holds none. A Codex station's lines share the source and are left
+        out (its station row says runtime codex)."""
+        sx, ss = sessions_table, session_stations
+        q = (select(func.max(sx.c.last_line_at))
+             .select_from(sx.outerjoin(ss, ss.c.session == sx.c.session))
+             .where(sx.c.source == source, or_(ss.c.runtime.is_(None), ss.c.runtime != "codex")))
+        with self.sessions_db.read() as conn:
+            return conn.execute(q).scalar()
+
     def station_sessions(self, source: str) -> list[dict]:
         """Every session that played a station, with its station, role, parent and project, when
         it started and last did something (from its lines on `source`), its state, and the
@@ -630,28 +932,19 @@ class FactoryStore:
         activity first."""
         ss, st, sx = session_stations, session_states, sessions_table
         named = self._named_project(self.deleted_private_projects())
-        # once the sessions table has caught up (TR-1520) the lines come from it in the same read
-        # (TR-1499); before, from a scan of events below
-        table = session_ingest.caught_up(self)
-        lines = ((sx.c.started_at, sx.c.last_line_at, sx.c.line_count) if table
-                 else (null(), null(), null()))
-        j = ss.outerjoin(st, st.c.session == ss.c.session)
-        if table:
-            j = j.outerjoin(sx, and_(sx.c.session == ss.c.session, sx.c.source == source,
-                                     sx.c.line_count > 0))
+        # the lines come from the sessions table in the same read (TR-1499)
+        j = (ss.outerjoin(st, st.c.session == ss.c.session)
+             .outerjoin(sx, and_(sx.c.session == ss.c.session, sx.c.source == source,
+                                 sx.c.line_count > 0)))
         q = (select(ss.c.session, ss.c.station, ss.c.role, ss.c.parent, ss.c.project, ss.c.seen_at,
-                    st.c.state, st.c.reason, st.c.state_at, named, ss.c.crew_id, *lines,
-                    ss.c.runtime, ss.c.model)
+                    st.c.state, st.c.reason, st.c.state_at, named, ss.c.crew_id, sx.c.started_at,
+                    sx.c.last_line_at, sx.c.line_count, ss.c.runtime, ss.c.model)
              .select_from(j))
         with self.sessions_db.read() as conn:
             rows = conn.execute(q).all()
-        act = None if table else self.session_activity(source, [r[0] for r in rows])
         out = []
         for r in rows:
-            if act is None:
-                first, last, n = r[11], r[12], int(r[13] or 0)
-            else:
-                first, last, n = act.get(r[0], (None, None, 0))
+            first, last, n = r[11], r[12], int(r[13] or 0)
             out.append({"session": r[0], "station": r[1], "role": r[2], "parent": r[3],
                         "project": r[4] or r[9], "seen_at": r[5], "started_at": first or r[5],
                         "last_at": last or r[5], "lines": n, "state": r[6],
@@ -659,6 +952,47 @@ class FactoryStore:
                         "runtime": r[14], "model": r[15]})
         out.sort(key=lambda s: s["last_at"].timestamp() if s["last_at"] else float("-inf"),
                  reverse=True)
+        return out
+
+    def stuck_stations(self, project: str | None = None) -> list[dict]:
+        """The stations stopped at a prompt in their terminal, one row each (its newest session,
+        `_stuck_stations`): {session, name, role, project, crew_id, state, state_reason, state_at,
+        last_at, projects (its own, else the one its session last named), gone (it worked in a
+        project since deleted), person}. `project` keeps those whose station works on it (a project's page);
+        None reads the whole cell (Home)."""
+        rows = (self._rows("stuck_stations_of", reads.PROJECT(project)) if project
+                else self._rows("stuck_stations"))
+        refs = self._person_refs(r["person_id"] for r in rows)
+        return [{"session": r["session"], "name": r["station"], "role": r["role"],
+                 "project": r["project"], "crew_id": r["crew_id"], "state": "waiting",
+                 "state_reason": r["reason"], "state_at": r["state_at"], "last_at": r["last_at"],
+                 # the Crew page's rule: its own project, else the one its session last named
+                 "projects": [r["project"] or r["named"]] if (r["project"] or r["named"]) else [],
+                 "gone": bool(r["gone"]),
+                 "person": (refs.get(r["person_id"]) or {"id": r["person_id"], "name": None})
+                 if r["person_id"] else None}
+                for r in rows]
+
+    def station_people(self, names, project: str | None = None) -> dict[str, list[str]]:
+        """{station name: the people of the crews that have a station of that name}, each crew's
+        once, by crew id: who asked a desk question a station put there. `project` (a project's
+        page) keeps the stations of that project and those of none (the orchestrator, the
+        reviewer)."""
+        names = sorted({n for n in names if n})
+        if not names:
+            return {}
+        ss, cr = session_stations, crews_table
+        q = (select(ss.c.station, cr.c.id, cr.c.person_id).distinct()
+             .select_from(cr.join(ss, ss.c.crew_id == cr.c.id)).where(ss.c.station.in_(names))
+             .order_by(ss.c.station, cr.c.id))
+        if project:
+            q = q.where(or_(ss.c.project == project, ss.c.project.is_(None)))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        out: dict[str, list[str]] = {}
+        for name, _, person in rows:
+            if person:
+                out.setdefault(name, []).append(person)
         return out
 
     @staticmethod
@@ -736,15 +1070,12 @@ class FactoryStore:
         sessions the caller must not read (`_hidden_session`, TR-1704); `cur` is the newest
         session all the same, and `cur_hidden` says it is one of those, for the caller of this to
         blank. `projects` covers every session.
-        Once the sessions table has caught up (TR-1520) these are grouped queries, so the answer
-        stays the size of the stations; before, the same is built from the full list.
+        These are grouped queries, so the answer stays the size of the stations.
         `totals` False reads only who runs (TR-1634): `crew_id`, `station`, `cur` and `projects`,
         no earlier session and no total."""
         if not totals:
             keep = 0
-        if not session_ingest.caught_up(self):
-            return self._rollup_from_rows(source, keep, hidden, own, totals)
-        ss, sx, u = session_stations, sessions_table, session_usage
+        ss, sx = session_stations, sessions_table
         j, named, last = self._station_join(source)
         unread = case((self._hidden_session(hidden, own), 1), else_=0)
         every = (select(ss.c.session, ss.c.station, ss.c.role, ss.c.parent, ss.c.project,
@@ -771,10 +1102,20 @@ class FactoryStore:
                       func.sum(every.c.coordination_calls).filter(read)).group_by(*key)
         worked = self._station_projects()
         spent = self._station_spend(hidden) if totals else None
-        with self.sessions_db.consistent_read() as conn:    # the answers agree on the stations
-            top_rows, worked_rows = conn.execute(top).all(), conn.execute(worked).all()
-            sum_rows = conn.execute(sums).all() if totals else []
-            spent_rows = conn.execute(spent).all() if totals else []
+        m = session_meters
+        meters = select(m.c.session, m.c.status, m.c.status_at, m.c.context, m.c.context_at,
+                        m.c.context_asked_at).where(
+            m.c.session.in_(select(ranked.c.session).where(ranked.c.rank == 1)))
+        parts = [("top", top), ("worked", worked), ("meters", meters)]
+        if totals:
+            parts += [("sums", sums), ("spent", spent)]
+        # one statement for the parts, so they agree on the stations (TR-1828): it was four in a
+        # transaction, and the meters of the current sessions one more
+        with self.sessions_db.read() as conn:
+            got = reads.split(conn.execute(reads.parts_statement(parts)).all(), parts)
+        top_rows = sorted(got["top"], key=lambda r: r.rank)
+        worked_rows, sum_rows, spent_rows = got["worked"], got.get("sums", []), got.get("spent", [])
+        self._keep_station_meters(got["meters"], {r.session for r in top_rows if r.rank == 1})
         out: dict[tuple, dict] = {}
         for r in top_rows:   # a station's newest comes first
             g = out.setdefault((r[10], r[1]), {"crew_id": r[10], "station": r[1], "sessions": [],
@@ -795,6 +1136,14 @@ class FactoryStore:
             g.update(cur=rows[0], earlier=rows[1:keep + 1], projects=sorted(g["projects"]))
         return list(out.values())
 
+    def _keep_station_meters(self, rows, sessions: set) -> None:
+        """The meters of the stations' current sessions, read with the roll-up: `session_meters`
+        answers from them for the rest of the request."""
+        ctx = reads.current()
+        if ctx is not None:
+            ctx.kept[(id(self.sessions_db), "station_meters")] = (
+                sessions, {r.session: r for r in rows})
+
     def projects_by_session(self, sessions: list[str]) -> dict[str, list[str]]:
         """The projects each session worked in (its station's project and every one it is linked
         to), sorted; a session that worked in none is left out."""
@@ -811,15 +1160,6 @@ class FactoryStore:
                         select(ps.c.session, ps.c.project).where(ps.c.session.in_(chunk))):
                     out.setdefault(sid, set()).add(project)
         return {k: sorted(v) for k, v in out.items()}
-
-    @staticmethod
-    def _newest_first(rows: list[dict]) -> list[dict]:
-        """station_sessions rows by last activity, newest first, ties by session id (the order the
-        grouped queries give)."""
-        rows = sorted(rows, key=lambda r: r["session"], reverse=True)
-        rows.sort(key=lambda r: r["last_at"].timestamp() if r["last_at"] else float("-inf"),
-                  reverse=True)
-        return rows
 
     def _station_spend(self, hidden):
         """A query of (crew id, station, then `_total_cols`' seven sums) over the sessions each
@@ -848,11 +1188,6 @@ class FactoryStore:
             q = q.select_from(ss.join(t, t.c.session == ss.c.session))
         return q.group_by(ss.c.crew_id, ss.c.station)
 
-    def _unread_sessions(self, rows: list[dict], hidden, own) -> set[str]:
-        """`_hidden_session` for station_sessions rows: the sessions of `rows` the caller must
-        not read."""
-        return self.sessions_in([r["session"] for r in rows if r["crew_id"] not in own], hidden)
-
     def unread_among(self, sessions: list[str], hidden, own) -> set[str]:
         """`_hidden_session` for session ids, a station's or not (TR-1710): those of `sessions`
         the caller must not read. A session that is no station's has no crew, so none of `own`
@@ -866,35 +1201,6 @@ class FactoryStore:
                 found -= set(conn.execute(select(t.c.session).where(
                     t.c.session.in_(ids[i:i + 500]), t.c.crew_id.in_(sorted(own)))).scalars())
         return found
-
-    def _rollup_from_rows(self, source: str, keep: int, hidden=frozenset(),
-                          own=frozenset(), totals: bool = True) -> list[dict]:
-        """`station_rollup` for a cell whose sessions table has not caught up: from every row."""
-        rows = self._newest_first(self.station_sessions(source))
-        spent = self.usage_by_session([r["session"] for r in rows], hidden) if totals else {}
-        coord = self.coordination_calls(source, [r["session"] for r in rows]) if totals else {}
-        unread = self._unread_sessions(rows, hidden, own)
-        with self.sessions_db.read() as conn:
-            worked = conn.execute(self._station_projects()).all()
-        projects: dict[tuple, set] = {}
-        for cid, name, project in worked:
-            if project:
-                projects.setdefault((cid, name), set()).add(project)
-        by: dict[tuple, list[dict]] = {}
-        for r in rows:   # newest first
-            by.setdefault((r["crew_id"], r["station"]), []).append(r)
-        out = []
-        for (cid, name), ss in by.items():
-            mine = [spent[r["session"]] for r in ss if r["session"] in spent]
-            read = [r for r in ss if r["session"] not in unread]
-            earlier = [r for r in read if r is not ss[0]]
-            out.append({"crew_id": cid, "station": name, "cur": ss[0],
-                        "cur_hidden": ss[0]["session"] in unread, "earlier": earlier[:keep],
-                        "earlier_count": len(earlier),
-                        "projects": sorted(projects.get((cid, name), ())),
-                        "usage": {k: sum(x[k] for x in mine) for k in mine[0]} if mine else None,
-                        "coordination_calls": sum(coord.get(r["session"], 0) for r in read)})
-        return out
 
     def station_earlier(self, source: str, crew_id: str | None, station: str, limit: int = 50,
                         before=None, hidden=frozenset(), own=frozenset()) -> dict | None:
@@ -914,25 +1220,6 @@ class FactoryStore:
                 session_states.c.state, session_states.c.reason, session_states.c.state_at,
                 named, ss.c.crew_id, sx.c.started_at, sx.c.last_line_at, sx.c.line_count)
         order = (last.desc().nulls_last(), ss.c.session.desc())
-        if not session_ingest.caught_up(self):
-            rows = [r for r in self._newest_first(self.station_sessions(source))
-                    if r["station"] == station and r["crew_id"] == crew_id]
-            if not rows:
-                return None
-            rows = rows[1:]
-            with self.sessions_db.read() as conn:
-                projects = sorted(p for *_, p in conn.execute(self._station_projects().where(mine)) if p)
-            unread = self._unread_sessions(rows, hidden, own)
-            rows = [r for r in rows if r["session"] not in unread]
-            total = len(rows)
-            if before is not None:
-                rows = [r for r in rows if r["last_at"] is not None and r["last_at"] < before]
-            page = rows[:limit]
-            while len(rows) > len(page) and rows[len(page)]["last_at"] == page[-1]["last_at"]:
-                page.append(rows[len(page)])
-            return {"earlier_count": total, "projects": projects,
-                    "sessions": page,
-                    "next_before": page[-1]["last_at"] if len(rows) > len(page) else None}
         with self.sessions_db.read() as conn:
             n = conn.execute(select(func.count()).select_from(ss).where(mine)).scalar_one()
             if not n:
@@ -966,51 +1253,80 @@ class FactoryStore:
                 ticket=ticket, project=project, changed_at=at, field=field, value=value,
                 reason=reason or None, by_station=by_station or None, by_role=by_role or None,
                 person_id=person_id or None))
+            if field == "stage" and value == "review" and at is not None:
+                # the ticket moved to review: its pull requests wait from now (TR-1849), the
+                # latest move as the history says, so a move written with an older time keeps it
+                p = prs_table
+                at = literal(at, UTCDateTime())
+                conn.execute(update(p).where(p.c.ticket == ticket).values(in_review_since=case(
+                    (or_(p.c.in_review_since.is_(None), p.c.in_review_since < at), at),
+                    else_=p.c.in_review_since)))
 
     def ticket_history(self, ticket: str) -> list[dict]:
-        h = history_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(
-                h.c.changed_at, h.c.field, h.c.value, h.c.reason, h.c.by_station, h.c.by_role,
-                h.c.person_id).where(h.c.ticket == ticket)
-                .order_by(h.c.changed_at.nulls_last())).all()
-        return self._with_people([{"at": r[0], "field": r[1], "value": r[2], "reason": r[3],
-                                   "by": r[4], "role": r[5], "person_id": r[6]} for r in rows])
+        rows = self._rows("ticket_history", self._ticket_projects([ticket])).where("ticket", ticket)
+        return self._with_people([{"at": r["changed_at"], "field": r["field"], "value": r["value"],
+                                   "reason": r["reason"], "by": r["by_station"], "role": r["by_role"],
+                                   "person_id": r["person_id"]} for r in rows])
 
     def entered_stage(self, tickets: list[str], stage: str) -> dict:
         """{ticket: when it last moved to `stage`} in one query (TR-648). Tickets that never
         did are absent."""
         if not tickets:
             return {}
-        h = history_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(h.c.ticket, func.max(h.c.changed_at)).where(
-                h.c.ticket.in_(list(tickets)), h.c.field == "stage", h.c.value == stage
-            ).group_by(h.c.ticket)).all()
-        return {r[0]: r[1] for r in rows}
+        want = set(tickets)
+        out: dict = {}
+        for r in self._rows("stage_history", self._ticket_projects(tickets)):
+            if r["ticket"] in want and r["value"] == stage:
+                was = out.setdefault(r["ticket"], None)      # max() of no time is None, as in SQL
+                if r["changed_at"] is not None and (was is None or r["changed_at"] > was):
+                    out[r["ticket"]] = r["changed_at"]
+        return out
 
     def review_tickets(self) -> list[tuple[str, dict]]:
         """Every ticket in review with its project's name, in the order the projects were made
         and then the list's own order, in one query (TR-648). "In review" is factory.state_of's:
         stage review and a status that is not done or canceled (TR-1008)."""
-        t = tickets_table
-        with self.sessions_db.consistent_read() as conn:
-            rows = conn.execute(select(t).where(t.c.stage == "review", or_(
-                t.c.status.is_(None), t.c.status.not_in(("done", "canceled"))))).all()
-            made = {r[0]: (r[1], r[2]) for r in conn.execute(select(
-                projects_table.c.id, projects_table.c.name, projects_table.c.created_at))}
+        made = {r["id"]: (r["name"], r["created_at"]) for r in self._rows("projects")}
+        ctx = reads.current()
+        if ctx is not None and ctx.scope.kind in ("project", "open"):
+            # every ticket in review is in the request's tickets set: a project's page reads its
+            # own, and OPEN covers every project with a ticket in review (TR-1828)
+            rows = [reads.Row(r) for r in self._rows("tickets", ctx.scope) if reads.in_review(r)]
+        else:
+            t = tickets_table
+            with self.sessions_db.read() as conn:
+                rows = conn.execute(select(t).where(t.c.stage == "review", or_(
+                    t.c.status.is_(None), t.c.status.not_in(("done", "canceled"))))).all()
         rows = [r for r in rows if r.project in made]
 
         def order(r):
             return tuple((v is None, v) if v is not None else (True, 0) for v in (
                 made[r.project][1], r.position, r.created_at))
         rows.sort(key=order)
-        return [(made[r.project][0], self._ticket_row(r)) for r in rows]
+        return [(made[r.project][0], self._ticket_row(r._mapping)) for r in rows]
 
     def milestone_statuses(self, milestones: list[str]) -> list[dict]:
         """Project, milestone, id and status of every ticket in these milestones (TR-648)."""
         if not milestones:
             return []
+        want = set(milestones)
+        ctx = reads.current()
+        if ctx is not None and ctx.scope.kind in ("open", "handed", "project"):
+            # a milestone's tickets are all in one project, so a set that holds one of them holds
+            # them all: the milestones it holds are answered from it
+            rows = [r for r in self._rows("tickets", ctx.scope) if r["milestone"] in want]
+            if {r["milestone"] for r in rows} == want:
+                return [{"project": r["project"], "milestone": r["milestone"], "id": r["id"],
+                         "status": r["status"]} for r in rows]
+        elif ctx is not None and ctx.on:
+            # a CELL route (the Tickets board) that read the tickets of a list of projects: each set
+            # holds whole projects, so a milestone found in one has all its tickets there (one
+            # ticket's or one station's set holds only some, and is passed over)
+            for got in ctx.read_rows(self.sessions_db, "tickets", whole=True):
+                rows = [r for r in got if r["milestone"] in want]
+                if {r["milestone"] for r in rows} == want:
+                    return [{"project": r["project"], "milestone": r["milestone"], "id": r["id"],
+                             "status": r["status"]} for r in rows]
         t = tickets_table
         with self.sessions_db.read() as conn:
             rows = conn.execute(select(t.c.project, t.c.milestone, t.c.id, t.c.status).where(
@@ -1072,52 +1388,98 @@ class FactoryStore:
                  "state": r[4], "fixed_in": r[5], "found_at": r[6]} for r in rows]
 
     def factory_branch_prs(self, repos: set[str]) -> dict[tuple[str, str], tuple[str, int]]:
-        """{(repo, ticket ref upper case): (repo, number)} for the pull requests GitHub sources
-        saw on a `factory/<ref>` branch in one of `repos`, newest first wins (TR-410)."""
+        """{(repo, ticket ref upper case): (repo, number)} for the pull requests the GitHub App's
+        webhook saw on a `factory/<ref>` branch in one of `repos`, newest first wins (TR-410; from
+        `pr_events` since TR-1807)."""
         from .factory_github import branch_ref
         if not repos:
             return {}
-        marks = ", ".join("?" for _ in repos)
-        with self._lock:
-            rows = self.con.execute(
-                "SELECT labels FROM events WHERE event_type = 'pull_request' AND "
-                f"json_extract_string(labels, '$.repo') IN ({marks}) AND "
-                "json_extract_string(labels, '$.branch') LIKE 'factory/%' "
-                "ORDER BY event_time DESC LIMIT 1000", list(repos)).fetchall()
+        t = pr_events_table
+        q = (select(t.c.repo, t.c.branch, t.c.number)
+             .where(t.c.repo.in_(sorted(repos)), t.c.branch.like("factory/%"))
+             .order_by(t.c.at.desc()).limit(1000))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
         out: dict[tuple[str, str], tuple[str, int]] = {}
-        for (lj,) in rows:
-            try:
-                lab = json.loads(lj) if isinstance(lj, str) else (lj or {})
-            except ValueError:
-                continue
-            ref = branch_ref(lab.get("branch") or "")
-            if not ref:
-                continue
-            try:
-                out.setdefault((lab["repo"], ref.upper()), (lab["repo"], int(lab.get("number"))))
-            except (TypeError, ValueError):
-                continue
+        for repo, branch, number in rows:
+            ref = branch_ref(branch or "")
+            if ref:
+                out.setdefault((repo, ref.upper()), (repo, int(number)))
         return out
+
+    def record_pr_events(self, rows: list[dict], keep_days: int = 30) -> int:
+        """Keep the pull_request events of a delivery (github_webhook.pr_rows); a delivery already
+        kept adds nothing. Rows older than `keep_days` go in the same write. Returns rows added."""
+        if not rows:
+            return 0
+        t = pr_events_table
+        cutoff = now_utc() - timedelta(days=keep_days)
+        with self.sessions_db.begin() as conn:
+            res = conn.execute(self.sessions_db.upsert(t).on_conflict_do_nothing(
+                index_elements=["delivery_id"]), rows)
+            conn.execute(delete(t).where(t.c.at < cutoff))
+        return max(int(res.rowcount or 0), 0)
+
+    def put_integration_key(self, key: str, integration: str, credential: str | None,
+                            source: str | None) -> None:
+        """The webhook key `key` belongs to `integration`'s `credential`; events go under `source`."""
+        t = integration_keys_table
+        with self.sessions_db.begin() as conn:
+            # one key per credential: a recreated App's old key stops working
+            conn.execute(delete(t).where(or_(t.c.key == key, and_(t.c.integration == integration,
+                                                                  t.c.credential == credential))))
+            conn.execute(insert(t).values(key=key, integration=integration, credential=credential,
+                                          source=source, created_at=now_utc()))
+
+    def delete_integration_keys(self, integration: str, credential: str) -> None:
+        """Every webhook key of `integration`'s `credential` stops working."""
+        t = integration_keys_table
+        with self.sessions_db.begin() as conn:
+            conn.execute(delete(t).where(t.c.integration == integration, t.c.credential == credential))
+
+    def integration_key(self, key: str) -> dict | None:
+        """The row of webhook key `key`, or None."""
+        t = integration_keys_table
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(t.c.key, t.c.integration, t.c.credential, t.c.source)
+                             .where(t.c.key == key)).first()
+        return None if r is None else {"key": r[0], "integration": r[1], "credential": r[2],
+                                       "source": r[3]}
+
+    def integration_key_for(self, integration: str, credential: str) -> dict | None:
+        """The webhook key of `integration`'s `credential`, or None."""
+        t = integration_keys_table
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(t.c.key, t.c.source).where(
+                t.c.integration == integration, t.c.credential == credential)).first()
+        return None if r is None else {"key": r[0], "source": r[1]}
+
+    def integration_key_sources(self, integration: str) -> set[str]:
+        """The names the events of `integration`'s webhook keys go under."""
+        t = integration_keys_table
+        with self.sessions_db.read() as conn:
+            return {r for r in conn.execute(select(t.c.source).where(
+                t.c.integration == integration)).scalars() if r}
 
     def factory_ref_elsewhere(self, uid: str, repo: str, ref: str) -> bool:
         """Another project has a ticket called `ref` in the work whose PRs live in `repo`: a
-        branch named after the ref could be either's, so it is not linked by name."""
+        branch named after the ref could be either's, so it is not linked by name. One statement
+        that answers only the other projects' tickets in the work (TR-1848), never their finished
+        ones; a project's PRs live in `repo` when one of its tickets links a pull request there
+        (any case of the repo, as tickets.pr_repo keeps it)."""
         if repo is None:                 # a pull request with no `repo` is not in "no repo"
             return False
-        t = tickets_table
-        with self.sessions_db.consistent_read() as conn:
-            # the stored text is searched for the name, then each hit's `repo` is compared
-            there = {r.project for r in conn.execute(select(t.c.project, t.c.pr).where(
-                t.c.project != uid,
-                type_coerce(t.c.pr, Text).contains(json.dumps(repo), autoescape=True)))
-                if (r.pr or {}).get("repo") == repo}
-            rows = conn.execute(select(t.c.project, t.c.number, t.c.identifier, t.c.stage).where(
-                t.c.project.in_(sorted(there)))).all() if there else []
-        for project, number, ident, stage in rows:
-            lab = ident or (f"T{number}" if number else "")
-            if lab.upper() == ref.upper() and stage in ("doing", "review", "changes", "blocked"):
-                return True
-        return False
+        key, _ = pr_columns({"repo": repo, "number": 1})
+        if key is None:
+            return False
+        t, t2 = tickets_table, tickets_table.alias("in_repo")
+        q = select(t.c.number, t.c.identifier).where(
+            t.c.project != uid, t.c.stage.in_(self.IN_THE_WORK),
+            select(literal(1)).where(t2.c.project == t.c.project, t2.c.pr_repo == key).exists())
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        return any((ident or (f"T{number}" if number else "")).upper() == ref.upper()
+                   for number, ident in rows)
 
     def _station_of(self, sessions: set) -> dict:
         """{session: station} for the sessions among `sessions` that played one."""
@@ -1137,14 +1499,16 @@ class FactoryStore:
         was sent to. Read from `session_messages`, where each call was written once as its line was
         stored (session_ingest, TR-1477); the sender is looked up now, so a station renamed later
         shows under its new name."""
-        t = session_messages.c
+        t, ss = session_messages.c, session_stations
+        # the sender's station in the same statement (a session plays one station, TR-1828)
         with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t.session, t.at, t.to_station, t.type, t.text).where(
-                t.source == source).order_by(t.at.desc(), t.tool_use_id.desc()).limit(limit)
-            ).fetchall()
-        stations = self._station_of({r[0] for r in rows})
+            rows = conn.execute(select(t.session, t.at, t.to_station, t.type, t.text, ss.c.station)
+                                .select_from(session_messages.outerjoin(ss, ss.c.session == t.session))
+                                .where(t.source == source)
+                                .order_by(t.at.desc(), t.tool_use_id.desc()).limit(limit)).fetchall()
+        stations = {r[0]: r[5] for r in rows if r[5] is not None}
         out = []
-        for sid, at, to, typ, text in reversed(rows):
+        for sid, at, to, typ, text, _ in reversed(rows):
             m = re.match(r"\s*\[TF:([A-Z_]+)\]\s*(.*)", text or "")
             out.append({"at": at, "session": sid, "from": stations.get(sid) or "", "to": to or "",
                         "type": typ, "text": text or "",
@@ -1153,11 +1517,8 @@ class FactoryStore:
 
     def coordination_calls(self, source: str, sessions: list[str]) -> dict[str, int]:
         """Per session, how many tool calls only coordinate the crew (TR-683, factory.is_coordination),
-        read from the sessions table, where each line was counted as it was stored (session_ingest),
-        once the table has caught up (TR-1520); before, from a scan of events. Sessions with none
-        are left out."""
-        if not session_ingest.caught_up(self):
-            return self._coordination_calls_scan(source, sessions)
+        read from the sessions table, where each line was counted as it was stored (session_ingest).
+        Sessions with none are left out."""
         t = sessions_table
         out: dict[str, int] = {}
         for i in range(0, len(sessions), 500):
@@ -1170,38 +1531,12 @@ class FactoryStore:
                 out.update((sid, int(n)) for sid, n in conn.execute(q))
         return out
 
-    def _coordination_calls_scan(self, source: str, sessions: list[str]) -> dict[str, int]:
-        """`coordination_calls` from the events table: what a cell not yet caught up has to use, a
-        parse of each asked session's calls on every read (nothing is kept between reads)."""
-        from .factory import is_coordination
-        if not sessions:
-            return {}
-        marks = ", ".join("?" for _ in sessions)
-        with self._lock:
-            # the rendered text names each tool as "→ name(": a cheap filter before the parse
-            rows = self.con.execute(
-                f"SELECT key_value, payload FROM events WHERE source = ? AND key_value IN ({marks}) "
-                "AND event_type = 'tool_use' AND (text LIKE '%→ mcp__%' OR text LIKE '%→ SendMessage(%' "
-                "OR text LIKE '%→ ListAgents(%' OR text LIKE '%→ Skill(%' OR text LIKE '%→ Cron%')",
-                [source, *sessions]).fetchall()
-        found: dict[str, int] = {}
-        for sid, pj in rows:
-            try:
-                o = json.loads(pj) if pj else {}
-            except (TypeError, ValueError):
-                continue
-            msg = o.get("message") if isinstance(o.get("message"), dict) else {}
-            for b in msg.get("content") or []:
-                if isinstance(b, dict) and b.get("type") == "tool_use" and is_coordination(b.get("name")):
-                    found[sid] = found.get(sid, 0) + 1
-        return found
-
     # ── assumptions (TR-433) ──────────────────────────────────────────────────
     @staticmethod
     def _as_row(r) -> dict:
         return {"person_id": r.person_id, "id": r.id, "project": r.project, "number": r.number,
                 "label": f"A{r.number}", "question": r.question, "choice": r.choice, "why": r.why,
-                "affects": r.affects or "", "tickets": r.tickets or [], "state": r.state,
+                "affects": r.affects or "", "tickets": list(r.tickets or []), "state": r.state,
                 "words": r.words, "batch": r.batch, "made_by": r.made_by,
                 "made_role": r.made_role, "made_at": r.made_at, "decided_at": r.decided_at}
 
@@ -1224,33 +1559,68 @@ class FactoryStore:
 
     def list_assumptions(self, project: str, state: str | None = None,
                          ticket: str | None = None) -> list[dict]:
-        t = assumptions_table
-        q = select(t).where(t.c.project == project)
-        if state:
-            q = q.where(t.c.state == state)
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(q.order_by(t.c.number.asc().nulls_last())).fetchall()
-        out = [self._as_row(r) for r in rows]
+        rows = [r for r in self._rows("assumptions", reads.PROJECT(project)).where("project", project)
+                if not state or r["state"] == state]
+        out = [self._as_row(reads.Row(r)) for r in rows]
         out = [a for a in out if ticket in a["tickets"]] if ticket else out
         return self._with_people(out, "made_by")
 
+    def open_assumptions_of(self, projects) -> list[dict]:
+        """The open assumptions of `projects`, in one read of their assumptions (TR-1835): a
+        project's page reads its own anyway."""
+        want = {p for p in projects if p}
+        if not want:
+            return []
+        rows = [r for r in self._rows("assumptions", reads.ids(want))
+                if r["project"] in want and r["state"] == "open"]
+        return self._with_people([self._as_row(reads.Row(r)) for r in rows], "made_by")
+
     def open_assumptions(self) -> list[dict]:
         """Every open assumption of every project in one query, oldest first (the home page)."""
+        return [self._as_row(reads.Row(r)) for r in self._rows("open_assumptions")]
+
+    def open_calls_head(self, project: str) -> tuple[int, str | None]:
+        """(how many of the project's crew answers are open, the first one's question), in one
+        statement of one row: the first in list_assumptions' order (by number). For the project
+        Overview's Crew questions box, which reads no answer's full text (TR-1844)."""
         t = assumptions_table
+        q = (select(t.c.question, func.count().over().label("n"))
+             .where(t.c.project == project, t.c.state == "open")
+             .order_by(t.c.number.asc().nulls_last()).limit(1))
         with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t).where(t.c.state == "open").order_by(
-                t.c.made_at.asc().nulls_last(), t.c.project.asc().nulls_last(),
-                t.c.number.asc().nulls_last())).fetchall()
-        return [self._as_row(r) for r in rows]
+            r = conn.execute(q).first()
+        return (int(r.n), r.question) if r else (0, None)
+
+    def decisions_head(self, project: str) -> tuple[int, dict | None]:
+        """(how many decisions the project has, the newest one's {words, choice}), in one statement
+        of one row, as list_decisions(project) orders them (newest first). A decision asked with no
+        project is none of the project's (TR-1844)."""
+        d = decisions_table
+        q = (select(d.c.words, d.c.choice, func.count().over().label("n"))
+             .where(d.c.project == project)
+             .order_by(d.c.decided_at.desc().nulls_last()).limit(1))
+        with self.sessions_db.read() as conn:
+            r = conn.execute(q).first()
+        return (int(r.n), {"words": r.words, "choice": r.choice}) if r else (0, None)
+
+    def ticket_labels(self, project: str, ids) -> dict[str, str]:
+        """{ticket id: how it is named (factory.label)} for the tickets of the project among `ids`,
+        read by id only: the refs a list of crew answers names, not every ticket (TR-1844)."""
+        want = sorted({i for i in ids if i})
+        if not want:
+            return {}
+        t = tickets_table
+        q = select(t.c.id, t.c.identifier, t.c.number).where(t.c.project == project, t.c.id.in_(want))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        return {r.id: r.identifier or (f"T{r.number}" if r.number else r.id) for r in rows}
 
     def get_assumption(self, project: str, ref: str) -> dict | None:
         m = re.match(r"^[Aa]?(\d{1,6})$", (ref or "").strip())
-        t = assumptions_table
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(t).where(
-                t.c.project == project,
-                or_(t.c.id == ref, t.c.number == (int(m.group(1)) if m else -1)))).first()
-        return self._with_people([self._as_row(r)], "made_by")[0] if r else None
+        num = int(m.group(1)) if m else -1
+        r = next((x for x in self._rows("assumptions", reads.PROJECT(project)).where("project", project)
+                  if x["id"] == ref or x["number"] == num), None)
+        return self._with_people([self._as_row(reads.Row(r))], "made_by")[0] if r else None
 
     def decide_assumption(self, aid: str, state: str, words: str | None, batch: str | None,
                           at) -> None:
@@ -1273,15 +1643,11 @@ class FactoryStore:
         return cid
 
     def ticket_checks(self, ticket: str, limit: int = 50) -> list[dict]:
-        t = checks_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(
-                t.c.id, t.c.command, t.c.result, t.c.commit_sha.label("commit"), t.c.broke_test,
-                t.c.by_station.label("by"), t.c.checked_at.label("at"), t.c.person_id)
-                .where(t.c.ticket == ticket)
-                .order_by(t.c.checked_at.desc().nulls_last(), t.c.id.desc())
-                .limit(limit)).fetchall()
-        return self._with_people([dict(r._mapping) for r in reversed(rows)])
+        rows = self._rows("ticket_checks", self._ticket_projects([ticket])).where("ticket", ticket)[:limit]
+        return self._with_people([{"id": r["id"], "command": r["command"], "result": r["result"],
+                                   "commit": r["commit_sha"], "broke_test": r["broke_test"],
+                                   "by": r["by_station"], "at": r["checked_at"], "person_id": r["person_id"]}
+                                  for r in reversed(rows)])
 
     # ── reviews (TR-441) ──────────────────────────────────────────────────────
     def add_review(self, project: str, ticket: str, pr: str | None, head: str, verdict: str,
@@ -1313,7 +1679,71 @@ class FactoryStore:
                    for i, x in enumerate(findings, 1)]
             if new:
                 conn.execute(insert(f), new)
-        return {"id": rid, "round": rnd}
+            self._pr_review(conn, ticket, verdict, head, at)
+            self._pr_round(conn, ticket)
+            # the ticket's bounce state, with the review that changes it (TR-1847): one asking for
+            # changes or blocking is a bounce; a pass clears it, but the merge queue's own pass
+            # (the reviewed changes carried onto a moved base) is no review of its own
+            bounce = None
+            if verdict in ("changes", "block"):
+                pick = next((x for x in findings if x.get("blocking")), findings[0] if findings else None)
+                bounce = self._bounce(conn, ticket, (pick or {}).get("text") or "")
+            elif verdict == "pass" and by != MERGE_QUEUE_BY:
+                bounce = self._clear_bounce(conn, ticket)
+        return {"id": rid, "round": rnd, "bounce": bounce}
+
+    # ── the bounce state (TR-1847) ────────────────────────────────────────────
+    # A ticket keeps how many times it came back since its last pass, the last one's reason and
+    # the ladder step it reached. The writes that bounce it (a review asking for changes or
+    # blocking, the merge queue sending it back) and the pass that clears it keep these columns;
+    # nothing counts them again from the reviews and the history.
+    @staticmethod
+    def ladder_of(count: int, step: int = 0) -> int:
+        """The ladder step `count` bounces reach (BOUNCE_LADDER), never below `step`."""
+        return max([x for x in BOUNCE_LADDER if count >= x] + [step or 0])
+
+    def _bounce(self, conn, ticket: str, reason: str) -> dict | None:
+        """One more bounce of `ticket`, in the caller's write transaction: {count, step, was,
+        reason}, `was` the step before it. None when there is no such ticket."""
+        t = tickets_table
+        row = conn.execute(select(t.c.bounce_count, t.c.ladder_step).where(t.c.id == ticket)
+                           .with_for_update()).first()
+        if row is None:
+            return None
+        n, was = (row.bounce_count or 0) + 1, row.ladder_step or 0
+        step = self.ladder_of(n, was)
+        reason = (reason or "")[:BOUNCE_REASON_KEPT]
+        conn.execute(update(t).where(t.c.id == ticket).values(
+            bounce_count=n, bounce_reason=reason or None, ladder_step=step))
+        return {"count": n, "step": step, "was": was, "reason": reason}
+
+    def _clear_bounce(self, conn, ticket: str) -> dict | None:
+        """The ticket passed: its count, reason and step go back to none. {count: 0, step: 0, was,
+        reason: ""}, `was` the step it had; None when there is no such ticket or nothing to clear."""
+        t = tickets_table
+        row = conn.execute(select(t.c.bounce_count, t.c.ladder_step).where(t.c.id == ticket)
+                           .with_for_update()).first()
+        if row is None or not (row.bounce_count or row.ladder_step):
+            return None
+        conn.execute(update(t).where(t.c.id == ticket).values(
+            bounce_count=0, bounce_reason=None, ladder_step=0))
+        return {"count": 0, "step": 0, "was": row.ladder_step or 0, "reason": ""}
+
+    def add_bounce(self, ticket: str, reason: str) -> dict | None:
+        """The merge queue sent `ticket` back (a conflict, failing CI, a blocking guardrail): one
+        more bounce, as `_bounce` answers it."""
+        with self._swrite, self.sessions_db.begin() as conn:
+            return self._bounce(conn, ticket, reason)
+
+    def bounce_of(self, ticket: str) -> dict:
+        """{count, reason, step} of the ticket's bounce state; zeros for a ticket with none."""
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            row = conn.execute(select(t.c.bounce_count, t.c.bounce_reason, t.c.ladder_step)
+                               .where(t.c.id == ticket)).first()
+        return {"count": (row.bounce_count or 0) if row else 0,
+                "reason": (row.bounce_reason or "") if row else "",
+                "step": (row.ladder_step or 0) if row else 0}
 
     @staticmethod
     def _review_cols():
@@ -1334,21 +1764,23 @@ class FactoryStore:
                 "kind": f.kind, "state": f.state, "fixed_in": f.fixed_in}
 
     def ticket_reviews(self, ticket: str) -> list[dict]:
-        r, f = reviews_table, findings_table
-        # one snapshot: a round recorded between the two reads must not show half
-        with self.sessions_db.consistent_read() as conn:
-            revs = conn.execute(select(*self._review_cols(), r.c.person_id)
-                                .where(r.c.ticket == ticket)
-                                .order_by(r.c.round.asc().nulls_last(), r.c.id)).fetchall()
-            fs = conn.execute(select(*self._finding_cols()).where(f.c.ticket == ticket)
-                              .order_by(f.c.number.asc().nulls_last(), f.c.id)).fetchall()
-        finds = [self._finding_row(x) for x in fs]
+        ask = self._ticket_projects([ticket])
+        revs = self._rows("reviews", ask).where("ticket", ticket)
+        finds = [self._finding_row(reads.Row(x)) for x in self._rows("findings", ask).where("ticket", ticket)]
         out = []
         for rv in revs:
-            mine = [x for x in finds if x["review"] == rv.id]
-            fixed_here = [x["label"] for x in finds if x["fixed_in"] == rv.id]
-            out.append({**rv._mapping, "findings": mine, "fixed": fixed_here})
+            mine = [x for x in finds if x["review"] == rv["id"]]
+            fixed_here = [x["label"] for x in finds if x["fixed_in"] == rv["id"]]
+            out.append({**self._review_out(rv), "person_id": rv["person_id"], "findings": mine,
+                        "fixed": fixed_here})
         return self._with_people(out)
+
+    @staticmethod
+    def _review_out(rv: dict) -> dict:
+        """A review row as _review_cols names its columns."""
+        return {"id": rv["id"], "round": rv["round"], "pr": rv["pr"], "head": rv["head"],
+                "verdict": rv["verdict"], "verified": rv["verified"], "not_verified": rv["not_verified"],
+                "by": rv["by_station"], "at": rv["reviewed_at"]}
 
     def last_reviews(self, tickets: list[str]) -> dict[str, dict]:
         """Each ticket's standing review round (`factory.standing_round`), shaped like an element
@@ -1356,36 +1788,26 @@ class FactoryStore:
         reviewed are absent."""
         if not tickets:
             return {}
-        from .factory import MERGE_QUEUE, standing_round
-        r, f = reviews_table, findings_table
-        ranked = select(
-            *self._review_cols(), r.c.ticket,
-            func.row_number().over(
-                partition_by=[r.c.ticket, case((r.c.by_station == MERGE_QUEUE, 1), else_=0)],
-                order_by=r.c.round.desc().nulls_last()).label("rn")
-        ).where(r.c.ticket.in_(list(tickets))).subquery()
-        cols = [c for c in ranked.c if c.name != "rn"]
-        with self.sessions_db.consistent_read() as conn:
-            revs = conn.execute(select(*cols).where(ranked.c.rn == 1)
-                                .order_by(ranked.c.round.asc().nulls_last(),
-                                          ranked.c.id)).fetchall()
-            # per ticket the newest round of the merge queue and the newest of everyone else, so
-            # the one that stands is among them
-            newest: dict[str, list[dict]] = {}
-            for rv in revs:
-                newest.setdefault(rv.ticket, []).append(
-                    {"id": rv.id, "by": rv.by, "verdict": rv.verdict})
-            standing = {standing_round(v)["id"] for v in newest.values()}
-            revs = [rv for rv in revs if rv.id in standing]
-            ids = [rv.id for rv in revs]
-            fs = conn.execute(select(*self._finding_cols())
-                              .where(or_(f.c.review.in_(ids), f.c.fixed_in.in_(ids)))
-                              .order_by(f.c.number.asc().nulls_last(), f.c.id)
-                              ).fetchall() if ids else []
-        finds = [self._finding_row(x) for x in fs]
-        return {rv.ticket: {**{k: v for k, v in rv._mapping.items() if k != "ticket"},
-                            "findings": [x for x in finds if x["review"] == rv.id],
-                            "fixed": [x["label"] for x in finds if x["fixed_in"] == rv.id]}
+        from .factory import standing_round
+        want = set(tickets)
+        ask = self._ticket_projects(tickets)
+        revs = [rv for rv in self._rows("latest_reviews", ask) if rv["ticket"] in want]
+        # per ticket the newest round of the merge queue and the newest of everyone else, so the
+        # one that stands is among them
+        newest: dict[str, list[dict]] = {}
+        for rv in revs:
+            newest.setdefault(rv["ticket"], []).append(
+                {"id": rv["id"], "by": rv["by_station"], "verdict": rv["verdict"]})
+        standing = {standing_round(v)["id"] for v in newest.values()}
+        revs = [rv for rv in revs if rv["id"] in standing]
+        if not revs:
+            return {}
+        ids = {rv["id"] for rv in revs}
+        finds = [self._finding_row(reads.Row(x)) for x in self._rows("latest_findings", ask)
+                 if x["review"] in ids or x["fixed_in"] in ids]
+        return {rv["ticket"]: {**self._review_out(rv),
+                               "findings": [x for x in finds if x["review"] == rv["id"]],
+                               "fixed": [x["label"] for x in finds if x["fixed_in"] == rv["id"]]}
                 for rv in revs}
 
     def open_findings(self, ticket: str) -> list[dict]:
@@ -1402,7 +1824,9 @@ class FactoryStore:
         # the repo is inside the ticket's `pr`. The tickets that may have it are found through the
         # index of `pr_repo` (lower case, NULL for a name it never holds); `pr` itself decides
         want = pr_columns({"repo": repo})[0]
-        with self.sessions_db.consistent_read() as conn:
+        # two plain reads, not one snapshot: a finding whose ticket the first did not see is left
+        # out below, as one from another repo is (TR-1828)
+        with self.sessions_db.read() as conn:
             mine = {tk.id: tk for tk in conn.execute(
                 select(t.c.id, t.c.project, t.c.identifier, t.c.number, t.c.pr)
                 .where(t.c.pr_repo == want))
@@ -1438,26 +1862,25 @@ class FactoryStore:
         refs = sorted({ref for _, ref in pairs})
         t = challenges_table
         rows = []
-        with self.sessions_db.consistent_read() as conn:
-            for i in range(0, len(refs), 150):
-                rows += conn.execute(select(
-                    t.c.event_time, t.c.event_type, t.c.payload, t.c.key_value, t.c.branch,
-                    t.c.tares_project).where(self._challenge_branches(source, refs[i:i + 150]))
-                    .order_by(t.c.event_time, t.c.key_value, t.c.event_type,
-                              t.c.branch)).fetchall()
-            if not rows:
-                return out
-            # a line can match refs in two chunks: keep it once, oldest first as before
-            rows = list({(r[0], r[1], r[3], r[4], r[5]): r for r in rows}.values())
-            rows.sort(key=lambda r: r[0])
-            projects = sorted({p for p, _ in pairs})
-            names = dict(conn.execute(select(projects_table.c.id, projects_table.c.name).where(
-                projects_table.c.id.in_(projects))).all())
-            sessions: dict[str, set] = {}
-            for project, session in conn.execute(select(
-                    project_sessions.c.project, project_sessions.c.session).where(
-                    project_sessions.c.project.in_(projects))):
-                sessions.setdefault(project, set()).add(session)
+        # the challenger's lines on these branches, in one statement of the same shape however many
+        # refs are asked (the refs go in as one JSON list, TR-1849); the projects' names and sessions
+        # from the request's sets (TR-1828)
+        if refs:
+            with self.sessions_db.read() as conn:
+                rows = conn.execute(self._challenge_lines(source, refs)).fetchall()
+        if not rows:
+            return out
+        # a line can match refs in two chunks: keep it once, oldest first as before
+        rows = list({(r[0], r[1], r[3], r[4], r[5]): r for r in rows}.values())
+        rows.sort(key=lambda r: r[0])
+        projects = sorted({p for p, _ in pairs})
+        by = self._rows("projects").by("id")
+        names = {p: by[p][0]["name"] for p in projects if p in by}
+        sessions: dict[str, set] = {}
+        want = set(projects)
+        for r in self._rows("project_sessions", reads.ids(projects)):
+            if r["project"] in want:
+                sessions.setdefault(r["project"], set()).add(r["session"])
         by_ref: dict[str, list] = {}
         for ref in refs:
             by_ref[ref] = [r for r in rows if r[4] == f"factory/{ref}"
@@ -1474,6 +1897,35 @@ class FactoryStore:
                 ch = o.get("challenge") if isinstance(o.get("challenge"), dict) else {}
                 out[(project, ref)].append({"at": at, "type": typ, "session": sid, "challenge": ch})
         return out
+
+    def _challenge_lines(self, source: str, refs: list[str]):
+        """The lines of `source` on these refs' branches, factory/<ref> and factory/<ref>-..., as one
+        statement of the same shape whatever the number of refs (TR-1849: a page's statements must
+        not grow with the cell). The refs go in as one bound JSON list and drive the join, so the
+        database looks up each ref's branches through ix_challenges_branch (TR-1705) and never reads
+        every line of the source. It may give more (SQLite's range) or other-case ones (LIKE): the
+        caller keeps the exact branches, and a line two refs match comes twice (the caller keeps it
+        once)."""
+        import json as _json
+        t = challenges_table
+        arr = literal(_json.dumps(sorted(set(refs))))
+        if self.sessions_db.dialect == "sqlite":
+            each = func.json_each(arr).table_valued("value").alias("each_ref")
+            # SQLite compares bytes, so factory/<ref> up to factory/<ref>. holds every <ref>-... branch
+            on = and_(t.c.source == source, t.c.branch >= literal("factory/") + each.c.value,
+                      t.c.branch < literal("factory/") + each.c.value + literal("."))
+        else:
+            from sqlalchemy.dialects.postgresql import JSONB
+            each = func.jsonb_array_elements_text(cast(arr, JSONB)).table_valued("value").alias("each_ref")
+            # not a range on Postgres: there the database's collation orders text, which need not be
+            # by bytes
+            on = and_(t.c.source == source, or_(
+                t.c.branch == literal("factory/") + each.c.value,
+                t.c.branch.like(literal("factory/") + each.c.value + literal("-%"))))
+        return (select(t.c.event_time, t.c.event_type, t.c.payload, t.c.key_value, t.c.branch,
+                       t.c.tares_project)
+                .select_from(each.join(t, on))
+                .order_by(t.c.event_time, t.c.key_value, t.c.event_type, t.c.branch))
 
     def _challenge_branches(self, source: str, refs: list[str]):
         """The lines of `source` on these refs' branches, factory/<ref> and factory/<ref>-...
@@ -1528,11 +1980,7 @@ class FactoryStore:
     def _challenges_not_kept(self, rows: list[tuple], ex: Exception) -> None:
         """Say that `_record_challenges` could not write `rows` (its shape): session and commit
         ids and the error's type only, never the payload or the error's text, which can quote the
-        verdict. On the factory edition they are lost and counted."""
-        if not self._factory_writes():
-            print(f"taresd: keeping {len(rows)} challenger line(s) failed ({type(ex).__name__}); "
-                  "they are copied at the next start", flush=True)
-            return
+        verdict. They are lost and counted."""
         named = []
         for row in rows[:20]:
             try:
@@ -1544,44 +1992,6 @@ class FactoryStore:
         metrics.challenges_lost(len(rows))
         log.warning("%d challenger line(s) lost, the sessions database did not take them (%s): %s",
                     len(rows), type(ex).__name__, "; ".join(named))
-
-    def _challenges_fill(self) -> None:
-        """Copy challenger lines stored before `challenges` existed, or while a write to it
-        failed. One scan of the events at open, then only the lines `append` records. The factory
-        edition scans once and records it (`challenges_filled`, TR-1613)."""
-        if session_ingest.filled_once(self, session_ingest.CHALLENGES_FILLED):
-            return
-        rows = self.con.execute(
-            "SELECT source, coalesce(key_value, ''), event_time, event_type, "
-            "coalesce(json_extract_string(labels, '$.branch'), ''), "
-            "json_extract_string(labels, '$.tares_project'), payload FROM events "
-            "WHERE event_type IN ('challenge_commit', 'challenge_waived', 'challenge_plan')"
-            ).fetchall()
-        rows = self._challenges_without_nul(
-            [r for r in rows if session_ingest.holds_session(self, r[1])])
-        if rows:
-            self._record_challenges(rows)
-        session_ingest.set_filled(self, session_ingest.CHALLENGES_FILLED)
-
-    def _challenges_without_nul(self, rows: list[tuple]) -> list[tuple]:
-        """The fill's rows (`_record_challenges`' shape) with the branch and project a posted line
-        has now: without NULs. DuckDB may hold lines from before they were dropped (TR-1707), and
-        Postgres takes none in text. On SQLite an older version could keep a line under its branch
-        as it was: that one is not kept a second time."""
-        db, t = self.sessions_db, challenges_table.c
-        out = []
-        for source, key, at, typ, branch, project, payload in rows:
-            if "\x00" in branch + (project or ""):
-                if "\x00" in branch and db.dialect == "sqlite":
-                    with db.read() as conn:
-                        if conn.execute(select(t.branch).where(
-                                t.source == source, t.key_value == key, t.event_time == at,
-                                t.event_type == typ, t.branch == branch)).first():
-                            continue
-                branch = branch.replace("\x00", "")
-                project = (project or "").replace("\x00", "") or None
-            out.append((source, key, at, typ, branch, project, payload))
-        return out
 
     def recorded_commands(self, source: str, sessions: list[str], limit: int = 6000, ends: bool = False) -> list[dict]:
         """The shell commands the sessions ran (their subagents included), each with what it
@@ -1617,11 +2027,25 @@ class FactoryStore:
     # ── repo maps (TR-681) ────────────────────────────────────────────────────
     def get_repo_map(self, repo: str) -> dict | None:
         repo = repo.lower()   # GitHub names a repo the same whatever the case
-        t = maps_table
+        t, hist = maps_table, map_history_table
+        # the map and its latest history in one statement: a brief reads both (TR-1828)
+        parts = [("map", select(t.c.body, t.c.updated_at, t.c.updated_by).where(t.c.repo == repo)),
+                 ("history", select(hist.c.changed_at, hist.c.by_station, hist.c.project, hist.c.note)
+                  .where(hist.c.repo == repo).order_by(hist.c.changed_at.desc().nulls_last())
+                  .limit(self.MAP_HISTORY_KEPT))]
         with self.sessions_db.read() as conn:
-            r = conn.execute(select(t.c.body, t.c.updated_at, t.c.updated_by)
-                             .where(t.c.repo == repo)).first()
+            got = reads.split(conn.execute(reads.parts_statement(parts)).all(), parts)
+        ctx = reads.current()
+        if ctx is not None:
+            # newest first, a line with no time last, as the history's own statement orders them
+            history = (sorted((r for r in got["history"] if r[0] is not None), key=lambda r: r[0],
+                              reverse=True) + [r for r in got["history"] if r[0] is None])
+            ctx.kept[(id(self.sessions_db), "repo_map_history", repo)] = [
+                {"at": r[0], "by": r[1], "project": r[2], "note": r[3]} for r in history]
+        r = got["map"][0] if got["map"] else None
         return {"repo": repo, "body": r[0], "updated_at": r[1], "updated_by": r[2]} if r else None
+
+    MAP_HISTORY_KEPT = 10        # the history lines get_repo_map reads with the map
 
     def set_repo_map(self, repo: str, body: str, note: str, by: str, project: str | None,
                      at, base: str = "") -> bool:
@@ -1653,6 +2077,10 @@ class FactoryStore:
 
     def repo_map_history(self, repo: str, limit: int = 10) -> list[dict]:
         """Newest first."""
+        ctx = reads.current()
+        kept = ctx.kept.get((id(self.sessions_db), "repo_map_history", repo.lower())) if ctx else None
+        if kept is not None and limit <= self.MAP_HISTORY_KEPT:
+            return reads.own(kept[:limit])      # read with the map (get_repo_map)
         t = map_history_table
         with self.sessions_db.read() as conn:
             rows = conn.execute(select(t.c.changed_at, t.c.by_station, t.c.project, t.c.note)
@@ -1694,11 +2122,14 @@ class FactoryStore:
             r = conn.execute(select(t).where(t.c.id == pid)).first()
         return self._proposal_row(r) if r else None
 
-    def list_rule_proposals(self, state: str | None = "open") -> list[dict]:
+    def list_rule_proposals(self, state: str | None = "open", project: str | None = None) -> list[dict]:
+        """The rule proposals in `state`, oldest first; `project` keeps that project's alone."""
         t = proposals_table
         q = select(t).order_by(t.c.created_at.asc().nulls_last(), t.c.id)
         if state:
             q = q.where(t.c.state == state)
+        if project:
+            q = q.where(t.c.project == project)
         with self.sessions_db.read() as conn:
             rows = conn.execute(q).fetchall()
         return [self._proposal_row(r) for r in rows]
@@ -1720,19 +2151,20 @@ class FactoryStore:
 
     # ── the desk (TR-449..452) ────────────────────────────────────────────────
     def _dk_row(self, r) -> dict:
-        # `closed_at` keeps the zone it had in DuckDB, this machine's: /api/desk/answered and the
-        # crew's idle wake compare it as text with a time they kept before the move (TR-1616)
+        # `closed_at` reads in this machine's zone on SQLite, as it was written before TR-1616:
+        # /api/desk/answered and the crew's idle wake compare it as text with a time they kept
         closed = r.closed_at
         if closed is not None and self.sessions_db.dialect == "sqlite":
             closed = closed.astimezone()
         return {"id": r.id, "number": r.number, "label": f"D{r.number}", "project": r.project,
-                "question": r.question, "context": r.context or "", "options": r.options or [],
+                "question": r.question, "context": r.context or "", "options": reads.own(r.options or []),
                 "recommendation": r.recommendation, "why": r.why, "blocks": r.blocks or "",
-                "tickets": r.tickets or [], "blocking": bool(r.blocking),
-                "asked_by": r.asked_by, "assumptions": r.assumptions or [],
+                "tickets": reads.own(r.tickets or []), "blocking": bool(r.blocking),
+                "asked_by": r.asked_by, "assumptions": reads.own(r.assumptions or []),
                 "state": r.state, "reason": r.reason, "created_at": r.created_at,
                 "closed_at": closed, "station": r.station, "command": r.command,
-                "person_id": r.person_id, "to_person_id": r.to_person_id}
+                "person_id": r.person_id, "to_person_id": r.to_person_id,
+                "crew_id": getattr(r, "crew_id", None), "crew_person_id": getattr(r, "crew_person_id", None)}
 
     def _dk_people(self, rows: list[dict]) -> list[dict]:
         """Desk rows with `person` (who asked) and `to_person` ({id, name} or None, who it is
@@ -1747,7 +2179,10 @@ class FactoryStore:
                       recommendation: str, why: str, blocks: str, tickets: list[str],
                       blocking: bool, asked_by: str, assumptions: list[str], at,
                       station: str | None = None, command: str | None = None,
-                      person_id: str | None = None, to_person_id: str | None = None) -> dict:
+                      person_id: str | None = None, to_person_id: str | None = None,
+                      crew_id: str | None = None, crew_person_id: str | None = None) -> dict:
+        """`crew_id` and `crew_person_id` are the crew whose station asks and its person
+        (crew_of_station), kept so the waiting list says whom a question comes from (TR-1835)."""
         did = "dk_" + uuid.uuid4().hex[:10]
         t = desk_table
         with self._swrite, self.sessions_db.begin() as conn:
@@ -1759,20 +2194,62 @@ class FactoryStore:
                 blocks=blocks or None, tickets=tickets or [], blocking=blocking,
                 asked_by=asked_by or None, assumptions=assumptions or [], state="open",
                 created_at=at, station=station or None, command=command or None,
-                person_id=person_id or None, to_person_id=to_person_id or None))
+                person_id=person_id or None, to_person_id=to_person_id or None,
+                crew_id=crew_id or None, crew_person_id=crew_person_id or None))
         return self.get_desk_item(did)
+
+    def crew_of_station(self, station: str | None, person_id: str | None,
+                        crew_name: str | None = None) -> tuple[str | None, str | None]:
+        """(crew id, its person) of the crew whose station `station` is asking (TR-1835): the
+        asking key's own crew of that name (`crew_name`) with that station, else any of its crews
+        with it, else any crew with it, the one that saw it last first. (None, None) when no crew
+        has a station of that name."""
+        if not station:
+            return None, None
+        ss, cr = session_stations, crews_table
+        q = (select(cr.c.id, cr.c.person_id, cr.c.name, func.max(ss.c.seen_at).label("seen"))
+             .select_from(cr.join(ss, ss.c.crew_id == cr.c.id)).where(ss.c.station == station)
+             .group_by(cr.c.id, cr.c.person_id, cr.c.name))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        if not rows:
+            return None, None
+        me = person_id or "local"
+
+        def rank(r):
+            seen = r.seen.timestamp() if hasattr(r.seen, "timestamp") else 0.0
+            return (r.person_id != me, bool(crew_name) and r.name != crew_name, -seen, r.id)
+        best = min(rows, key=rank)
+        return best.id, best.person_id
 
     def get_desk_item(self, ref: str) -> dict | None:
         m = re.match(r"^[Dd]?(\d{1,6})$", (ref or "").strip())
+        num = int(m.group(1)) if m else -1
+        hit = next((x for x in self._rows("open_desk") if x["id"] == ref or x["number"] == num), None)
+        if hit is not None:                      # an open item, from the request's open desk
+            return self._dk_people([self._dk_row(reads.Row(hit))])[0]
         t = desk_table
         with self.sessions_db.read() as conn:
             r = conn.execute(select(t).where(
                 or_(t.c.id == ref, t.c.number == (int(m.group(1)) if m else -1)))).first()
         return self._dk_people([self._dk_row(r)])[0] if r else None
 
+    def open_desk(self, project: str | None = None) -> list[dict]:
+        """The open desk items for the waiting list (TR-1832): `project`'s alone, read for it (a
+        project's page), else every project's (list_desk's set)."""
+        if not project:
+            return self.list_desk("open", None)
+        return self._dk_people([self._dk_row(reads.Row(r))
+                                for r in self._rows("open_desk_of", reads.PROJECT(project))])
+
     def list_desk(self, state: str | None = "open", project: str | None = None,
                   closed_since=None) -> list[dict]:
         """Desk items by state and project; `closed_since` (a datetime) keeps only the items closed at or after it."""
+        if state == "open" and closed_since is None:
+            # the open items of every project, from the request's set: what Home, Projects and the
+            # crew's desk ask for, many times a request
+            return self._dk_people([self._dk_row(reads.Row(r)) for r in self._rows("open_desk")
+                                    if not project or r["project"] == project])
         t = desk_table
         q = select(t)
         if state:
@@ -1783,6 +2260,30 @@ class FactoryStore:
             q = q.where(t.c.closed_at >= closed_since)
         with self.sessions_db.read() as conn:
             rows = conn.execute(q.order_by(
+                t.c.blocking.desc().nulls_last(), t.c.created_at.asc().nulls_last(),
+                t.c.number.asc().nulls_last())).fetchall()
+        return self._dk_people([self._dk_row(r) for r in rows])
+
+    def open_desk_for(self, person_id: str | None, owned: list[str], owned_private: list[str],
+                      no_project: bool) -> list[dict]:
+        """The open desk items that may be person `person_id`'s, in one statement of only those
+        rows (TR-1847), as list_desk gives them: addressed to them; or addressed to nobody on the
+        cell in a project they own (`owned`), or with no project when they are who an orphan falls
+        to (`no_project`); or in a private project they own (`owned_private`: an addressee who
+        cannot see it does not count). `person_id` None: every open item (a cell of one). The
+        caller keeps the ones factory_owners says are theirs."""
+        t = desk_table
+        cond = [t.c.state == "open"]
+        if person_id is not None:
+            # the same statement whatever the person owns: an empty list is the id no project has
+            here = select(people_table.c.id).where(people_table.c.removed_at.is_(None))
+            nobody = or_(t.c.to_person_id.is_(None), t.c.to_person_id.not_in(here))
+            theirs = or_(t.c.project.in_(sorted(set(owned)) or [""]),
+                         and_(t.c.project.is_(None), bindparam("no_project", bool(no_project))))
+            cond.append(or_(t.c.to_person_id == person_id, and_(nobody, theirs),
+                            t.c.project.in_(sorted(set(owned_private)) or [""])))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(t).where(*cond).order_by(
                 t.c.blocking.desc().nulls_last(), t.c.created_at.asc().nulls_last(),
                 t.c.number.asc().nulls_last())).fetchall()
         return self._dk_people([self._dk_row(r) for r in rows])
@@ -1809,20 +2310,14 @@ class FactoryStore:
     def list_decisions(self, project: str | None, all_: bool = False) -> list[dict]:
         """A project's decisions, newest first; with `all_`, the cell-wide ones (asked with no
         project) too. `project` None: every decision on the cell."""
-        d, k = decisions_table, desk_table
-        q = select(d, k.c.number.label("desk_number")).select_from(
-            d.outerjoin(k, k.c.id == d.c.desk_item))
-        if project and not all_:
-            q = q.where(d.c.project == project)
-        elif project:
-            q = q.where(or_(d.c.project == project, d.c.project.is_(None)))
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(q.order_by(d.c.decided_at.desc().nulls_last())).fetchall()
+        ask = reads.PROJECT(project) if project else reads.CELL
+        rows = [reads.Row(r) for r in self._rows("decisions", ask)
+                if not project or r["project"] == project or (all_ and r["project"] is None)]
         return self._with_people(
             [{"id": r.id, "project": r.project, "desk_item": r.desk_item, "question": r.question,
               "words": r.words, "choice": r.choice, "standing": bool(r.standing),
               "scope": r.scope, "matched": bool(r.matched), "session": r.session,
-              "granted": bool(r.granted), "tickets": r.tickets or [], "at": r.decided_at,
+              "granted": bool(r.granted), "tickets": list(r.tickets or []), "at": r.decided_at,
               "label": f"D{r.desk_number}" if r.desk_number else None, "via": r.via,
               "person_id": r.person_id}
              for r in rows], None)
@@ -1997,13 +2492,18 @@ class FactoryStore:
     # ── hand-over to the crew (TR-425) ────────────────────────────────────────
     def set_handover(self, project: str, repos: list[dict], autonomy: str | None,
                      by: str | None, at, person_id: str | None = None,
-                     crew: str | None = None, override_reason: str | None = None) -> None:
+                     crew: str | None = None, override_reason: str | None = None,
+                     to: str = "crew") -> None:
         """Record the hand-over: `repos` is the whole list (the caller merges it with the one
         already kept); `repo` keeps the first path for older readers. `crew` is the name of the
         crew of whoever handed it over (TR-633). `override_reason` is why the project lead handed
         it over without every area owner's sign-off (TR-636); a later hand-over with none keeps it, and
         stays attributed to `person_id` of the hand-over that gave it. Every override is also
-        appended to a log (`list_handover_overrides`), so a later one does not replace it."""
+        appended to a log (`list_handover_overrides`), so a later one does not replace it. `to`
+        says who got the project (TR-1847): `crew`, or `session` for a build in one person's own
+        session; a later hand-over to the crew makes it the crew's."""
+        if to not in ("crew", "session"):
+            raise ValueError("a project is handed to the crew or to a session")
         first = next((r["path"] for r in repos if r.get("path")), None)
         t = handovers_table
         ins = self.sessions_db.upsert(t).values(
@@ -2011,11 +2511,11 @@ class FactoryStore:
             autonomy=autonomy or None, person_id=person_id or None, crew=crew or None,
             override_reason=override_reason or None,
             override_at=at if override_reason else None,
-            override_person_id=(person_id or None) if override_reason else None)
+            override_person_id=(person_id or None) if override_reason else None, handed_to=to)
         new = ins.excluded
         ins = ins.on_conflict_do_update(index_elements=["project"], set_={
             "repo": new.repo, "handed_by": new.handed_by, "person_id": new.person_id,
-            "crew": new.crew,
+            "crew": new.crew, "handed_to": new.handed_to,
             "override_reason": func.coalesce(new.override_reason, t.c.override_reason),
             "override_at": func.coalesce(new.override_at, t.c.override_at),
             "override_person_id": func.coalesce(new.override_person_id, t.c.override_person_id),
@@ -2041,37 +2541,26 @@ class FactoryStore:
         """{project: its overrides, oldest first} for `projects`, in one query."""
         if not projects:
             return {}
-        t = overrides_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t).where(t.c.project.in_(list(projects))).order_by(
-                t.c["at"].asc().nulls_last(), t.c.handed_by.asc().nulls_last(),
-                t.c.person_id.asc().nulls_last(), t.c.reason.asc().nulls_last())).fetchall()
-        refs = self._person_refs(r.person_id for r in rows)
+        want = set(projects)
+        rows = [r for r in self._rows("overrides") if r["project"] in want]
+        refs = self._person_refs(r["person_id"] for r in rows)
         out: dict[str, list[dict]] = {}
         for r in rows:
-            out.setdefault(r.project, []).append(
-                {"at": r._mapping["at"], "reason": r.reason, "person": refs.get(r.person_id),
-                 "by_label": by_label(refs.get(r.person_id), r.handed_by)})
+            out.setdefault(r["project"], []).append(
+                {"at": r["at"], "reason": r["reason"], "person": refs.get(r["person_id"]),
+                 "by_label": by_label(refs.get(r["person_id"]), r["handed_by"])})
         return out
 
-    @kept
     def handed_over_projects(self, finished: bool | None = None,
-                             taken: bool | None = None) -> list[str]:
+                             taken: bool | None = None, to: str | None = "crew") -> list[str]:
         """The projects handed to the crew; `finished` False: only the open ones, True: only the
         ones the person said are done. `taken` False: only the ones the crew still has, True: only
-        the ones the person took over (TR-520)."""
-        t = handovers_table
-        q = select(t.c.project)
-        if finished is True:
-            q = q.where(t.c.finished_at.is_not(None))
-        elif finished is False:
-            q = q.where(t.c.finished_at.is_(None))
-        if taken is True:
-            q = q.where(t.c.taken_at.is_not(None))
-        elif taken is False:
-            q = q.where(t.c.taken_at.is_(None))
-        with self.sessions_db.read() as conn:
-            return list(conn.execute(q).scalars())
+        the ones the person took over (TR-520). `to` None also gives the projects a person builds
+        in their own session (TR-1847), which a hand-over row records too."""
+        return [r["project"] for r in self._rows("handovers")
+                if (to is None or r["handed_to"] == to)
+                and (finished is None or (r["finished_at"] is not None) == finished)
+                and (taken is None or (r["taken_at"] is not None) == taken)]
 
     def _set_handover_fields(self, project: str, **values) -> None:
         t = handovers_table
@@ -2097,20 +2586,14 @@ class FactoryStore:
     def get_handover(self, project: str) -> dict | None:
         return self.handovers_by_project([project]).get(project)
 
-    @kept
     def handovers_by_project(self, projects: list[str] | None = None) -> dict[str, dict]:
         """{project id: hand-over, as get_handover gives it} for the projects handed over, among
         `projects` (all of them for None), in one query plus one for the people and one for the
         overrides, however many there are. A project never handed over is not in the answer."""
-        ids = None if projects is None else sorted({p for p in projects if p})
+        ids = None if projects is None else {p for p in projects if p}
         if ids is not None and not ids:
             return {}
-        t = handovers_table
-        q = select(t)
-        if ids is not None:
-            q = q.where(t.c.project.in_(ids))
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(q).fetchall()
+        rows = [reads.Row(r) for r in self._rows("handovers") if ids is None or r["project"] in ids]
         if not rows:
             return {}
         refs = self._person_refs(x for r in rows for x in (
@@ -2127,7 +2610,7 @@ class FactoryStore:
             released_at, taken_person = r.released_at, r.taken_person_id
             o_reason, o_at, o_person = r.override_reason, r.override_at, r.override_person_id
             # an empty list is a list: only a hand-over with no `repos` falls back to `repo`
-            repos = (r.repos if r.repos is not None
+            repos = (reads.own(r.repos) if r.repos is not None
                      else ([{"path": repo, "name": None}] if repo else []))
             # who pushed the override through: the hand-over that gave it, not a later one; rows
             # from before override_person_id fall back to the handing person
@@ -2135,7 +2618,7 @@ class FactoryStore:
             out[project] = {
                 "repo": repo, "repos": repos, "autonomy": autonomy, "by": handed_by, "at": handed_at,
                 "person": refs.get(person_id), "by_label": by_label(refs.get(person_id), handed_by),
-                "handed_by_person": refs.get(person_id), "crew": crew,
+                "handed_by_person": refs.get(person_id), "crew": crew, "handed_to": r.handed_to,
                 "override": ({"reason": o_reason, "at": o_at, "person": refs.get(op),
                               "by_label": by_label(refs.get(op), oby)} if o_reason else None),
                 # true only when the latest hand-over itself carried the override: a later clean
@@ -2152,7 +2635,7 @@ class FactoryStore:
 
     # ── questions to an area owner (TR-636) ───────────────────────────────────
     def _sq_rows(self, rows) -> list[dict]:
-        out = [dict(r._mapping) for r in rows]
+        out = [reads.own(dict(r._mapping)) for r in rows]
         refs = self._person_refs([x for r in out for x in (r["to_person_id"], r["asked_by"],
                                                            r["answered_by"])])
         for r in out:
@@ -2181,22 +2664,37 @@ class FactoryStore:
         m = re.match(r"^[Qq]?(\d{1,6})$", (ref or "").strip())
         if not m:
             return None
-        t = questions_table
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(t).where(t.c.project == project,
-                                             t.c.id == f"Q{int(m.group(1))}")).first()
-        return self._sq_rows([r])[0] if r else None
+        qid = f"Q{int(m.group(1))}"
+        r = next((x for x in self._rows("questions").where("project", project) if x["id"] == qid), None)
+        return self._sq_rows([reads.Row(r)])[0] if r else None
 
-    @kept
+    def open_spec_questions(self, project: str | None = None) -> list[dict]:
+        """The open spec questions for the waiting list (TR-1832, TR-1835): only the open ones, read
+        so; `project`'s alone, read for it (a project's page), else every project's."""
+        rows = (self._rows("open_questions_of", reads.PROJECT(project)) if project
+                else self._rows("open_questions"))
+        return self._sq_rows([reads.Row(r) for r in rows])
+
     def list_spec_questions(self, project: str | None = None, state: str | None = None,
                             to_person_id: str | None = None) -> list[dict]:
+        rows = [reads.Row(r) for r in self._rows("questions")
+                if (not project or r["project"] == project) and (not state or r["state"] == state)
+                and (not to_person_id or r["to_person_id"] == to_person_id)]
+        return self._sq_rows(rows)
+
+    def open_spec_questions_of(self, person_id: str, project: str | None = None,
+                               hidden=()) -> list[dict]:
+        """The open spec questions addressed to `person_id`, as list_spec_questions gives them,
+        leaving out the projects in `hidden` and, with `project`, every other project's: one
+        statement of only those rows (TR-1847)."""
         t = questions_table
-        q = select(t)
-        for col, v in ((t.c.project, project), (t.c.state, state), (t.c.to_person_id, to_person_id)):
-            if v:
-                q = q.where(col == v)
+        cond = [t.c.state == "open", t.c.to_person_id == person_id]
+        if project:
+            cond.append(t.c.project == project)
+        if hidden:
+            cond.append(t.c.project.not_in(sorted(set(hidden))))
         with self.sessions_db.read() as conn:
-            rows = conn.execute(q.order_by(
+            rows = conn.execute(select(t).where(*cond).order_by(
                 t.c.asked_at.asc().nulls_last(), t.c.project,
                 cast(func.substr(t.c.id, 2), Integer))).fetchall()
         return self._sq_rows(rows)
@@ -2311,13 +2809,11 @@ class FactoryStore:
 
     def list_brain_folders(self, repo: str) -> list[dict]:
         """The decision folders chosen for `repo`, by path: {path, chosen_by, chosen_by_name, chosen_at}."""
-        t = brain_folders_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t.c.path, t.c.chosen_by, t.c.chosen_at)
-                                .where(t.c.repo == repo).order_by(t.c.path)).fetchall()
-        refs = self._person_refs(r[1] for r in rows)
-        return [{"path": r[0], "chosen_by": r[1], "chosen_by_name": (refs.get(r[1]) or {}).get("name"),
-                 "chosen_at": r[2]} for r in rows]
+        rows = self._rows("brain_folders").where("repo", repo)     # in path order, as read
+        refs = self._person_refs(r["chosen_by"] for r in rows)
+        return [{"path": r["path"], "chosen_by": r["chosen_by"],
+                 "chosen_by_name": (refs.get(r["chosen_by"]) or {}).get("name"),
+                 "chosen_at": r["chosen_at"]} for r in rows]
 
     def set_brain_folders(self, repo: str, paths: list[str], by: str | None, at) -> tuple[list[str], list[str]]:
         """Make `paths` the repo's chosen folders. A folder already chosen keeps its chooser and date.
@@ -2466,8 +2962,8 @@ class FactoryStore:
     def _grant_row(r) -> dict:
         return {"id": r.id, "kind": r.kind, "project": r.project,
                 "holder_person_id": r.holder_person_id, "words": r.words,
-                "given_by": r.given_by, "given_at": r.given_at, "areas": r.areas or [],
-                "consents": r.consents or [], "state": r.state, "needs_lead": bool(r.needs_lead)}
+                "given_by": r.given_by, "given_at": r.given_at, "areas": reads.own(r.areas or []),
+                "consents": reads.own(r.consents or []), "state": r.state, "needs_lead": bool(r.needs_lead)}
 
     def add_grant_row(self, kind: str, words: str, project: str | None = None,
                       holder: str | None = None, given_by: str | None = None,
@@ -2487,16 +2983,19 @@ class FactoryStore:
         return self.get_grant_row(gid)
 
     def get_grant_row(self, gid: str) -> dict | None:
-        t = grants_table
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(t).where(t.c.id == str(gid or "").strip().upper())).first()
-        return self._grant_row(r) if r else None
+        r = self._rows("grants").one("id", str(gid or "").strip().upper())
+        return self._grant_row(reads.Row(r)) if r else None
+
+    def waiting_grant_rows(self, project: str | None = None) -> list[dict]:
+        """The project grants waiting for someone to agree, oldest first (TR-1832, TR-1835): only
+        those, read so; `project`'s alone, read for it (a project's page), else every project's."""
+        rows = (self._rows("waiting_grants_of", reads.PROJECT(project)) if project
+                else self._rows("waiting_grants"))
+        return sorted((self._grant_row(reads.Row(r)) for r in rows), key=lambda g: int(g["id"][1:]))
 
     def all_grant_rows(self) -> list[dict]:
         """Every grant of every kind and state, oldest first."""
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(grants_table)).fetchall()
-        return sorted((self._grant_row(r) for r in rows),
+        return sorted((self._grant_row(reads.Row(r)) for r in self._rows("grants")),
                       key=lambda g: int(g["id"][1:]))
 
     def update_grant_row(self, gid: str, state: str | None = None,
@@ -2513,7 +3012,7 @@ class FactoryStore:
     # ── your own guardrail rules (TR-862) ─────────────────────────────────────
     @staticmethod
     def _rule_row(r) -> dict:
-        return dict(r._mapping)
+        return reads.own(dict(r._mapping))
 
     def add_guardrail_rule(self, scope: str, project: str | None, kind: str, text: str,
                            by: str | None = None) -> dict:
@@ -2528,16 +3027,13 @@ class FactoryStore:
         return self.get_guardrail_rule(rid)
 
     def get_guardrail_rule(self, rid: str) -> dict | None:
-        t = rules_table
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(t).where(t.c.id == str(rid or "").strip().upper())).first()
-        return self._rule_row(r) if r is not None else None
+        r = self._rows("guardrail_rules").one("id", str(rid or "").strip().upper())
+        return self._rule_row(reads.Row(r)) if r is not None else None
 
     def list_guardrail_rules(self) -> list[dict]:
         """Every rule of every scope, oldest first."""
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(rules_table)).fetchall()
-        return sorted((self._rule_row(r) for r in rows), key=lambda g: int(g["id"][1:]))
+        return sorted((self._rule_row(reads.Row(r)) for r in self._rows("guardrail_rules")),
+                      key=lambda g: int(g["id"][1:]))
 
     def set_guardrail_rule_text(self, rid: str, text: str) -> dict | None:
         t = rules_table
@@ -2579,11 +3075,15 @@ class FactoryStore:
         rows = conn.execute(select(pairs_table)).fetchall()
         return sorted((self._pair_raw(r) for r in rows), key=lambda p: int(p["id"][2:]))
 
+    def _pair_rows_read(self) -> list[dict]:
+        """Every pair, oldest first, from the request's `guardrail_pairs` set."""
+        return sorted((self._pair_raw(reads.Row(r)) for r in self._rows("guardrail_pairs")),
+                      key=lambda p: int(p["id"][2:]))
+
     def list_guardrail_pairs(self, scope: str | None = None, project_uid: str | None = None) -> list[dict]:
         """The pairs of one scope as a read shows them, oldest first: every pair when `scope` is
         None, the factory's for "factory", one project's for "project"."""
-        with self.sessions_db.read() as conn:
-            rows = self._pair_rows(conn)
+        rows = self._pair_rows_read()
         return [self._pair_view(p) for p in rows
                 if (scope is None or p["scope"] == scope)
                 and (scope != "project" or p["project_uid"] == project_uid)]
@@ -2595,16 +3095,13 @@ class FactoryStore:
 
     def guardrail_pair_stored(self, pid: str) -> dict | None:
         """One pair as the store holds it, or None. For the routes to compare an edit with."""
-        t = pairs_table
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(t).where(t.c.id == str(pid or "").strip().upper())).first()
-        return self._pair_raw(r) if r is not None else None
+        r = self._rows("guardrail_pairs").one("id", str(pid or "").strip().upper())
+        return self._pair_raw(reads.Row(r)) if r is not None else None
 
     def guardrail_pairs_for_run(self, hook: str, project_uid: str | None) -> list[dict]:
         """The pairs to run at `hook`: the factory's first, then the project's own, each oldest
         first. The hook runner reads each one's connection with `stored_settings`."""
-        with self.sessions_db.read() as conn:
-            rows = self._pair_rows(conn)
+        rows = self._pair_rows_read()
         mine = [p for p in rows if p["hook"] == hook]
         return ([p for p in mine if p["scope"] == "factory"]
                 + [p for p in mine if p["scope"] == "project" and project_uid
@@ -2787,56 +3284,59 @@ class FactoryStore:
         r = conn.execute(select(t.c.name).where(t.c.slot == slot)).first()
         return r[0] if r is not None else resolve.DEFAULTS[slot]
 
-    @kept
+    def _integrations(self, slot: str) -> tuple[dict | None, list[dict]]:
+        """(the slot's default row, its connection rows by name) from the request's `integrations`
+        set: every slot's defaults and connections in one statement (TR-1828)."""
+        rows = self._rows("integrations").where("slot", slot)
+        return (next((r for r in rows if r["kind"] == "default"), None),
+                [r for r in rows if r["kind"] == "connection"])
+
     def _default_read(self, slot: str) -> str:
-        """_default_name in a transaction of its own, for a read: asked once per page read for each
-        slot. Not for use inside an open transaction."""
-        with self.sessions_db.read() as conn:
-            return self._default_name(conn, slot)
+        """_default_name for a read, from the request's `integrations` set. Not for use inside an
+        open transaction."""
+        from .integrations import resolve
+        chosen, _ = self._integrations(slot)
+        return chosen["name"] if chosen is not None else resolve.DEFAULTS[slot]
 
     def _connection_view(self, slot: str, name: str, raw, at, by, default: bool) -> dict:
         return {**self._integration_view(slot, name, raw, at, by), "default": default}
 
-    @kept
     def get_choice(self, slot: str) -> dict | None:
         """The factory's default for the slot, secrets redacted: {slot, name, settings, secrets,
         updated_at, updated_by, default}, the settings those of its connection; None when the slot
         has none chosen (it uses its built-in default)."""
         self._integration_slot(slot)
-        ch, t = choices_table, connections_table
-        with self.sessions_db.consistent_read() as conn:    # the default and its connection agree
-            r = conn.execute(select(ch.c.name, ch.c.updated_at, ch.c.updated_by)
-                             .where(ch.c.slot == slot)).first()
-            if r is None:
-                return None
-            c = conn.execute(select(t.c.settings, t.c.updated_at, t.c.updated_by)
-                             .where(t.c.slot == slot, t.c.name == r.name)).first()
+        # one statement for the default and its connection: they agree (TR-1828)
+        r, conns = self._integrations(slot)
+        if r is None:
+            return None
+        c = next((x for x in conns if x["name"] == r["name"]), None)
         if c is not None:
-            return self._connection_view(slot, r.name, c.settings, c.updated_at, c.updated_by, True)
-        return self._connection_view(slot, r.name, {}, r.updated_at, r.updated_by, True)
+            return self._connection_view(slot, r["name"], reads.own(c["settings"]), c["updated_at"],
+                                         c["updated_by"], True)
+        return self._connection_view(slot, r["name"], {}, r["updated_at"], r["updated_by"], True)
 
     def get_connection(self, slot: str, name: str) -> dict | None:
         """One connection of the factory, secrets redacted: {slot, name, settings, secrets,
         updated_at, updated_by, default}; None when it is not connected (a row only: an
         integration with no integration settings has none)."""
         self._integration_slot(slot)
-        t = connections_table
-        with self.sessions_db.consistent_read() as conn:    # the row and the flag agree
-            c = conn.execute(select(t.c.settings, t.c.updated_at, t.c.updated_by)
-                             .where(t.c.slot == slot, t.c.name == name)).first()
-            default = self._default_name(conn, slot) == name if c is not None else False
+        from .integrations import resolve
+        chosen, conns = self._integrations(slot)          # the row and the flag from one statement
+        c = next((x for x in conns if x["name"] == name), None)
         if c is None:
             return None
-        return self._connection_view(slot, name, c.settings, c.updated_at, c.updated_by, default)
+        default = (chosen["name"] if chosen is not None else resolve.DEFAULTS[slot]) == name
+        return self._connection_view(slot, name, reads.own(c["settings"]), c["updated_at"],
+                                     c["updated_by"], default)
 
-    @kept
     def list_connections(self, slot: str) -> list[dict]:
         """The slot's connections, secrets redacted, by name, each with `default` true for the one
         the slot uses. Monitoring keeps its one in the tracing settings: it is listed when
         tracing is on."""
         self._integration_slot(slot)
         if slot == "monitoring":
-            from . import tracing
+            from . import station_telemetry as tracing
             from .integrations.builtin import monitoring_tares as mon
             cfg = tracing.resolve(self)
             if not cfg.active or cfg.provider not in tracing.PROVIDERS:
@@ -2844,14 +3344,12 @@ class FactoryStore:
             return [self._connection_view(slot, cfg.provider, mon.stored(self, cfg.provider),
                                           None, None, True)]
         from .integrations import resolve
-        t, ch = connections_table, choices_table
-        # one query, not _default_read: the rows and the default must be from one state
-        chosen = select(ch.c.name).where(ch.c.slot == slot).scalar_subquery().label("chosen")
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t.c.name, t.c.settings, t.c.updated_at, t.c.updated_by, chosen)
-                                .where(t.c.slot == slot).order_by(t.c.name)).fetchall()
-        return [self._connection_view(slot, r.name, r.settings, r.updated_at, r.updated_by,
-                                      r.name == (r.chosen or resolve.DEFAULTS[slot])) for r in rows]
+        # the rows and the default from one statement, so they are from one state
+        chosen, conns = self._integrations(slot)
+        default = chosen["name"] if chosen is not None else resolve.DEFAULTS[slot]
+        return [self._connection_view(slot, r["name"], reads.own(r["settings"]), r["updated_at"],
+                                      r["updated_by"], r["name"] == default)
+                for r in sorted(conns, key=lambda r: r["name"])]
 
     @staticmethod
     def _has_row(conn, slot: str, name: str) -> bool:
@@ -2878,9 +3376,8 @@ class FactoryStore:
         self._integration_slot(slot)
         if not self._takes_settings(slot, name):
             return True
-        with self.sessions_db.read() as conn:
-            if self._has_row(conn, slot, name):
-                return True
+        if any(r["name"] == name for r in self._integrations(slot)[1]):
+            return True
         return self._default_read(slot) == name
 
     def set_choice(self, slot: str, name: str, settings: dict | None, by: str,
@@ -2970,7 +3467,7 @@ class FactoryStore:
 
     def _set_monitoring(self, name: str, settings: dict | None, secret: set | None, by: str) -> dict:
         """Monitoring off, Rius and OTLP live in the tracing settings, the one storage the old
-        /api/settings/tracing route also writes (TR-866). A secret left blank keeps the stored one
+        /api/settings/tracing route also wrote (TR-866; the route went in TR-1810). A secret left blank keeps the stored one
         while the provider stays the same; another provider starts from nothing. Any choice row an
         earlier version kept for the slot is dropped, so the two never disagree."""
         from .integrations.builtin import monitoring_tares as mon
@@ -3048,10 +3545,8 @@ class FactoryStore:
 
     def get_required_checks(self, uid: str) -> list[str]:
         """The commands the project requires recorded as passing; [] when it has none."""
-        t = required_table
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(t.c.commands).where(t.c.project == uid)).first()
-        v = r[0] if r is not None else None
+        r = self._rows("required_checks").one("project", uid)
+        v = r["commands"] if r is not None else None
         return [c for c in v if isinstance(c, str)] if isinstance(v, list) else []
 
     def set_required_checks(self, uid: str, commands, by: str) -> list[str]:
@@ -3065,6 +3560,376 @@ class FactoryStore:
                 k: ins.excluded[k] for k in ("commands", "updated_at", "updated_by")}))
         return saved
 
+    # ── pull requests (TR-1833) ───────────────────────────────────────────────
+    # One row per pull request (tables.pull_requests). The facts GitHub gives (branch, base, head,
+    # state, draft) come from three places: a ticket's `pr` snapshot when it is written, GitHub's
+    # pull_request deliveries and the merge queue's own reads. Each carries when it was true, and a
+    # row takes facts only as new as its `synced_at`, so a late delivery or an older read never
+    # undoes a newer one. Facts with no time (a link written by hand) are taken, and leave
+    # `synced_at` as it was.
+    PR_FACTS = ("branch", "base", "head", "state", "draft", "url") + PR_CARD
+    REVIEW_OF = {"pass": "approved", "changes": "changes", "block": "changes"}
+
+    @staticmethod
+    def pr_facts(pr: dict | None) -> dict:
+        """The row's GitHub columns a ticket's `pr` snapshot holds, only those it has a value for.
+        state: merged when it merged, closed or open when GitHub said so."""
+        pr = pr if isinstance(pr, dict) else {}
+        out = {c: str(pr[c]) for c in ("branch", "base", "head", "url") if pr.get(c)}
+        if pr.get("merged"):
+            out["state"] = "merged"
+        elif pr.get("state") in ("open", "closed"):
+            out["state"] = pr["state"]
+        if pr.get("draft") is not None:
+            out["draft"] = bool(pr["draft"])
+        out.update(card_facts(pr))       # what a card shows (TR-1838)
+        return out
+
+    @staticmethod
+    def _pr_time(v):
+        """A snapshot's `checked_at` (ISO text or a datetime) as an aware datetime, else None."""
+        from datetime import datetime, timezone
+        if isinstance(v, datetime):
+            return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
+        try:
+            got = datetime.fromisoformat(str(v).replace("Z", "+00:00")) if v else None
+        except ValueError:
+            return None
+        return got if got is None or got.tzinfo else got.replace(tzinfo=timezone.utc)
+
+    @classmethod
+    def _pr_fact_time(cls, pr: dict):
+        """When a snapshot's facts were true, on GitHub's clock: its `updated_at` (whole seconds, the
+        time a delivery carries too), else when Tares read it (`checked_at`, the cell's clock), for a
+        snapshot from before `updated_at` was kept."""
+        return cls._pr_time(pr.get("updated_at")) or cls._pr_time(pr.get("checked_at"))
+
+    def _pr_write(self, conn, repo: str, number: int, link: dict, facts: dict, at,
+                  create: bool = True, relink: dict | None = None) -> bool:
+        """Write one pull request's row in the caller's transaction, in one statement: `link`
+        (repo_name, project, ticket: a value or a subquery) always, `facts` when `at` is not older
+        than the row's `synced_at` (or `at` is None, which leaves `synced_at` as it was). A row is
+        made when there is none and `create` (a new one is open until a fact says otherwise).
+        `relink`, when given, is what an existing row's link columns take instead of `link`.
+        Returns whether a row was written."""
+        p = prs_table
+        now = now_utc()
+        if "state" in facts:              # GitHub said the state: the ticket's stage no longer does
+            facts = {**facts, "state_seen": True}
+        values = {**(link if relink is None else relink), "updated_at": now}
+        if link.get("ticket"):
+            values["linked_at"] = now if relink is None else case(
+                (relink["ticket"] == p.c.ticket, p.c.linked_at), else_=now)
+        newer = None if at is None else or_(p.c.synced_at.is_(None), p.c.synced_at <= literal(at, UTCDateTime()))
+        for k, v in facts.items():
+            values[k] = v if newer is None else case((newer, literal(v, p.c[k].type)), else_=p.c[k])
+        if facts and newer is not None:
+            values["synced_at"] = case((newer, literal(at, UTCDateTime())), else_=p.c.synced_at)
+        if not create:
+            res = conn.execute(update(p).where(p.c.repo == repo, p.c.number == number).values(values))
+            return bool(res.rowcount)
+        first = {**link, **facts, "repo": repo, "number": number, "state": facts.get("state", "open"),
+                 "updated_at": now, "synced_at": at if facts else None,
+                 **({"linked_at": now} if link.get("ticket") else {})}
+        ins = self.sessions_db.upsert(p).values(first)
+        conn.execute(ins.on_conflict_do_update(index_elements=["repo", "number"], set_=values))
+        return True
+
+    def _pr_from_ticket(self, conn, tid: str, pr) -> None:
+        """A ticket's `pr` was written (store.update_ticket, in its transaction): the pull request's
+        row names the ticket and its project, and takes the snapshot's facts, in one statement. A
+        snapshot whose read failed (`error`) holds the last facts, not fresh ones: only the link is
+        written."""
+        repo, number, name = pr_key(pr)
+        if repo is None or number is None:
+            return
+        t, p = tickets_table, prs_table
+        project = select(t.c.project).where(t.c.id == tid).scalar_subquery()
+        # the read the snapshot is of (TR-1838): when, and why it failed; NULL for a link not read
+        read = {"read_at": self._pr_time(pr.get("checked_at")),
+                "read_error": str(pr["error"]) if pr.get("error") else None}
+        link = {"repo_name": name, "project": project, "ticket": tid, **read}
+        # the link stays on the ticket that holds it while that one is still in the work and still
+        # links this pull request (ticket_for_pr's rule): a finished ticket's re-read never takes it
+        cur = t.alias("held")
+        # the existing row by its table's name: an upsert's SET does not correlate a subquery with
+        # the row it updates, so `p.c.ticket` there would read every row of the table (TR-1838)
+        row = {c: literal_column(f"pull_requests.{c}") for c in ("ticket", "repo", "number")}
+        holds = (select(cur.c.id).where(
+            cur.c.id == row["ticket"], cur.c.id != tid, cur.c.pr_repo == row["repo"],
+            cur.c.pr_number == row["number"],
+            or_(cur.c.stage.is_(None), cur.c.stage.not_in(("merged", "shipped"))),
+            or_(cur.c.status.is_(None), cur.c.status.not_in(("done", "canceled"))))
+            .exists())
+        # the ticket's standing review round, in the same statement (TR-1838); a row another ticket
+        # holds keeps that one's
+        rnd = self._standing_round(tid)
+        # and when the ticket last moved to review (TR-1849): a pull request linked to a ticket
+        # already in review waits from that move, as the Reviews page shows it
+        rnd["in_review_since"] = self._entered_review(tid)
+        link.update(rnd)
+        relink = {"repo_name": link["repo_name"], "ticket": case((holds, p.c.ticket), else_=tid),
+                  "project": case((holds, p.c.project), else_=project), **read,
+                  **{k: case((holds, p.c[k]), else_=v) for k, v in rnd.items()}}
+        facts = {} if pr.get("error") else self.pr_facts(pr)
+        if facts and pr.get("ci"):        # CI on the head the snapshot read it on
+            facts.update(ci=str(pr["ci"]), ci_head=str(pr.get("head") or "") or None, ci_at=now_utc())
+        self._pr_write(conn, repo, number, link, facts, self._pr_fact_time(pr), relink=relink)
+
+    @staticmethod
+    def _standing_round(ticket) -> dict:
+        """The columns of a ticket's standing review round (factory.standing_round) as scalar
+        subqueries on `ticket` (a value or a column), for a write to take in its own statement: the
+        newest round, except a merge queue pass over a reviewer whose last verdict is not a pass."""
+        from .factory import MERGE_QUEUE
+        r = reviews_table
+
+        def newest(col, *where):
+            return (select(col).where(r.c.ticket == ticket, *where)
+                    .order_by(r.c.round.desc().nulls_first(), r.c.id.desc()).limit(1).scalar_subquery())
+        mine = or_(r.c.by_station.is_(None), r.c.by_station != MERGE_QUEUE)
+        own = and_(newest(r.c.by_station) == MERGE_QUEUE, newest(r.c.verdict, mine) != "pass")
+        return {k: case((own, newest(c, mine)), else_=newest(c))
+                for k, c in (("review_round", r.c.round), ("review_round_verdict", r.c.verdict),
+                             ("review_round_head", r.c.head))}
+
+    @staticmethod
+    def _entered_review(ticket):
+        """When `ticket` (a value) last moved to review by its history, as a scalar subquery for a
+        write to take in its own statement (TR-1849): what entered_stage(.., "review") says."""
+        h = history_table
+        return (select(func.max(h.c.changed_at)).where(
+            h.c.ticket == ticket, h.c.field == "stage", h.c.value == "review").scalar_subquery())
+
+    def _pr_round(self, conn, tid: str) -> None:
+        """A review round was recorded (add_review, in its transaction): the rows that name the
+        ticket hold its standing round, the card's "round 2: passed" (TR-1838)."""
+        p = prs_table
+        conn.execute(update(p).where(p.c.ticket == tid).values(self._standing_round(tid)))
+
+    def pull_request(self, repo: str, number: int) -> dict | None:
+        """The row of `repo`#`number` (any case of the repo), or None."""
+        key, n = pr_columns({"repo": repo, "number": number})
+        if key is None or n is None:
+            return None
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(prs_table).where(
+                prs_table.c.repo == key, prs_table.c.number == n)).first()
+        return reads.own(dict(r._mapping)) if r is not None else None
+
+    def project_pull_requests(self, uid: str) -> list[dict]:
+        """The pull requests of the project's tickets (rows that name a ticket), by repo and
+        number: what the project page counts and shows the newest of (TR-1838)."""
+        return [reads.own(r) for r in self._rows("pull_requests", reads.PROJECT(uid)).where("project", uid)]
+
+    def project_pull_request_cards(self, uid: str) -> list[dict]:
+        """The same rows, each with its ticket's `ticket_identifier`, `ticket_number`,
+        `ticket_title`, `ticket_stage` and `ticket_pr`, in one statement that reads only those
+        tickets: the project's Pull requests tab (TR-1838)."""
+        return [reads.own(r) for r in self._rows("pull_request_cards", reads.PROJECT(uid)).where("project", uid)]
+
+    def pull_request_seen(self, repo: str, number: int, at=None, create: bool = False,
+                          **cols) -> bool:
+        """Write what was learned of a pull request: GitHub facts (PR_FACTS) as of `at`, and the
+        review verdict (`review` on `review_head`) or the CI state (`ci` on `ci_head`), each stamped
+        now. Only an existing row is written unless `create`. Returns whether a row was written."""
+        key, n = pr_columns({"repo": repo, "number": number})
+        if key is None or n is None:
+            return False
+        facts = {k: v for k, v in cols.items() if k in self.PR_FACTS and v is not None}
+        link = {}
+        now = now_utc()
+        if "review" in cols:
+            link.update(review=cols["review"], review_head=cols.get("review_head"), review_at=now)
+        if "ci" in cols:
+            link.update(ci=cols["ci"], ci_head=cols.get("ci_head"), ci_at=now)
+        unknown = set(cols) - set(self.PR_FACTS) - {"review", "review_head", "ci", "ci_head"}
+        if unknown:
+            raise ValueError(f"no pull request column {sorted(unknown)}")
+        with self._swrite, self.sessions_db.begin() as conn:
+            return self._pr_write(conn, key, n, link, facts, at, create=create)
+
+    def pull_requests_seen(self, seen: list[dict]) -> int:
+        """GitHub's pull_request deliveries ({repo, number, at, and the PR_FACTS it gave}): each
+        existing row takes the facts unless it holds newer ones. A pull request with no row (no
+        ticket links it yet) is left: the link makes its row. Returns the rows written."""
+        k = 0
+        with self._swrite, self.sessions_db.begin() as conn:
+            for e in seen:
+                key, n = pr_columns({"repo": e.get("repo"), "number": e.get("number")})
+                if key is None or n is None:
+                    continue
+                facts = {c: e[c] for c in self.PR_FACTS if e.get(c) is not None}
+                k += self._pr_write(conn, key, n, {}, facts, e.get("at"), create=False)
+        return k
+
+    def _pr_review(self, conn, ticket: str, verdict: str, head: str, at) -> None:
+        """A review round was recorded (add_review, in its transaction): the ticket's pull request
+        row holds the verdict on that head."""
+        t = tickets_table
+        got = conn.execute(select(t.c.pr_repo, t.c.pr_number).where(t.c.id == ticket)).first()
+        if got is None or got[0] is None or got[1] is None:
+            return
+        p = prs_table
+        conn.execute(update(p).where(p.c.repo == got[0], p.c.number == got[1]).values(
+            review=self.REVIEW_OF.get(str(verdict or ""), "none"), review_head=head or None,
+            review_at=at, updated_at=now_utc()))
+
+    def review_pull_requests(self, project: str | None = None) -> list[dict]:
+        """The pull requests in review, for the Reviews page (TR-1849), in one statement: each
+        `pull_requests` row whose ticket is in review (factory.state_of's rule: stage review, status
+        not done or canceled), with only that ticket's columns the page shows (`t_` before each:
+        id, identifier, number, title, holder, repo, milestone, pr, assignee_person_id, updated_at)
+        and how many tickets of its milestone are still open (`milestone_open`: status not done or
+        canceled, the ticket itself among them). No other ticket row and no ticket history is read:
+        the wait is the row's own `in_review_since`. `project` keeps one project's. A row whose
+        ticket links another pull request now is the reader's to leave out (its `t_pr`). In the
+        order of the projects' ids and then their ticket lists."""
+        p, t = prs_table, tickets_table
+        mt = tickets_table.alias("milestone_tickets")
+        shut = ("done", "canceled")
+        open_in = (select(func.count()).select_from(mt).where(
+            mt.c.milestone == t.c.milestone, mt.c.project == t.c.project,
+            or_(mt.c.status.is_(None), mt.c.status.not_in(shut))).scalar_subquery())
+        cols = ("id", "identifier", "number", "title", "holder", "repo", "milestone", "pr",
+                "assignee_person_id", "updated_at")
+        q = (select(p, *[t.c[c].label(f"t_{c}") for c in cols], open_in.label("milestone_open"))
+             .join(t, t.c.id == p.c.ticket)
+             .where(t.c.stage == "review", or_(t.c.status.is_(None), t.c.status.not_in(shut))))
+        if project:
+            q = q.where(p.c.project == project)
+        q = q.order_by(p.c.project, t.c.position.nulls_last(), t.c.created_at.nulls_last(),
+                       t.c.number.nulls_last(), t.c.id, p.c.repo, p.c.number)
+        with self.sessions_db.read() as conn:
+            return [reads.own(dict(r._mapping)) for r in conn.execute(q)]
+
+    def pull_requests_to_enter(self, projects: list[str]) -> list[dict]:
+        """The merge queue's entry step (TR-1833), in one statement: for each ticket of these
+        projects in review, its pull request when that is open and the ticket has no open queue
+        row. The ticket comes from the tickets' own link (pr_repo, pr_number), not from the row's
+        `ticket`, so a pull request two tickets link enters for the one in review whichever wrote
+        it last. In the projects' order of `projects`, then the ticket list's order. Each row carries
+        `project_uid` and `ticket` as the queue names them. Finished tickets are never read: the
+        filter is on the stage, and their pull requests are merged or closed."""
+        if not projects:
+            return []
+        p, t, q = prs_table, tickets_table, queue_table
+        mine = (select(p, t.c.id.label("t_id"), t.c.project.label("t_project"),
+                       t.c.position.label("t_position"), t.c.created_at.label("t_created"),
+                       t.c.number.label("t_number"))
+                .join(t, and_(t.c.pr_repo == p.c.repo, t.c.pr_number == p.c.number))
+                .where(t.c.project.in_(list(projects)), t.c.stage == "review", p.c.state == "open",
+                       ~select(q.c.id).where(q.c.ticket == t.c.id,
+                                             q.c.state.in_(self.MERGE_OPEN)).exists())
+                .order_by(t.c.project, t.c.position.nulls_last(), t.c.created_at.nulls_last(),
+                          t.c.number.nulls_last(), t.c.id))
+        with self.sessions_db.read() as conn:
+            rows = [reads.own(dict(r._mapping)) for r in conn.execute(mine)]
+        for r in rows:
+            r["ticket"], r["project"] = r.pop("t_id"), r.pop("t_project")
+            for k in ("t_position", "t_created", "t_number"):
+                r.pop(k, None)
+            r["project_uid"] = r["project"]
+        where = {uid: i for i, uid in enumerate(projects)}
+        rows.sort(key=lambda r: where.get(r["project"], len(where)))     # stable: list order kept
+        return rows
+
+    # ── the background pull request sync (TR-1848) ────────────────────────────
+    # What the sync reads to choose its projects and, for each, the pull requests it refreshes and
+    # the tickets it links by branch: small statements on the pull request table and the tickets'
+    # stage and link columns, never every ticket of a project. A finished ticket is one whose stage
+    # is merged or shipped or whose status is done or canceled (factory.state_of).
+    IN_THE_WORK = ("doing", "review", "changes", "blocked")
+
+    @staticmethod
+    def _unfinished(t):
+        return and_(or_(t.c.stage.is_(None), t.c.stage.not_in(("merged", "shipped"))),
+                    or_(t.c.status.is_(None), t.c.status.not_in(("done", "canceled"))))
+
+    @staticmethod
+    def _pr_newer_than_read(p):
+        """GitHub said something of the pull request (a delivery, the merge queue's read) after the
+        ticket's last read of it: the ticket's own `pr` does not show it yet."""
+        return and_(p.c.synced_at.is_not(None), or_(p.c.read_at.is_(None), p.c.synced_at > p.c.read_at))
+
+    def _no_pr(self, t):
+        """A ticket with no pull request linked at all (no `pr`, not even a link by URL)."""
+        return and_(t.c.pr_repo.is_(None), or_(t.c.pr.is_(None), type_coerce(t.c.pr, Text) == "{}"))
+
+    def pr_sync_projects(self) -> list[str]:
+        """The factory projects the sync refreshes, oldest first, in one statement that answers
+        project ids only:
+         - a ticket not finished links a pull request that is open, or that GitHub said more of
+           since the ticket's last read (merged or closed outside Tares, seen by a delivery), or
+           that has no row yet;
+         - a ticket in the work has no pull request linked and the project has a pull request repo
+           (the sync looks for its `factory/<ref>` branch).
+        A finished project drops out by itself: its pull requests are merged or closed and read,
+        and nothing of it is in the work."""
+        from .session_store.tables import projects as projects_t
+        pj, t, p = projects_t, tickets_table, prs_table
+        t2 = tickets_table.alias("with_pr")
+        linked = (select(literal(1)).select_from(t.outerjoin(p, and_(
+            p.c.repo == t.c.pr_repo, p.c.number == t.c.pr_number)))
+            .where(t.c.project == pj.c.id, t.c.pr_repo.is_not(None), self._unfinished(t),
+                   or_(p.c.repo.is_(None), p.c.state == "open", self._pr_newer_than_read(p)))
+            .exists())
+        to_link = and_(
+            select(literal(1)).where(t.c.project == pj.c.id, t.c.stage.in_(self.IN_THE_WORK),
+                                     self._no_pr(t)).exists(),
+            select(literal(1)).where(t2.c.project == pj.c.id, t2.c.pr_repo.is_not(None)).exists())
+        q = (select(pj.c.id).where(pj.c.kind == "software_factory", or_(linked, to_link))
+             .order_by(pj.c.created_at, pj.c.id))
+        with self.sessions_db.read() as conn:
+            return list(conn.execute(q).scalars())
+
+    def tickets_to_link(self, uid: str) -> list[dict]:
+        """The project's tickets in the work with no pull request linked: the ones the sync looks
+        for a `factory/<ref>` branch for. In the list's order."""
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            return [self._ticket_row(r) for r in conn.execute(
+                select(t).where(t.c.project == uid, t.c.stage.in_(self.IN_THE_WORK), self._no_pr(t))
+                .order_by(*self._ticket_order()))]
+
+    def project_pr_repos(self, uid: str) -> set[str]:
+        """The repos, as the tickets name them, of the project's pull requests: where the sync
+        looks for a ticket's branch."""
+        p = prs_table
+        with self.sessions_db.read() as conn:
+            return {r for r in conn.execute(select(p.c.repo_name).distinct().where(
+                p.c.project == uid, p.c.repo_name.is_not(None))).scalars() if r}
+
+    def tickets_to_refresh(self, uid: str) -> list[dict]:
+        """The project's tickets whose pull request the sync reads again, as list_tickets gives
+        them, in one statement: each ticket not finished that links one; and a finished ticket's
+        whose pull request is still open, merged with its size never read, or said more of on
+        GitHub since the ticket's last read. A finished ticket whose pull request is merged or
+        closed, and read, is not looked at. In the list's order."""
+        t, p = tickets_table, prs_table
+        q = (select(t).select_from(t.outerjoin(p, and_(p.c.repo == t.c.pr_repo,
+                                                        p.c.number == t.c.pr_number)))
+             .where(t.c.project == uid, t.c.pr_repo.is_not(None),
+                    or_(self._unfinished(t), p.c.state == "open",
+                        and_(p.c.state == "merged", p.c.changed_files.is_(None)),
+                        self._pr_newer_than_read(p)))
+             .order_by(*self._ticket_order()))
+        with self.sessions_db.read() as conn:
+            return [self._ticket_row(r) for r in conn.execute(q)]
+
+    def tickets_by_ids(self, ids, always: bool = False) -> list[dict]:
+        """The tickets with these ids, as list_tickets gives them, in one statement (none: none).
+        `always` runs the statement for no id too, so a caller makes the same statements whatever
+        it was given (the crew's work list, TR-1847)."""
+        want = sorted({x for x in ids if x})
+        if not want and not always:
+            return []
+        want = want or [""]
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            return [self._ticket_row(r) for r in conn.execute(
+                select(t).where(t.c.id.in_(want)).order_by(*self._ticket_order()))]
+
     # ── merge queue (TR-856) ──────────────────────────────────────────────────
     MERGE_METHODS = ("squash", "merge", "rebase")
     MERGE_OPEN = ("queued", "waiting_ci", "waiting_approval", "merging", "blocked")
@@ -3073,7 +3938,7 @@ class FactoryStore:
 
     @staticmethod
     def _mq_row(r) -> dict:
-        return {**r._mapping, "unknown_ticks": r.unknown_ticks or 0}
+        return {**reads.own(dict(r._mapping)), "unknown_ticks": r.unknown_ticks or 0}
 
     @staticmethod
     def _mq_order():
@@ -3107,6 +3972,9 @@ class FactoryStore:
         return self.merge_queue_get(mid)
 
     def merge_queue_get(self, mid: str) -> dict | None:
+        hit = self._rows("open_merges").one("id", mid)
+        if hit is not None:                     # an open row, from the request's set
+            return self._mq_row(reads.Row(hit))
         t = queue_table
         with self.sessions_db.read() as conn:
             r = conn.execute(select(t).where(t.c.id == mid)).first()
@@ -3120,7 +3988,15 @@ class FactoryStore:
 
     def merge_queue_open(self) -> list[dict]:
         """Every row that is not finished: queued, waiting_ci, waiting_approval, merging, blocked."""
-        return self._mq_rows(queue_table.c.state.in_(self.MERGE_OPEN))
+        return [self._mq_row(reads.Row(r)) for r in self._rows("open_merges")]
+
+    def merge_queue_waiting(self, project: str | None = None) -> list[dict]:
+        """The rows waiting for a person's yes (L3-review, `waiting_approval`), in the queue's order
+        (TR-1832): `project`'s alone, read for it (a project's page), else every project's, from
+        the open rows the request reads anyway (merge_queue_open)."""
+        if not project:
+            return [r for r in self.merge_queue_open() if r["state"] == "waiting_approval"]
+        return [self._mq_row(reads.Row(r)) for r in self._rows("waiting_merges_of", reads.PROJECT(project))]
 
     def merge_queue_sent_back(self) -> list[dict]:
         """Every row that was sent back to its builder (or ended with the ticket's review)."""
@@ -3193,10 +4069,8 @@ class FactoryStore:
 
     def get_merge_method(self, uid: str) -> str:
         """squash, merge or rebase; squash when the project never chose."""
-        t = method_table
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(t.c.method).where(t.c.project == uid)).first()
-        return r[0] if r is not None and r[0] in self.MERGE_METHODS else "squash"
+        r = self._rows("merge_methods").one("project", uid)
+        return r["method"] if r is not None and r["method"] in self.MERGE_METHODS else "squash"
 
     def set_merge_method(self, uid: str, method: str, by: str) -> str:
         method = (method or "").strip().lower()
@@ -3209,20 +4083,20 @@ class FactoryStore:
                 k: ins.excluded[k] for k in ("method", "updated_at", "updated_by")}))
         return method
 
-    @kept
     def get_project_choice(self, uid: str, slot: str) -> dict | None:
         """The project's own choice for the slot, as get_choice; None when it has none. Its settings
         are the project's own fields only. It never falls back to the factory's default: that is
         the caller's rule."""
         self._integration_slot(slot, PROJECT_SLOTS)
-        t = picks_table
-        with self.sessions_db.read() as conn:
-            r = conn.execute(select(t.c.name, t.c.settings, t.c.updated_at, t.c.updated_by)
-                             .where(t.c.project_uid == uid, t.c.slot == slot)).first()
+        r = self._project_pick(uid, slot)
         if r is None:
             return None
-        return self._integration_view(slot, r.name, r.settings, r.updated_at, r.updated_by,
-                                      project_uid=uid)
+        return self._integration_view(slot, r["name"], reads.own(r["settings"]), r["updated_at"],
+                                      r["updated_by"], project_uid=uid)
+
+    def _project_pick(self, uid: str, slot: str) -> dict | None:
+        return next((r for r in self._rows("project_integrations").where("project_uid", uid)
+                     if r["slot"] == slot), None)
 
     def projects_with_choice(self, slot: str, uids: list[str]) -> set[str]:
         """The projects among `uids` that hold their own choice for the slot, in one query per 500
@@ -3234,15 +4108,9 @@ class FactoryStore:
         slot, in one query per 500 projects. It is get_project_choice's name for each project, with
         no settings read, and never falls back to the factory's default."""
         self._integration_slot(slot, PROJECT_SLOTS)
-        ids = sorted({u for u in uids if u})
-        out: dict[str, str] = {}
-        t = picks_table
-        for i in range(0, len(ids), 500):
-            with self.sessions_db.read() as conn:
-                rows = conn.execute(select(t.c.project_uid, t.c.name).where(
-                    t.c.slot == slot, t.c.project_uid.in_(ids[i:i + 500]))).fetchall()
-            out.update({r.project_uid: r.name for r in rows})
-        return out
+        ids = {u for u in uids if u}
+        return {r["project_uid"]: r["name"] for r in self._rows("project_integrations")
+                if r["slot"] == slot and r["project_uid"] in ids}
 
     @classmethod
     def project_field_refusal(cls, slot: str, name: str, key: str) -> str | None:
@@ -3306,15 +4174,13 @@ class FactoryStore:
         from .integrations import registry
         found = registry.get(slot, name)           # before the lock: it loads the registry
         plain = {f.name for f in found.settings_schema if f.kind not in ("secret", "url")} if found else set()
-        t, picks = connections_table, picks_table
-        with self.sessions_db.consistent_read() as conn:    # the connection and the pick agree
-            c = conn.execute(select(t.c.settings).where(t.c.slot == slot, t.c.name == name)).first()
-            own = conn.execute(select(picks.c.name, picks.c.settings).where(
-                picks.c.project_uid == uid, picks.c.slot == slot)).first() if uid is not None else None
-        out = self._load_settings(c[0]) if c is not None else {}
-        if own is not None and own.name == name:
+        c = next((x for x in self._integrations(slot)[1] if x["name"] == name), None)
+        own = self._project_pick(uid, slot) if uid is not None else None
+        out = reads.own(self._load_settings(c["settings"])) if c is not None else {}
+        if own is not None and own["name"] == name:
             # a project's own fields; a secret or an address left in a row from before is not read
-            out.update({k: v for k, v in self._load_settings(own.settings).items() if k in plain})
+            out.update({k: v for k, v in reads.own(self._load_settings(own["settings"])).items()
+                        if k in plain})
         return out
 
     # ── status changes waiting to reach the ticket system (TR-845) ────────────

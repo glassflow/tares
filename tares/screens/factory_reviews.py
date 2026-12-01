@@ -8,21 +8,31 @@ the crew has next, and the ones nobody is on (TR-1009). Whose merge it is comes 
 project's autonomy is L3-review and the reviewer passed it on its current commit), the same
 function the home page's "PRs to review" reads, so the two always agree.
 
-The rows come from the review queue (`ctx.fx.queue()`), read once. The strings are the cell's own
+The rows come from the pull request table (TR-1849, `review_rows`): the rows whose ticket is in
+review, each with only its own ticket's ref, title, owner and milestone, read in one statement with
+how many of its milestone's tickets are still open. The wait is the row's `in_review_since` (when its
+ticket last moved to review), the verdict its standing review round and CI the state on its head.
+No other ticket and no ticket history is read. "With the crew" and "next to merge" come from the
+merge queue's open rows (review_split), as Home's "PR to review" does. The strings are the cell's own
 words around the person's own text (project, ticket and pull request titles); the page escapes
 every one of them, the API sends them raw.
 """
 from __future__ import annotations
+
+from .. import read_sets as reads
 
 import re
 from urllib.parse import quote
 
 from fastapi import Query, Request
 
+from .. import factory as factory_mod
 from .. import factory_home as fh
 from .. import factory_waiting as fw
+from ..session_store.pr_columns import pr_key
 from .. import status_words
 from ..envelope import now_utc
+from ..deps import Deps
 
 AUTONOMY_TEXT = {
     "L3-review": "You merge every pull request after the crew's review.",
@@ -63,6 +73,60 @@ def _number(q: dict):
     return int(m.group(1)) if m else None
 
 
+def _verdict(r: dict) -> dict | None:
+    """The row's standing review round (TR-1838) as factory_api.verdict_now gives it: whether it
+    still counts is whether it was given on the pull request's head."""
+    if r.get("review_round_verdict") is None:
+        return None
+    head = (r.get("head") or "").lower()
+    mine = (r.get("review_round_head") or "").lower()
+    current = not head or not mine or factory_mod.same_commit(head, mine)
+    return {"verdict": r["review_round_verdict"], "head": r.get("review_round_head"),
+            "round": r.get("review_round"), "current": bool(current)}
+
+
+def _ci(r: dict) -> str | None:
+    """CI on the pull request's head: the row's state while it is for that commit, else none read."""
+    on, head = r.get("ci_head"), r.get("head")
+    return r.get("ci") if not on or not head or factory_mod.same_commit(on, head) else None
+
+
+def review_rows(store, hidden: set, source: str, project: str | None = None) -> list[dict]:
+    """The pull requests in review as review_split and the page read them (TR-1849), from
+    `store.review_pull_requests`: a row whose ticket links another pull request now, or whose
+    project is hidden or gone, is left out. A pull request whose project's review gate is an
+    outside tool names it in `outside_gate` (TR-857)."""
+    from ..factory_api import outside_gate, warm_gates
+    names = {p["id"]: p["name"] for p in store.list_projects()}
+    got = [r for r in store.review_pull_requests(project or None)
+           if r["project"] in names and r["project"] not in hidden
+           and pr_key(r["t_pr"])[:2] == (r["repo"], r["number"])]
+    if not got:
+        return []
+    gates: dict = {}
+    warm_gates(store, [r["project"] for r in got], gates)
+    ref = {id(r): factory_mod.label({"identifier": r["t_identifier"], "number": r["t_number"],
+                                     "id": r["t_id"]}) for r in got}
+    events = store.challenge_events_many(source, [(r["project"], ref[id(r)]) for r in got])
+    out = []
+    for r in got:
+        uid = r["project"]
+        out.append({"project": uid, "project_name": names[uid], "ticket": ref[id(r)],
+                    "ticket_id": r["t_id"], "title": r["t_title"], "holder": r["t_holder"],
+                    "assignee_person_id": r["t_assignee_person_id"],
+                    "repo": r["t_repo"] or r["repo_name"], "pr": r["url"], "head": r["head"],
+                    "number": r["number"], "pr_title": r["title"], "ci": _ci(r),
+                    "milestone": r["t_milestone"], "base": r["base"],
+                    "pr_state": r["state"], "pr_merged": r["state"] == "merged",
+                    "waiting_since": r["in_review_since"] or r["t_updated_at"],
+                    # the last open ticket of its milestone (itself among the open ones)
+                    "blocks_milestone": bool(r["t_milestone"]) and (r["milestone_open"] or 0) <= 1,
+                    "layer1_clean": factory_mod.challenger_layer(events[(uid, ref[id(r)])])["clean"],
+                    "outside_gate": (outside_gate(store, uid, gates) or (None, None))[1],
+                    "verdict": _verdict(r)})
+    return out
+
+
 def _row(q: dict, now, milestones: dict[str, list[dict]]) -> dict:
     ci, ci_state = CI.get(q.get("ci"), NO_CI)
     since = fh._dt(q.get("waiting_since"))
@@ -90,8 +154,12 @@ def _row(q: dict, now, milestones: dict[str, list[dict]]) -> dict:
     }
 
 
-def register(app, store, h, ctx):
+def register(app, h: Deps):
+    store = h.store
     @app.get("/api/factory/reviews")
+    # every project's page reads at CELL: its statements name only the rows it shows, so the cell's
+    # size does not change them (TR-1849)
+    @reads.route(lambda kw: reads.PROJECT(kw["project"]) if kw.get("project") else reads.CELL)
     def factory_reviews(request: Request, project: str = Query("")):
         """{waiting_for_you: [row], waiting_for_others: [row], with_the_crew: [row], nobody_on_it:
         [row], autonomy_text, project, now}. A pull request that waits for a person's merge is the
@@ -102,15 +170,13 @@ def register(app, store, h, ctx):
         the cell does not know gives three empty lists. `project` is {id, name} of the filter, or
         null."""
         now = now_utc()
-        fx = fh.for_caller(ctx.fx, request)
+        fx = fh.for_caller(h.fx, request)
         shown = None
+        hidden = h.hidden_ids()
         if project:
-            hidden = h.hidden_ids()
             shown = next(({"id": p["id"], "name": p["name"]} for p in store.list_projects()
                           if p["id"] == project and p["id"] not in hidden), None)
-        rows = fx.queue() if fx else []
-        if project:
-            rows = [q for q in rows if q["project"] == project]
+        rows = review_rows(store, hidden, h.cc_source(), project) if fx else []
         waits, theirs, nobody = fw.review_split(store, fx, rows)
         # of those that wait for a person's merge, the caller's, and the others' named for them
         # (factory_owners: the owner of each ticket, the rule the home reads too)
@@ -123,8 +189,7 @@ def register(app, store, h, ctx):
         ids = {(q["project"], q["ticket"]) for q in mine}
         others = [q for q in waits if (q["project"], q["ticket"]) not in ids]
         key = lambda q: (fh._dt(q.get("waiting_since")) or now, q["project_name"], q["ticket"])
-        milestones = {pid: store.list_milestones(pid)
-                      for pid in sorted({q["project"] for q in rows if q.get("blocks_milestone")})}
+        milestones = store.milestones_in([q["project"] for q in rows if q.get("blocks_milestone")])
         # for one project the sentence follows the level its list is split by (the merge queue's);
         # for every project, the viewer's own crew's how-far (what the projects they hand over get)
         from ..merge_queue import autonomy_of

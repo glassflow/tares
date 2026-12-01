@@ -4,7 +4,7 @@ Each tool is a row: {key, name, connected, detail, short, covers, href}. `detail
 connected ("Connected as the GitHub App on glassflow"), `short` is the part the home's chip shows
 after the name ("glassflow"), and `covers` says what it is used for here, from what the cell
 already stores: the repos the open factory projects build in (GitHub), the projects that sync with
-Linear, the channels the cell's agents post to (Slack), the last session (Claude Code). A private
+Linear, where the standup posts (Slack), the last session (Claude Code). A private
 project the caller is not on is left out of every `covers`. Every string is worded for people;
 account, repo, project and channel names are the person's own text.
 """
@@ -15,7 +15,7 @@ import json
 from .factory_home import _count, _dt, plain_ago
 
 REPORTING_DAYS = 7
-ADV = "/settings/advanced"
+INT = "/integrations"   # each tool's section there (TR-1823)
 _SHOWN = 3
 
 
@@ -44,7 +44,7 @@ def _open_projects(store, hidden) -> list[dict]:
 
 def github(store, hidden=()) -> dict:
     creds = _safe(store.list_github_credentials, []) or []
-    row = {"key": "github", "name": "GitHub", "connected": bool(creds), "href": f"{ADV}?tab=github",
+    row = {"key": "github", "name": "GitHub", "connected": bool(creds), "href": f"{INT}?step=github",
            "short": None, "covers": None}
     if not creds:
         return {**row, "detail": "Not connected"}
@@ -70,7 +70,7 @@ def github(store, hidden=()) -> dict:
 
 
 def linear(store, linear_mod, hidden=()) -> dict:
-    row = {"key": "linear", "name": "Linear", "href": f"{ADV}?tab=linear", "short": None, "covers": None}
+    row = {"key": "linear", "name": "Linear", "href": f"{INT}?step=tickets", "short": None, "covers": None}
     conn = _safe(lambda: linear_mod.public_connection(store), {}) or {}
     if not conn.get("connected"):
         return {**row, "connected": False, "detail": "Not connected"}
@@ -87,7 +87,7 @@ def linear(store, linear_mod, hidden=()) -> dict:
 
 def slack(store) -> dict:
     from . import slack as slack_mod
-    row = {"key": "slack", "name": "Slack", "href": f"{ADV}?tab=slack", "short": None, "covers": None}
+    row = {"key": "slack", "name": "Slack", "href": f"{INT}?step=notifications", "short": None, "covers": None}
     token = _safe(lambda: slack_mod.resolve_token(store)[0], "")
     if not token:
         return {**row, "connected": False, "detail": "Not connected"}
@@ -96,30 +96,17 @@ def slack(store) -> dict:
     except ValueError:
         team = {}
     who = _text(team.get("name")) if isinstance(team, dict) else ""
-    channels = []
-    for a in _safe(store.list_catalog_agents, []) or []:
-        ch = _text(a.get("slack_channel")).lstrip("#")
-        if ch and f"#{ch}" not in channels:
-            channels.append(f"#{ch}")
-    covers = (f"Agents post to {_list(channels)}" if channels
-              else "No agent posts to a channel yet; the standup asks where to post each time")
+    # nothing posts to a fixed channel since agents went (TR-1810): the standup asks each time
+    covers = "No agent posts to a channel yet; the standup asks where to post each time"
     return {**row, "connected": True, "short": who or None, "covers": covers,
             "detail": f"Connected to the {who} workspace" if who else "Connected"}
 
 
 def claude_code(store, now) -> dict:
-    row = {"key": "claude_code", "name": "Claude Code", "href": "/sources/claude-code", "short": None,
+    row = {"key": "claude_code", "name": "Claude Code", "href": f"{INT}?step=runtime", "short": None,
            "covers": None}
-    names = {c.get("name") for c in _safe(store.list_catalog_sources, []) or []
-             if c.get("connector") == "claude_code"}
-    if not names:
-        return {**row, "connected": False,
-                "detail": f"Not connected. Nothing has reported in {REPORTING_DAYS} days."}
-    last = None
-    for s in _safe(store.event_stats, []) or []:
-        t = _dt(s.get("last_ingest"))
-        if s.get("source") in names and t and (last is None or t > last):
-            last = t
+    # the newest session line the cell holds (TR-1804): no source catalog, no event counters
+    last = _dt(_safe(store.newest_session_line_at, None))
     fresh = last is not None and (now - last).total_seconds() <= REPORTING_DAYS * 86400
     if fresh:
         ago = plain_ago(last, now)

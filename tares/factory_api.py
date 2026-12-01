@@ -8,6 +8,8 @@ from the station's environment (tares/factory.py `may`).
 """
 from __future__ import annotations
 
+from . import read_sets as reads
+
 import asyncio
 import os
 import json
@@ -41,8 +43,9 @@ from .integrations import resolve as integrations_resolve
 from .integrations.review import CREW_REVIEWED_GATES
 from .integrations.types import PRRef, Status
 from .envelope import now_utc
+from .factory_projects import settle_spec
 from .factory_store import MapChanged
-from .host import Host
+from .deps import Deps
 
 CREW_SETTING = "crew_settings"
 CLAUDE_RETRY_SETTING = "crew_claude_retry"   # stations the watch is retrying onto a new Claude Code
@@ -75,9 +78,9 @@ _READS_AT_ONCE = 4
 
 
 def lines_from(read: list[str]) -> str:
-    """Where a response's lines came from (TR-1507): `table`, `archive`, `both`, or `events` (DuckDB).
-    One read says so itself; several say `events` when any of them fell back, `both` when they
-    differ, and `events` when nothing was read."""
+    """Where a response's lines came from (TR-1507): `table`, `archive` or `both`. One read says so
+    itself; several say `both` when they differ, and `events` when nothing was read (or a read said
+    `events`, which none does since the event store went)."""
     kinds = set(read)
     if not kinds or "events" in kinds:
         return "events"
@@ -157,21 +160,10 @@ def projects_with_open_prs(store) -> list[str]:
     """The factory projects with a ticket still open whose pull request is linked and neither
     merged nor closed: the ones the background sync keeps current (TR-1010). Also a project that
     has a ticket in the work with no pull request linked yet and a repo to look in, since only
-    the sync links a `factory/<ref>` branch now (a ticket read no longer does, TR-1474)."""
-    out = []
-    ids = [p["id"] for p in store.list_projects(kind="software_factory")]
-    for uid, tickets in store.tickets_by_project(ids).items():
-        has_repo = any((t.get("pr") or {}).get("repo") for t in tickets)
-        for t in tickets:
-            pr = t.get("pr") or {}
-            if (pr.get("repo") and not pr.get("merged") and pr.get("state") != "closed"
-                    and factory_mod.state_of(t) not in ("merged", "canceled")):
-                out.append(uid)
-                break
-            if has_repo and not pr and t.get("stage") in ("doing", "review", "changes", "blocked"):
-                out.append(uid)
-                break
-    return out
+    the sync links a `factory/<ref>` branch now (a ticket read no longer does, TR-1474). One
+    statement on the pull request table and the tickets' stage and link columns, which answers
+    project ids only, however many finished tickets the cell has (TR-1848)."""
+    return store.pr_sync_projects()
 
 
 async def sync_prs(store, stop: asyncio.Event) -> None:
@@ -219,6 +211,31 @@ async def sync_prs(store, stop: asyncio.Event) -> None:
             raise
         except Exception as e:
             print(f"[tares] memory retry failed: {type(e).__name__}: {e}", flush=True)
+
+
+def note_local_ci(store, uid: str, t: dict, source: str | None = None) -> None:
+    """Checks were recorded on the ticket (TR-1833): for a project whose CI is local, its pull
+    request's row takes the CI state on its head, as the local checks integration gives it now.
+    Nothing for a ticket with no pull request row or no known head, or another CI. Never raises."""
+    pr = (t or {}).get("pr") or {}
+    if not pr.get("repo") or not pr.get("number"):
+        return
+    try:
+        if integrations_resolve.effective("ci", uid, store=store).integration != "local":
+            return
+        row = store.pull_request(pr["repo"], pr["number"])
+        head = str((row or {}).get("head") or pr.get("head") or "")
+        if row is None or not head:
+            return
+        from .integrations.builtin.ci_local import LocalCI
+        got = LocalCI(store, source=source)._state(PRRef(
+            repo=row["repo_name"] or row["repo"], number=int(row["number"]), head=head,
+            base=row.get("base") or "", url=row.get("url") or "", ticket=t["id"],
+            project_uid=uid), [])
+        store.pull_request_seen(row["repo"], int(row["number"]), ci=got.state, ci_head=head)
+    except Exception as e:  # noqa: BLE001 - the checks are recorded whatever happens here
+        print(f"[tares] CI of {t.get('id')}'s pull request not kept: {type(e).__name__}: {e}",
+              flush=True)
 
 
 def merged_fields(t: dict, pr: dict) -> dict:
@@ -304,7 +321,8 @@ async def write_status(store, uid: str, t: dict, stage: str) -> None:
     status = Status(factory_mod.STATUS_OF_STAGE[stage])
     name = ""
     try:
-        name = integrations_resolve.effective("tickets", uid, store=store).integration
+        name = (await asyncio.to_thread(integrations_resolve.effective, "tickets", uid,
+                                        store=store)).integration
         try:
             await _write(store, t, name, status)
         except (ValueError, KeyError) as refused:
@@ -319,7 +337,7 @@ async def write_status(store, uid: str, t: dict, stage: str) -> None:
                 return
     except Exception as e:  # noqa: BLE001 - a status write never fails the route that asked
         print(f"[tares] status write for {t.get('id')} failed: {type(e).__name__}: {e}", flush=True)
-        _keep(store, t, name, status, f"the write failed: {type(e).__name__}")
+        await asyncio.to_thread(_keep, store, t, name, status, f"the write failed: {type(e).__name__}")
 
 
 async def _write(store, t: dict, name: str, status: Status) -> None:
@@ -333,7 +351,7 @@ async def _write(store, t: dict, name: str, status: Status) -> None:
     task.add_done_callback(_WRITING.discard)
     done, _ = await asyncio.wait({task}, timeout=STATUS_WAIT)
     if not done:
-        _keep(store, t, name, status, "the ticket system is slow to answer")
+        await asyncio.to_thread(_keep, store, t, name, status, "the ticket system is slow to answer")
         return
     exc = task.exception()
     if exc is not None:
@@ -404,7 +422,7 @@ def _reread_only(cur: dict, fields: dict) -> bool:
     not ticket activity, and the Projects list's Updated column must not move for it."""
     if set(fields) != {"pr"} or not cur["pr"]:
         return False
-    volatile = {"checked_at": None, "error": None}
+    volatile = {"checked_at": None, "error": None, "updated_at": None}
     return {**cur["pr"], **volatile} == {**fields["pr"], **volatile}
 
 
@@ -455,7 +473,7 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
     if cls is None or not head or not re.match(r"^[0-9a-f]{7,64}$", head):
         return
     if any(r["by"] == name and r["head"] and factory_mod.same_commit(r["head"], head)
-           for r in store.ticket_reviews(t["id"])):
+           for r in await asyncio.to_thread(store.ticket_reviews, t["id"])):
         return                  # the gate has its say on this head: no second call to it
     try:
         v = await cls(store).verdict(PRRef(
@@ -469,6 +487,7 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
     if state not in ("approved", "changes") or (vhead and not factory_mod.same_commit(vhead, head)):
         return
     verdict = "pass" if state == "approved" else "changes"
+    from . import merge_queue       # here: merge_queue imports this module
 
     def write() -> bool:
         cur = store.get_ticket(uid, t["id"])
@@ -483,15 +502,17 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
         if verdict == "pass":
             resolved = {f["label"]: "fixed" for r in store.ticket_reviews(cur["id"])
                         if r["by"] == name for f in r["findings"] if f["state"] == "open"}
-            store.add_review(uid, cur["id"], cur["pr"].get("url"), head, "pass",
-                             f"{title} approved this commit", "", name, [], resolved,
-                             factory_mod.finding_kind, now_utc())
+            rv = store.add_review(uid, cur["id"], cur["pr"].get("url"), head, "pass",
+                                  f"{title} approved this commit", "", name, [], resolved,
+                                  factory_mod.finding_kind, now_utc())
+            merge_queue.climb(store, uid, cur["id"], rv["bounce"])   # a pass clears it (TR-1847)
             return False
         findings = [{"severity": "P2", "file": "", "line": 0, "blocking": True, "text": text}
                     for text in (" ".join(str(x).split())[:2000] for x in (v.findings or [])) if text]
-        store.add_review(uid, cur["id"], cur["pr"].get("url"), head, "changes",
-                         f"{title} asked for changes on this commit", "", name, findings, {},
-                         factory_mod.finding_kind, now_utc())
+        rv = store.add_review(uid, cur["id"], cur["pr"].get("url"), head, "changes",
+                              f"{title} asked for changes on this commit", "", name, findings, {},
+                              factory_mod.finding_kind, now_utc())
+        merge_queue.climb(store, uid, cur["id"], rv["bounce"])       # a bounce (TR-1847)
         reason = summary or f"{title} asked for changes"
         store.update_ticket(cur["id"], stage="changes", stage_reason=reason)
         store.add_ticket_history(cur["id"], uid, "stage", "changes", reason, name, "github",
@@ -499,7 +520,8 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
         return True
 
     if await asyncio.to_thread(write):
-        await write_status(store, uid, store.get_ticket(uid, t["id"]) or t, "changes")
+        await write_status(store, uid, (await asyncio.to_thread(store.get_ticket, uid, t["id"])) or t,
+                           "changes")
 
 
 async def _refresh(store, uid: str) -> None:
@@ -507,23 +529,26 @@ async def _refresh(store, uid: str) -> None:
     by a `factory/<ref>` branch in the project's repos, only when no other project has a ticket
     in the work with that ref in that repo; a merge seen on GitHub marks the ticket merged even
     when the builder did not."""
-    tickets = store.list_tickets(uid)
-    repos = {t["pr"]["repo"] for t in tickets if t["pr"] and t["pr"].get("repo")}
-    if repos:
-        seen = store.factory_branch_prs(repos)
-        for t in tickets:
-            if t["pr"] or t["stage"] not in ("doing", "review", "changes", "blocked"):
-                continue
-            lab = factory_mod.label(t).upper()
-            hit = next(((r, n) for (r, ref), (_, n) in seen.items() if ref == lab), None)
-            if hit and not store.factory_ref_elsewhere(uid, hit[0], factory_mod.label(t)):
-                t["pr"] = {"repo": hit[0], "number": hit[1], "checked_at": None,
-                           "linked_by": "branch"}
-                store.update_ticket(t["id"], pr=t["pr"])
+    def prelude():
+        # the store's part, in a worker thread: the sync runs on the event loop (TR-1830). It reads
+        # the tickets in the work with no pull request and the ones whose pull request is read
+        # again, never every ticket of the project (TR-1848)
+        loose = [t for t in store.tickets_to_link(uid) if not t["pr"]]
+        repos = store.project_pr_repos(uid) if loose else set()
+        if repos:
+            seen = store.factory_branch_prs(repos)
+            for t in loose:
+                lab = factory_mod.label(t).upper()
+                hit = next(((r, n) for (r, ref), (_, n) in seen.items() if ref == lab), None)
+                if hit and not store.factory_ref_elsewhere(uid, hit[0], factory_mod.label(t)):
+                    store.update_ticket(t["id"], pr={"repo": hit[0], "number": hit[1],
+                                                     "checked_at": None, "linked_by": "branch"})
+        linked = [t for t in store.tickets_to_refresh(uid) if t["pr"] and t["pr"].get("repo")]
+        lasts = store.last_reviews([t["id"] for t in linked])
+        gate = outside_gate(store, uid)    # an outside review tool: its verdict is read (TR-857)
+        return linked, lasts, gate
+    linked, lasts, gate = await asyncio.to_thread(prelude)
     sem = asyncio.Semaphore(_READS_AT_ONCE)
-    linked = [t for t in tickets if t["pr"] and t["pr"].get("repo")]
-    lasts = store.last_reviews([t["id"] for t in linked])
-    gate = outside_gate(store, uid)    # an outside review tool: its verdict is read (TR-857)
     await asyncio.gather(*(_refresh_one(store, uid, t, sem, gate, lasts.get(t["id"]))
                            for t in linked), return_exceptions=True)
 
@@ -548,26 +573,34 @@ async def _refresh_one(store, uid: str, t: dict, sem: "asyncio.Semaphore",
         reread = True
     elif not _follows(t, pr, last):
         return               # not read again and nothing to write: skip the re-read below
-    cur = store.get_ticket(uid, t["id"])   # re-read: a set_stage may have run meanwhile
-    if cur is None or not cur["pr"] or (cur["pr"].get("repo"), cur["pr"].get("number")) != (
-            pr.get("repo"), pr.get("number")):
+    def apply():
+        # the store's part, in a worker thread: a refresh runs on the event loop (TR-1830)
+        cur = store.get_ticket(uid, t["id"])   # re-read: a set_stage may have run meanwhile
+        if cur is None or not cur["pr"] or (cur["pr"].get("repo"), cur["pr"].get("number")) != (
+                pr.get("repo"), pr.get("number")):
+            return None, None
+        fields: dict = {"pr": pr} if pr is not t["pr"] else {}
+        fields.update(merged_fields(cur, pr))
+        # new commits after the reviewer asked for changes: it is back in review (TR-444)
+        standing = factory_mod.standing_round(store.ticket_reviews(cur["id"]))
+        if (not fields.get("stage") and cur["stage"] == "changes" and standing and pr.get("head")
+                and not verdict_now({"pr": pr}, standing)["current"]):
+            fields["stage"] = "review"
+            store.add_ticket_history(cur["id"], uid, "stage", "review",
+                                     "new commits pushed after the verdict", "github", "github",
+                                     now_utc())
+        if fields:
+            store.update_ticket(cur["id"], touch=not _reread_only(cur, fields), **fields)
+        if fields.get("stage") == "merged":
+            store.add_ticket_history(cur["id"], uid, "stage", "merged",
+                                     "GitHub shows the pull request merged", "github", "github",
+                                     now_utc())
+        return cur, fields
+    async with sem:      # a project's PRs hold at most this many of the loop's worker threads,
+        cur, fields = await asyncio.to_thread(apply)   # so a request's store call finds one free
+    if cur is None:
         return
-    fields: dict = {"pr": pr} if pr is not t["pr"] else {}
-    fields.update(merged_fields(cur, pr))
-    # new commits after the reviewer asked for changes: it is back in review (TR-444)
-    standing = factory_mod.standing_round(store.ticket_reviews(cur["id"]))
-    if (not fields.get("stage") and cur["stage"] == "changes" and standing and pr.get("head")
-            and not verdict_now({"pr": pr}, standing)["current"]):
-        fields["stage"] = "review"
-        store.add_ticket_history(cur["id"], uid, "stage", "review",
-                                 "new commits pushed after the verdict", "github", "github",
-                                 now_utc())
-    if fields:
-        store.update_ticket(cur["id"], touch=not _reread_only(cur, fields), **fields)
     if fields.get("stage") == "merged":
-        store.add_ticket_history(cur["id"], uid, "stage", "merged",
-                                 "GitHub shows the pull request merged", "github", "github",
-                                 now_utc())
         await write_status(store, uid, cur, "merged")
     elif (watch and reread and (fields.get("stage") or cur["stage"]) == "review"
           and pr.get("state") == "open"):
@@ -618,7 +651,7 @@ def commands_for(store, uid: str, t: dict, source: str) -> tuple[list[dict] | No
     return commands, since
 
 
-def review_state(h: Host, uid: str, t: dict, source: str) -> dict:
+def review_state(h: Deps, uid: str, t: dict, source: str) -> dict:
     """What a ticket's full view adds for review (TR-440..444): its checks matched against the
     recording, the challenger's layer, the review rounds, and whether the last verdict counts.
 
@@ -691,7 +724,7 @@ def project_progress(store, uid: str, tickets: list[dict] | None = None,
             "milestone": current, "progress": factory_mod.progress(tickets)}
 
 
-def own_crew_ids(h: Host, crews) -> set[str]:
+def own_crew_ids(h: Deps, crews) -> set[str]:
     """The ids of those of `crews` (rows of store.list_crews) that are the caller's own (TR-1704):
     a station's owner reads every session of it. They are the crews of the caller's person; a
     credential with no person owns none, not even those filed under `local`. With auth off there
@@ -705,7 +738,7 @@ def own_crew_ids(h: Host, crews) -> set[str]:
     return {c["id"] for c in crews if me and c["person_id"] == me}
 
 
-def unread_sessions(h: Host, sessions: list[str]) -> set[str]:
+def unread_sessions(h: Deps, sessions: list[str]) -> set[str]:
     """Those of `sessions` the caller must not read (TR-1710): they worked in a project the
     caller cannot see and belong to no crew of theirs (store.unread_among)."""
     hidden = h.hidden_ids()
@@ -714,7 +747,7 @@ def unread_sessions(h: Host, sessions: list[str]) -> set[str]:
     return h.store.unread_among(sessions, hidden, own_crew_ids(h, h.store.list_crews()))
 
 
-def readable_layer(h: Host, layer: dict, events: list[dict]) -> dict:
+def readable_layer(h: Deps, layer: dict, events: list[dict]) -> dict:
     """The challenger's layer `layer`, made from all of `events`, with the findings the caller may
     read (TR-1724): an open or fixed finding whose title a review in a session they can open
     carries, and the waivers such sessions recorded. Rounds, verdict, clean and sha stay as all
@@ -757,7 +790,7 @@ def tickets_of(tickets: list, projects: list[dict], shut) -> list:
     return [t for t in tickets if str(t).rsplit(" ", 1)[0] in names]
 
 
-def root_offers(h: Host, offers: list[dict], hidden, projects: list[dict]) -> list[dict]:
+def root_offers(h: Deps, offers: list[dict], hidden, projects: list[dict]) -> list[dict]:
     """`offers` as the root caller reads them (TR-1713): every one, its text as stored. A ticket
     is left out when its name is that of a project in `hidden`, or of a deleted private project
     while no project has the name (TR-1708)."""
@@ -774,7 +807,7 @@ def root_offers(h: Host, offers: list[dict], hidden, projects: list[dict]) -> li
     return [{**o, "tickets": [t for t in o.get("tickets") or [] if kept(t)]} for o in offers]
 
 
-def readable_offers(h: Host, offers: list[dict], hidden, projects=None) -> list[dict]:
+def readable_offers(h: Deps, offers: list[dict], hidden, projects=None) -> list[dict]:
     """The rule offers `offers` for a caller who cannot see the projects in `hidden` (TR-1713),
     from those of the other projects. The root caller (the cell's root token, or auth off) reads
     them as root_offers says. Anyone else gets each with the tickets whose recorded name is a
@@ -816,10 +849,11 @@ def blank_session(row: dict) -> None:
         row["model"] = None
 
 
-def register(app, store, h: Host) -> SimpleNamespace:
-    """Add the crew's routes. `h` is the daemon's Host (tares/host.py), which documents the helpers
+def register(app, h: Deps) -> SimpleNamespace:
+    """Add the crew's routes. `h` is the daemon's Deps (tares/deps.py), which documents the helpers
     it carries: err, project_or_404, by, current_person, is_admin, area_owner and the rest. Returns
     the crew readers the home page shares."""
+    store = h.store
 
     def deny(request: Request, action: str) -> None:
         why = factory_mod.may(caller(request), action)
@@ -1073,6 +1107,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
         return g
 
     @app.get("/api/grants")
+    @reads.route(reads.OPEN)
     def get_grants(request: Request, project: str = ""):
         """The grants for every project (`all`) and, with `project`, that project's own, as
         markdown (what the docs hold), and `grants`: the team grants, that project's and the
@@ -1473,20 +1508,20 @@ def register(app, store, h: Host) -> SimpleNamespace:
         return o.owns_all(me) or me in o.project(p)
 
     def my_projects(request: Request) -> set[str] | None:
-        """The projects the caller's person leads or holds a ticket assignment in, or None when
-        nothing narrows the list: the system credential, or a key with no person (a project key)."""
+        """The projects the caller's person leads or was added to (TR-1845), or None when nothing
+        narrows the list: the system credential, or a key with no person (a project key)."""
         if h.is_system(request) or not h.current_person(request):
             return None
         return projects_of(h.current_person(request)["id"])
 
     def projects_of(me: str) -> set[str]:
-        """The projects person `me` owns or owns a ticket in (my_projects' rule): one read of the
-        people, the projects and their tickets."""
+        """The projects person `me` leads (`leads`: an admin also has the ones with no lead) or is
+        a member of (is_project_member's rule), my_projects' rule. Holding a ticket in a project
+        does not make it theirs: its lead adds them (TR-1845). Reads the people, the projects and
+        the member rows, never a ticket."""
         o = owners_mod.Owners(store)
-        ps = store.list_projects()
-        tickets = store.tickets_by_project([p["id"] for p in ps])
-        return {p["id"] for p in ps
-                if leads(p, me, o) or any(is_mine(t, me, p, o) for t in tickets.get(p["id"]) or [])}
+        on = store.member_projects(me)
+        return {p["id"] for p in store.list_projects() if p["id"] in on or leads(p, me, o)}
 
     def crews_of(rows: list[dict]) -> list[dict]:
         """The stations (as `stations()` lists them) grouped by crew, the crew seen last first."""
@@ -1517,6 +1552,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
         return rows[0]
 
     @app.get("/api/crew")
+    @reads.route(reads.OPEN)
     def get_crew(request: Request, mine: bool = False):
         """The crews (TR-628): one per person, crew name and machine, each with its stations (the
         current session and state, `earlier_count` and the 5 most recent earlier sessions that
@@ -1627,61 +1663,74 @@ def register(app, store, h: Host) -> SimpleNamespace:
         """What belongs to person `me` ({id, name}) as GET /api/crew/my-work gives it: `ready`,
         `in_progress`, `bouncing`, `led_projects`, `desk` and `spec_questions`, leaving out the projects in
         `hidden`. `want` (a project id) keeps only that project's spec questions. `detail` adds,
-        to each led project, its `project_id` and `milestones` ([{id, name, checks, since}]) for
-        the home page; the route does not ask for it."""
+        to each led project, its `project_id` and `milestones` ([{id, name, checks, since}], since
+        when it was done) for the home page; the route does not ask for it.
+
+        Each part reads only the person's own rows (TR-1847): their open tickets of the projects
+        the crew has and those tickets' dependencies by id, the working docs of the ones a station
+        holds, the done milestones not yet accepted of the projects they lead, and their open desk
+        items and spec questions. No ticket history, no review and no other person's ticket."""
         from . import merge_queue       # here: merge_queue imports this module
         o = owners_mod.Owners(store)    # one read of the people for every check below
-        ready, doing, led, bouncing = [], [], [], []
-        for uid in store.handed_over_projects(finished=False, taken=False):
-            p = store.get_project(uid)
-            if p is None or uid in hidden:
-                continue
-            tickets = store.list_tickets(uid)
-            notes = None    # the working docs' last edits, read once a project has a held ticket
-            wait = factory_mod.readiness(tickets)
-            for t in tickets:
-                if not is_mine(t, me["id"], p, o) or factory_mod.finished(t):
-                    continue
-                if t["holder"]:
-                    if notes is None:
-                        notes = {d["id"]: d["updated_at"] for d in store.list_docs(uid, "working")}
-                    news = [d for d in (as_utc(t.get("updated_at")), as_utc(notes.get(t.get("working_doc")))) if d]
-                    doing.append({"project": p["name"], "ticket": factory_mod.label(t),
-                                  "title": t["title"], "holder": t["holder"],
-                                  "stage": t["stage"] or "", "head": (t.get("pr") or {}).get("head") or "",
-                                  "updated_at": max(news).isoformat() if news else None})
-                elif wait[t["id"]]["ready"]:
-                    ready.append({"project": p["name"], "ticket": factory_mod.label(t),
+        everything = o.owns_all(me["id"])
+        projects = {p["id"]: p for p in store.list_projects()}
+        crew = [u for u in store.handed_over_projects(finished=False, taken=False)
+                if u in projects and u not in hidden]
+        order = {u: i for i, u in enumerate(crew)}
+        led = [u for u in crew if leads(projects[u], me["id"], o)]
+        private = [u for u in led if projects[u].get("scope") == "private"]
+        rows = store.open_tickets_of(None if everything else me["id"], crew, led, private)
+        rows = [(t, b) for t, b in rows if is_mine(t, me["id"], projects[t["project"]], o)]
+        rows.sort(key=lambda x: order[x[0]["project"]])      # stable: each project in its list's order
+        # what an unheld ticket depends on, by id: only those rows, kept to its own project as before
+        deps = {d for t, _ in rows if not t["holder"] for d in t.get("depends_on") or []}
+        got = {x["id"]: x for x in store.tickets_by_ids(deps, always=True)}   # one statement, whatever they depend on
+        notes = store.working_doc_edits([(t["project"], t.get("working_doc")) for t, _ in rows if t["holder"]])
+        ready, doing, bouncing = [], [], []
+        for t, b in rows:
+            name = projects[t["project"]]["name"]
+            if t["holder"]:
+                news = [d for d in (as_utc(t.get("updated_at")),
+                                    as_utc(notes.get((t["project"], t.get("working_doc"))))) if d]
+                doing.append({"project": name, "ticket": factory_mod.label(t),
+                              "title": t["title"], "holder": t["holder"],
+                              "stage": t["stage"] or "", "head": (t.get("pr") or {}).get("head") or "",
+                              "updated_at": max(news).isoformat() if news else None})
+            else:
+                mine = [got[d] for d in t.get("depends_on") or [] if d in got and got[d]["project"] == t["project"]]
+                if factory_mod.readiness([t, *mine])[t["id"]]["ready"]:
+                    ready.append({"project": name, "ticket": factory_mod.label(t),
                                   "title": t["title"], "repo": t.get("repo") or ""})
-                step = merge_queue.ladder_step(store, t["id"])
-                if step:
-                    bouncing.append({
-                        "project": p["name"], "ticket": factory_mod.label(t), "title": t["title"],
-                        "holder": t["holder"] or "", "stage": t["stage"] or "",
-                        "count": merge_queue.bounces(store, t["id"]), "ladder": step,
-                        "reason": merge_queue.last_bounce_reason(store, t["id"])})
-            if leads(p, me["id"], o):
-                ms, full = [], []
-                for m in store.list_milestones(uid):
-                    mine = [t for t in tickets if t["milestone"] == m["id"]
-                            and t["status"] != "canceled"]
-                    if mine and all(factory_mod.delivered(t) for t in mine):
-                        ms.append(m["name"])
-                        full.append({"id": m["id"], "name": m["name"], "checks": len(m["checks"]),
-                                     "since": max((t["updated_at"] for t in mine
-                                                   if t.get("updated_at")), default=None)
-                                     or m["updated_at"]})
-                led.append({"project": p["name"], "milestones_ready_to_check": ms,
-                            **({"project_id": uid, "milestones": full} if detail else {})})
+            if b["step"] >= merge_queue.LADDER[0]:
+                bouncing.append({
+                    "project": name, "ticket": factory_mod.label(t), "title": t["title"],
+                    "holder": t["holder"] or "", "stage": t["stage"] or "",
+                    "count": b["count"], "ladder": b["step"], "reason": merge_queue._first_line(b["reason"])})
+        to_check = store.milestones_to_check(led)
+        led_out = []
+        for uid in led:
+            ms = to_check.get(uid) or []
+            led_out.append({"project": projects[uid]["name"], "milestones_ready_to_check": [m["name"] for m in ms],
+                            **({"project_id": uid, "milestones": [
+                                {"id": m["id"], "name": m["name"], "checks": len(m["checks"]),
+                                 "since": m["done_at"]} for m in ms]} if detail else {})})
+        if everything:
+            open_desk = store.open_desk_for(None, [], [], False)
+        else:
+            owned = [u for u, p in projects.items() if leads(p, me["id"], o)]
+            open_desk = store.open_desk_for(
+                me["id"], owned, [u for u in owned if projects[u].get("scope") == "private"],
+                me["id"] in o.project(None))
         desk = [{k: d[k] for k in ("label", "project_name", "question", "options", "recommendation",
                                    "why", "context", "blocks", "tickets", "blocking", "created_at")}
-                for d in map(desk_out, store.list_desk("open"))
+                for d in map(desk_out, open_desk)
                 if d["project"] not in hidden and desk_is_mine(d, me["id"], o)]
         asked = team_mod.get().open_questions_for(team_reader(), me["id"], hidden, want)
-        return {"ready": ready, "in_progress": doing, "bouncing": bouncing, "led_projects": led,
+        return {"ready": ready, "in_progress": doing, "bouncing": bouncing, "led_projects": led_out,
                 "desk": desk, "spec_questions": asked}
 
     @app.get("/api/crew/my-work")
+    @reads.route(reads.HANDED)
     def my_work(request: Request, crew: str | None = None, project: str | None = None):
         """What belongs to the caller's person (TR-633), across the projects that have an open
         hand-over and that the caller can see: `ready` (their tickets that can start),
@@ -1689,9 +1738,10 @@ def register(app, store, h: Host) -> SimpleNamespace:
         `updated_at`, the later of the ticket's last change and its working doc's, so a stage change or a
         check; a ticket with no assignee is its project
         lead's, or `local`'s when the project has no lead), `bouncing` (those of them that came
-        back from review three or more times, each with `count`, `ladder` (3 or 5) and the last
-        `reason`; TR-1092), and `led_projects` with the milestones
-        whose tickets are all delivered. `desk` is the open desk items addressed to them (TR-634);
+        back from review three or more times since their last pass, each with `count`, `ladder` (3
+        or 5) and the last `reason`, as the ticket keeps them; TR-1092, TR-1847), and `led_projects`
+        with the milestones that are done and not accepted yet (TR-1847). Only the projects handed
+        to a crew count, not one a person builds in their own session. `desk` is the open desk items addressed to them (TR-634);
         `spec_questions` is the open questions a spec asked of them (TR-636), in any project they
         can see, finished or not; `project` (an id or a name) keeps only that project's, and one
         that does not exist, or that the caller cannot see, answers 404. Question numbers restart
@@ -1727,7 +1777,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
 
     def team_home(request: Request, now=None, stations=None) -> dict:
         """The team part of GET /api/home for the caller's person (TR-739), or {} on a cell of
-        one person: see the team interface. It reads what this module holds; the route stays in daemon.py."""
+        one person: see the team interface. It reads what this module holds; the route is in tares/routes/home.py."""
         return team_mod.get().team_home(team_reader(), request, now or now_utc(), stations)
 
     def project_waiting(request: Request, uid: str, now=None) -> dict | None:
@@ -1762,22 +1812,24 @@ def register(app, store, h: Host) -> SimpleNamespace:
         """`tickets` ({project: tickets}) kept to the caller's person on a team cell."""
         return team_mod.get().own_tickets(team_reader(), request, tickets, projects)
 
-    def team_projects(request: Request, open_ps: list, tickets: dict, rows: list, which: str,
-                      now=None, waiting: list | None = None) -> dict:
-        """The team's version of the home's `projects` (TR-739): lead, members, scope, what is
-        the caller's, the Mine and Team counts; {} on a cell of one person."""
-        return team_mod.get().team_projects(team_reader(), request, open_ps, tickets, rows, which,
-                                            now or now_utc(), waiting or [])
-
     @app.get("/api/crew/projects")
-    def crew_projects(request: Request, crew: str | None = None):
-        """The projects handed to the crew, oldest hand-over first: each with its repos (the
-        folder on the crew's machine and the GitHub name), the autonomy it was handed over at
-        when stricter than the crew's, its tickets by stage, the milestone it is on, and which
-        tickets each repo has. The orchestrator works from this list (TR-462). A person's key
-        sees the projects the person leads or holds a ticket in; the system credential sees all
-        (TR-633). A repo's `path` is the folder the asking crew (`crew`, else X-Tares-Crew)
-        handed over, else the first one handed over (TR-1222)."""
+    def crew_projects(request: Request, crew: str | None = None, progress: bool = False):
+        """The projects handed to the crew, oldest hand-over first, with what the crew reads every
+        minute (TR-1846): each project's id, name, `autonomy` (the one it was handed over at, when
+        stricter than the crew's), `handed_over_at`, `handed_over_by`, `handed_over_person`, and
+        its `repos` from the hand-over (the folder on the crew's machine as `path` and the GitHub
+        name). `releasing` lists the projects the person took back (TR-520) that the orchestrator
+        has not released yet, each with its `takeover`, `repos` and the stations that still hold
+        its tickets (`holders`). The orchestrator works from this list (TR-462). A person's key sees
+        the projects the person leads or was added to (TR-1845); the system credential sees all
+        (TR-633). A repo's `path` is the folder the asking crew (`crew`, else X-Tares-Crew) handed
+        over, else the first one handed over (TR-1222).
+
+        `progress=1` (what `tares factory status` asks) adds to each project `tickets_done` and
+        `tickets_total` (canceled ones count as done) and `milestone`, the first milestone with
+        tickets that is not done ({name, done, total}; null when none is left), from one count of
+        the tickets and the milestones' stored done time (TR-1839). Without it no ticket is read,
+        but for the distinct holders of the projects being released."""
         try:
             key = factory_mod.crew_key(person_of(request), crew_name_of(request, crew))
         except ValueError as e:
@@ -1787,41 +1839,41 @@ def register(app, store, h: Host) -> SimpleNamespace:
         mine = my_projects(request)
         names = {u: n for u, n in names.items()
                  if u not in hidden and (mine is None or u in mine)}
-        active = store.handed_over_projects(finished=False, taken=False)
-        finished = store.handed_over_projects(finished=True)
-        # every listed project's tickets in one query, shared by progress and repos
-        tk = store.tickets_by_project(sorted({u for u in [*active, *finished] if u in names}))
+        hos = store.handovers_by_project([u for u in store.handed_over_projects() if u in names])
+        active = [u for u in store.handed_over_projects(finished=False, taken=False) if u in hos]
         out = []
         for uid in active:
-            if uid not in names:
-                continue
-            ho = store.get_handover(uid) or {}
-            out.append({"id": uid, "name": names[uid], **project_progress(store, uid, tk[uid]),
-                        "repos": repo_rows(uid, factory_mod.own_paths(ho.get("repos") or [], key),
-                                           tk[uid]),
+            ho = hos[uid]
+            out.append({"id": uid, "name": names[uid],
+                        "repos": factory_mod.own_paths(ho.get("repos") or [], key),
                         "autonomy": ho.get("autonomy"), "handed_over_at": ho.get("at"),
                         "handed_over_by": ho.get("by_label") or ho.get("by"),
                         "handed_over_person": ho.get("person")})
         out.sort(key=lambda p: str(p["handed_over_at"] or ""))
-        done = []
-        for uid in finished:
-            if uid in names:
-                ho = store.get_handover(uid) or {}
-                done.append({"id": uid, "name": names[uid], **project_progress(store, uid, tk[uid]),
-                             "finished": ho.get("finished")})
-        done.sort(key=lambda p: str((p["finished"] or {}).get("at") or ""), reverse=True)
-        releasing = []
-        for uid in store.handed_over_projects(finished=False, taken=True):
-            ho = store.get_handover(uid) or {}
-            if uid in names and not (ho.get("takeover") or {}).get("released_at"):
-                releasing.append({"id": uid, "name": names[uid], "takeover": ho["takeover"],
-                                  "repos": factory_mod.own_paths(ho.get("repos") or [], key),
-                                  "holders": sorted({t["holder"] for t in store.list_tickets(uid)
-                                                     if t["holder"]})})
-        return {"projects": out, "finished": done, "releasing": releasing, "now": now_utc()}
+        if progress and out:
+            ids = [p["id"] for p in out]
+            counts, milestones = store.ticket_counts(ids), store.milestones_in(ids)
+            for p in out:
+                by = counts.get(p["id"]) or {}
+                current = None
+                for m in milestones.get(p["id"]) or []:
+                    done, total = by.get(m["id"], (0, 0))
+                    if total and not m.get("done_at"):
+                        current = {"name": m["name"], "done": done, "total": total}
+                        break
+                p.update(tickets_done=sum(d for d, _ in by.values()),
+                         tickets_total=sum(n for _, n in by.values()), milestone=current)
+        taken = [u for u in store.handed_over_projects(finished=False, taken=True)
+                 if u in hos and not (hos[u].get("takeover") or {}).get("released_at")]
+        holders = store.ticket_holders(taken) if taken else {}
+        releasing = [{"id": uid, "name": names[uid], "takeover": hos[uid]["takeover"],
+                      "repos": factory_mod.own_paths(hos[uid].get("repos") or [], key),
+                      "holders": holders.get(uid, [])} for uid in taken]
+        return {"projects": out, "releasing": releasing, "now": now_utc()}
 
     SINCE_MAX = 1000   # lines a refresh from `since` reads at most (TR-1177)
     @app.get("/api/crew/{name}")
+    @reads.route(reads.STATION, "name")
     def get_station(name: str, request: Request, recent: int = 30,
                           crew: str | None = None, conversation: int = 0, before: int | None = None,
                           since: int | None = None):
@@ -1836,10 +1888,11 @@ def register(app, store, h: Host) -> SimpleNamespace:
         st = pick_station(name, request, crew)
         held = []
         hidden = h.hidden_ids()
+        mine = store.tickets_held_by(name)       # one read at the station's scope (TR-1828)
         for p in store.list_projects():
             if p["id"] in hidden:
                 continue
-            for t in store.list_tickets(p["id"]):
+            for t in mine.get(p["id"], []):
                 if t["holder"] == name:
                     held.append({"project": p["id"], "project_name": p["name"],
                                  "ticket": factory_mod.label(t), "title": t["title"],
@@ -1903,7 +1956,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
         reason = " ".join(str((body or {}).get("reason") or "").split())[:100] or "marked ended"
         if (store.session_state(st["session"]) or {}).get("state") != "ended":
             store.set_session_state(st["session"], "ended", reason, now_utc(), force=True)
-            factory_home.clear_cache()   # the Crew page shows it ended on the next read
+            factory_home.clear_cache()   # Home shows it ended on the next read
         row = (st["crew_id"], st["name"])
         return next(s for s in stations() if (s["crew_id"], s["name"]) == row)
 
@@ -1944,6 +1997,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
 
     # ── the crew on a project, and the hand-over (TR-422, TR-425) ─────────────
     @app.get("/api/projects/{uid}/crew")
+    @reads.route(reads.PROJECT, "uid")
     def get_project_crew(uid: str):
         """The stations that worked on this project (builders started for it among them), and
         when it was handed to the crew."""
@@ -2057,6 +2111,8 @@ def register(app, store, h: Host) -> SimpleNamespace:
                 t = ticket_or_404(uid, t["id"])
             was = t["stage"]
             store.update_ticket(t["id"], **fields)
+            if checks and fields.get("pr"):     # the row is there only now: its CI too
+                note_local_ci(store, uid, ticket_or_404(uid, t["id"]), h.cc_source())
             by, role = who(request, body)
             store.add_ticket_history(t["id"], uid, "stage", stage, reason, by, role or None,
                                      now_utc(), person_of(request))
@@ -2106,7 +2162,8 @@ def register(app, store, h: Host) -> SimpleNamespace:
             "Say what the crew should do so it can continue",
             "The station holding it cannot continue without a person.",
             f"What happens to {label}", [label], True, station or by or "the crew", [], now_utc(),
-            station or None, None, person_of(request), desk_target(request, None, uid, [label]))
+            station or None, None, person_of(request), desk_target(request, None, uid, [label]),
+            *store.crew_of_station(station, person_of(request)))
 
     def unstuck_on_desk(uid: str, t: dict, stage: str) -> None:
         """The ticket moved on: the item its block filed has nothing left to ask. Items a person
@@ -2116,6 +2173,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
             store.close_desk_item(d["id"], "withdrawn", f"{label} moved on to {stage}", now_utc())
 
     @app.get("/api/projects/{uid}/tickets/{ref}/messages")
+    @reads.route(reads.PROJECT, "uid")
     def ticket_messages(uid: str, ref: str):
         """The crew's protocol messages ([TF:<TYPE>]) that name this ticket, oldest first, from
         the recorded SendMessage calls (TR-429)."""
@@ -2252,6 +2310,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
                 body_now = factory_mod.add_check_to_doc(body_now, line)
             doc_id = store.create_doc(uid, "working", f"Working: {t['title']}", body_now, by=by)
             store.update_ticket(t["id"], working_doc=doc_id)
+        note_local_ci(store, uid, t, h.cc_source())
         return lines, doc_id
 
     @app.post("/api/projects/{uid}/tickets/{ref}/checks", status_code=201)
@@ -2272,8 +2331,8 @@ def register(app, store, h: Host) -> SimpleNamespace:
         """{text}: one dated line in the project's memory (made with the first line). The Tares
         doc takes it first; the cell's memory integration, when it is not Tares, takes it next,
         and `pending` is true when that one did not and the line waits for a retry."""
-        h.project_or_404(uid)
-        by, _ = who(request, body)
+        await asyncio.to_thread(h.project_or_404, uid)
+        by, _ = await asyncio.to_thread(who, request, body)
         said = str(body.get("text") or "").strip()
         try:
             res = await memory_route.write(
@@ -2281,15 +2340,18 @@ def register(app, store, h: Host) -> SimpleNamespace:
                 by=by)
         except docs_mod.DocError as e:
             h.err(e)
-        h.ensure_globals(uid)
-        return {"id": res["doc_id"], "added": res["added"], "pending": res["pending"],
-                "body": store.get_doc(uid, res["doc_id"])["body"]}
+
+        def answer():
+            h.ensure_globals(uid)
+            return {"id": res["doc_id"], "added": res["added"], "pending": res["pending"],
+                    "body": store.get_doc(uid, res["doc_id"])["body"]}
+        return await asyncio.to_thread(answer)
 
     @app.get("/api/projects/{uid}/recall")
     async def recall(uid: str, q: str = "", limit: int = 10):
         """The lines of the project's memory and the shared memory that share words with `q`,
         best first, each prefixed [project] or [shared]: {lines, integration, note}."""
-        h.project_or_404(uid)
+        await asyncio.to_thread(h.project_or_404, uid)
         if not q.strip():
             h.err(ValueError("say what to recall: q is a question or a few words"))
         return await memory_route.recall(store, uid, q, limit)
@@ -2377,6 +2439,8 @@ def register(app, store, h: Host) -> SimpleNamespace:
         r = store.add_review(uid, t["id"], (t["pr"] or {}).get("url"), head, verdict, verified,
                              not_verified, by, findings, resolved, factory_mod.finding_kind,
                              now_utc(), person_of(request))
+        from . import merge_queue       # here: merge_queue imports this module
+        merge_queue.climb(store, uid, t["id"], r["bounce"])     # a bounce, or a pass that clears it (TR-1847)
         repo = (t["pr"] or {}).get("repo")
         if repo:
             offer_rules(repo)
@@ -2450,6 +2514,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
         return queue(keep, outside=True)
 
     @app.get("/api/review-queue")
+    @reads.route(reads.OPEN)
     def review_queue(request: Request, mine: bool = False):
         """Tickets in review across every project: those blocking their milestone first, then
         the longest waiting (TR-444). `mine=1` keeps the caller's person's tickets (assigned to
@@ -2475,14 +2540,19 @@ def register(app, store, h: Host) -> SimpleNamespace:
         request no ticket has, or a read that fails is `ready` false with a reason, not an
         error. A crew station may read this; nothing is merged."""
         parsed = factory_github.parse_pr(pr)
-        t = store.ticket_for_pr(*parsed) if parsed else None
-        if t is not None:
-            try:
-                h.project_or_404(t["project"])
-            except HTTPException:
-                # a private project the caller is not on answers like a PR no ticket has, so the
-                # reply does not say which PRs it tracks
-                return merge_ready_mod.no_ticket(*parsed)
+
+        def seen() -> bool:
+            t = store.ticket_for_pr(*parsed) if parsed else None
+            if t is not None:
+                try:
+                    h.project_or_404(t["project"])
+                except HTTPException:
+                    return False
+            return True
+        if not await asyncio.to_thread(seen):
+            # a private project the caller is not on answers like a PR no ticket has, so the
+            # reply does not say which PRs it tracks
+            return merge_ready_mod.no_ticket(*parsed)
         return await merge_ready_mod.merge_ready(store, pr, source=h.cc_source())
 
     @app.get("/api/factory/release-ready")
@@ -2495,7 +2565,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
         if not project.strip():
             return {"ready": False, "reasons": ["Name the project to check"], "warnings": [],
                     "guardrails": []}
-        p = h.project_or_404(h.resolve_project(project.strip()))
+        p = await asyncio.to_thread(lambda: h.project_or_404(h.resolve_project(project.strip())))
         if not commit.strip():
             return {"ready": False, "reasons": ["Name the commit to ship"], "warnings": [],
                     "guardrails": []}
@@ -2609,17 +2679,18 @@ def register(app, store, h: Host) -> SimpleNamespace:
                 "max_chars": factory_mod.MAP_MAX_CHARS, "history": store.repo_map_history(name, 5)}
 
     @app.get("/api/projects/{uid}/tickets/{ref}/brief")
+    @reads.route(reads.PROJECT, "uid")
     async def review_brief(uid: str, ref: str, head: str = "", known_map: str = ""):
         """Everything the reviewer needs for one review, as markdown (TR-445). `known_map` is the
         repo map version the reviewer already read: an unchanged map comes as one line."""
-        p = h.project_or_404(uid)
-        t = ticket_or_404(uid, ref)
+        p = await asyncio.to_thread(h.project_or_404, uid)
+        t = await asyncio.to_thread(ticket_or_404, uid, ref)
         with metrics.bind_route("brief"):
             with metrics.step("pr_refresh"):
                 if await refresh_pr(store, uid, t):    # this ticket's pull request only (TR-1474)
-                    t = ticket_or_404(uid, ref)
+                    t = await asyncio.to_thread(ticket_or_404, uid, ref)
             with metrics.step("render"):    # what the phases inside brief_md leave over
-                return {"brief": brief_md(p, t, head.strip(), known_map.strip())}
+                return {"brief": await asyncio.to_thread(brief_md, p, t, head.strip(), known_map.strip())}
 
     def brief_md(p: dict, t: dict, head: str, known_map: str = "") -> str:
         with metrics.step("ticket_read"):
@@ -2722,25 +2793,26 @@ def register(app, store, h: Host) -> SimpleNamespace:
 
     # ── the builder brief: one read at the start of a ticket and after a revive (TR-683) ──
     @app.get("/api/projects/{uid}/tickets/{ref}/builder-brief")
+    @reads.route(reads.PROJECT, "uid")
     async def builder_brief(uid: str, ref: str, request: Request, start: bool = False):
         """Everything a builder needs to start or resume one ticket, as markdown. `start` also
         moves a ticket that has not been started (no stage, or todo, and not done or canceled) to doing; a ticket already
         past that (review, changes, blocked, merged) keeps its stage."""
-        p = h.project_or_404(uid)
-        t = ticket_or_404(uid, ref)
+        p = await asyncio.to_thread(h.project_or_404, uid)
+        t = await asyncio.to_thread(ticket_or_404, uid, ref)
         with metrics.bind_route("builder_brief"):
             with metrics.step("pr_refresh"):
                 if await refresh_pr(store, uid, t):    # this ticket's pull request only (TR-1474)
-                    t = ticket_or_404(uid, ref)
+                    t = await asyncio.to_thread(ticket_or_404, uid, ref)
             note = ""
             if start and (t["stage"] or "todo") == "todo" and not factory_mod.finished(t):
                 try:
                     await set_stage(uid, ref, request, {"stage": "doing"})
                 except HTTPException as e:
                     note = f"Could not move the ticket to doing: {e.detail}\n\n"
-                t = ticket_or_404(uid, ref)
+                t = await asyncio.to_thread(ticket_or_404, uid, ref)
             with metrics.step("render"):    # what the phases inside builder_brief_md leave over
-                return {"brief": note + builder_brief_md(p, t)}
+                return {"brief": note + await asyncio.to_thread(builder_brief_md, p, t)}
 
     def builder_brief_md(p: dict, t: dict) -> str:
         uid, lab = p["id"], factory_mod.label(t)
@@ -2889,7 +2961,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
 
         if decision == "reject":
             store.decide_rule_proposal(pid, "rejected", None, now_utc())
-            factory_home.clear_cache()   # the Crew page reads again right after
+            factory_home.clear_cache()
             return decided()
         if decision != "accept":
             h.err(KeyError("accept or reject"), 404)
@@ -2999,12 +3071,20 @@ def register(app, store, h: Host) -> SimpleNamespace:
         by, _ = who(request, body)
         to = desk_target(request, body.get("to"), uid, tickets)
         stuck = [x for lb in tickets for x in stuck_items(uid, lb)]
+        station = station or next((x["station"] for x in stuck if x.get("station")), None)
+        asked_by = str(body.get("asked_by") or by)[:120]
+        # the crew whose station asks, and its person, kept on the item (TR-1835)
+        try:
+            crew_name = crew_name_of(request)
+        except ValueError:
+            crew_name = None
+        crew_id, crew_person = store.crew_of_station(station or caller(request)["station"] or asked_by,
+                                                     person_of(request), crew_name)
         d = store.add_desk_item(uid, q, ctx, opts, rec, why,
                                 " ".join(str(body.get("blocks") or "").split())[:300], tickets,
-                                bool(body.get("blocking")), str(body.get("asked_by") or by)[:120],
-                                asm, now_utc(), station or next((x["station"] for x in stuck
-                                                                 if x.get("station")), None),
-                                command, person_of(request), to)
+                                bool(body.get("blocking")), asked_by,
+                                asm, now_utc(), station, command, person_of(request), to,
+                                crew_id, crew_person)
         for x in stuck:     # the station's own question says more than "is stuck"
             store.close_desk_item(x["id"], "withdrawn", f"asked in {d['label']}", now_utc())
         return desk_out(d)
@@ -3031,6 +3111,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
         return desk_out(d)
 
     @app.get("/api/desk")
+    @reads.route(reads.OPEN)
     def desk_list(request: Request, state: str = "open", project: str = "",
                         mine: bool = False):
         """The desk, blockers first, then oldest. `mine=1` keeps the items addressed to the
@@ -3046,6 +3127,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
                          if d["project"] not in hidden and (me is None or desk_is_mine(d, me, o))]}
 
     @app.get("/api/desk/answered")
+    @reads.route(reads.OPEN)
     def desk_answered(request: Request, since: str = "", mine: bool = False):
         """{count, latest}: how many desk answers closed after `since` (a `closed_at` the caller has
         already seen; empty counts every answer), and the latest `closed_at` among them (`since` when
@@ -3319,26 +3401,31 @@ def register(app, store, h: Host) -> SimpleNamespace:
         which needs an admin) or, with `grant_kind` personal, one for their own machine. A
         project grant that reaches into repos other people own waits for their consent. An
         assumption batch keeps or overturns each assumption."""
-        deny(request, "desk")
-        d = desk_or_404(ref)
-        if d["state"] != "open":
-            h.err(ValueError(f"{d['label']} is already {d['state']}"), 409)
-        a = parse_answer(d, body)
-        words, letter, over = a["words"], a["letter"], a["over"]
         from datetime import timedelta
-        import asyncio
+
+        def prepare():
+            # the store work runs in worker threads, not on the event loop (TR-1829)
+            deny(request, "desk")
+            d = desk_or_404(ref)
+            if d["state"] != "open":
+                h.err(ValueError(f"{d['label']} is already {d['state']}"), 409)
+            a = parse_answer(d, body)
+            # an item addressed to a person is answered in that person's own recorded sessions; one
+            # from before (no person) keeps the orchestrator's session, or any from an unlabelled caller
+            to = d.get("to_person_id")
+            labeled = bool(caller(request)["station"])
+            sessions = store.role_sessions("orchestrator") if labeled and not to else None
+            giver = to or person_of(request)
+            grant = (standing_grant(d, giver, a["scope"], a["grant_kind"], request)
+                     if a["standing"] else None)
+            return d, a, to, sessions, giver, grant
+
+        d, a, to, sessions, giver, grant = await asyncio.to_thread(prepare)
+        words, letter, over = a["words"], a["letter"], a["over"]
         # only what the person typed after the question was asked can answer it; their machine's
         # clock may run behind the cell's, so a reply a minute "early" still counts
         since = max(d["created_at"] - timedelta(seconds=factory_mod.MATCH_SKEW_SECONDS),
                     now_utc() - timedelta(hours=factory_mod.MATCH_HOURS))
-        # an item addressed to a person is answered in that person's own recorded sessions; one
-        # from before (no person) keeps the orchestrator's session, or any from an unlabelled caller
-        to = d.get("to_person_id")
-        labeled = bool(caller(request)["station"])
-        sessions = store.role_sessions("orchestrator") if labeled and not to else None
-        giver = to or person_of(request)
-        grant = (standing_grant(d, giver, a["scope"], a["grant_kind"], request)
-                 if a["standing"] else None)
 
         def look():
             turns = store.person_turns(h.cc_source(), sessions, since, to)
@@ -3356,21 +3443,23 @@ def register(app, store, h: Host) -> SimpleNamespace:
             await asyncio.sleep(1.0)
             waited += 1.0
             turns, hit, heard = await asyncio.to_thread(look)  # scans events
-        plan = assumption_plan(d, a["kept"], over)
-        unheard = [x["label"] for x, st, w in plan if st == "overturned"
-                   and not (factory_mod.words_match(w, turns)
-                            or factory_mod._plain(w) in factory_mod._plain(words))]
-        if (hit is None or unheard) and to:
-            name = (store.get_person(to) or {}).get("name") or to
-            h.err(ValueError(f"Answer not found yet in {name}'s recorded sessions. Recordings can "
-                             "take a minute to arrive; try again after the next sync."), 409)
-        if hit is None or unheard:
-            # nothing is recorded as the person's unless they typed it: the question stays open
-            return {"desk_item": desk_out(d), "matched": False, "granted": False,
-                    "recorded": False, "assumptions": [], "follow_up": [],
-                    "unheard": unheard}
-        return record_answer(d, a, plan, giver, grant, "the person, on the desk", True,
-                             hit["session"], None, to or person_of(request))
+        def finish():
+            plan = assumption_plan(d, a["kept"], over)
+            unheard = [x["label"] for x, st, w in plan if st == "overturned"
+                       and not (factory_mod.words_match(w, turns)
+                                or factory_mod._plain(w) in factory_mod._plain(words))]
+            if (hit is None or unheard) and to:
+                name = (store.get_person(to) or {}).get("name") or to
+                h.err(ValueError(f"Answer not found yet in {name}'s recorded sessions. Recordings can "
+                                 "take a minute to arrive; try again after the next sync."), 409)
+            if hit is None or unheard:
+                # nothing is recorded as the person's unless they typed it: the question stays open
+                return {"desk_item": desk_out(d), "matched": False, "granted": False,
+                        "recorded": False, "assumptions": [], "follow_up": [],
+                        "unheard": unheard}
+            return record_answer(d, a, plan, giver, grant, "the person, on the desk", True,
+                                 hit["session"], None, to or person_of(request))
+        return await asyncio.to_thread(finish)
 
     @app.post("/api/desk/{ref}/reply")
     def desk_reply(ref: str, request: Request, body: dict = Body(...)):
@@ -3490,16 +3579,18 @@ def register(app, store, h: Host) -> SimpleNamespace:
         row = await asyncio.to_thread(store.merge_queue_get, mid)
         if row is None:
             h.err(KeyError(f"no merge queue entry {mid!r}"), 404)
-        d = await asyncio.to_thread(store.get_desk_item, row["desk_item"]) if row.get("desk_item") else None
-        if d is not None:
-            me = work_person(request)
-            if not desk_can_act(d, me["id"], request):
-                who = (store.get_person(d.get("to_person_id")) or {}).get("name") or d.get("to_person_id")
-                h.err(PermissionError(f"the merge of PR #{row['pr']} is for {who}: only they approve it"
-                                      if who else f"the merge of PR #{row['pr']} is not addressed to you"),
-                      403)
-        else:
-            lead_or_admin(request, row["project_uid"])
+        def may_approve():
+            d = store.get_desk_item(row["desk_item"]) if row.get("desk_item") else None
+            if d is not None:
+                me = work_person(request)
+                if not desk_can_act(d, me["id"], request):
+                    who = (store.get_person(d.get("to_person_id")) or {}).get("name") or d.get("to_person_id")
+                    h.err(PermissionError(f"the merge of PR #{row['pr']} is for {who}: only they approve it"
+                                          if who else f"the merge of PR #{row['pr']} is not addressed to you"),
+                          403)
+            else:
+                lead_or_admin(request, row["project_uid"])
+        await asyncio.to_thread(may_approve)
         held = row["state"] == "blocked" and row.get("reason") != merge_queue_mod.no_write_reason(
             row["repo"])
         if row["state"] != "waiting_approval" and not held:
@@ -3547,8 +3638,8 @@ def register(app, store, h: Host) -> SimpleNamespace:
         refused (TR-633). Nobody signs off first: a repo's owner is asked through a question when
         the spec needs them. A project kept for later starts here. Answers `handover`, and the
         guardrails' `guardrails` (each decision) and `warnings` (the ones that only warn)."""
-        p = h.project_or_404(uid)
-        me = work_person(request)
+        p = await asyncio.to_thread(h.project_or_404, uid)
+        me = await asyncio.to_thread(work_person, request)
         try:
             crew = crew_name_of(request, body.get("crew"))
             if clash := factory_mod.project_name_clash(p["name"], crew):
@@ -3568,25 +3659,31 @@ def register(app, store, h: Host) -> SimpleNamespace:
                                         + ", ".join(factory_mod.AUTONOMY))
         except (docs_mod.DocError, ValueError) as e:
             h.err(e)
-        old = store.get_handover(uid) or {}
+        def before():
+            old = store.get_handover(uid) or {}
+            spec = next(iter(store.list_docs(uid, "spec")), None)
+            spec_text = str((store.get_doc(uid, spec["id"]) or {}).get("body") or "") if spec else ""
+            return old, spec_text
+        old, spec_text = await asyncio.to_thread(before)
         repos = factory_mod.merge_repos(old.get("repos") or [], new)
         autonomy = autonomy or old.get("autonomy")
         # the pre_build hook (TR-861): a guardrail that blocks refuses the hand-over before anything is recorded
-        spec = next(iter(store.list_docs(uid, "spec")), None)
-        spec_text = str((store.get_doc(uid, spec["id"]) or {}).get("body") or "") if spec else ""
         gate = await integrations_hooks.gate("pre_build", uid, {
             "project": uid, "goal": p.get("goal") or "", "spec_text": spec_text,
             "repos": [{"path": r.get("path") or "", "name": r.get("name") or ""} for r in repos],
             "autonomy": autonomy or ""})
         if not gate["ok"]:
             h.err(ValueError("The project was not handed to the crew. " + " ".join(gate["reasons"])), 409)
-        store.set_handover(uid, repos, autonomy, by_of(request, body), now_utc(),
-                           person_of(request), crew)
-        # more work on a finished project opens it again; one kept for later starts now
-        if old.get("finished") or p.get("status") == "later":
-            store.update_project(uid, status="active")
-        include_shared_grants(uid)   # a crew-built project shows the grants it is built under
-        ho = store.get_handover(uid)
+        def record():
+            store.set_handover(uid, repos, autonomy, by_of(request, body), now_utc(),
+                               person_of(request), crew)
+            # more work on a finished project opens it again; one kept for later starts now, and
+            # so does a draft (TR-1832): it is being built
+            if old.get("finished") or p.get("status") in ("later", "draft"):
+                store.update_project(uid, status="active")
+            include_shared_grants(uid)   # a crew-built project shows the grants it is built under
+            return store.get_handover(uid)
+        ho = await asyncio.to_thread(record)
         return {"handover": {**ho, "repos": factory_mod.own_paths(ho.get("repos") or [], key)},
                 "guardrails": gate["decisions"], "warnings": gate["warnings"]}
 
@@ -3609,9 +3706,33 @@ def register(app, store, h: Host) -> SimpleNamespace:
                                    project=uid, ask=f"Hand {p['name']} to the crew", choice="no",
                                    said="Later", person_id=answerer(request))
         elif p.get("status") == "later":
-            store.update_project(uid, status="active")
+            # started again: a draft until its spec is complete, as any project is (TR-1832)
+            store.update_project(uid, status="draft")
+            settle_spec(store, uid)
             factory_home.clear_cache()
         return {"later": later}
+
+    @app.post("/api/projects/{uid}/session")
+    def start_session_build(uid: str, request: Request, body: dict = Body(default={})):
+        """The person starts building the project in their own session (`tares factory session
+        <project>`, TR-1832): its hand-over row is written as one the person holds (taken over
+        and released to their session at once), so it is no longer "Ready to start" and the crew
+        never picks it up. A project already handed over, to the crew or to a session, is left as
+        it is. Only the person, never a station."""
+        deny(request, "takeover")
+        p = h.project_or_404(uid)
+        if store.get_handover(uid) is None and p.get("status") != "done":
+            at = now_utc()
+            by, _ = who(request, body)
+            words = " ".join(str(body.get("words") or "").split())[:500] or \
+                "Built in the person's own session with tares factory session"
+            store.set_handover(uid, [], None, by, at, person_of(request), to="session")
+            store.take_over(uid, words, by, at, person_of(request))
+            store.release_takeover(uid, at)
+            if p.get("status") in ("draft", "later"):
+                store.update_project(uid, status="active")
+            factory_home.clear_cache()
+        return {"project": uid, "name": p["name"], "handover": store.get_handover(uid)}
 
     @app.post("/api/projects/{uid}/takeover")
     def take_over(uid: str, request: Request, body: dict = Body(default={})):
@@ -3730,9 +3851,11 @@ def register(app, store, h: Host) -> SimpleNamespace:
         """{decision} or {words}: the person said the project is done. A station names the desk
         item (`decision`, D<n>) that asked them, answered in the orchestrator's session: its words,
         matched against what they typed, are what is kept. The person's own session (no station:
-        `tares factory finish` in their terminal) may give `words` instead. Refused while a ticket
-        is still open. The project's status becomes done and it leaves the crew's work list; a
-        later hand-over opens it again."""
+        `tares factory finish` in their terminal, or Close project on the project's Settings) may
+        give `words` instead. Refused while a ticket is still open, unless the person (never a
+        station) says `with_open_tickets: true`: the Settings button closes the project whatever
+        its tickets say (TR-1832). The project's status becomes done and it leaves the crew's work
+        list; a later hand-over opens it again."""
         deny(request, "finish")
         p = h.project_or_404(uid)
         # a person closes a project whose work is theirs (factory_owners: its lead, else the
@@ -3752,6 +3875,8 @@ def register(app, store, h: Host) -> SimpleNamespace:
         open_ = [factory_mod.label(t) for t in store.list_tickets(uid)
                  if not (t["stage"] in ("merged", "shipped")
                          or t["status"] in factory_mod.DONE_STATUSES)]
+        if body.get("with_open_tickets") is True and not caller(request)["station"]:
+            open_ = []
         if open_:
             h.err(ValueError(f"{p['name']} still has open tickets: {', '.join(open_)}. Finish or "
                              "cancel them first"), 409)
@@ -3851,7 +3976,7 @@ def register(app, store, h: Host) -> SimpleNamespace:
                          settings=settings,
                          team_home=team_home, project_waiting=project_waiting,
                          waiting_for_person=waiting_for_person,
-                         team_projects=team_projects, own_stations=own_stations,
+                         own_stations=own_stations,
                          own_desk=own_desk, own_tickets=own_tickets,
                          hidden_ids=lambda: h.hidden_ids(),
                          caller_person=lambda request: h.current_person(request),

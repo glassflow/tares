@@ -31,7 +31,7 @@ from _env import scrub_os_environ
 scrub_os_environ()
 
 TMP = tempfile.mkdtemp(prefix="tares-core-single-person-")
-os.environ["TARES_DB"] = os.path.join(TMP, "one.duckdb")
+os.environ["TARES_HOME"] = os.path.join(TMP, "one")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = ROOT = "root-token-core-single-person"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -106,7 +106,7 @@ async def one_person_cell():
         async def people():
             return (await cx.get("/api/people")).json()["people"]
 
-        ck("no licence on this cell", app.state.host.licence_state()["valid"] is False)
+        ck("no licence on this cell", app.state.deps.licence_state()["valid"] is False)
         ck("a cell of one: only local", store.only_local_person())
 
         print("== _body_person: a key naming a new person is refused, nothing written ==")
@@ -146,9 +146,6 @@ async def one_person_cell():
         eq("two desk items were added", len(store.list_desk(None, None)), 2)
 
         print("== the trivial rows: mine is the unfiltered list on a cell of one ==")
-        r = await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                "poll": "10s", "config": {"push": True}})
-        ck("the claude_code source is made", r.status_code < 300, r.text[:200])
         r = await cx.post("/ingest/claude_code", content=nd(
             station_lines("o-1", "crew-orchestrator", "orchestrator", "ready")
             + station_lines("r-1", "crew-reviewer", "reviewer", "reviewing")),
@@ -189,9 +186,9 @@ async def one_person_cell():
 
 
 async def two_person_cell():
-    path = os.path.join(TMP, "two.duckdb")
+    path = os.path.join(TMP, "two")
     _people.seed(path, [("Pat", "pat@example.com")])   # a second person, with no licence behind them
-    daemon.DB_PATH = path   # read once at import: point the new cell at its own file
+    daemon.DATA_DIR = path   # read once at import: point the new cell at its own file
     app = daemon.make_app()
     async with app.router.lifespan_context(app):
         cx = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
