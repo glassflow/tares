@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from .session_store.tables import merge_records
 
@@ -51,12 +51,16 @@ def merged_between(store, projects: list[str], since: datetime, until: datetime)
     return [dict(r) for r in rows]
 
 
-def queue_merges(store, repo: str) -> list[dict]:
-    """The merges the queue made in `repo` (any case), as {pr, merged_sha} (TR-1681): the records
-    that say the merge was not somebody else's."""
+def queue_merges(store, repo: str, shas: list[str], prs: list[int]) -> list[dict]:
+    """The merges the queue made in `repo` (any case) that made one of the commits `shas` or merged
+    one of the pull requests `prs`, as {pr, merged_sha} (TR-1681): the records that say the merge
+    was not somebody else's. Found by the indexes on the commit and the pull request number."""
+    if not shas and not prs:
+        return []
     t = merge_records
     with store.sessions_db.read() as conn:
         rows = conn.execute(select(t.c.pr, t.c.merged_sha).where(
+            or_(t.c.merged_sha.in_(shas), t.c.pr.in_(prs)),
             func.lower(t.c.repo) == repo.lower(), t.c.outside.is_(False))).mappings().all()
     return [dict(r) for r in rows]
 

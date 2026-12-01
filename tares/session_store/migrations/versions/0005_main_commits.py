@@ -3,7 +3,8 @@
 Adds the table `main_commits`, one row per commit of the default branch's first-parent line with
 how it got there, and `main_reads`, one row per repository saying from when and up to when that
 list is whole.
-The pass that reads them (main_commits.py) fills both; nothing there is changes.
+The pass that reads them (main_commits.py) fills both. Three indexes let that pass find the merge
+records and pull requests of the commits it read. Nothing there is changes.
 
 Revision ID: 0005_main_commits
 Revises: 0004_pr_facts
@@ -15,6 +16,12 @@ revision = "0005_main_commits"
 down_revision = "0004_pr_facts"
 branch_labels = None
 depends_on = None
+
+
+# the pass over the default branches looks these up by the commits and numbers it read
+INDEXES = (("merge_records_merged_sha", "merge_records", ["merged_sha"]),
+           ("merge_records_pr", "merge_records", ["pr"]),
+           ("pull_requests_repo_merge_commit", "pull_requests", ["repo", "merge_commit"]))
 
 
 def upgrade() -> None:
@@ -43,9 +50,13 @@ def upgrade() -> None:
             sa.Column("error", sa.Text(), nullable=True),
             sa.PrimaryKeyConstraint("repo"),
         )
+    for name, table, columns in INDEXES:
+        op.create_index(name, table, columns, if_not_exists=True)
 
 
 def downgrade() -> None:
+    for name, table, _ in INDEXES:
+        op.drop_index(name, table_name=table, if_exists=True)
     insp = sa.inspect(op.get_bind())
     if insp.has_table("main_reads"):
         op.drop_table("main_reads")

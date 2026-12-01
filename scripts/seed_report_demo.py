@@ -40,7 +40,7 @@ from sqlalchemy import delete, insert, select, update  # noqa: E402
 
 from tares import factory, factory_waiting, merge_queue, start_steps  # noqa: E402
 from tares.envelope import now_utc  # noqa: E402
-from tares.main_commits import HORIZON  # noqa: E402
+from tares.main_commits import HORIZON, SAMPLE_SETTING  # noqa: E402
 from tares.session_store.tables import (answers, main_commits, main_reads, metadata,  # noqa: E402
                                         project_sessions, session_states, session_stations,
                                         session_usage)
@@ -48,7 +48,7 @@ from tares.store import Store, StoreUnavailable  # noqa: E402
 
 SEED = 1674
 WEEKS = 8
-MARKER = "report_demo_seed"          # the settings key that says how far a run got
+MARKER = SAMPLE_SETTING              # the settings key that says how far a run got
 SESSION_PREFIX = "demo-report-"
 
 ME = "local"                         # the person every cell starts with
@@ -760,6 +760,13 @@ def refresh_crew(data_dir: str) -> int:
         store.close()
 
 
+def marker(state: str, now: datetime) -> str:
+    """How far a run got, and the projects it writes: their repositories are not on GitHub, so the
+    pass over default branches leaves them out (main_commits.repos_to_read)."""
+    return json.dumps({"state": state, "at": now.isoformat(),
+                       "projects": [p["uid"] for p in PROJECTS]})
+
+
 def seed(data_dir: str, into_existing: bool = False) -> int:
     store = open_store(data_dir)
     if store is None:
@@ -778,7 +785,7 @@ def seed(data_dir: str, into_existing: bool = False) -> int:
                   "write the sample projects beside them.", file=sys.stderr)
             return 1
         now = now_utc()
-        store.set_setting(MARKER, json.dumps({"state": "writing", "at": now.isoformat()}))
+        store.set_setting(MARKER, marker("writing", now))
         wipe(store)
         # set before the rows: a start with data and no edition would settle as `platform`
         if not others and not store.get_setting("edition"):
@@ -787,7 +794,7 @@ def seed(data_dir: str, into_existing: bool = False) -> int:
         seeder.run()
         if not others:
             dress(store)
-        store.set_setting(MARKER, json.dumps({"state": "done", "at": now.isoformat()}))
+        store.set_setting(MARKER, marker("done", now))
         print(f"Wrote {WEEKS} weeks of sample history from {seeder.starts[0]:%Y-%m-%d} into "
               f"{data_dir}:")
         summary(store)

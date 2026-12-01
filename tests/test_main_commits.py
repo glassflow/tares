@@ -17,6 +17,7 @@ import csv
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime, time, timedelta, timezone
@@ -448,16 +449,19 @@ async def which_repos():
     project(s, "uc_a", "o/App", "", "not a repo")
     project(s, "uc_b", "O/APP", "https://github.com/o/web.git")
     project(s, "uc_demo", "o/sample", "o/web")
-    pr_row(s, "uc_demo", "o/sample", 1)
-    demo = s.create_ticket("uc_demo", "tares", "made up")
-    s.update_ticket(demo, pr={"url": "https://github.com/o/sample/pull/2", "repo": "o/sample",
-                              "number": 2, "sample": True})
+    s.set_setting(main_commits.SAMPLE_SETTING,       # the demo seed's marker names uc_demo
+                  json.dumps({"state": "done", "projects": ["uc_demo"]}))
     got, out = await said(asyncio.to_thread(main_commits.repos_to_read, s))
     ck("each name once, whatever its case, and an entry with no name left out",
        sorted(x.lower() for x in got) == ["o/app", "o/web"], got)
     ck("an entry that is no repository is said", "'not a repo'" in out, out)
     ck("a repository only a sample project lists is not read",
        "o/sample" not in [x.lower() for x in got], got)
+    s.set_setting(main_commits.SAMPLE_SETTING, json.dumps({"state": "done"}))
+    ck("a marker that names no project leaves every repository in",
+       "o/sample" in [x.lower() for x in main_commits.repos_to_read(s)])
+    s.set_setting(main_commits.SAMPLE_SETTING,
+                  json.dumps({"state": "done", "projects": ["uc_demo"]}))
     await main_commits.tick(s, gh)
     ck("so it is never asked about",
        sorted(c[0].lower() for c in gh.calls) == ["o/app", "o/web"], gh.calls)
@@ -568,7 +572,7 @@ def report_read():
     with statements(s, "SELECT") as asked:
         got = main_commits.report(s, mine, ["uc_a"], weeks, report._csv_cell)
     own = [q for q in asked if "main_reads" in q or "main_commits" in q]
-    ck("in two statements of its own", len(own) == 2, len(own))
+    ck("in three statements of its own", len(own) == 3, len(own))
     by = {r["repo"]: r for r in got["repos"]}
     ck("the repositories of the projects in scope, as written, and no other",
        list(by) == ["o/App", "o/denied", "o/never"], list(by))
@@ -650,6 +654,71 @@ def report_read():
        [w["push"] for w in app["weeks"]] == [None, 0, None, None]
        and (app["queue"], app["pr"], app["push"]) == (1, 1, 0)
        and [r["sha"] for r in got["rows"]] == [sha("a2")], (app["weeks"], got["total"]))
+
+
+_BOUND = re.compile(r"%\(\w+\)s(?:::(?:TIMESTAMP WITH TIME ZONE|[A-Z]+))?")
+
+
+def shape(statement: str) -> str:
+    """A statement on one line, each bound value a `?` (on Postgres too) and each list of them
+    folded into one."""
+    one = _BOUND.sub("?", " ".join(statement.split()))
+    return re.sub(r"\(\?(?:, \?)*\)", "(?)", one)
+
+
+async def reads_do_not_grow():
+    print("== the same statements however much the cell keeps ==")
+    weeks = [MONDAY - timedelta(weeks=n) for n in (3, 2, 1, 0)]
+    passes, sections = [], []
+    for size in (3, 300):
+        s = new_store()
+        project(s, "uc_a", "o/app")
+        for n in range(1, size + 1):
+            pr_row(s, "uc_a", "o/app", n, state="merged", base="main", merge_commit=sha(f"o{n}"))
+            queued(s, "o/app", n, sha(f"o{n}"))
+        gh = Fake()
+        gh.set("o/app", line(*[(f"h{i:03d}", 2 + i * 0.001) for i in range(size)]))
+        await main_commits.tick(s, gh)
+        gh.push("o/app", commit("new", 1, "h000", prs=(1,)))
+        with statements(s, "") as asked:
+            await main_commits.tick(s, gh)
+        passes.append([shape(q) for q in asked])
+        ck(f"the new commit is the queue's, by its pull request ({size} kept)",
+           kinds(s)["new"] == ("queue", 1), kinds(s).get("new"))
+        with statements(s, "") as asked:
+            got = main_commits.report(s, {"uc_a": {}}, ["uc_a"], weeks, report._csv_cell)
+        sections.append([shape(q) for q in asked])
+        ck(f"and the Report counts every commit kept ({size} kept)",
+           sum(got["repos"][0][k] for k in main_commits.KINDS) == size + 1
+           and got["total"] == size, (got["repos"][0], got["total"]))
+    small, large = passes
+    ck("a pass makes the same statements with 300 commits, records and pull requests as with 3",
+       small == large, (len(small), len(large), sorted(set(large) ^ set(small))))
+    ck("and reads no ticket",
+       not [q for q in large if re.search(r"\b(FROM|JOIN) tickets\b", q)],
+       [q for q in large if "tickets" in q])
+    asked = {t: [q for q in large if q.startswith("SELECT") and f"FROM {t}" in q]
+             for t in ("merge_records", "pull_requests", "main_commits")}
+    ck("merge records are read only for the commits and pull requests of the page",
+       len(asked["merge_records"]) == 1 and "merge_records.merged_sha IN (?)"
+       in asked["merge_records"][0] and "merge_records.pr IN (?)" in asked["merge_records"][0],
+       asked["merge_records"])
+    ck("pull requests only by the commits of the page",
+       len(asked["pull_requests"]) == 1
+       and "pull_requests.merge_commit IN (?)" in asked["pull_requests"][0],
+       asked["pull_requests"])
+    ck("kept commits only by their id, or one to say there is any",
+       len(asked["main_commits"]) == 2
+       and all("main_commits.sha IN (?)" in q or "LIMIT" in q for q in asked["main_commits"]),
+       asked["main_commits"])
+    small, large = sections
+    ck("the Report's section makes the same statements too", small == large,
+       (len(small), len(large), sorted(set(large) ^ set(small))))
+    ck("and reads no ticket either",
+       not [q for q in large if re.search(r"\b(FROM|JOIN) tickets\b", q)])
+    own = [q for q in large if "main_commits" in q]
+    ck("it counts the commits grouped in SQL and lists only those outside the queue",
+       len(own) == 2 and "GROUP BY" in own[0] and "main_commits.kind != ?" in own[1], own)
 
 
 def node(name, days=1, parent="base", login="ada", git="Ada L", prs=(), subject="Do it"):
@@ -803,6 +872,7 @@ async def main():
     await stops_and_caps()
     await which_repos()
     report_read()
+    await reads_do_not_grow()
     await github()
     print(f"\n{P} passed, {F} failed")
     sys.exit(1 if F else 0)

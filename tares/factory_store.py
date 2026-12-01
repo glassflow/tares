@@ -4179,24 +4179,17 @@ class FactoryStore:
         """{id: {id, name}} of the people who approved merges (TR-1672), one read for all of them."""
         return self._person_refs(person_ids)
 
-    def merge_commits(self, repo: str, base: str) -> dict[str, int]:
+    def merge_commits(self, repo: str, base: str, shas: list[str]) -> dict[str, int]:
         """{merge commit: number} of the merged pull requests of `repo` (any case) into `base`
-        that this cell knows (TR-1681)."""
+        that this cell knows and that made one of the commits `shas` (TR-1681)."""
+        if not shas:
+            return {}
         p = prs_table
         with self.sessions_db.read() as conn:
             rows = conn.execute(select(p.c.merge_commit, p.c.number).where(
-                p.c.repo == repo.lower(), p.c.base == base, p.c.state == "merged",
-                p.c.merge_commit.is_not(None))).all()
+                p.c.repo == repo.lower(), p.c.merge_commit.in_(shas), p.c.base == base,
+                p.c.state == "merged")).all()
         return {r.merge_commit: r.number for r in rows}
-
-    def sample_projects(self) -> set[str]:
-        """The projects holding sample data: a ticket whose pull request is marked as a sample one,
-        which is not on GitHub (factory_github.stale)."""
-        t = tickets_table
-        with self.sessions_db.read() as conn:
-            rows = conn.execute(select(t.c.project).where(
-                type_coerce(t.c.pr, Text).like('%"sample": true%')).distinct()).all()
-        return {r.project for r in rows}
 
     def merge_queue_update(self, mid: str, **fields) -> None:
         bad = [k for k in fields if k not in self._MQ_FIELDS]

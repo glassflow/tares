@@ -149,7 +149,10 @@ GROWS: dict = {}
 # The Tickets board and its List, of every project and of one (TR-1850), read the page's rows and
 # what they depend on in one statement, never every ticket; the Reviews page reads the pull requests
 # in review with their tickets (TR-1849).
-SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine",
+# The Report, of every project, of one person's and with no scope given, reads each of its sections
+# in the same statements: the commits outside the queue are counted grouped (TR-1681).
+SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work",
+                 "report", "report_plain", "report_mine",
                  "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project"}
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
@@ -184,9 +187,12 @@ REPEATS: dict = {
     "settings": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys"), "docs": (2, "the list holds each doc's size; the skills' bodies are read by kind")},
     "people": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
     "settings_keys": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
-    "report": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
-    "report_plain": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
-    "report_mine": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
+    "report": {"merge_records": (2, "the week's merges, and which queue rows have a record"),
+               "main_commits": (2, "the commits counted grouped, and those outside the queue listed (TR-1681)")},
+    "report_plain": {"merge_records": (2, "the week's merges, and which queue rows have a record"),
+                     "main_commits": (2, "the commits counted grouped, and those outside the queue listed (TR-1681)")},
+    "report_mine": {"merge_records": (2, "the week's merges, and which queue rows have a record"),
+                    "main_commits": (2, "the commits counted grouped, and those outside the queue listed (TR-1681)")},
     "crew_member": {"session_lines": (2, "how many lines the session has, and the page of them")},
     "crew_tool": {"session_lines": (2, "how many lines the session has, and the page of them")},
     "settings_usage_model": {"model_usage": (5, "five sums: in all, by surface, by key, by provider and by day")},
@@ -235,9 +241,9 @@ BUDGET: dict = {
     "tickets_list": (10, 10),
     "reviews": (10, 10),
     # TR-1679: one more statement, the pull request figures of the scope, grouped by repository
-    # TR-1681: "outside the queue" adds two statements to the Report on every cell: how each repo's
-    # reads stand, and the commits of the range
-    "report": (15, 19),
+    # TR-1681: "outside the queue" adds three statements to the Report on every cell: how each
+    # repo's reads stand, the counts of the range grouped, and the commits it lists
+    "report": (16, 20),
     "crew": (15, 15),
     "crew_member": (11, 13),
     "crew_tool": (10, 12),
@@ -268,11 +274,11 @@ BUDGET: dict = {
     "slack_signing_secret": (2, 2),
     "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
-    "report_plain": (15, 19),
+    "report_plain": (16, 20),
     # TR-1845: "mine" reads the project members instead of every ticket of the cell, and the
     # report then reads its own projects' tickets (12 before, served from that walk)
-    # TR-1681: the same two statements more
-    "report_mine": (16, 20),
+    # TR-1681: the same three statements more
+    "report_mine": (17, 21),
     "factory_integrations": (4, 4),
     "crew_context_asks": (4, 4),
     "crew_settings": (2, 2),

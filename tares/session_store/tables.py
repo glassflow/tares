@@ -328,6 +328,9 @@ merge_records = Table(
     Column("outside", Boolean),
 )
 Index("merge_records_project_merged_at", merge_records.c.project, merge_records.c.merged_at)
+# the pass over the default branches looks records up by commit and by number (TR-1681)
+Index("merge_records_merged_sha", merge_records.c.merged_sha)
+Index("merge_records_pr", merge_records.c.pr)
 
 # The keys GitHub App webhooks are delivered on (/ingest/<key>), one per App credential (TR-1805,
 # TR-1807): which integration and credential a key belongs to, and the name its events go under
@@ -424,6 +427,7 @@ pull_requests = Table(
 )
 Index("pull_requests_project_state", pull_requests.c.project, pull_requests.c.state)
 Index("pull_requests_ticket", pull_requests.c.ticket)
+Index("pull_requests_repo_merge_commit", pull_requests.c.repo, pull_requests.c.merge_commit)
 
 # The files of a pull request as GitHub counted them (TR-1679): a path with the lines it added and
 # removed, and `change` (added, deleted, modified, renamed, copied, changed). Keyed like

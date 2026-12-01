@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import json
 import os
 import re
 from collections import Counter
@@ -28,7 +29,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Awaitable, Callable
 
 import httpx
-from sqlalchemy import and_, select
+from sqlalchemy import and_, case, func, or_, select
 
 from . import factory_github, github_tickets, merge_ledger
 from .envelope import now_utc
@@ -41,6 +42,7 @@ EVERY = 900                     # seconds between two passes
 FIRST_AFTER = 60                # and from the daemon's start to the first
 LISTED = 100                    # the Report lists this many commits, newest first; its CSV has all
 KINDS = ("queue", "pr", "push")
+SAMPLE_SETTING = "report_demo_seed"     # the demo seed's marker: how far it got, and its projects
 KIND_WORDS = {"pr": "Pull request merged outside the queue", "push": "Direct push"}
 NO_CREDENTIAL = "no GitHub credential on this Tares can read it (Settings, GitHub)"
 _KEPT = ("at", "author", "subject", "pr", "kind")       # what a stored commit says
@@ -223,7 +225,8 @@ def repos_to_read(store) -> list[str]:
     a pass cut short by the rate limit starves none. One that only sample projects list is not on
     GitHub and is never asked about, as the pull request sync never asks about sample data."""
     listed = _listed(store.handovers_by_project(None))
-    sample = store.sample_projects() if listed else set()
+    # the projects the demo seed wrote, as its marker names them: no ticket is read to find them
+    sample = set(json.loads(store.get_setting(SAMPLE_SETTING) or "{}").get("projects") or ())
     names = {key: name for key, (name, projects) in listed.items() if projects - sample}
     if not names:
         return []
@@ -275,10 +278,11 @@ def _save(store, key: str, repo: str, commits: list[Commit], branch: str,
           stored: dict[str, dict], read_from: datetime, now: datetime) -> None:
     """Classify the commits read and write the ones that are new or say something else now, with
     the read itself, in one transaction."""
-    queue = merge_ledger.queue_merges(store, key)
+    shas = [c.sha for c in commits]
+    merged = store.merge_commits(key, branch, shas)
+    queue = merge_ledger.queue_merges(store, key, shas, sorted({n for c in commits for n in c.prs}))
     queued_shas = {q["merged_sha"]: q["pr"] for q in queue if q["merged_sha"]}
     queued_prs = {q["pr"] for q in queue}
-    merged = store.merge_commits(key, branch) if commits else {}
     changed = []
     for c in commits:
         kind, pr = classify(c, queued_shas, queued_prs, merged)
@@ -423,27 +427,37 @@ def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
     repository's `read_from`, or starts after its last read that worked (`read_to`), has null
     counts: it was not read, which is not the same as empty.
     `rows` are the commits of kind pr or push, newest first, the newest LISTED of `total`; `csv`
-    holds them all, each value through `cell`. Two statements."""
+    holds them all, each value through `cell`. Three statements however many commits there are:
+    how each repository's reads stand, the counts grouped in SQL, and the commits listed (the
+    queue's are only counted)."""
     listed = _listed(store.handovers_by_project(ids))
     keys = sorted(listed)
     reads: dict = {}
+    grouped: list = []
     commits: list = []
     if keys:
         c, r, p = main_commits, main_reads, pull_requests
         a_url = (select(p.c.url).where(p.c.repo == r.c.repo, p.c.url.like("https://%"))
                  .order_by(p.c.number.desc()).limit(1).correlate(r).scalar_subquery())
-        since = datetime.combine(weeks[0], time(), timezone.utc)
-        until = datetime.combine(weeks[-1] + timedelta(days=7), time(), timezone.utc)
+        starts = [datetime.combine(w, time(), timezone.utc) for w in weeks]
+        shown = c.outerjoin(p, and_(p.c.repo == c.c.repo, p.c.number == c.c.pr))
+        wanted = (c.c.repo.in_(keys), c.c.at >= starts[0], c.c.at < starts[-1] + timedelta(days=7),
+                  or_(p.c.project.is_(None), p.c.project == "", p.c.project.in_(list(visible))))
+        # the week of a commit, as an index into `weeks`: the latest Monday it is not before
+        index = case(*[(c.c.at >= at, i) for i, at in reversed(list(enumerate(starts)))])
+        each = select(c.c.repo, index.label("week"), c.c.kind).select_from(shown).where(
+            *wanted).subquery()
         with store.sessions_db.read() as conn:
             reads = {x["repo"]: x for x in conn.execute(select(
                 r.c.repo, r.c.read_from, r.c.read_to, r.c.read_at, r.c.error,
                 a_url.label("pr_url"))
                 .where(r.c.repo.in_(keys))).mappings()}
+            grouped = conn.execute(
+                select(each.c.repo, each.c.week, each.c.kind, func.count())
+                .group_by(each.c.repo, each.c.week, each.c.kind)).all()
             commits = conn.execute(
-                select(c.c.repo, c.c.sha, c.c.at, c.c.author, c.c.subject, c.c.pr, c.c.kind,
-                       p.c.project)
-                .select_from(c.outerjoin(p, and_(p.c.repo == c.c.repo, p.c.number == c.c.pr)))
-                .where(c.c.repo.in_(keys), c.c.at >= since, c.c.at < until)
+                select(c.c.repo, c.c.sha, c.c.at, c.c.author, c.c.subject, c.c.pr, c.c.kind)
+                .select_from(shown).where(*wanted, c.c.kind != "queue")
                 .order_by(c.c.at.desc(), c.c.repo, c.c.sha)).mappings().all()
     read_weeks = {}                     # repository -> the Mondays that were read
     for key, x in reads.items():
@@ -451,20 +465,16 @@ def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
         read_weeks[key] = {w for w in weeks if start is not None and end is not None
                            and start < datetime.combine(w + timedelta(days=7), time(), timezone.utc)
                            and datetime.combine(w, time(), timezone.utc) <= end}
-    counts: Counter = Counter()
+    counts = Counter({(key, weeks[i], kind): n for key, i, kind, n in grouped})
     rows = []
     for x in commits:
         key, week = x["repo"], x["at"].date() - timedelta(days=x["at"].weekday())
-        if x["project"] and x["project"] not in visible:
-            continue
         if week not in read_weeks.get(key, ()):
             continue
-        counts[key, week, x["kind"]] += 1
-        if x["kind"] != "queue":
-            rows.append({"repo": listed[key][0], "sha": x["sha"], "at": x["at"].isoformat(),
-                         "author": x["author"], "subject": x["subject"], "kind": x["kind"],
-                         "kind_words": KIND_WORDS[x["kind"]], "pr": x["pr"],
-                         "url": _commit_url(reads[key]["pr_url"], key, x["sha"])})
+        rows.append({"repo": listed[key][0], "sha": x["sha"], "at": x["at"].isoformat(),
+                     "author": x["author"], "subject": x["subject"], "kind": x["kind"],
+                     "kind_words": KIND_WORDS[x["kind"]], "pr": x["pr"],
+                     "url": _commit_url(reads[key]["pr_url"], key, x["sha"])})
     repos = []
     for key in keys:
         x = reads.get(key)
