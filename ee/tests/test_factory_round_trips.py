@@ -69,6 +69,7 @@ MORE_CONSOLE_ROUTES = [
     ("reviews_project", "/api/factory/reviews?project={p}", lambda d: isinstance(d, dict)),
     ("report_plain", "/api/factory/report", lambda d: isinstance(d, dict)),
     ("report_mine", "/api/factory/report?scope=mine", lambda d: isinstance(d, dict)),
+    ("report_rewrite", "POST /api/factory/report/paragraph/rewrite", lambda d: d["segments"]),
     ("factory_integrations", "/api/factory/integrations", lambda d: isinstance(d, dict)),
 ]
 
@@ -149,8 +150,14 @@ GROWS: dict = {}
 # The Tickets board and its List, of every project and of one (TR-1850), read the page's rows and
 # what they depend on in one statement, never every ticket; the Reviews page reads the pull requests
 # in review with their tickets (TR-1849).
+# The Report reads its figures grouped, and one kept paragraph (TR-1675).
 SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine",
+                 "report", "report_plain", "report_rewrite",
                  "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project"}
+
+# The routes read on a cell with a model, so the Report's weekly paragraph reads its kept text: the
+# model is a stand-in, and the paragraph is written once before the route is counted.
+WITH_MODEL = {"report", "report_plain", "report_mine", "report_rewrite"}
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
 _IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
@@ -187,6 +194,7 @@ REPEATS: dict = {
     "report": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
     "report_plain": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
     "report_mine": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
+    "report_rewrite": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
     "crew_member": {"session_lines": (2, "how many lines the session has, and the page of them")},
     "crew_tool": {"session_lines": (2, "how many lines the session has, and the page of them")},
     "settings_usage_model": {"model_usage": (5, "five sums: in all, by surface, by key, by provider and by day")},
@@ -234,7 +242,8 @@ BUDGET: dict = {
     "tickets": (10, 10),
     "tickets_list": (10, 10),
     "reviews": (10, 10),
-    "report": (12, 16),
+    # TR-1675: with a model set, the report reads its kept weekly paragraph (one more of each)
+    "report": (13, 17),
     "crew": (15, 15),
     "crew_member": (11, 13),
     "crew_tool": (10, 12),
@@ -265,10 +274,11 @@ BUDGET: dict = {
     "slack_signing_secret": (2, 2),
     "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
-    "report_plain": (12, 16),
+    "report_plain": (13, 17),
     # TR-1845: "mine" reads the project members instead of every ticket of the cell, and the
     # report then reads its own projects' tickets (12 before, served from that walk)
-    "report_mine": (13, 17),
+    "report_mine": (14, 18),
+    "report_rewrite": (13, 17),
     "factory_integrations": (4, 4),
     "crew_context_asks": (4, 4),
     "crew_settings": (2, 2),
@@ -470,8 +480,21 @@ async def read_cell(which: str, out_path: str) -> None:
             # the crew's autonomy, which a station's launch spec needs (the seed sets none)
             r = await cx.put("/api/crew/settings", json={"autonomy": "L4-ship"})
             assert r.status_code == 200, r.text[:300]
+            from tares import report_words
+            written = asyncio.Event()     # a paragraph's write waits here while its route is counted
+
+            async def said(kind, facts, **kw):
+                await written.wait()
+                return report_words.TEMPLATES[kind](facts), "model"
+            report_words.figures_text = said
             for name, template, has in routes():
-                path = template.format(**ids)
+                method, _, path = template.format(**ids).rpartition(" ")
+                if name in WITH_MODEL:
+                    os.environ["ANTHROPIC_API_KEY"] = "not-a-" + "key"
+                    written.set()
+                    await cx.get("/api/factory/report" + ("?" + path.split("?")[1] if "?" in path else ""))
+                else:
+                    os.environ.pop("ANTHROPIC_API_KEY", None)
                 best = None
                 seen: set = set()
                 for attempt in range(3):
@@ -492,9 +515,11 @@ async def read_cell(which: str, out_path: str) -> None:
                     w_token = WAITING_SEEN.set(in_waiting)
                     loop_token = session_store.ON_LOOP_HERE.set(here)
                     token = counter.set(stmts)
+                    if name in WITH_MODEL:
+                        written.clear()
                     before = wire.counts()
                     try:
-                        resp = await cx.get(path)
+                        resp = await cx.request(method or "GET", path)
                     finally:
                         counter.reset(token)
                         WAITING_SEEN.reset(w_token)
@@ -505,7 +530,12 @@ async def read_cell(which: str, out_path: str) -> None:
                     # pings are what reached Postgres beyond the statements the app ran
                     trips["ping"] = trips["ping"] + trips["statement"] - len(stmts)
                     trips["statement"] = len(stmts)
-                    bad = pt.answers_with_content(resp, has)
+                    written.set()
+                    if method == "POST":     # accepted, and answers with what the page shows meanwhile
+                        bad = None if resp.status_code == 202 and has(resp.json()) else \
+                            f"status {resp.status_code}: {resp.text[:200]}"
+                    else:
+                        bad = pt.answers_with_content(resp, has)
                     on_loop = sorted(set(here))
                     rec = {"path": path, "status": resp.status_code, "bad": bad, "on_loop": on_loop,
                            "statements": len(stmts),
@@ -648,6 +678,10 @@ def check(cells: dict) -> None:
         print("\n  statements on the event loop during the run (a route's or a background job's), by where:")
         for where, n in sorted(base["on_loop_anywhere"].items(), key=lambda x: -x[1]):
             print(f"    {n:>5}  {where}")
+    for name in sorted(WITH_MODEL):
+        r = base["routes"].get(name) or {}
+        ck(f"{name} reads one kept paragraph (TR-1675)", (r.get("per_table") or {}).get("report_texts") == 1,
+           str(r.get("per_table")))
     print("\n  the project page's waiting list (TR-1832)")
     for name, budget in WAITING_BUDGET.items():
         r = base["routes"].get(name) or {}

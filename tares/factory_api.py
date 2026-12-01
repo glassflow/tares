@@ -4002,7 +4002,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         `writing`. Needs the admin scope, as every write does; a station is refused."""
         if caller(request)["station"]:
             h.err(PermissionError("a person asks for the paragraph again, not a station"), 403)
-        out = report_page(request, scope, from_, to, paragraphs.rewrite)["sections"]["paragraph"]
+        with reads.reading():       # it reads the report as the GET does, and writes in the background
+            out = report_page(request, scope, from_, to, paragraphs.rewrite)["sections"]["paragraph"]
         if out is None:
             h.err(ValueError("these weeks have no finished week to write about"), 409)
         return out

@@ -23,9 +23,11 @@ context (a background job, the CLI, a test that calls the store) a reader runs t
 at the scope its own arguments give, and keeps nothing.
 
 Only a GET or HEAD request has a context: a POST, PUT or DELETE reads the database itself, so a
-check that guards a write never sees rows read before a lock or an await. Nothing read is kept
-between requests, and a statement of a request that is not a read empties its context: nothing
-loaded before it is served again, and a later ask reads afresh (and is kept until the next write).
+check that guards a write never sees rows read before a lock or an await. A POST that builds its
+answer from a GET's reads and writes nothing before it answers opens one with `reading()`. Nothing
+read is kept between requests, and a statement of a request that is not a read empties its context:
+nothing loaded before it is served again, and a later ask reads afresh (and is kept until the next
+write).
 A read inside an open write transaction reads the database itself and keeps nothing.
 
 An ask the request's scope does not cover (a `CELL` route asking for the tickets of every project)
@@ -34,6 +36,7 @@ raises instead; otherwise it is logged once per place.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import copy
 import functools
@@ -631,6 +634,20 @@ class ReadsMiddleware:
         finally:
             ctx.off()             # a thread the request started must not go on using it
             _CTX.reset(token)
+
+
+@contextlib.contextmanager
+def reading():
+    """A read context for a request that is not a GET and builds its answer from a GET's reads (the
+    Report's "Write again", TR-1675), so it asks the database no more often than the GET does. Never
+    around a body that checks something and then changes it."""
+    ctx = Reads()
+    token = _CTX.set(ctx)
+    try:
+        yield ctx
+    finally:
+        ctx.off()             # background work the body started must not go on using it
+        _CTX.reset(token)
 
 
 @functools.lru_cache(maxsize=None)
