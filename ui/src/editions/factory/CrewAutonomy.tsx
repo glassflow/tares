@@ -151,7 +151,8 @@ export function AutonomyTabLoad({ sample, person }: { sample: string | null; per
       await changeAutonomy(data.whose, c);
     } catch (e) {
       setOver({});
-      setProblem(e instanceof ApiError && e.status === 403 ? "Only an admin can change this."
+      setProblem(e instanceof ApiError && e.status === 403
+        ? (data.whose === "team" ? "Only an admin can change this." : "Your key can look but not change these.")
         : e instanceof ApiError && e.status === 400 && e.message ? e.message : SAVE_FAILED);
     }
     reload();
