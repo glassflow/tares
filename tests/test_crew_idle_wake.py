@@ -708,6 +708,166 @@ reset({})
 IW.step(paths, env={}, claude_bin=None)
 ck("a crew with no stations does nothing, and needs no claude", True)
 
+# ------------------------------------------------------------------------------------------------
+print("the orchestrator's first look after it asked (TR-1861)")
+# The Linux acceptance run of TR-1788: the orchestrator filed D1 and ended its turn waiting for it; the person
+# answered two seconds later; the watch's first look came after that and wrote the answer into its baseline, and
+# nothing woke the orchestrator for 20 minutes. Here: started at S, its turn ended at S+180 (its last activity);
+# D0 was closed during that turn, Dold before it started; D1 after its turn and before this first look; project
+# p2 was handed over and ticket T5 made ready in the same window, p1 and T1 long before.
+from datetime import datetime as _dt, timezone as _tz  # noqa: E402
+
+
+def iso(t):
+    return _dt.fromtimestamp(t, _tz.utc).isoformat()
+
+
+S = NOW - 300
+FL_DESK = {"desk": [_d for _d in (
+    {"id": "dold", "label": "Dold", "command": None, "closed_at": iso(S - 3600)},
+    {"id": "d0", "label": "D0", "command": None, "closed_at": iso(S + 100)},
+    {"id": "d1", "label": "D1", "command": None, "closed_at": iso(S + 182)})]}
+FL_PROJECTS = {"projects": [{"id": "p1", "name": "Shop", "handed_over_at": iso(S - 600)},
+                            {"id": "p2", "name": "Blog", "handed_over_at": iso(S + 240)}]}
+FL_WORK = {"ready": [{"project": "Shop", "ticket": "T1", "title": "x", "repo": "", "ready_since": iso(S - 600)},
+                     {"project": "Shop", "ticket": "T5", "title": "y", "repo": "", "ready_since": iso(S + 250)}],
+           "in_progress": [], "bouncing": [], "led_projects": [], "desk": [], "spec_questions": []}
+
+
+def fl_routes(desk=None, projects=None, work=None):
+    return {"GET /api/crew/settings": settings(True),
+            "GET /api/desk?state=answered&mine=1": (200, FL_DESK if desk is None else desk),
+            "GET /api/crew/projects": (200, FL_PROJECTS if projects is None else projects),
+            "GET /api/crew/my-work": (200, FL_WORK if work is None else work)}
+
+
+def fl_scan(**kw):
+    with FakeTares(fl_routes(**kw)):
+        c = client()
+        try:
+            return IW.scan_orchestrator(c, paths, "crew-orchestrator")
+        finally:
+            c.close()
+
+
+def fl_plan(now=NOW, **kw):
+    with FakeTares(fl_routes(**kw)):
+        c = client()
+        try:
+            return IW.plan(c, paths, "crew-orchestrator", claude_bin="x", now=now)
+        finally:
+            c.close()
+
+
+def fl_reset(started=True):
+    reset({"crew-orchestrator": row("orchestrator", **({"startedAt": iso(S)} if started else {}))},
+          {"crew-orchestrator": {"released": True, "n": 0, "clock": S}})
+    world["updated"] = S + 180   # its first turn ended here
+
+
+fl_reset()
+s = fl_scan()
+ck("the answer closed after its turn, the project handed over and the ticket made ready since then are pending",
+   s["first"] is True and [p["key"] for p in s["pending"]] == ["dk:d1", "ph:p2", "rd:Shop/T5"]
+   and [p["text"] for p in s["pending"]] == ["desk answer D1 is closed", "project Blog was handed over",
+                                             "ticket T5 of Shop is ready to start"], str(s))
+ck("...the answer it saw in its turn and the one from before it started are not",
+   not {"dk:d0", "dk:dold"} & {p["key"] for p in s["pending"]}, str(s))
+ck("...and the baseline leaves the pending ones out: the desk mark is the last answer before them",
+   s["baseline"] == {"desk": iso(S + 100), "projects": ["p1"], "work": ["rd:Shop/T1"]}, str(s["baseline"]))
+p = fl_plan()
+ck("the plan wakes the orchestrator for them at once, the first look though it is",
+   p and p["work"] and p["keys"] == ["dk:d1", "ph:p2", "rd:Shop/T5"]
+   and p["reason"] == "work: desk answer D1 is closed; project Blog was handed over; ticket T5 of Shop is ready to start",
+   str(p))
+ck("...and writes the baseline that leaves them out", wake("crew-orchestrator")["baseline"] == s["baseline"],
+   str(wake("crew-orchestrator")))
+p = fl_plan(now=NOW + 30)
+ck("a wake that did not happen (the send never ran) is tried again at the next look",
+   p and p["work"] and p["keys"] == ["dk:d1", "ph:p2", "rd:Shop/T5"], str(p))
+lifecycle.restart = fake_restart
+try:
+    sent(p)
+finally:
+    lifecycle.restart = real_restart
+ck("the send restarts it and records what it told", restarted and restarted[0][0][0] == "crew-orchestrator"
+   and wake("crew-orchestrator")["seen"] == ["dk:d1", "ph:p2", "rd:Shop/T5"], str(wake("crew-orchestrator")))
+world["updated"] = NOW + 60   # it ran the turn the wake gave it
+p = fl_plan(now=NOW + 120)
+ck("once: the next look does not wake it again for the same answer, project or ticket", p is None, str(p))
+world["updated"] = NOW + 60
+p = fl_plan(now=NOW + 180, desk={"desk": FL_DESK["desk"] + [
+    {"id": "d2", "label": "D2", "command": None, "closed_at": iso(NOW + 150)}]})
+ck("...and a later answer still wakes it, as before", p and p["work"] and p["keys"][:1] == ["dk:d2"], str(p))
+
+fl_reset()
+s = fl_scan(desk={"desk": FL_DESK["desk"][:2]},
+            projects={"projects": FL_PROJECTS["projects"][:1]}, work={**FL_WORK, "ready": FL_WORK["ready"][:1]})
+ck("a crew started now with only old answers, projects and tickets: nothing pending, all in the baseline",
+   s["pending"] == [] and s["baseline"] == {"desk": iso(S + 100), "projects": ["p1"], "work": ["rd:Shop/T1"]}, str(s))
+fl_reset()
+world["updated"] = None
+s = fl_scan()
+ck("with its last activity unknown, what came after its start counts: D0 too",
+   [p["key"] for p in s["pending"]] == ["dk:d0", "dk:d1", "ph:p2", "rd:Shop/T5"]
+   and s["baseline"]["desk"] == iso(S - 3600), str(s))
+fl_reset()
+world["updated"] = S + 200   # it recorded D1's answer itself (its last activity is after the answer closed)
+s = fl_scan()
+ck("an answer it recorded itself is still no news to it on the first look", "dk:d1" not in
+   [p["key"] for p in s["pending"]], str(s))
+fl_reset(started=False)
+s = fl_scan()
+ck("a station row with no start recorded (older) keeps the old first look: nothing pending, the newest answer",
+   s["pending"] == [] and s["baseline"]["desk"] == iso(S + 182) and s["baseline"]["projects"] == ["p1", "p2"], str(s))
+fl_reset()
+s = fl_scan(projects={"projects": [{"id": "p1", "name": "Shop"}, {"id": "p2", "name": "Blog"}]},
+            work={**FL_WORK, "ready": [{k: v for k, v in r.items() if k != "ready_since"} for r in FL_WORK["ready"]]})
+ck("a Tares that gives no hand-over or ready time: only the answer is pending",
+   [p["key"] for p in s["pending"]] == ["dk:d1"] and s["baseline"]["projects"] == ["p1", "p2"]
+   and s["baseline"]["work"] == ["rd:Shop/T1", "rd:Shop/T5"], str(s))
+fl_reset()
+with FakeTares({k: v for k, v in fl_routes().items() if k != "GET /api/crew/my-work"}):
+    c = client()
+    try:
+        s = IW.scan_orchestrator(c, paths, "crew-orchestrator")
+    finally:
+        c.close()
+ck("a Tares without my-work: the answer and the project, and no work part",
+   [p["key"] for p in s["pending"]] == ["dk:d1", "ph:p2"] and "work" not in s["baseline"], str(s))
+
+# A ticket the orchestrator already knew was ready, whose delivered dependency was edited after its turn (shipped,
+# its PR refreshed, its ticket system marking it done). my-work reads no ticket history (TR-1847), so ready_since is
+# the dependency's last change and the first look takes the ticket for new: one extra wake, the accepted cost. Later
+# looks compare the ready tickets, not their times, so that edit, or a later one, wakes it no more.
+T7 = {"project": "Shop", "ticket": "T7", "title": "z", "repo": "", "ready_since": iso(S + 200)}
+OLD_ONLY = {"desk": {"desk": FL_DESK["desk"][:2]}, "projects": {"projects": FL_PROJECTS["projects"][:1]}}
+fl_reset()
+s = fl_scan(work={**FL_WORK, "ready": [FL_WORK["ready"][0], {**T7, "ready_since": iso(S + 150)}]}, **OLD_ONLY)
+ck("its dependency edited before its turn ended: no news, nothing pending",
+   s["pending"] == [] and s["baseline"]["work"] == ["rd:Shop/T1", "rd:Shop/T7"], str(s))
+fl_reset()
+W7 = {**FL_WORK, "ready": [FL_WORK["ready"][0], T7]}
+s = fl_scan(work=W7, **OLD_ONLY)
+ck("its dependency, delivered before its turn, edited after it: the ticket is still ready and the first look "
+   "wakes it for it", [p["key"] for p in s["pending"]] == ["rd:Shop/T7"] and s["baseline"]["work"] == ["rd:Shop/T1"],
+   str(s))
+p = fl_plan(work=W7, **OLD_ONLY)
+lifecycle.restart = fake_restart
+try:
+    sent(p)
+finally:
+    lifecycle.restart = real_restart
+ck("...one wake goes out", p and p["keys"] == ["rd:Shop/T7"] and len(restarted) == 1
+   and wake("crew-orchestrator")["seen"] == ["rd:Shop/T7"], str((p, restarted, wake("crew-orchestrator"))))
+world["updated"] = NOW + 60   # it ran the turn the wake gave it
+p = fl_plan(now=NOW + 120, work=W7, **OLD_ONLY)
+ck("...and once the baseline is set, the same edit does not wake it again", p is None, str(p))
+p = fl_plan(now=NOW + 180, work={**W7, "ready": [FL_WORK["ready"][0], {**T7, "ready_since": iso(NOW + 150)}]},
+            **OLD_ONLY)
+ck("...nor does a later edit to the same dependency: later looks compare the tickets, not their times", p is None,
+   str(p))
+
 shutil.rmtree(SCRATCH, ignore_errors=True)
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)
