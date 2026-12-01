@@ -615,8 +615,7 @@ def register(app, h: Deps):
         emails = [e.get("email") for e in r.get("email_to") or [] if e.get("email")]
         if emails:
             where.append("Email to " + ", ".join(emails))
-        failed = [f"{'Slack' if f.get('to') == 'slack' else 'Email'} failed: {f.get('error') or 'unknown'}"
-                  for f in r.get("failures") or []]
+        failed = [morning_mod.failure_words(f) for f in r.get("failures") or []]
         if r.get("reason"):
             failed.insert(0, r["reason"])
         at = r.get("sent_at")

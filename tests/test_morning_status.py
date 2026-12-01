@@ -212,6 +212,32 @@ async def timer():
     ck("its page says it", m6.page()["last_result"] == r["result"], m6.page())
 
 
+async def upgrade_line():
+    print("== a cell from before sends were kept (TR-1858 review) ==")
+    store = store_with_people()
+    old = "Last sent Monday 09:00 to Slack."
+    store.set_setting(ms.SETTING_KEY, json.dumps({**ms.DEFAULTS, **CFG, "to_email": False, "last_result": old}))
+    calls = []
+    m = ms.MorningStatus(store, **fakes(calls), clock=lambda: utc(10, 8, 5))
+    ck("no send kept yet: the line the setting held is shown", m.page()["last_result"] == old, m.page())
+    ck("the settings read leave it out", "last_result" not in ms.load(store), ms.load(store))
+    r = await m.send_now()
+    ck("after the first kept send, the row's line", m.page()["last_result"] == r["result"] != old, m.page())
+    ck("and the old line is gone from the setting", "last_result" not in json.loads(store.get_setting(ms.SETTING_KEY)),
+       store.get_setting(ms.SETTING_KEY))
+    ck("the rest of the setting stays", ms.load(store)["channel"] == "C1" and ms.load(store)["timezone"] == "Europe/Berlin",
+       ms.load(store))
+    try:
+        store.add_standup_send({"id": "x", "sent_at": None, "trigger": "timer"})
+        ck("a send with no time is refused", False)
+    except ValueError:
+        ck("a send with no time is refused", True)
+    row = {"failures": [{"to": "slack", "error": "channel_not_found"}, {"to": "email", "error": "down"}]}
+    ck("one wording for a failure, in the list and the line",
+       [ms.failure_words(f) for f in row["failures"]] == ["Slack failed: channel_not_found", "Email failed: down"]
+       and ms.failed_text(row) == "Slack failed: channel_not_found. Email failed: down.", ms.failed_text(row))
+
+
 async def destinations():
     print("== each destination fails alone ==")
     os.environ["TARES_WORKSPACE_API_URL"] = "https://console.example.com/api/workspaces/demo"
@@ -435,6 +461,13 @@ async def routes():
            and len(set(seen)) == 25 and seen[-1] == "z00", seen)
         ck("two sends at one time come in id order, newest id first",
            seen.index("z23") < seen.index("z22"), seen)
+        store.add_standup_send({"id": "zfail", "sent_at": utc(1, 7), "trigger": "timer", "slack_channel": "C1",
+                                "failures": [{"to": "slack", "error": "not_in_channel"}], "text": "x"})
+        rows = (await admin.get("/api/factory/crew/standup/sends", params={"before": page1["next_before"]})).json()["sends"]
+        fail_row = next(x for x in rows if x["id"] == "zfail")
+        kept = next(x for x in store.standup_sends(limit=100) if x["id"] == "zfail")
+        ck("the list says a failure as the Last sent line does", fail_row["failed"] == ["Slack failed: not_in_channel"]
+           and ms.result_line(kept, "") .endswith(" " + fail_row["failed"][0] + "."), (fail_row, ms.result_line(kept, "")))
         ck("a before that is no place is refused", (await admin.get("/api/factory/crew/standup/sends", params={"before": "nope|x"})).status_code == 400)
 
         # a real standup report: a private project stays out of it
@@ -453,6 +486,7 @@ async def routes():
 async def main():
     schedule()
     await timer()
+    await upgrade_line()
     await destinations()
     await the_token()
     await routes()

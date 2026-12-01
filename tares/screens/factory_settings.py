@@ -12,6 +12,7 @@ A change goes through the routes that exist: PUT /api/crew/settings with the one
 from __future__ import annotations
 
 
+import asyncio
 import json
 import os
 
@@ -119,7 +120,7 @@ def register(app, h: Deps):
         """One report now, on the saved settings; today's scheduled one still goes."""
         h.require_admin(request)
         try:
-            person = h.current_person(request)
+            person = await asyncio.to_thread(h.current_person, request)
             return await h.morning.send_now(person["id"] if person else None)
         except ValueError as e:
             h.err(e)
