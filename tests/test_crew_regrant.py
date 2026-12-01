@@ -84,6 +84,31 @@ check("a different change after it is", regrant.regranted(paths, Client(B), "s")
 paths = crew({"s": {}})
 check("a station started before grants were tracked is never regranted", not regrant.regranted(paths, Client(A + B), "s"))
 
+# an engine before TR-1860 kept the old grants documents' text: the same grants under a heading and an introduction
+OLD = ("# Grants\n\nWhat the person allows a tares-factory crew to do in every project, in their own words with the day "
+       "they said it. Only the person's words become a grant.\n\n" + A + "\n@project # Grants for shop\n@project \n"
+       "@project What the person allows the crew in this project, on top of the grants for every project.\n@project \n"
+       "@project " + B + "@project \n")
+NEW = A + "\n@project " + B + "@project \n"
+paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop"}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_text(OLD, encoding="utf-8")
+check("the same grants without the old heading and introduction are no change",
+      not regrant.regranted(paths, Client(NEW), "s"))
+check("... the new fingerprint is kept, so the next round has nothing to compare",
+      state.stations_get("s", "grants", paths=paths) == str(grants_sum(NEW)))
+check("... and so is the new text, which the guard hook reads",
+      paths.station_file("s", "grants").read_text(encoding="utf-8") == NEW)
+check("... and the next round is no change either", not regrant.regranted(paths, Client(NEW), "s"))
+paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop"}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_text(OLD, encoding="utf-8")
+check("a grant gone with the heading is a change", regrant.regranted(paths, Client(A), "s"))
+check("... and the fingerprint it started with is kept", state.stations_get("s", "grants", paths=paths) == str(grants_sum(OLD)))
+check("a grant more is a change", regrant.regranted(paths, Client(NEW + '- "may read in shop" (2026-02-05)\n'), "s"))
+paths = crew({"s": {"grants": str(grants_sum(OLD))}})
+check("without the kept text a different fingerprint is a change", regrant.regranted(paths, Client(NEW), "s"))
+
 # when a restart is due
 paths = crew({"s": {"grants": was, "sessionId": "abc"}})
 check("a station with a session and new grants is due", regrant.regrant_due(paths, Client(A + B), "s"))

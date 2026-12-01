@@ -55,16 +55,49 @@ def grants_now(paths: CrewPaths, client: TaresClient, station: str):
     return str(grants_sum(text.rstrip("\n") + "\n"))
 
 
+def grant_lines(text: str) -> list:
+    """The grant lines of a grants text, sorted: `- ...` and `@project - ...`. What else a text holds is no grant:
+    the heading and the sentence a grants document of Tares before TR-1860 started with (`# Grants`, "What the
+    person allows ..."), their `@project ` copies, and the blank lines."""
+    out = []
+    for line in text.split("\n"):
+        bare = line[len("@project "):] if line.startswith("@project ") else line
+        if bare.startswith("- ") and bare[2:].strip():
+            out.append(line.rstrip())
+    return sorted(out)
+
+
+def _only_preamble(paths: CrewPaths, station: str, now: str) -> bool:
+    """True when the grants the station started with (stations/<station>.grants) hold the same grant lines as `now`
+    and differ only in what is no grant: the text an engine before TR-1860 kept from the old grants documents. Then
+    the station has every grant it would get from a restart."""
+    kept = paths.station_file(station, "grants")
+    if not kept.is_file():
+        return False
+    old = state.read_text(kept)
+    return old.rstrip("\n") != now and grant_lines(old) == grant_lines(now)
+
+
 def regranted(paths: CrewPaths, client: TaresClient, station: str) -> bool:
     """True when the station's grants on Tares differ from those it started with, not yet acted on. A station
-    started before grants were tracked has no fingerprint and is never regranted."""
+    started before grants were tracked has no fingerprint and is never regranted. Grants that differ from the kept
+    text only in the old documents' heading and introduction (an engine before TR-1860 started the station) are no
+    change: the new fingerprint and text are kept, and the station is not restarted for them."""
     was = state.stations_get(station, "grants", paths=paths)
     if not was:
         return False
-    now = grants_now(paths, client, station)
-    if now is None:
+    try:
+        text = client.grants_read(state.stations_get(station, "project", paths=paths)).rstrip("\n")
+    except CrewError:
         return False
-    return now != was and now != state.stations_get(station, "grants_tried", paths=paths)
+    now = str(grants_sum(text + "\n"))
+    if now == was or now == state.stations_get(station, "grants_tried", paths=paths):
+        return False
+    if _only_preamble(paths, station, text):
+        state.atomic_write_text(paths.station_file(station, "grants"), text + "\n")
+        state.stations_put(station, {"grants": now}, paths=paths)
+        return False
+    return True
 
 
 def regrant_due(paths: CrewPaths, client: TaresClient, station: str) -> bool:

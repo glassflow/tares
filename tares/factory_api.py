@@ -999,8 +999,10 @@ def register(app, h: Deps) -> SimpleNamespace:
         return [grant_out(g, refs) for g in rows]
 
     def visible_grant(g: dict, request: Request) -> bool:
-        """May this caller read this grant? Personal: its holder. Project: whoever can see the
-        project. Team: anyone."""
+        """May this caller read this grant through the grants routes? Personal: its holder. Project:
+        whoever can see the project. Team: anyone. The Crew page's Grants tab (TR-1860) also shows a
+        person's personal grants, read only, to whoever may see that person's view, as the ticket
+        decided; this check is for the grants routes, and for settling and revoking."""
         person = h.current_person(request)
         if g["kind"] == "personal":
             return bool(person and g["holder_person_id"] == person["id"])
