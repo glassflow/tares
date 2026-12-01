@@ -5952,6 +5952,8 @@ def tares_bin_forms() -> list:
 
 
 MACHINE_REPORT = "POST /api/crew/machine"
+# the machine a station is started on (FACTORY_MACHINE, TR-1856): the host name, which differs between machines and CI
+MACHINE_VALUE = re.compile(r'(FACTORY_MACHINE"?\s*[:=]\s*"?)([^"\s,]+)')
 KIT_NEWER = re.compile(r"kit \d{6,} is newer than the frozen kit \d{6,}")
 
 
@@ -5970,6 +5972,7 @@ def norm_text(s: str, tmp: Path | None = None) -> str:
         for p in sorted(forms, key=len, reverse=True):
             s = re.sub(re.escape(p), "<TMP>", s, flags=flags)
     s = DOCKER_NOTE.sub("", s)
+    s = MACHINE_VALUE.sub(r"\1<MACHINE>", s)
     flags = re.IGNORECASE if is_windows() else 0    # tares.EXE or tares.exe, C: or c:
     for p in tares_bin_forms():     # before the checkout: a venv inside the checkout holds the tares command
         s = re.sub(re.escape(p), "<TARES-BIN>", s, flags=flags)
@@ -6034,6 +6037,8 @@ def norm_json(v, tmp: Path | None = None, key: str = ""):
             return "<ID>"
         if key == "by" and v == _fz_user():
             return "<USER>"
+        if key == "FACTORY_MACHINE" and v:
+            return "<MACHINE>"
         if TIME_KEY.search(key) and EPOCH_VALUE.fullmatch(v):
             return "<TS>"
         return norm_text(v, tmp)
@@ -8898,13 +8903,16 @@ scenario(Scenario(
         ("the plugin sends X-Tares-Crew from FACTORY_CREW",
          lambda r: json.loads((ROOT / "claude-plugin" / ".mcp.json").read_text(encoding="utf-8"))
          ["mcpServers"]["tares"]["headers"]["X-Tares-Crew"] == "${FACTORY_CREW:-}"),
+        ("the plugin sends X-Tares-Machine from FACTORY_MACHINE",
+         lambda r: json.loads((ROOT / "claude-plugin" / ".mcp.json").read_text(encoding="utf-8"))
+         ["mcpServers"]["tares"]["headers"]["X-Tares-Machine"] == "${FACTORY_MACHINE:-}"),
     ],
     covers=["guard: a helper of a-releaser acts as a releaser (named crew)", "guard: a helper of a-shop-build-m1 acts as a builder",
             "guard: the default crew still works with no FACTORY_CREW",
             "guard: a helper whose name has -build- under crew-releaser is still a releaser's",
             "session start: a helper of a-reviewer loads station-reviewer (named crew)",
             "session start: a helper whose name has -build- under crew-reviewer loads station-reviewer",
-            "the plugin sends X-Tares-Crew from FACTORY_CREW"],
+            "the plugin sends X-Tares-Crew from FACTORY_CREW", "the plugin sends X-Tares-Machine from FACTORY_MACHINE"],
 ))
 
 

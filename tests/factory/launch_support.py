@@ -43,7 +43,8 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 from fake_launch import launch_answer  # noqa: E402
 
-IDENTITY_HEADERS = ("X-Tares-Station", "X-Tares-Role", "X-Tares-Parent", "X-Tares-Crew", "X-Tares-Project")
+IDENTITY_HEADERS = ("X-Tares-Station", "X-Tares-Role", "X-Tares-Parent", "X-Tares-Crew", "X-Tares-Machine",
+                    "X-Tares-Project")
 from fake_rules import RULES_PATH, rules_answer  # noqa: E402
 PLUGIN = ROOT / "claude-plugin"
 
