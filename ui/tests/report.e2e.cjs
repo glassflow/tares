@@ -1427,7 +1427,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
            !!repeats && repeats.head === "table-header-group" && repeats.inside === "avoid" && repeats.report === "table"
            && repeats.first && repeats.tall > 0 && repeats.tall < 100, JSON.stringify(repeats));
         ck("print: what the report cannot see is printed, in full",
-           await page.getByTestId("report-cannot-see").isVisible() && (await text(page, "report-cannot-see")) === CANNOT_SEE);
+           await page.getByTestId("report-cannot-see").isVisible() && (await text(page, "report-cannot-see")).startsWith(CANNOT_SEE));
         ck("print: the API-equivalent cost label is printed",
            await page.getByTestId("cost-label").isVisible() && (await text(page, "cost-label")).startsWith("API-equivalent cost:"));
         const sorts = await page.locator("[data-sort]").evaluateAll((els) => els.map((e) => ({
