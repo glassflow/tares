@@ -263,7 +263,7 @@ ALL_TABLES = SESSION_TABLES + ["settings"] + ACCOUNT_TABLES + ["sessions",
                                "report_weeks", "report_texts", "merge_records",
                                "integration_keys", "pr_events",                     # TR-1807
                                "pull_requests",                                     # TR-1833
-                               "pull_request_files",                                # TR-1679
+                               "pull_request_files", "pull_request_reads",          # TR-1679
                                "main_commits", "main_reads"]                        # TR-1681
 
 

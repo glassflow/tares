@@ -41,7 +41,7 @@ TABLES = [
     "milestones", "model_usage", "pending_memory", "pending_writeback", "people",
     "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
     "project_merge_method", "project_required_checks", "project_secrets", "project_sessions", "project_skills",
-    "projects", "pull_request_files", "pull_requests", "repo_map_history", "repo_maps", "report_texts", "report_weeks",
+    "projects", "pull_request_files", "pull_request_reads", "pull_requests", "repo_map_history", "repo_maps", "report_texts", "report_weeks",
     "review_findings", "reviews", "rule_proposals", "session_archive_parts", "session_commands",
     "session_files", "session_lines", "session_messages", "session_meters", "session_rollup_state",
     "session_said", "session_states", "session_stations", "session_turns", "session_usage",

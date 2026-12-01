@@ -272,10 +272,12 @@ BUDGET: dict = {
     "tickets": (10, 10),
     "tickets_list": (10, 10),
     "reviews": (10, 10),
-    # TR-1679: one more statement, the pull request figures of the scope, grouped by repository
+    # TR-1679: two more statements, the pull request figures of the scope (the rows of the range, one
+    # statement, each part served by an index) and the per-repository reads the pass keeps (a row per
+    # project and repository)
     # TR-1681: "outside the queue" adds three statements to the Report on every cell: how each
     # repo's reads stand, the counts of the range grouped, and the commits it lists
-    "report": (16, 20),
+    "report": (17, 21),
     # TR-1856: the Crew tab reads the crews and people, never the stations; one crew opened reads its
     # stations' newest sessions by index; the Rules tab reads the open proposals. TR-1858: no standup line,
     # so no ticket history, tickets, milestones, hand-overs or desk (14 before)
@@ -327,11 +329,11 @@ BUDGET: dict = {
     "slack_signing_secret": (2, 2),
     "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
-    "report_plain": (16, 20),
+    "report_plain": (17, 21),
     # TR-1845: "mine" reads the project members instead of every ticket of the cell, and the
     # report then reads its own projects' tickets (12 before, served from that walk)
     # TR-1681: the same three statements more
-    "report_mine": (17, 21),
+    "report_mine": (18, 22),
     # TR-1681: the file of the commits outside the queue reads the repos' reads, the visible projects and
     # every listed commit in one statement; it is asked for on its own, never with the page
     "report_outside_csv": (6, 6),
