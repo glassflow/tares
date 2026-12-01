@@ -614,7 +614,8 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
       await g2.waitFor({ state: "detached" });
       const listed = (await api("GET", `/api/grants?project=${ids.project}`, undefined, ids.keys.kim)).body;
       const grants = listed.grants;
-      const state = (id) => (grants.find((g) => g.id === id) || {}).state || (JSON.stringify(listed.known_words || "").includes("read the logs of acme/web") ? "revoked" : undefined);
+      // a revoked grant is left out of the list (GET /api/grants has no known_words since TR-1860)
+      const state = (id) => (grants.find((g) => g.id === id) || {}).state || "revoked";
       ck(t("Agree made the first grant active"), state(ids.grants[0]) === "active", JSON.stringify(grants.map((g) => [g.id, g.state])));
       ck(t("Decline made the second one revoked"), state(ids.grants[1]) === "revoked", JSON.stringify(grants.map((g) => [g.id, g.state])));
       const declinePost = ctl.posts.find((x) => x.path === `/api/grants/${ids.grants[1]}/decline`);
