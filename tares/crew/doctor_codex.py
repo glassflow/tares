@@ -73,9 +73,10 @@ def machine(env: dict) -> tuple:
         rows.append(("ok", "codex_login", f"Codex login: {login} (a ChatGPT sign-in)", ""))
     held = [k for k in cx.LOGIN_ENV if (env.get(k) or "").strip()]   # the names only, never a value
     if held:
-        rows.append(("warn", "codex_login_env", f"{' and '.join(held)} is set in the environment: Codex would sign in "
-                     "with it ahead of the login file, so a station does not get it and runs on the ChatGPT sign-in "
-                     "only", f"unset {' '.join(held)}"))
+        it = "it" if len(held) == 1 else "them"
+        rows.append(("warn", "codex_login_env", f"{' and '.join(held)} {'is' if len(held) == 1 else 'are'} set in the "
+                     f"environment: Codex signs in with {it} ahead of the login file, so a station does not get {it} "
+                     "and runs on the ChatGPT sign-in only", f"unset {' '.join(held)}"))
     return rows, version
 
 

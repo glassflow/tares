@@ -38,8 +38,9 @@ its shape raises the number in `schema_version.json` all the same.
 `roster --json` for a crew on Codex has the same shape: `turn` is what the station's app-server says (`done`,
 `working`, `blocked`, or `gone`), `claude_code` is empty, and two optional fields, `runtime` (`codex`) and `codex`
 (the version it was started on), say what the station runs. `doctor --json` for such a crew has the ids
-`codex`, `codex_login` (and `codex_login_env` when CODEX_ACCESS_TOKEN is set), and per station `codex_<station>`,
-`codex_home_<station>`, `codex_guard_<station>` and `codex_mcp_<station>`, and none of Claude Code's.
+`codex`, `codex_login` (and `codex_login_env` when CODEX_ACCESS_TOKEN or CODEX_API_KEY is set), and per station
+`codex_<station>`, `codex_home_<station>`, `codex_guard_<station>` and `codex_mcp_<station>`, and none of Claude
+Code's.
 
 On a cell that gives GitHub tokens (capability `github_token`), when a project folder of the crew is on
 github.com, `doctor --json` also has one `github_console` check: `ok` when the cell's token reaches every such

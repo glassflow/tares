@@ -17,9 +17,9 @@ secrets, a throwaway crew home, a fake Tares whose runtime slot holds Codex and 
  c. `crew up`: a refused login stops it before any station starts; the no-login message says what the doctor
     says, that a keyring login or an API key is not used;
  d. `doctor`: a ChatGPT sign-in is ok; each refused login is a FIX with `codex login`, in the text and in --json;
- e. a login in the environment: Codex 0.171.0's app-server signs in with CODEX_ACCESS_TOKEN ahead of the login
-    file, so a station started with it set does not get it (and starts on the ChatGPT sign-in), and the doctor
-    warns, naming the variable and not its value;
+ e. a login in the environment: Codex 0.171.0 signs in with CODEX_ACCESS_TOKEN (the app-server) or CODEX_API_KEY
+    (`codex exec`, the reviewer's second look) ahead of the login file, so a station started with them set gets
+    neither (and starts on the ChatGPT sign-in), and the doctor warns, naming the variables and not their values;
  f. no fixture's secret value is in any stdout or stderr the commands wrote, nor in any file under the crew
     homes, the Tares home or the station folders (the fixture files themselves aside).
 
@@ -128,7 +128,8 @@ SECRETS = sorted({m for text, *_ in FIXTURES.values()
                   for m in re.findall(rf"[\w.-]*{SECRET}\w*", text.decode("utf-8", "replace") if isinstance(text, bytes) else text)})
 assert len(SECRETS) >= 15, SECRETS   # each fixture's values are looked for below
 ENV_TOKEN = f"at-test-{SECRET}ENV"   # a made-up CODEX_ACCESS_TOKEN, for e.
-SECRETS.append(ENV_TOKEN)
+ENV_KEY = f"sk-test-{SECRET}ENVKEY"   # a made-up CODEX_API_KEY, for e.
+SECRETS.extend([ENV_TOKEN, ENV_KEY])
 
 
 def ck(label, cond, detail=""):
@@ -400,26 +401,32 @@ tares.__exit__()
 print("e. a login in the environment")
 tares, paths = crew()
 put_login("chatgpt")
-os.environ["CODEX_ACCESS_TOKEN"] = ENV_TOKEN
+os.environ.update(CODEX_ACCESS_TOKEN=ENV_TOKEN, CODEX_API_KEY=ENV_KEY)
 err, said = start(paths)
 SAID.extend([err or "", said])
 pid = (state.stations_load(paths).get(REV) or {}).get("codex", {}).get("pid", 0)
 record = json.loads(Path(os.environ["FAKE_CODEX_RECORD"]).read_text()) if Path(os.environ["FAKE_CODEX_RECORD"]).exists() else {}
-ck("CODEX_ACCESS_TOKEN set: the station starts, and its app-server does not get the variable", err is None and pid
-   and alive(pid) and "login_env" in record and "CODEX_ACCESS_TOKEN" not in record["login_env"], (err, record))
+ck("CODEX_ACCESS_TOKEN and CODEX_API_KEY set: the station starts, and its app-server gets neither", err is None and pid
+   and alive(pid) and record.get("login_env") == [], (err, record))
 end(pid)
 rows, _ = doctor_codex.machine(dict(os.environ))
 by_id = {r[1]: r for r in rows}
 SAID.extend(r[2] for r in rows)
 warn = by_id.get("codex_login_env", ())
-ck("the doctor's login is ok, and it warns that the variable is set and not given to a station",
-   by_id["codex_login"][0] == "ok" and warn[:2] == ("warn", "codex_login_env") and "CODEX_ACCESS_TOKEN is set" in warn[2]
-   and "a station does not get it" in warn[2] and warn[3] == "unset CODEX_ACCESS_TOKEN", rows)
+ck("the doctor's login is ok, and it warns that both are set and not given to a station",
+   by_id["codex_login"][0] == "ok" and warn[:2] == ("warn", "codex_login_env")
+   and "CODEX_ACCESS_TOKEN and CODEX_API_KEY are set" in warn[2] and "a station does not get them" in warn[2]
+   and warn[3] == "unset CODEX_ACCESS_TOKEN CODEX_API_KEY", rows)
 code, out, err = run(doctor.cmd_doctor, ["doctor", "--json"])
 SAID.extend([out, err])
 check = next((c for c in json.loads(out)["checks"] if c["id"] == "codex_login_env"), {})
-ck("and so does --json, as a warning", check.get("level") == "warn" and check.get("fix") == "unset CODEX_ACCESS_TOKEN",
-   check)
+ck("and so does --json, as a warning", check.get("level") == "warn"
+   and check.get("fix") == "unset CODEX_ACCESS_TOKEN CODEX_API_KEY", check)
+del os.environ["CODEX_API_KEY"]
+rows, _ = doctor_codex.machine(dict(os.environ))
+warn = next((r for r in rows if r[1] == "codex_login_env"), ())
+ck("one of them: the warning names it alone", warn and "CODEX_ACCESS_TOKEN is set" in warn[2]
+   and "a station does not get it " in warn[2] and warn[3] == "unset CODEX_ACCESS_TOKEN", warn)
 os.environ["CODEX_ACCESS_TOKEN"] = "  "
 rows, _ = doctor_codex.machine(dict(os.environ))
 ck("a blank CODEX_ACCESS_TOKEN, which Codex ignores, is no warning", all(r[1] != "codex_login_env" for r in rows), rows)
