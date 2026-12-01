@@ -150,12 +150,13 @@ GROWS: dict = {}
 # tickets; Home reads no project row (TR-1831).
 # The Tickets board and its List, of every project and of one (TR-1850), read the page's rows and
 # what they depend on in one statement, never every ticket; the Reviews page reads the pull requests
-# in review with their tickets (TR-1849).
-# The Report, of every project, of one person's and with no scope given, reads each of its sections
-# in the same statements: the commits outside the queue are counted grouped (TR-1681).
-SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work",
-                 "report", "report_plain", "report_mine", "report_outside_csv",
-                 "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project"}
+# in review with their tickets (TR-1849). The Report, of the whole factory and of the caller's own
+# projects, reads the weekly rows, merges and decisions of its range, and only its merges' tickets (TR-1867),
+# and it reads each of its sections in the same statements: the commits outside the queue are counted
+# grouped (TR-1681).
+SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine",
+                 "report", "report_plain", "report_outside_csv", "tickets", "tickets_list", "project_tickets",
+                 "project_tickets_list", "reviews", "reviews_project"}
 
 # The Crew page's reads of session_stations (TR-1856), measured with EXPLAIN ANALYZE (ee/tests/pg_rows.py):
 # the crew lines and the Rules tab read none of its rows ("none"); an opened crew reads one row per station
@@ -330,8 +331,8 @@ BUDGET: dict = {
     "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
     "report_plain": (17, 21),
-    # TR-1845: "mine" reads the project members instead of every ticket of the cell, and the
-    # report then reads its own projects' tickets (12 before, served from that walk)
+    # TR-1845: "mine" reads the project members instead of every ticket of the cell (12 before,
+    # served from that walk); of tickets the report reads only its merges' (TR-1867)
     # TR-1681: the same three statements more
     "report_mine": (18, 22),
     # TR-1681: the file of the commits outside the queue reads the repos' reads, the visible projects and

@@ -12,7 +12,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import (Integer, Text, and_, bindparam, case, cast, delete, false, func, insert,
                         literal, null, or_, select, true, tuple_, type_coerce, union, union_all, update)
@@ -1613,44 +1613,54 @@ class FactoryStore:
                                    "value": r[4], "reason": r[5], "by": r[6], "person_id": r[7]}
                                   for r in rows])
 
-    # ── every project's records, for the weekly figures (report.py, TR-1666) ──
-    def all_stage_changes(self) -> list[dict]:
-        """Every stage change of every ticket, deleted tickets too, each ticket's together and
-        oldest first. `value` None is a stage taken off."""
+    # ── the records of many projects, for the Report's pass (report.py, TR-1666, TR-1867) ──
+    @staticmethod
+    def _of(column, projects: list[str] | None) -> list:
+        """The condition that keeps the rows of `projects`, none when it is None."""
+        return [] if projects is None else [column.in_(sorted(set(projects)))]
+
+    def all_stage_changes(self, projects: list[str] | None = None) -> list[dict]:
+        """Every stage change of every ticket of `projects` (None: of every row), deleted tickets
+        too, each ticket's together and oldest first. `value` None is a stage taken off."""
         t = history_table.c
         with self.sessions_db.read() as conn:
             rows = conn.execute(select(t.ticket, t.project, t.changed_at, t.value)
-                                .where(t.field == "stage")
+                                .where(t.field == "stage", *self._of(t.project, projects))
                                 .order_by(t.ticket, t.changed_at.asc().nulls_last())).fetchall()
         return [{"ticket": r[0], "project": r[1], "at": r[2], "value": r[3]} for r in rows]
 
-    def all_holder_changes(self) -> list[dict]:
-        """Every holder change of every ticket, deleted tickets too, each ticket's together and
-        oldest first. `value` is the station that holds the ticket from then on, None for nobody."""
+    def all_holder_changes(self, projects: list[str] | None = None) -> list[dict]:
+        """Every holder change of every ticket of `projects` (None: of every row), deleted tickets
+        too, each ticket's together and oldest first. `value` is the station that holds the ticket
+        from then on, None for nobody."""
         t = history_table.c
         with self.sessions_db.read() as conn:
             rows = conn.execute(select(t.ticket, t.project, t.changed_at, t.value)
-                                .where(t.field == "holder")
+                                .where(t.field == "holder", *self._of(t.project, projects))
                                 .order_by(t.ticket, t.changed_at.asc().nulls_last())).fetchall()
         return [{"ticket": r[0], "project": r[1], "at": r[2], "value": r[3]} for r in rows]
 
-    def all_reviews(self) -> list[dict]:
-        """Every review round of every ticket, each ticket's together and in round order."""
+    def all_reviews(self, projects: list[str] | None = None) -> list[dict]:
+        """Every review round of every ticket of `projects` (None: of every row), each ticket's
+        together and in round order."""
         t = reviews_table.c
         with self.sessions_db.read() as conn:
             rows = conn.execute(select(t.id, t.project, t.ticket, t.round, t.verdict, t.by_station,
                                        t.reviewed_at)
+                                .where(*self._of(t.project, projects))
                                 .order_by(t.ticket, t.round.asc().nulls_last(),
                                           t.reviewed_at.asc().nulls_last())).fetchall()
         return [{"id": r[0], "project": r[1], "ticket": r[2], "round": r[3], "verdict": r[4],
                  "by": r[5], "at": r[6]} for r in rows]
 
-    def all_review_findings(self) -> list[dict]:
-        """Every finding of every review, with its kind as stored."""
+    def all_review_findings(self, projects: list[str] | None = None) -> list[dict]:
+        """Every finding of every review of `projects` (None: of every row), with its kind as
+        stored."""
         t = findings_table.c
         with self.sessions_db.read() as conn:
             rows = conn.execute(select(t.project, t.severity, t.blocking, t.kind, t.state,
-                                       t.fixed_in, t.found_at)).fetchall()
+                                       t.fixed_in, t.found_at)
+                                .where(*self._of(t.project, projects))).fetchall()
         return [{"project": r[0], "severity": r[1], "blocking": bool(r[2]), "kind": r[3],
                  "state": r[4], "fixed_in": r[5], "found_at": r[6]} for r in rows]
 
@@ -2110,6 +2120,17 @@ class FactoryStore:
                  "ticket_identifier": mine[r.ticket].identifier,
                  "ticket_number": mine[r.ticket].number} for r in rows if r.ticket in mine]
 
+    def findings_since(self, projects: list[str], since) -> list[dict]:
+        """Every finding of `projects` found since `since`, oldest first, as {ticket, project,
+        kind}: what recurs, for the Report's pass, in one statement however many repos there are
+        (TR-1867)."""
+        f = findings_table.c
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(f.ticket, f.project, f.kind)
+                                .where(f.found_at >= since, *self._of(f.project, projects))
+                                .order_by(f.found_at, f.ticket, f.number)).fetchall()
+        return [{"ticket": r[0], "project": r[1], "kind": r[2]} for r in rows]
+
     # ── what the recording says (TR-440, TR-442) ──────────────────────────────
     CHALLENGE_TYPES = ("challenge_commit", "challenge_waived", "challenge_plan")
 
@@ -2530,6 +2551,20 @@ class FactoryStore:
                 t.c.blocking.desc().nulls_last(), t.c.created_at.asc().nulls_last(),
                 t.c.number.asc().nulls_last())).fetchall()
         return self._dk_people([self._dk_row(r) for r in rows])
+
+    def report_desk(self, projects: list[str]) -> list[dict]:
+        """The desk items of `projects` and of no project, in list_desk's order, each with only
+        what the Report's pass uses (TR-1867). One statement."""
+        t = desk_table.c
+        q = (select(t.number, t.project, t.question, t.command, t.tickets, t.blocking, t.state,
+                    t.created_at, t.closed_at, t.to_person_id)
+             .where(or_(t.project.is_(None), t.project.in_(sorted({*projects, ""}))))
+             .order_by(t.blocking.desc().nulls_last(), t.created_at.asc().nulls_last(),
+                       t.number.asc().nulls_last()))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).fetchall()
+        return [{**r._mapping, "label": f"D{r.number}", "tickets": r.tickets or [],
+                 "blocking": bool(r.blocking)} for r in rows]
 
     def open_desk_for(self, person_id: str | None, owned: list[str], owned_private: list[str],
                       no_project: bool) -> list[dict]:
@@ -4611,15 +4646,19 @@ class FactoryStore:
                 return self._mq_row(r)
         return None
 
-    def merge_queue_merged(self, project_uids: list[str]) -> list[dict]:
-        """The merged rows of these projects, newest last write first (TR-1672). No project, no
-        rows."""
+    def merge_queue_merged(self, project_uids: list[str], since: datetime | None = None,
+                           until: datetime | None = None) -> list[dict]:
+        """The merged rows of these projects, newest last write first (TR-1672). With `since` and
+        `until`, those last written from `since` up to, and not including, `until` (TR-1867). No
+        project, no rows."""
         if not project_uids:
             return []
         t = queue_table
+        when = [] if since is None else [t.c.updated_at >= since]
+        when += [] if until is None else [t.c.updated_at < until]
         with self.sessions_db.read() as conn:
             rows = conn.execute(select(t).where(
-                t.c.state == "merged", t.c.project_uid.in_(list(project_uids)))
+                t.c.state == "merged", t.c.project_uid.in_(list(project_uids)), *when)
                 .order_by(t.c.updated_at.desc().nulls_last(), t.c.id)).fetchall()
         return [self._mq_row(r) for r in rows]
 
