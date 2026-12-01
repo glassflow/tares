@@ -108,6 +108,12 @@ check("... and the fingerprint it started with is kept", state.stations_get("s",
 check("a grant more is a change", regrant.regranted(paths, Client(NEW + '- "may read in shop" (2026-02-05)\n'), "s"))
 paths = crew({"s": {"grants": str(grants_sum(OLD))}})
 check("without the kept text a different fingerprint is a change", regrant.regranted(paths, Client(NEW), "s"))
+KEPT = "Bash(git status:*)\n"
+paths = crew({"s": {"grants": str(grants_sum(KEPT))}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_text(KEPT, encoding="utf-8")
+check("a line of any other shape added is a change, not a preamble",
+      regrant.regranted(paths, Client(KEPT + "Bash(ls:*)\n"), "s"))
 
 # when a restart is due
 paths = crew({"s": {"grants": was, "sessionId": "abc"}})

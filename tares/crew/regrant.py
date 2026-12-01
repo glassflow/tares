@@ -55,27 +55,26 @@ def grants_now(paths: CrewPaths, client: TaresClient, station: str):
     return str(grants_sum(text.rstrip("\n") + "\n"))
 
 
-def grant_lines(text: str) -> list:
-    """The grant lines of a grants text, sorted: `- ...` and `@project - ...`. What else a text holds is no grant:
-    the heading and the sentence a grants document of Tares before TR-1860 started with (`# Grants`, "What the
-    person allows ..."), their `@project ` copies, and the blank lines."""
-    out = []
-    for line in text.split("\n"):
-        bare = line[len("@project "):] if line.startswith("@project ") else line
-        if bare.startswith("- ") and bare[2:].strip():
-            out.append(line.rstrip())
-    return sorted(out)
+def _preamble(line: str) -> bool:
+    """A line of the text a grants document of Tares before TR-1860 began with, and no grant: its heading (`# Grants`),
+    the sentence that says what the document is ("What the person allows ..."), a blank line, and each of them led by
+    `@project ` for a project's document."""
+    bare = line[len("@project "):] if line.startswith("@project ") else line
+    bare = bare.strip()
+    return bare == "" or bare == "@project" or bare.startswith("#") or bare.startswith("What the person allows")
 
 
 def _only_preamble(paths: CrewPaths, station: str, now: str) -> bool:
-    """True when the grants the station started with (stations/<station>.grants) hold the same grant lines as `now`
-    and differ only in what is no grant: the text an engine before TR-1860 kept from the old grants documents. Then
-    the station has every grant it would get from a restart."""
+    """True when the grants the station started with (stations/<station>.grants) and `now` differ only in lines that
+    are no grant (`_preamble`): the text an engine before TR-1860 kept from the old grants documents, with their
+    heading and introduction. Then the station has every grant it would get from a restart."""
     kept = paths.station_file(station, "grants")
     if not kept.is_file():
         return False
-    old = state.read_text(kept)
-    return old.rstrip("\n") != now and grant_lines(old) == grant_lines(now)
+    old = state.read_text(kept).rstrip("\n").split("\n")
+    new = now.rstrip("\n").split("\n")
+    changed = [x for x in new if x not in old] + [x for x in old if x not in new]
+    return bool(changed) and all(_preamble(x) for x in changed)
 
 
 def regranted(paths: CrewPaths, client: TaresClient, station: str) -> bool:
