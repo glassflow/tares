@@ -31,7 +31,7 @@ from typing import Awaitable, Callable
 import httpx
 from sqlalchemy import and_, case, func, or_, select
 
-from . import factory_github, github_tickets, merge_ledger
+from . import factory_github, merge_ledger, pr_facts
 from .envelope import now_utc
 from .factory import DocError, repo_ok
 from .session_store.tables import main_commits, main_reads, pull_requests
@@ -75,17 +75,6 @@ class Page:
 Reader = Callable[[object, str, "datetime | None", "str | None"], Awaitable[Page]]
 
 
-# ── GitHub's rate limit (the one place to change when factory_github keeps it itself) ─────────
-def _note(api: str, resp) -> None:
-    factory_github.note_rate(api, resp)
-
-
-def _stand_down() -> bool:
-    """GitHub says few calls are left: nothing more is read until the next pass. A pass always
-    makes its first call, which reads the count again, so an old low count never stops it for good."""
-    return bool(factory_github.rate_low())
-
-
 # ── reading GitHub ───────────────────────────────────────────────────────────
 _QUERY = """query($owner: String!, $name: String!, $cursor: String, $since: GitTimestamp) {
   repository(owner: $owner, name: $name) { nameWithOwner
@@ -96,14 +85,6 @@ _QUERY = """query($owner: String!, $name: String!, $cursor: String, $since: GitT
                 parents(first: 1) { nodes { oid } }
                 associatedPullRequests(first: 5) {
                   nodes { number merged baseRefName repository { nameWithOwner } } } } } } } } } }"""
-
-
-def _graphql_url(api: str) -> str:
-    if api == factory_github.API:
-        return github_tickets.API_URL
-    if api.endswith("/api/v3"):                    # GitHub Enterprise: REST at /api/v3
-        return api[:-len("/api/v3")] + "/api/graphql"
-    return api + "/graphql"
 
 
 def _commit(node: dict, branch: str, names: set[str]) -> Commit:
@@ -146,13 +127,20 @@ def _page(data: dict, repo: str) -> Page:
 async def _ask(token: str, api: str, repo: str, variables: dict) -> Page:
     headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {token}",
                "X-GitHub-Api-Version": "2022-11-28"}
+    limited = Page(error="GitHub's rate limit is spent; trying again later", limited=True)
+    if factory_github.held(api):                   # a limit on the REST side stops these reads too
+        return limited
     try:
         async with httpx.AsyncClient(timeout=20, transport=factory_github._transport,
                                      headers=headers) as cx:
-            r = await cx.post(_graphql_url(api), json={"query": _QUERY, "variables": variables})
+            # the pull request facts' call: it asks nothing while the address is held, and holds it
+            # when GitHub says to wait or few calls are left (GraphQL counts apart from REST)
+            r = await pr_facts._post(cx, pr_facts.graphql_url(api),
+                                     {"query": _QUERY, "variables": variables})
+    except pr_facts._Limited:
+        return limited
     except Exception as e:  # noqa: BLE001 - said in the page, which the pass keeps and logs
         return Page(error=f"GitHub could not be reached ({type(e).__name__})")
-    _note(api, r)
     try:
         body = r.json()
     except ValueError:
@@ -161,12 +149,6 @@ async def _ask(token: str, api: str, repo: str, variables: dict) -> Page:
     errors = [e for e in body.get("errors") or [] if isinstance(e, dict)]
     said = "; ".join(str(e.get("message")) for e in errors)
     message = str(body.get("message") or "")
-    spent = r.headers.get("x-ratelimit-remaining") == "0" or r.headers.get("retry-after")
-    if (r.status_code == 429
-            or (r.status_code == 403 and (spent or "rate limit" in message.lower()))
-            or any(e.get("type") == "RATE_LIMITED" for e in errors)
-            or "rate limit" in said.lower()):
-        return Page(error="GitHub's rate limit is spent; trying again later", limited=True)
     if r.status_code != 200:
         return Page(error=f"GitHub answered {r.status_code}" + (f": {message}" if message else ""))
     if errors:
@@ -329,13 +311,10 @@ async def read_repo(store, repo: str, reader: Reader = read_page) -> bool:
     chain: list[Commit] = []
     branch, wanted, cursor, pages, joined, capped = "", None, None, 0, False, False
     while True:
-        if pages and _stand_down():
-            page = Page(error="GitHub's rate limit is low; trying again later", limited=True)
-        else:
-            try:
-                page = await reader(store, repo, since, cursor)
-            except Exception as e:  # noqa: BLE001 - a reader answers an error; one that raised too
-                page = Page(error=f"the read failed ({type(e).__name__}: {e})")
+        try:
+            page = await reader(store, repo, since, cursor)
+        except Exception as e:  # noqa: BLE001 - a reader answers an error; one that raised too
+            page = Page(error=f"the read failed ({type(e).__name__}: {e})")
         if page.error:
             await asyncio.to_thread(_failed, store, key, repo, page.error, before, now)
             return page.limited
@@ -382,9 +361,9 @@ async def tick(store, reader: Reader = read_page, stop: asyncio.Event | None = N
             print(f"[tares] reading the commits on main of {repo} failed: "
                   f"{type(e).__name__}: {e}", flush=True)
             continue
-        if limited or _stand_down():
+        if limited:
             print("[tares] reading the commits on main waits for the next pass: GitHub's rate "
-                  "limit is low", flush=True)
+                  "limit", flush=True)
             return
 
 

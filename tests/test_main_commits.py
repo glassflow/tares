@@ -483,23 +483,6 @@ async def which_repos():
     ck("the next one starts with those never tried",
        [c[0] for c in gh.calls] == ["o/bbb", "o/ccc", "o/aaa"], gh.calls)
 
-    factory_github.rate_remaining.clear()
-    gh.calls.clear()
-    pages = Fake(size=1)
-    pages.set("o/bbb", line(("y2", 1), ("y1", 2)))
-    pages.set("o/ccc", line(("x1", 1)))
-    s = new_store()
-    project(s, "uc_a", "o/bbb", "o/ccc")
-
-    async def low(store, repo, since, cursor):
-        factory_github.rate_remaining[factory_github.API] = 5
-        return await pages(store, repo, since, cursor)
-    _, out = await said(main_commits.tick(s, low))
-    ck("few calls left: no further page, and nothing else read",
-       len(pages.calls) == 1 and not rows(s, "o/bbb")
-       and "rate limit is low" in read(s, "o/bbb")["error"], (pages.calls, read(s, "o/bbb")))
-    factory_github.rate_remaining.clear()
-
     s = new_store()
     project(s, "uc_a", "o/bad", "o/good")
     gh = Fake()
@@ -790,9 +773,9 @@ async def github():
        (page.commits[0].sha, page.commits[0].at, page.commits[0].subject,
         page.commits[0].parent, page.commits[2].parent)
        == (sha("g1"), ago(1), "Do it", sha("g2"), None), page.commits[0])
-    ck("what GitHub says is left is noted",
-       factory_github.rate_remaining.get(factory_github.API) == 321,
-       factory_github.rate_remaining)
+    ck("GraphQL's count of calls never reaches the REST one the merge queue reads",
+       factory_github.rate_remaining == {} and not factory_github.holds,
+       (factory_github.rate_remaining, factory_github.holds))
 
     replies[:] = [ok(answer([node("g1", prs=[tied(8, repo="new/name")])], name="new/name"))]
     page = await main_commits.read_page(s, "o/app", None, "CUR")
@@ -802,6 +785,7 @@ async def github():
        and asked[-1][2]["variables"]["since"] is None, page)
 
     async def failing(reply):
+        factory_github.holds.clear()
         replies[:] = [reply]
         return await main_commits.read_page(s, "o/app", None, None)
     page = await failing(ok({"errors": [{"type": "NOT_FOUND",
@@ -853,7 +837,32 @@ async def github():
     page = await main_commits.read_page(s, "o/app", None, None)
     ck("when none can, a spent rate limit is what is said", page.limited, page)
 
-    factory_github.rate_remaining.clear()
+    for label, address in (("the GraphQL address", "https://api.github.com/graphql"),
+                           ("the REST address", factory_github.API)):
+        factory_github.holds.clear()
+        factory_github.hold(address, 60)
+        s = new_store()
+        project(s, "uc_a", "o/app")
+        s.upsert_github_credential("gh", "ghp_x")
+        asked.clear()
+        page = await main_commits.read_page(s, "o/app", None, None)
+        ck(f"a hold on {label}: GitHub is not asked", page.limited and not asked, (page, asked))
+
+    factory_github.holds.clear()
+    s = new_store()
+    project(s, "uc_a", "o/bbb", "o/ccc")
+    s.upsert_github_credential("gh", "ghp_x")
+    asked.clear()
+    replies[:] = [ok(answer([node("y2", parent="y1")], name="o/bbb", more="2"), left="5")]
+    _, out = await said(main_commits.tick(s))
+    ck("few calls left: no further page, and nothing else read",
+       len(asked) == 1 and not rows(s, "o/bbb") and "rate limit" in read(s, "o/bbb")["error"]
+       and read(s, "o/ccc") is None and "waits for the next pass" in out,
+       (len(asked), read(s, "o/bbb"), read(s, "o/ccc"), out))
+    await said(main_commits.tick(s))
+    ck("and the next pass asks nothing while the hold lasts", len(asked) == 1, len(asked))
+
+    factory_github.holds.clear()
     s = new_store()
     project(s, "uc_a", "o/app")
     s.upsert_github_credential("gh", "ghp_x")
@@ -864,7 +873,7 @@ async def github():
        kinds(s) == {"g1": ("pr", 4), "g2": ("push", None)} and read(s)["error"] is None,
        (kinds(s), read(s)))
     factory_github._transport = None
-    factory_github.rate_remaining.clear()
+    factory_github.holds.clear()
 
 
 async def main():
