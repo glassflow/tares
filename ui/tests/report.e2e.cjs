@@ -677,8 +677,8 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       ck("stuck: a ticket shows its number, title, project, stage and age",
          longest[0] === `${t[190]} Move the sync project-a · Moved to in progress 7 days ago`
          && longest[1] === `${t[150]} Read the logs project-b · Moved to review 6 days ago`, JSON.stringify(longest.slice(0, 2)));
-      ck("stuck: a question of no project links to the Crew page",
-         (await page.getByTestId("stuck-questions-row").first().getAttribute("href")) === `/crew#desk-${q[100]}`,
+      ck("stuck: a question of no project links to Home's question (TR-1856)",
+         (await page.getByTestId("stuck-questions-row").first().getAttribute("href")) === `/?item=question:${q[100]}`,
          await page.getByTestId("stuck-questions-row").first().getAttribute("href"));
       ck("time: the whole page still comes from one read", asked.length === 1, `${asked.length} reads`);
       await checkWords(page, ck, "time @1440");
@@ -1146,10 +1146,12 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
 
       await open(page, "/report");
       await page.getByTestId("stuck-questions-row").first().click();
-      const heading = page.getByRole("heading", { level: 1, name: "Crew", exact: true });
-      try { await heading.waitFor({ timeout: 10000 }); } catch { /* the check says what is there */ }
-      ck("links: a question of no project opens the Crew page",
-         new URL(page.url()).pathname === "/crew" && await heading.isVisible(),
+      // Home answers a question of no project in place (TR-1856): the link opens Home at its row
+      const marked = page.getByTestId("home-focus-label");
+      try { await marked.waitFor({ timeout: 10000 }); } catch { /* the check says what is there */ }
+      ck("links: a question of no project opens Home at that question",
+         new URL(page.url()).pathname === "/" && new URL(page.url()).searchParams.get("item") === `question:${q[100]}`
+         && await marked.isVisible(),
          `${page.url()} ${JSON.stringify(await page.locator("h1").allInnerTexts())}`);
       await ctx.close();
     }

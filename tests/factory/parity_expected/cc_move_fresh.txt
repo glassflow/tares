@@ -203,6 +203,7 @@ tares factory: crew-reviewer runs Claude Code 1.2.1
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "",
     "FACTORY_ROLE": "reviewer",

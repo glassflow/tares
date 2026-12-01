@@ -8,6 +8,12 @@ timer's dates from a request. "Send one now" leaves today's date alone. Slack an
 alone does not stop the other. The token goes in the Authorization header and nowhere else. Private
 projects are left out of a report meant for a shared place. No real Slack or mail service is called.
 
+Every send is kept (TR-1858): one row of `standup_sends` each, by the timer or by "Send one now" and
+whom, with the range, where it went, what failed and the markdown; a report that could not be put
+together is kept with its reason. "Last sent ..." is the newest row's. The Crew page's Standup tab
+reads the settings (GET /api/factory/crew/standup) and the rows (GET /api/factory/crew/standup/sends,
+20 a page, newest first) for an admin only; Settings no longer has them.
+
 Run: .venv/bin/python tests/test_morning_status.py
 """
 import asyncio
@@ -134,8 +140,20 @@ async def timer():
     ck("the date is saved", ms.load(store)["last_sent_date"] == "2026-11-10", ms.load(store))
     ck("a second tick sends nothing", (await m.tick(utc(10, 8, 2))) is False)
     ck("still only one post", len([c for c in calls if c[0] == "slack"]) == 1)
-    ck("a saved last result", ms.load(store)["last_result"] == "Last sent Tuesday 09:01 to Slack.",
-       ms.load(store)["last_result"])
+    rows = store.standup_sends()
+    ck("the send is kept, once", len(rows) == 1, rows)
+    row = rows[0]
+    ck("kept: by the timer, at the tick, with no person",
+       row["trigger"] == "timer" and row["person_id"] is None and row["sent_at"] == utc(10, 8, 1), row)
+    ck("kept: the range it covers", row["until"] == utc(10, 8, 1) and row["since"] == utc(9, 8, 1), row)
+    ck("kept: where it went and nothing failed",
+       row["slack_channel"] == "C1" and row["email_to"] == [] and row["failures"] == [], row)
+    posted = next(c for c in calls if c[0] == "slack")[2]
+    ck("kept: the text exactly as sent, top line included",
+       row["text"] == posted and row["text"].startswith("Nothing is waiting for you.") and row["reason"] is None, row)
+    ck("the last result is the newest row's", m.page()["last_result"] == "Last sent Tuesday 09:01 to Slack.",
+       m.page())
+    ck("the last result is not kept in the setting", "last_result" not in json.loads(store.get_setting(ms.SETTING_KEY)))
     # the date goes in before anything is sent, so a crash mid-send cannot send it twice
     calls2 = []
 
@@ -162,8 +180,12 @@ async def timer():
     calls4 = []
     m4 = ms.MorningStatus(store_with_people(), **fakes(calls4), clock=lambda: utc(10, 8, 5))
     set_cfg(m4.store, to_email=False)
-    r = await m4.send_now()
+    pid = m4.store.list_people()[0]["id"]
+    r = await m4.send_now(pid)
     ck("send now sends", r["ok"] is True and any(c[0] == "slack" for c in calls4), r)
+    kept = m4.store.standup_sends()
+    ck("send now is kept with who pressed it", len(kept) == 1 and kept[0]["trigger"] == "now"
+       and kept[0]["person_id"] == pid and kept[0]["person_name"], kept)
     ck("send now does not touch the scheduled date", ms.load(m4.store)["last_sent_date"] == "", ms.load(m4.store))
     ck("so the scheduled one still goes", (await m4.tick(utc(10, 8, 6))) is True)
     # the facts stand alone when the summary fails
@@ -172,6 +194,22 @@ async def timer():
     set_cfg(m5.store, to_email=False)
     r = await m5.send_now()
     ck("a failing summary still sends the facts", r["ok"] is True and any(c[0] == "slack" for c in calls5), r)
+    # a report that could not be put together is kept too, with no text and the reason
+    calls6 = []
+
+    def broken(since, until):
+        raise RuntimeError("the store is down")
+
+    m6 = ms.MorningStatus(store_with_people(), **{**fakes(calls6), "report": broken}, clock=lambda: utc(10, 8, 5))
+    set_cfg(m6.store, to_email=False)
+    r = await m6.send_now()
+    kept = m6.store.standup_sends()
+    ck("a report that could not be put together: not sent, and said so",
+       r["ok"] is False and r["result"] == "Not sent Tuesday 09:05. The report could not be put together.", r)
+    ck("it is kept with no text and the reason", len(kept) == 1 and kept[0]["text"] is None
+       and kept[0]["reason"] == "The report could not be put together.", kept)
+    ck("and nothing was posted", not any(c[0] == "slack" for c in calls6), calls6)
+    ck("its page says it", m6.page()["last_result"] == r["result"], m6.page())
 
 
 async def destinations():
@@ -187,6 +225,13 @@ async def destinations():
         ck("the result names what failed", "Slack failed: channel_not_found" in r["result"] and "to 2 people" in r["result"], r)
         ck("the recipients keep the address the people list holds",
            next(c for c in calls if c[0] == "email")[3] == ["alex@example.com", "kim@example.com"], calls)
+        row = store.standup_sends()[0]
+        ids = {p["email"].lower(): p["id"] for p in store.list_people() if p.get("email")}
+        ck("kept: the email recipients, person and address as sent",
+           row["email_to"] == [{"person_id": ids["alex@example.com"], "email": "alex@example.com"},
+                               {"person_id": ids["kim@example.com"], "email": "kim@example.com"}], row)
+        ck("kept: what failed, per destination, with the error line",
+           row["failures"] == [{"to": "slack", "error": "channel_not_found"}], row)
         calls2 = []
         store2 = store_with_people()
         m2 = ms.MorningStatus(store2, **fakes(calls2, email=ms.EmailFailed("the mail service did not accept it")),
@@ -202,7 +247,9 @@ async def destinations():
         set_cfg(store3, to_email=True, recipients=["alex@example.com"])
         r = await m3.send_now()
         ck("both failing: said so, and not sent", r["ok"] is False and r["result"].startswith("Not sent Tuesday 09:05."), r)
-        ck("the last result is what the page shows", ms.load(store3)["last_result"] == r["result"])
+        ck("the last result is what the page shows", m3.page()["last_result"] == r["result"], m3.page())
+        ck("kept: both failures", [f["to"] for f in store3.standup_sends()[0]["failures"]] == ["slack", "email"],
+           store3.standup_sends())
         # a person removed since the save does not make the whole email refused
         store4 = store_with_people()
         calls4 = []
@@ -277,7 +324,7 @@ async def the_token():
             r = await m.send_now()
         ck("a network failure names no token in the result", TOKEN not in json.dumps(r), r)
         ck("nor in what is logged", TOKEN not in out.getvalue(), out.getvalue())
-        ck("nor in the saved last result", TOKEN not in store.get_setting(ms.SETTING_KEY))
+        ck("nor in the kept send", TOKEN not in json.dumps(store.standup_sends(), default=str), store.standup_sends())
     finally:
         ms.httpx.AsyncClient = real
         os.environ.pop("TARES_WORKSPACE_API_URL", None)
@@ -300,8 +347,14 @@ async def routes():
                                   headers={"Authorization": f"Bearer {TOKEN}"})
         anon = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
         r = await admin.get("/api/factory/settings")
-        ck("the page says it is off", r.status_code == 200 and r.json()["morning"]["enabled"] is False, r.text)
+        ck("Settings no longer has Morning status", r.status_code == 200 and "morning" not in r.json(), r.text)
+        r = await admin.get("/api/factory/crew/standup")
+        ck("the Standup tab says it is off", r.status_code == 200 and r.json()["morning"]["enabled"] is False, r.text)
         ck("self-hosted: email is not available", r.json()["morning"]["email_available"] is False, r.text)
+        ck("nothing sent yet: no last result", r.json()["morning"]["last_result"] == "", r.text)
+        ck("the Standup tab says whether Slack can be picked", r.json()["slack_connected"] is True, r.text)
+        r = await admin.get("/api/factory/crew/standup/sends")
+        ck("no standup sent yet", r.status_code == 200 and r.json() == {"sends": [], "next_before": None}, r.text)
         put = lambda **b: admin.put("/api/factory/settings/morning", json=b)
         good = {"enabled": True, "to_slack": True, "to_email": False, "channel": "C1", "time": "09:00",
                 "timezone": "Europe/Berlin", "recipients": []}
@@ -312,10 +365,14 @@ async def routes():
                                headers={"Authorization": f"Bearer {key}"})
         ck("a read key cannot save", (await ro.put("/api/factory/settings/morning", json=good)).status_code == 403)
         ck("a read key cannot send", (await ro.post("/api/factory/settings/morning/send")).status_code == 403)
+        ck("a read key cannot read the Standup tab", (await ro.get("/api/factory/crew/standup")).status_code == 403)
+        ck("a read key cannot read the standups sent", (await ro.get("/api/factory/crew/standup/sends")).status_code == 403)
+        ck("no key: the standups sent refused", (await anon.get("/api/factory/crew/standup/sends")).status_code == 401)
         wr = (await admin.post("/api/keys", json={"name": "writer", "scopes": ["ingest"]})).json()["secret"]
         wc = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                headers={"Authorization": f"Bearer {wr}"})
         ck("a writing key is not an admin either", (await wc.put("/api/factory/settings/morning", json=good)).status_code == 403)
+        ck("nor reads the standups sent", (await wc.get("/api/factory/crew/standup/sends")).status_code == 403)
         for label, body, needle in [
             ("a bad time", {**good, "time": "9am"}, "time"),
             ("an hour out of range", {**good, "time": "25:00"}, "time"),
@@ -331,7 +388,8 @@ async def routes():
         ck("a good save", r.status_code == 200 and r.json()["enabled"] is True, r.text)
         r = await put(**{**good, "last_sent_date": "2026-11-10", "last_result": "forged"})
         ck("the dates are the timer's, not the request's",
-           ms.load(store)["last_sent_date"] == "" and ms.load(store)["last_result"] == "", ms.load(store))
+           ms.load(store)["last_sent_date"] == "" and "last_result" not in json.loads(store.get_setting(ms.SETTING_KEY)),
+           ms.load(store))
         m.slack_connected = lambda: False
         r = await put(**good)
         ck("Slack gone: not usable", r.status_code == 400 and "Slack is not connected" in r.json()["detail"], r.text)
@@ -349,13 +407,35 @@ async def routes():
             ck("a recipient not on the cell is refused", r.status_code == 400 and "stranger" in r.json()["detail"], r.text)
             r = await put(**{**good, "to_slack": False, "channel": "", "to_email": True, "recipients": []})
             ck("email with nobody picked is refused", r.status_code == 400, r.text)
-            ck("the page says email is available", (await admin.get("/api/factory/settings")).json()["morning"]["email_available"] is True)
+            ck("the page says email is available", (await admin.get("/api/factory/crew/standup")).json()["morning"]["email_available"] is True)
         finally:
             os.environ.pop("TARES_WORKSPACE_API_URL", None)
         await put(**good)
         r = await admin.post("/api/factory/settings/morning/send")
         ck("send now answers the result line", r.status_code == 200 and r.json()["ok"] is True and "Last sent Tuesday" in r.json()["result"], r.text)
-        ck("the page shows the last result", (await admin.get("/api/factory/settings")).json()["morning"]["last_result"].startswith("Last sent Tuesday"))
+        ck("the page shows the last result", (await admin.get("/api/factory/crew/standup")).json()["morning"]["last_result"].startswith("Last sent Tuesday"))
+        got = (await admin.get("/api/factory/crew/standup/sends")).json()
+        one = got["sends"][0] if got["sends"] else {}
+        ck("the standups sent list it", len(got["sends"]) == 1 and got["next_before"] is None, got)
+        ck("as sent with Send one now, by the cell's own credential (no person)",
+           one.get("started_by") == "now" and one.get("how") == "Send one now", one)
+        ck("where it went, what failed and its text", one.get("where") == ["Slack, channel C1"] and one.get("failed") == []
+           and one.get("ok") is True and (one.get("text") or "").startswith("Nothing is waiting"), one)
+        # pages of 20, newest first, by when it went and then the id
+        base = utc(1, 8)
+        for i in range(24):
+            store.add_standup_send({"id": f"z{i:02d}", "sent_at": base.replace(minute=i // 2), "trigger": "timer",
+                                    "slack_channel": "C1", "text": f"report {i}"})
+        page1 = (await admin.get("/api/factory/crew/standup/sends")).json()
+        ck("a page is 20", len(page1["sends"]) == 20 and page1["next_before"], page1.get("next_before"))
+        ck("newest first", page1["sends"][0]["id"] == one.get("id") and page1["sends"][1]["id"] == "z23", [x["id"] for x in page1["sends"][:3]])
+        page2 = (await admin.get("/api/factory/crew/standup/sends", params={"before": page1["next_before"]})).json()
+        seen = [x["id"] for x in page1["sends"] + page2["sends"]]
+        ck("Show older reads the rest, none twice", len(page2["sends"]) == 5 and page2["next_before"] is None
+           and len(set(seen)) == 25 and seen[-1] == "z00", seen)
+        ck("two sends at one time come in id order, newest id first",
+           seen.index("z23") < seen.index("z22"), seen)
+        ck("a before that is no place is refused", (await admin.get("/api/factory/crew/standup/sends", params={"before": "nope|x"})).status_code == 400)
 
         # a real standup report: a private project stays out of it
         px = (await admin.post("/api/projects", json={"template": "custom", "name": "open-project", "objects": [], "goal": "g", "kind": "software_factory"})).json()["id"]

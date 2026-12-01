@@ -264,7 +264,8 @@ async def main():
             return any(f'"{words}"' in x for x in r.json()["allow"])
 
         async def in_shop_doc():
-            return words in (await call("alex", "GET", "/api/grants", project=uid)).json()["project"]
+            d = (await call("alex", "GET", "/api/grants", project=uid)).json()
+            return any(x["words"] == words and x["in_effect"] for x in d["grants"] if x["kind"] == "project")
 
         r = await call("kim_admin", "POST", f"/api/desk/{d5['label']}/allow",
                        {"words": words, "scope": "all"})
@@ -282,7 +283,7 @@ async def main():
         ck("so neither the answer nor the decision calls it granted", out.get("granted") is False
            and (out.get("decision") or {}).get("granted") is False, r.text)
         ck("the item is answered", store.get_desk_item(d5["label"])["state"] == "answered")
-        ck("a waiting grant stays out of the station's rules and the grants doc",
+        ck("a waiting grant stays out of the station's rules and is not in effect",
            not await station_has_it() and not await in_shop_doc())
         r = await call("alex", "POST", f"/api/grants/{g.get('id')}/consent")
         ck("once alex agrees it reaches both", r.status_code == 200 and await station_has_it()

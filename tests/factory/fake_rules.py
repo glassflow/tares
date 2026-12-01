@@ -6,6 +6,8 @@ A fake Tares keeps its grants as the text the old crew engine parsed (`- "words"
 world written as grant text still gives a station the sentences it always got.
 
 `rules_answer(...)` is the body Tares sends; `RULES_PATH` is the route; `CAPABILITY` is what /health lists.
+`grants_answer(doc)` turns a world's GET /api/grants answer written as that text ({"all", "project"}) into
+what Tares sends since TR-1860: the `grants` rows, which the crew engine builds its grants text from.
 """
 from __future__ import annotations
 
@@ -52,6 +54,31 @@ def parse_grants(text: str, scope: str) -> list:
         if words:
             out.append({"words": words, "given_at": date, "scope": mine})
     return out
+
+
+_GRANT_LINE = re.compile(r'^- "(.*)" \(([0-9]{4}-[0-9]{2}-[0-9]{2})\)$')
+
+
+def grant_rows(text: str, kind: str, start: int = 1) -> list:
+    """The `grants` rows of Tares for each line of the text, in effect, numbered from `start`: a `- "words" (day)`
+    line is those words given that day, any other line that is not empty is a grant of its own words with no day."""
+    out = []
+    for line in (text or "").split("\n"):
+        m = _GRANT_LINE.match(line)
+        words, day = (m.group(1), m.group(2) + "T00:00:00+00:00") if m else (line.strip(), None)
+        if words:
+            out.append({"id": f"G{start + len(out)}", "kind": kind, "project": None, "words": words,
+                        "state": "active", "given_at": day, "in_effect": True})
+    return out
+
+
+def grants_answer(doc):
+    """A GET /api/grants answer a test world writes as grant text ({"all": ..., "project": ...}) as Tares sends it
+    (TR-1860): {"grants": the team's rows, then the project's, "waiting_for_me": []}. Any other answer as it is."""
+    if not isinstance(doc, dict) or "grants" in doc or not ({"all", "project"} & set(doc)):
+        return doc
+    team = grant_rows(doc.get("all"), "team")
+    return {"grants": team + grant_rows(doc.get("project"), "project", len(team) + 1), "waiting_for_me": []}
 
 
 def rules_answer(station: str, role: str, project_name: str, all_text: str, project_text: str,

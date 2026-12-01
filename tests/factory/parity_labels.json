@@ -411,7 +411,8 @@
   "roster stays quiet when the title is the name",
   "running default crew: crew up does not ask, rename or start anything",
   "running default crew: another FACTORY_CREW_NAME is refused and nothing is stored",
-  "the plugin sends X-Tares-Crew from FACTORY_CREW"
+  "the plugin sends X-Tares-Crew from FACTORY_CREW",
+  "the plugin sends X-Tares-Machine from FACTORY_MACHINE"
  ],
  "freeze": [
   "an unfrozen crew's status has no FROZEN line",

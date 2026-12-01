@@ -128,8 +128,8 @@ TABLES_2 = [
     "session_files", "session_lines", "session_messages", "session_meters", "session_rollup_state",
     "session_said", "session_states", "session_stations", "session_turns", "session_usage",
     "session_usage_hourly", "sessions", "settings", "shared_skills", "signoffs",
-    "spec_questions", "ticket_checks", "ticket_history", "ticket_numbers", "tickets",
-    "waiting_told",
+    "spec_questions", "standup_sends", "ticket_checks", "ticket_history", "ticket_numbers",
+    "tickets", "waiting_told",
 ]
 
 # The 1.61.0 tables of the move from DuckDB into the session store (tables.MOVED_TABLES at v1.61.0):

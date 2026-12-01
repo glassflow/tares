@@ -27,8 +27,9 @@ from tares.session_store.types import UTCDateTime  # noqa: E402
 from tares.store import Store, StoreUnavailable  # noqa: E402
 
 PG = os.environ.get("TARES_TEST_PG")
-HEAD = "0004_pr_facts"            # the newest revision: tests that count revisions move with it
-REVISIONS = 4                     # 0001_baseline, 0002_rc1_stores, 0003_milestone_target and 0004_pr_facts
+HEAD = "0008_pr_facts"            # the newest revision: tests that count revisions move with it
+REVISIONS = 7                     # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
+                                  # 0005_grants_rows, 0006_standup_sends, 0008_pr_facts (0007 is #1091)
 FAILS = []
 
 
@@ -245,7 +246,8 @@ TICKET_TABLES = ["tickets", "ticket_history", "ticket_numbers"]                 
 REVIEW_TABLES = ["milestones", "milestone_check_results", "milestone_acceptances", "ticket_checks",
                  "challenges", "reviews", "review_findings", "rule_proposals"]    # TR-1615
 CREW_TABLES = ["assumptions", "desk_items", "decisions", "handovers", "grants", "pending_memory", "crews",
-               "spec_questions", "signoffs", "handover_overrides", "answers", "waiting_told"]  # TR-1616
+               "spec_questions", "signoffs", "handover_overrides", "answers", "waiting_told",  # TR-1616
+               "standup_sends"]                                                                 # TR-1858
 INTEGRATION_TABLES = ["guardrail_rules", "guardrail_pairs", "integration_choices", "integration_connections",
                       "project_integrations", "pending_writeback", "project_secrets",
                       "project_required_checks", "merge_queue", "project_merge_method"]    # TR-1617

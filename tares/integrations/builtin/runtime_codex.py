@@ -103,6 +103,7 @@ GUARD_TIMEOUT = 5  # seconds, as claude-plugin/hooks/hooks.json gives the guard
 # The identity headers a station's MCP calls carry, and the variable of its environment each is read from.
 MCP_IDENTITY = {"X-Tares-Station": "FACTORY_STATION", "X-Tares-Role": "FACTORY_ROLE",
                 "X-Tares-Parent": "FACTORY_PARENT", "X-Tares-Crew": "FACTORY_CREW",
+                "X-Tares-Machine": "FACTORY_MACHINE",
                 "X-Tares-Project": "TARES_PROJECT", "X-Tares-Runtime": "FACTORY_RUNTIME"}
 MCP_SERVER = "tares"
 # The plugin's headers helper, told the crew's key file on its own command line: Codex gives a helper none
