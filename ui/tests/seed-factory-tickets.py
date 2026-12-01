@@ -4,7 +4,8 @@ page, group and cap. Invented names only.
     T1 to T12 merged, T13 in progress (a builder, a pull request), T14 in review (the reviewer),
     T15 changes asked (the lead), T16 blocked by T13, T17 to T30 to do (14), T31 canceled.
     T1 is the newest change, T31 the oldest (20 minutes apart).
-  project-y: T1 in progress (a builder), T2 to do, T3 merged; milestone "Faster lists".
+  project-y: T1 in progress (a builder), T2 to do, T3 merged, T4 to T8 to do (older than every ticket
+    of project-x); milestone "Faster lists".
   a project whose name carries markup: one ticket to do whose title carries markup.
   project-w: no tickets.
 Starts a daemon on the scratch data dir with TARES_EDITION=factory (so the cell settles to the
@@ -17,7 +18,7 @@ from datetime import timedelta
 home, port, mcp, dist, tares = sys.argv[1:6]
 env = {**os.environ, "PYTHONPATH": os.getcwd(), "TARES_HOME": home, "TARES_PORT": port, "TARES_MCP_PORT": mcp,
        "TARES_UI_DIST": dist, "TARES_EDITION": "factory", "TARES_OTLP_GRPC_PORT": "off"}
-for k in ("TARES_AUTH_TOKEN", "TARES_DB", "TARES_CATALOG", "TARESD_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+for k in ("TARES_AUTH_TOKEN", "TARES_CATALOG", "TARESD_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
     env.pop(k, None)
 
 daemon = subprocess.Popen([tares, "up", "--port", port, "--data-dir", home], env=env,
@@ -41,14 +42,14 @@ from sqlalchemy import update  # noqa: E402
 from tares.session_store.tables import tickets  # noqa: E402
 from tares.store import Store, now_utc  # noqa: E402
 
-store = Store(os.path.join(home, "tares.duckdb"))
+store = Store(home)
 ids = {}
 REPO = "example-org/service-a"
 
 
 def project(name, goal):
     uid = "uc_" + "".join(c for c in name.lower() if c.isalnum())[:14] + str(len(ids))
-    store.create_project(uid, "custom", name, {}, goal=goal)
+    store.create_project(uid, name, goal=goal)
     store.set_project_kind(uid, "software_factory")
     ids[name] = uid
     return uid
@@ -104,11 +105,15 @@ fast = store.create_milestone(y, "Faster lists")
 ticket(y, "Batch the lists", 5, milestone=fast, stage="doing", status="in_progress", holder="project-y-build-m1", pr=pr(21, "pending"))
 ticket(y, "Round the counts", 70, milestone=fast)
 ticket(y, "Write the guide", 90, milestone=fast, stage="merged")
+# five more to do, older than every ticket of project-x: the default view (open tickets, TR-1850) holds 26,
+# one more than a page of the List
+for n in range(5):
+    ticket(y, f"Sort the list, part {n + 1}", 700 + 10 * n, milestone=fast)
 
 pm = project("project-<i>m</i>", "A project whose name carries markup.")
 ticket(pm, 'Fix <b>bold</b> <img src=x onerror="window.__pwned=1"> in the header', 3)
 
 project("project-w", "A project with no tickets yet.")
 
-store.con.close()
+store.close()
 print(json.dumps(ids))

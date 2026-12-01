@@ -23,7 +23,7 @@ from _env import scrub_os_environ
 scrub_os_environ()
 
 TMP = tempfile.mkdtemp(prefix="tares-handover-single-")
-os.environ["TARES_DB"] = os.path.join(TMP, "t.duckdb")
+os.environ["TARES_HOME"] = os.path.join(TMP, "t")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = AUTH = "root-token-handover-single"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -151,27 +151,11 @@ async def routes():
         store.update_ticket(api, depends_on=[web])
         ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
         ck("a ticket that waits on another is not ready", "api work" not in ready, str(ready))
-        r = await cx.post(f"/api/projects/{uid}/tickets/{web}/stage", json={"stage": "merged"})
-        ck("what it waits on is merged", r.status_code == 200, f"{r.status_code} {r.text[:160]}")
-        merged = when(store.entered_stage([web], "merged")[web])
+        store.update_ticket(web, stage="merged")
+        merged = when(store.get_ticket(uid, web)["updated_at"])
         ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
         ck("once what it waits on is delivered it is ready, since that delivery",
            "api work" in ready and when(ready["api work"]["ready_since"]) == merged and merged >= handed, str(ready))
-        r = await cx.post(f"/api/projects/{uid}/tickets/{web}/stage", json={"stage": "shipped"})
-        store.update_ticket(web, status="done")
-        later = when(store.get_ticket(uid, web)["updated_at"])
-        ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
-        ck("shipping it and marking it done afterwards do not move it: still since the merge",
-           r.status_code == 200 and later > merged and when(ready["api work"]["ready_since"]) == merged,
-           f"{r.status_code} {later} {ready}")
-        r = await cx.post(f"/api/projects/{uid}/tickets", json={"title": "docs work", "repo": "acme/web"})
-        docs = r.json()["id"]
-        store.update_ticket(docs, depends_on=[api])
-        store.update_ticket(api, status="done")
-        done = when(store.get_ticket(uid, api)["updated_at"])
-        ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
-        ck("a dependency only marked done, with no merge kept, counts from that change",
-           "docs work" in ready and when(ready["docs work"]["ready_since"]) == done, str(ready))
 
 
 def tools():

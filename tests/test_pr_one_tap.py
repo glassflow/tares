@@ -8,7 +8,7 @@ TR-1450: when the merge queue asks the same person to approve the pull request, 
 primary action is Merge (approve_merge with the queue row), and the queue's own desk question
 shows no more, so the decision shows once. Approved, the PR leaves Home (the queue has it) and the
 answer is recorded under the PR item's id, from the surface that sent it. A milestone to check
-is accepted in one tap (accept_milestone), and that is recorded too.
+is accepted on its Milestones tab; Home has no item for it (TR-1835).
 
 Run: .venv/bin/python tests/test_pr_one_tap.py
 """
@@ -26,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-pr-one-tap-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-one-tap"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -61,7 +61,7 @@ async def main():
                                         headers={"Authorization": f"Bearer {TOKEN}", **h})
 
     async def home():
-        fh._cache.clear()
+        fh.clear_cache()
         async with cx_() as cx:
             r = await cx.get("/api/home")
         assert r.status_code == 200, r.text
@@ -85,7 +85,7 @@ async def main():
 
     async with app.router.lifespan_context(app):
         uid = "uc_shop"
-        store.create_project(uid, "custom", "shop", {}, goal="Sell things")
+        store.create_project(uid, "shop", goal="Sell things")
         store.set_project_kind(uid, "software_factory")
         store.set_handover(uid, [{"path": "/w/shop", "name": REPO}], None, None, now_utc())
         tid = store.create_ticket(uid, "tares", "Add the cart", repo=REPO)
@@ -121,11 +121,7 @@ async def main():
 
         w = await home()
         pr = next((i for i in w if i["id"] == pid), None)
-        ck("the PR item carries its checks", pr and pr["checks"] == {
-            "ci": "passing", "behind_by": 3, "line": "Checks pass. main has 3 commits this branch lacks."},
-           pr)
-        ck("no merge asked yet: Review is its one action", pr and pr["actions"] == [
-            {"label": "Review", "primary": True, "href": f"/reviews?project={uid}"}], pr and pr["actions"])
+        ck("no merge asked yet: no PR item, the merge queue asks first (TR-1832)", pr is None, pr)
 
         async def fails(*a, **k):
             return {"ok": False, "behind_by": 0, "ahead_by": 0, "files": [], "error": "boom"}
@@ -150,6 +146,8 @@ async def main():
         ck("the queue's own question shows no more: the decision shows once",
            [i["id"] for i in w] == [pid], [i["id"] for i in w])
         ck("absorbs is not part of the item", pr and "absorbs" not in pr)
+        ck("the queue asks once checks pass: the item says so", pr and pr["checks"] == {
+            "ci": "passing", "behind_by": None, "line": "Checks pass."}, pr and pr["checks"])
         ck("the question is still open on the desk", store.get_desk_item(d["id"])["state"] == "open")
 
         async with cx_(**{"X-Tares-Via": "feed"}) as cx:
@@ -163,28 +161,25 @@ async def main():
         store.update_ticket(tid, pr={**snap, "head": "bbbbbbb2222"})
         store.add_review(uid, tid, None, "bbbbbbb2222", "pass", "ran the tests", None,
                          "crew-reviewer", [], {}, factory_mod.finding_kind, now_utc())
-        ck("a new commit waits again: the approval was for the old one",
+        store.merge_queue_delete(row["id"])
+        again = store.merge_queue_add(REPO, "main", 12, "bbbbbbb2222", tid, uid)
+        mq._ask(store, again, store.get_ticket(uid, tid))
+        ck("a new commit waits again once the queue asks: the approval was for the old one",
            any(i["id"] == pid for i in await home()))
 
-        print("== a milestone accepted in one tap (TR-1450) ==")
+        print("== a milestone is accepted from its Milestones tab, not from Home (TR-1835) ==")
         async with cx_() as cx:
             await cx.post(f"/api/projects/{uid}/milestones", json={
                 "name": "M1: cart", "checks": [{"check": "add a book", "expect": "the cart counts it", "for": "person"}]})
         mid = store.milestones_by_project([uid])[uid][0]["id"]
         done = store.create_ticket(uid, "tares", "Cart model", milestone=mid, repo=REPO)
         store.update_ticket(done, stage="merged", status="done")
-        w = await home()
-        mc = next((i for i in w if i["kind"] == "milestone_to_check"), None)
-        ck("the milestone item offers Accept", mc and mc["actions"][0] == {
-            "label": "Accept", "primary": True, "do": "accept_milestone", "project": uid, "milestone": mid},
-           mc)
+        ck("its tickets all merged, Home has no item for it", all(i["kind"] != "milestone_to_check" for i in await home()))
         async with cx_() as cx:
             r = await cx.post(f"/api/projects/{uid}/milestones/{mid}/accept", json={})
-        ck("accepted", r.status_code == 200, r.text)
-        ck("accepted, it leaves Home", all(i["kind"] != "milestone_to_check" for i in await home()))
-        a = (await answers()).get(f"milestone_to_check:{uid}:{mid}") or {}
-        ck("the acceptance is recorded", a.get("choice") == "yes" and a.get("said") == "Accepted"
-           and a.get("via") == "console" and a.get("ask") == mc["ask"] == "Check M1 of shop", a)
+        ck("accepted", r.status_code == 200 and r.json().get("accepted"), r.text)
+        ck("and no answer is recorded for a Home item that is no more",
+           f"milestone_to_check:{uid}:{mid}" not in await answers())
 
     print(f"\n{P} passed, {F} failed")
     sys.exit(1 if F else 0)

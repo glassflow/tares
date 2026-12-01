@@ -1,13 +1,13 @@
 /*
- * Browser e2e for TR-733: the factory Projects list (/projects).
+ * Browser e2e for TR-733 and TR-1831: the factory Projects list (/projects).
  *
- * Every software factory project is one row (goal, state, current milestone, tickets merged and
- * blocked, repos, last activity) from one read of the cell (GET /api/factory/projects). The page
- * filters by state in people's words, with the filter in the address (?state=); Open, the default,
- * leaves the finished ones behind a "Show n finished" link. A project whose tickets are all merged
- * says "Ready to close" and has a Close button that asks first. A project that is not a factory
- * project is left out. There is no objects column and no Factory badge. A name or goal with markup
- * shows as text. Every state shows only words from words.json and none scrolls sideways at 390 px.
+ * Every software factory project is one row (name, goal, the tag of its own status, repos, when it last
+ * moved or was closed, the bar and its count line) from one read of the cell (GET /api/factory/projects).
+ * The tabs are Draft, Open, Later, Done and All, from the project's own status, with the filter in the
+ * address (?state=); Open, the default, leaves the finished ones behind a "Show n finished" link. Only a
+ * draft, later or done row has a tag. There is no Close button, no builders count, no milestone line and
+ * nothing about what waits. A project that is not a factory project is left out. A name or goal with
+ * markup shows as text. Every state shows only words from words.json and none scrolls sideways at 390 px.
  *
  * Seeds a scratch factory cell (tests/seed-factory-projects.py, invented names), then runs the real
  * daemon on it, serving the built console. The sample states (?sample=<name>, with the sample flag
@@ -30,9 +30,8 @@ const { checkWords, expectOneCall } = require("./words.cjs");
 const PORT = Number(process.env.TARES_E2E_PORT || 8843);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS_DIR;
-const SAMPLES = ["busy", "empty", "many", "long", "load", "err", "ready", "dialog", "fail"];
+const SAMPLES = ["busy", "empty", "many", "long", "load", "err"];
 const ROUTE = "/api/factory/projects";
-const SERVER_WORDS = "2 pull requests of this project are still open. Merge or close them first.";
 
 let pass = 0, fail = 0;
 const ck = (label, cond, detail = "") => {
@@ -67,7 +66,7 @@ const today = () => {
 
   const env = { ...process.env, TARES_EDITION: "factory", TARES_HOME: home, TARES_PORT: String(PORT), TARES_MCP_PORT: String(PORT + 1),
                 TARES_UI_DIST: dist, TARES_OTLP_GRPC_PORT: "off", PYTHONPATH: REPO };   // the venv installs the main checkout; this runs the code under test
-  for (const k of ["TARES_AUTH_TOKEN", "TARES_DB", "TARES_CATALOG", "TARESD_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) delete env[k];
+  for (const k of ["TARES_AUTH_TOKEN", "TARES_CATALOG", "TARESD_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) delete env[k];
   const daemon = spawn(tares, ["up", "--port", String(PORT), "--data-dir", home], { cwd: REPO, stdio: "ignore", env });
   let browser;
   try {
@@ -101,86 +100,83 @@ const today = () => {
     ck("the page has its heading", await page.getByRole("heading", { name: "Projects", exact: true }).isVisible());
     ck("New project links to /projects/new", (await page.getByTestId("new-project").getAttribute("href")) === "/projects/new");
     ck("Open is the chosen tab", (await tab("open").getAttribute("aria-selected")) === "true");
-    ck("Open lists what is not finished, what needs you first",
-       JSON.stringify(await names()) === JSON.stringify(["project-b1", "project-w", "project-b2", "project-y", "project-q", "project-z"]), (await names()).join(","));
+    ck("Open lists the open projects, the one that moved last first",
+       JSON.stringify(await names()) === JSON.stringify(["project-b1", "project-b2", "project-w", "project-q", "project-z"]), (await names()).join(","));
     ck("a project that is not a factory project is not listed", !(await page.getByTestId("projects-list").innerText()).includes("project-n"));
-    ck("the tabs are in order: Open, Waiting for you, Building, Not started, Ready to close, Later, Done, All",
+    ck("the tabs are in order: Draft, Open, Later, Done, All",
        JSON.stringify(await page.getByRole("tab").evaluateAll((t) => t.map((x) => x.firstChild.textContent.trim()))) ===
-       JSON.stringify(["Open", "Waiting for you", "Building", "Not started", "Ready to close", "Later", "Done", "All"]));
-    ck("each tab has its count", JSON.stringify(await counts()) === JSON.stringify(["6", "2", "1", "1", "2", "0", "2", "8"]), (await counts()).join(","));
+       JSON.stringify(["Draft", "Open", "Later", "Done", "All"]));
+    ck("each tab has its count", JSON.stringify(await counts()) === JSON.stringify(["1", "5", "1", "2", "9"]), (await counts()).join(","));
     ck("the finished ones are behind a link", (await page.getByTestId("show-finished").innerText()).trim() === "Show 2 finished");
     ck("the address has no filter for Open", !new URL(page.url()).searchParams.has("state"), page.url());
 
-    // 2. no objects column, no Factory badge
+    // 2. no objects column, no Factory badge, none of the parts TR-1831 took away
     const listText = await page.getByTestId("projects-list").innerText();
     ck("no objects column or word", !/objects?/i.test(await page.locator("main").innerText()) && (await page.locator("table, [role=columnheader]").count()) === 0);
     ck("no Factory badge or emoji on a row", !/factory/i.test(listText) && !/\p{Extended_Pictographic}/u.test(listText));
+    ck("no builders, milestone, stuck or queued words, and no Close button",
+       !/builder|Now on|milestone|stuck|queued|Waiting for you|Building|Not started|Ready to close/i.test(listText)
+       && (await page.getByRole("button", { name: "Close" }).count()) === 0, listText);
+    ck("an open row has no tag", (await page.getByTestId("project-state").count()) === 0);
     await checkWords(page, ck, "open list");
     await shot(page, "live-open-1440.png");
 
-    // 3. a row: name link, state, goal, repos and meta, bar, counts, milestone
+    // 3. a row: name link, goal, repos and when, bar, counts
     const b1 = row("project-b1");
     ck("a name links to its project", (await b1.getByTestId("project-name").getAttribute("href")) === `/projects/${ids["project-b1"]}`);
-    // b1 has a stuck ticket, and a stuck ticket is on the desk, so b1 waits for you
-    ck("the state is in words", (await b1.getByTestId("project-state").textContent()).trim() === "Waiting for you" &&
-       (await row("project-b2").getByTestId("project-state").textContent()).trim() === "Building" &&
-       (await row("project-w").getByTestId("project-state").textContent()).trim() === "Waiting for you" &&
-       (await row("project-y").getByTestId("project-state").textContent()).trim() === "Not started");
-    ck("tickets merged and stuck, in one count line", (await b1.getByTestId("project-tickets").innerText()).replace(/\s+/g, " ").trim() === "1 merged, 1 stuck of 4",
+    ck("tickets merged, in one count line", (await b1.getByTestId("project-tickets").innerText()).trim() === "1 merged of 4",
        await b1.getByTestId("project-tickets").innerText());
-    ck("a project with nothing stuck says nothing about it", !/stuck/.test(await row("project-b2").getByTestId("project-tickets").innerText()));
-    ck("the bar says what it measures", (await b1.getByRole("progressbar").getAttribute("aria-label")) === "1 merged, 1 stuck of 4");
-    ck("the milestone line", (await b1.getByTestId("project-milestone").innerText()).trim() === "Now on M1: Foundations");
-    ck("a project not started says how many milestones", (await row("project-y").getByTestId("project-milestone").innerText()).trim() === "2 milestones");
-    ck("the repos are listed in full, then who and when",
-       /^example-org\/service-a, example-org\/docs-site · No builders working · Active \d+ minutes? ago$/.test((await b1.getByTestId("project-meta").innerText()).trim()),
+    ck("the bar says what it measures", (await b1.getByRole("progressbar").getAttribute("aria-label")) === "1 merged of 4");
+    ck("the repos are listed in full, then when it moved",
+       /^example-org\/service-a, example-org\/docs-site · Active \d+ minutes? ago$/.test((await b1.getByTestId("project-meta").innerText()).trim()),
        await b1.getByTestId("project-meta").innerText());
-    ck("the waiting project says so, and how long since", /Active 1 day ago/.test(await row("project-w").getByTestId("project-meta").innerText()));
+    ck("a quieter project says how long since", /Active 1 day ago$/.test(await row("project-w").getByTestId("project-meta").innerText()));
+    ck("every ticket merged reads in full", (await row("project-z").getByTestId("project-tickets").innerText()).trim() === "3 merged of 3");
     ck("the goal is two lines at most", await b1.getByTestId("project-goal").evaluate((e) => getComputedStyle(e).webkitLineClamp === "2" && getComputedStyle(e).overflow === "hidden"));
     ck("name and goal are marked as the person's own text", (await rows.first().locator("[data-testid=project-name][data-user-text]").count()) === 1
        && (await rows.first().locator("[data-testid=project-goal][data-user-text]").count()) === 1);
-    const y = row("project-y");
-    ck("markup in a goal is shown as text", (await y.getByTestId("project-goal").innerText()).startsWith("Let customers <b>connect</b> their own tools <img src=x"), await y.getByTestId("project-goal").innerText());
-    ck("and is never run", (await y.locator("b, img").count()) === 0 && (await page.evaluate(() => window.__pwned)) === undefined);
 
-    // 4. Close is offered only for a project with every ticket merged
-    ck("two projects are ready to close, each says so", (await row("project-q").getByTestId("project-state").textContent()).trim() === "Ready to close"
-       && (await row("project-z").getByTestId("project-state").textContent()).trim() === "Ready to close");
-    ck("only they have a Close button", (await page.getByTestId("project-close").count()) === 2 && (await row("project-q").getByTestId("project-close").count()) === 1
-       && (await row("project-b1").getByTestId("project-close").count()) === 0);
-    ck("the milestone line of a ready project", (await row("project-q").getByTestId("project-milestone").innerText()).trim() === "All milestones done");
-
-    // 5. each filter shows only its state, and lives in the address
+    // 4. each filter shows only its state, and lives in the address
     const reads0 = apiReads.length;
-    for (const [k, state, n] of [["waiting_on_you", "waiting_on_you", 2], ["building", "building", 1], ["not_started", "not_started", 1],
-                                 ["ready_to_close", "ready_to_close", 2], ["done", "done", 2], ["all", null, 8]]) {
+    for (const [k, state, n, tag] of [["draft", "draft", 1, "Draft"], ["later", "later", 1, "Later"], ["done", "done", 2, "Done"],
+                                      ["all", null, 9, null]]) {
       await pick(k);
       const got = await states();
       ck(`${k}: ${n} row${n === 1 ? "" : "s"}, ${state ? "only that state" : "every state"}`,
-         (await rows.count()) === n && (state ? got.length === 1 && got[0] === state : got.length === 5), `${await rows.count()} rows, ${got}`);
+         (await rows.count()) === n && (state ? got.length === 1 && got[0] === state : got.length === 4), `${await rows.count()} rows, ${got}`);
+      if (tag) {
+        ck(`${k}: each row is tagged ${tag}`, (await page.getByTestId("project-state").allTextContents()).every((x) => x.trim() === tag)
+           && (await page.getByTestId("project-state").count()) === n);
+      }
       ck(`${k}: the address has it`, new URL(page.url()).searchParams.get("state") === k, page.url());
       ck(`${k}: no link to the finished`, (await page.getByTestId("show-finished").count()) === 0);
       await checkWords(page, ck, k);
     }
+    ck("All: draft, open, later, done in that order",
+       JSON.stringify(await names()) === JSON.stringify(["project-y", "project-b1", "project-b2", "project-w", "project-q", "project-z",
+                                                         "project-l", "project-d", "project-e"]), (await names()).join(","));
     ck("a filter makes no new read of the cell", apiReads.length === reads0, apiReads.slice(reads0).join(","));
-    ck("a finished project is a row", (await names()).length === 8 && (await names()).includes("project-d"));
+    await pick("draft");
+    const y = row("project-y");
+    ck("markup in a goal is shown as text", (await y.getByTestId("project-goal").innerText()).startsWith("Let customers <b>connect</b> their own tools <img src=x"), await y.getByTestId("project-goal").innerText());
+    ck("and is never run", (await y.locator("b, img").count()) === 0 && (await page.evaluate(() => window.__pwned)) === undefined);
     await pick("done");
-    ck("a finished project says when, and has no Close", (await row("project-d").getByTestId("project-milestone").innerText()).trim() === `Done ${today()}`
-       && (await page.getByTestId("project-close").count()) === 0, await row("project-d").getByTestId("project-milestone").innerText());
+    ck("a finished project says when it was closed", (await row("project-d").getByTestId("project-meta").innerText()).trim() === `example-org/service-a · Done ${today()}`
+       && (await row("project-e").getByTestId("project-meta").innerText()).trim() === `Done ${today()}`, await row("project-d").getByTestId("project-meta").innerText());
     await shot(page, "live-done-1440.png");
     await pick("open");
     await page.getByTestId("show-finished").click();
     ck("Show 2 finished opens the Done filter", (await tab("done").getAttribute("aria-selected")) === "true" && new URL(page.url()).searchParams.get("state") === "done");
 
-    // 6. the filter survives a full load; a filter the page does not know falls back to Open
+    // 5. the filter survives a full load; a filter the page does not know falls back to Open
+    await page.goto(`${BASE}/projects?state=later`, { waitUntil: "load" });
+    await rows.first().waitFor();
+    ck("?state=later opens Later on a full load", (await tab("later").getAttribute("aria-selected")) === "true" && (await rows.count()) === 1);
     await page.goto(`${BASE}/projects?state=building`, { waitUntil: "load" });
     await rows.first().waitFor();
-    ck("?state=building opens Building on a full load", (await tab("building").getAttribute("aria-selected")) === "true" && (await rows.count()) === 1);
-    await page.goto(`${BASE}/projects?state=nonsense`, { waitUntil: "load" });
-    await rows.first().waitFor();
-    ck("an unknown filter opens Open", (await tab("open").getAttribute("aria-selected")) === "true" && (await rows.count()) === 6);
+    ck("a filter the page no longer has opens Open", (await tab("open").getAttribute("aria-selected")) === "true" && (await rows.count()) === 5);
 
-    // 7. search by name or goal, with no read of the cell
+    // 6. search by name or goal, with no read of the cell
     const search = page.getByTestId("projects-search");
     const reads1 = apiReads.length;
     await search.fill("gateway");
@@ -192,50 +188,6 @@ const today = () => {
     ck("search makes no read of the cell", apiReads.length === reads1);
     await checkWords(page, ck, "search with no match");
     await search.fill("");
-    await pick("not_started");
-    await pick("done");
-    await search.fill("");
-
-    // 8. Close asks first; a refusal shows the cell's sentence in the row; Cancel closes nothing
-    await page.goto(`${BASE}/projects`, { waitUntil: "load" });
-    await rows.first().waitFor();
-    const posts = [];
-    page.on("request", (req) => { if (req.method() === "POST") posts.push({ url: new URL(req.url()).pathname, body: req.postData() }); });
-    await row("project-q").getByTestId("project-close").click();
-    const dialog = page.getByRole("dialog");
-    await dialog.waitFor();
-    ck("the dialog names the project and says what Close does", (await dialog.innerText()).includes("Close project-q?") &&
-       (await dialog.innerText()).includes("It moves to Done. Handing it to the crew again opens it."), await dialog.innerText());
-    await checkWords(page, ck, "close dialog");
-    await shot(page, "live-dialog-1440.png");
-    await dialog.getByRole("button", { name: "Cancel" }).click();
-    await dialog.waitFor({ state: "hidden" });
-    ck("Cancel closes nothing", posts.length === 0 && (await row("project-q").count()) === 1);
-    await page.route(`**/api/projects/${ids["project-q"]}/finish`, (r) => r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: SERVER_WORDS }) }));
-    await row("project-q").getByTestId("project-close").click();
-    await dialog.getByTestId("close-confirm").click();
-    await row("project-q").getByTestId("project-error").waitFor();
-    ck("a 409 shows the cell's sentence in the row", (await row("project-q").getByTestId("project-error").innerText()).trim() === SERVER_WORDS);
-    ck("and the project is still ready to close", (await row("project-q").getByTestId("project-close").count()) === 1 && (await dialog.count()) === 0);
-    await checkWords(page, ck, "close refused");
-    await page.unroute(`**/api/projects/${ids["project-q"]}/finish`);
-
-    // 9. Close, then confirm: the project moves to Done
-    posts.length = 0;
-    await row("project-z").getByTestId("project-close").click();
-    await dialog.getByTestId("close-confirm").click();
-    await dialog.waitFor({ state: "hidden" });
-    await row("project-z").waitFor({ state: "detached" });
-    await settle(page);
-    const sent = posts.filter((p) => p.url === `/api/projects/${ids["project-z"]}/finish`);
-    ck("Close sends one finish for that project, with the words", sent.length === 1 && JSON.parse(sent[0].body).words === "Closed from the Projects list", JSON.stringify(sent));
-    ck("it leaves Open", !(await names()).includes("project-z") && (await rows.count()) === 5);
-    ck("the counts follow: Ready to close 1, Done 3, Open 5", JSON.stringify(await counts()) === JSON.stringify(["5", "2", "1", "1", "1", "0", "3", "8"]), (await counts()).join(","));
-    ck("the link to the finished follows", (await page.getByTestId("show-finished").innerText()).trim() === "Show 3 finished");
-    await pick("done");
-    ck("it is in Done, finished today", (await row("project-z").count()) === 1 && (await row("project-z").getByTestId("project-state").textContent()).trim() === "Done"
-       && (await row("project-z").getByTestId("project-milestone").innerText()).trim() === `Done ${today()}`, await row("project-z").innerText());
-    ck("and has no Close", (await row("project-z").getByTestId("project-close").count()) === 0);
     await ctx.close();
 
     // 10. 390 px: the live page does not scroll sideways, in any filter
@@ -279,12 +231,12 @@ const today = () => {
         const at = p.getByTestId("project-row");
         if (width === 1440) {
           if (name === "busy") {
-            ck("busy: Open lists four, with the link to four finished", (await at.count()) === 4 && (await p.getByTestId("show-finished").innerText()).trim() === "Show 4 finished");
+            ck("busy: Open lists three, with the link to four finished", (await at.count()) === 3 && (await p.getByTestId("show-finished").innerText()).trim() === "Show 4 finished");
           } else if (name === "empty") {
             ck("empty: a title, one sentence and New project", (await p.getByTestId("projects-empty").innerText()).replace(/\s+/g, " ").trim() === "No projects yet Start one and hand it to the crew. New project"
                && (await p.getByTestId("projects-search").count()) === 0 && (await p.getByRole("tab").count()) === 0);
           } else if (name === "many") {
-            ck("many: 60 projects, 50 of them open", (await at.count()) === 50 && (await counts2(p))[7] === "60", String(await at.count()));
+            ck("many: 60 projects, 30 of them open", (await at.count()) === 30 && (await counts2(p))[4] === "60", String(await at.count()));
           } else if (name === "long") {
             const long = at.first();
             const goalLen = (await long.getByTestId("project-goal").getAttribute("title")).length;
@@ -297,30 +249,10 @@ const today = () => {
           } else if (name === "err") {
             ck("err: the banner and Retry", (await p.getByRole("alert").innerText()).includes("Projects did not load. The cell did not answer. Try again in a moment.")
                && (await p.getByRole("button", { name: "Retry" }).count()) === 1);
-          } else if (name === "ready") {
-            ck("ready: two projects, each with Close", (await at.count()) === 2 && (await p.getByTestId("project-close").count()) === 2);
-            await p.getByTestId("project-close").first().click();
-            await p.getByTestId("close-confirm").click();
-            await at.filter({ hasText: "Done" }).first().waitFor();
-            ck("ready: Close moves the project to Done on the sample", (await p.getByTestId("project-close").count()) === 1 && (await counts2(p))[4] === "1");
-          } else if (name === "dialog") {
-            ck("dialog: asks to close project-v", (await p.getByRole("dialog").innerText()).includes("Close project-v?"));
-          } else if (name === "fail") {
-            ck("fail: the refusal is under the row", (await p.getByTestId("project-error").innerText()).trim() === SERVER_WORDS);
-            await p.getByTestId("project-close").click();
-            await p.getByTestId("close-confirm").click();
-            await p.getByTestId("project-error").waitFor();
-            ck("fail: Close answers with the same sentence", (await p.getByTestId("project-error").innerText()).trim() === SERVER_WORDS && (await p.getByTestId("project-close").count()) === 1);
           }
         }
-        const shotName = { load: "loading", err: "error", ready: "ready-to-close" }[name] || name;
-        if (name !== "ready" || width === 390) await shot(p, `${shotName}-${width}.png`);
-        if (name === "ready" && width === 1440) {
-          await p.goto(`${BASE}/projects?sample=ready`, { waitUntil: "load" });
-          await p.getByTestId("project-row").first().waitFor();
-          await settle(p);
-          await shot(p, "ready-to-close-1440.png");
-        }
+        const shotName = { load: "loading", err: "error" }[name] || name;
+        await shot(p, `${shotName}-${width}.png`);
         await c.close();
       }
     }

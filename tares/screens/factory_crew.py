@@ -19,13 +19,14 @@ from fastapi import HTTPException, Request
 from .. import claude_usage
 from .. import factory as factory_mod
 from .. import factory_owners as owners_mod
-from .. import request_memo
+from .. import read_sets as reads
 from .. import standup as standup_mod
 from ..envelope import now_utc
 from ..factory_api import own_crew_ids, project_progress, readable_offers
 from ..factory_home import (_STALE_MINUTES, _caller, _count, _dt, _how_far, _minutes, _plan,
-                            _resets, cached, crew_member, for_caller, heard_ago, plain_wait)
+                            _resets, crew_member, for_caller, heard_ago, plain_wait)
 from .factory_docs import ago
+from ..deps import Deps
 
 _SHOWN_ROLES = ("orchestrator", "reviewer", "releaser", "builder")
 _NO_PROJECT = {"id": None, "name": "Not on a project yet"}
@@ -98,8 +99,9 @@ def _pacing(pace: dict, now) -> str | None:
     return f"Pacing: {' and '.join(causes)}, so {do}" + (f" until {until}." if until else ".")
 
 
-def register(app, store, h, ctx):
-    fx = ctx.fx
+def register(app, h: Deps):
+    store = h.store
+    fx = h.fx
 
     def by_project(names: dict, week: list[dict]) -> list[dict]:
         out = []
@@ -310,7 +312,7 @@ def register(app, store, h, ctx):
                 **({"questions_for_you": questions} if questions else {})}
 
     @app.get("/api/factory/crew")
-    @request_memo.page
+    @reads.route(reads.OPEN)
     def get_crew_page(request: Request):
         """The Crew page in one read. `talk_to`, `reviewer` and `releaser` are a member or null
         (not started, or no releaser by choice); `builders` are grouped by project, running ones
@@ -329,8 +331,8 @@ def register(app, store, h, ctx):
         one crew; `ended` is true when every member ended over a day ago (they come last). A
         member's `crew` is its crew's id, for the detail call. The top-level summary, talk_to,
         reviewer, releaser and builders are the first crew's.
-        Kept for 5 seconds per caller, as Home is (factory_home.cached)."""
-        return cached("crew", store, request, lambda: build(request), h.hidden_ids())
+        Read afresh on every call (TR-1828)."""
+        return build(request)
 
     @app.get("/api/factory/crew/{crew_id}/{station}/sessions")
     def get_station_sessions(request: Request, crew_id: str, station: str, limit: int = 50,

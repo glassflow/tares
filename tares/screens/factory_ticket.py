@@ -10,14 +10,15 @@ Every string is worded for people, as on the project page (`factory_project`): a
 review", who works on a ticket is "Builder for M1", a review is "passed", "asked for changes" or
 "blocked", a finding is "open" or "fixed in round 3", a time is "3 days ago". The crew's folders
 stay on the crew's machine: free text that names one shows the repo, and any other folder under a
-home directory shows its last name. Only a link (`url`, `href`) starts with a slash. The one place a
-station name appears is the terminal command that opens the builder's session, offered only while
-someone works on the ticket.
+home directory shows its last name. Only a link (`url`, `href`) starts with a slash. A station's
+name never appears: who holds the ticket comes from the name's role (TR-1837).
 
 A review round's "verified" and "not_verified" are the reviewer's own words, and a check's
 "command" and "result" are the builder's; the page shows them as written (`data-words-exempt`).
 """
 from __future__ import annotations
+
+from .. import read_sets as reads
 
 import asyncio
 import re
@@ -30,9 +31,9 @@ from .. import status_words
 from .. import factory_api
 from ..envelope import now_utc
 from ..factory_home import _iso, plain_ago
-from .factory_project import (_GONE, _ROLE_BY, _STAGE_WORD, _pr_out, _stamp, station_roles,
-                              ticket_state, who_words)
+from .factory_project import _ROLE_BY, _STAGE_WORD, _pr_out, role_of, ticket_state, who_words
 from .factory_tickets import KEYS
+from ..deps import Deps
 
 _VERDICT_TEXT = {"pass": "passed", "changes": "asked for changes", "block": status_words.VERDICT["block"]}
 _CALL_STATE = {"open": "waiting for you", "kept": "confirmed", "overturned": "you changed it"}
@@ -49,18 +50,23 @@ def _state_label(st: str) -> str:
     return st[:1].upper() + st[1:]
 
 
-def register(app, store, h, ctx):
+def register(app, h: Deps):
+    store = h.store
     @app.get("/api/factory/projects/{uid}/tickets/{ref}")
+    @reads.route(reads.PROJECT, "uid")
     async def factory_ticket(uid: str, ref: str):
         """The whole ticket page in one read (404 for a project that is not a software factory
-        project, for a draft, and for a ticket the project does not have)."""
-        p = store.get_project(uid)
-        if (p is None or p.get("kind") != "software_factory" or p.get("status") == "draft"
-                or not h.can_see(p)):   # a private project the caller is not on is not there
-            raise HTTPException(404, f"no factory project {uid!r}")
-        t = store.get_ticket(uid, ref)
-        if t is None:
-            raise HTTPException(404, f"no ticket {ref!r} in this project")
+        project, and for a ticket the project does not have). A draft opens too (TR-1832)."""
+        def find():
+            p = store.get_project(uid)
+            if (p is None or p.get("kind") != "software_factory"
+                    or not h.can_see(p)):   # a private project the caller is not on is not there
+                raise HTTPException(404, f"no factory project {uid!r}")
+            t = store.get_ticket(uid, ref)
+            if t is None:
+                raise HTTPException(404, f"no ticket {ref!r} in this project")
+            return p, t
+        p, t = await asyncio.to_thread(find)    # off the event loop (TR-1829)
         await factory_api.refresh_pr(store, uid, t)   # this ticket's pull request only (TR-1474)
         return await asyncio.to_thread(build, uid, p, t["id"])
 
@@ -74,11 +80,6 @@ def register(app, store, h, ctx):
         milestones = store.list_milestones(uid)
         number = {m["id"]: f"M{i + 1}" for i, m in enumerate(milestones)}
         rd = factory_mod.readiness(tickets)
-        try:
-            station_rows = store.station_sessions(h.cc_source())
-        except Exception:
-            station_rows = []
-        roles = station_roles(station_rows)
 
         # the crew's folders stay on the crew's machine
         hidden = {}
@@ -89,20 +90,16 @@ def register(app, store, h, ctx):
 
         def by_words(station, role=None) -> str | None:
             name = str(station or "").strip()
-            role = role or roles.get(name)
-            if not role and name.startswith("crew-"):
-                role = name[len("crew-"):].split("-", 1)[0]
-            if not role and "-build" in name:
-                role = "builder"
+            role = role or role_of(name)       # from the station's name (TR-1837)
             if role == "github":
                 return "GitHub"
             return _ROLE_BY.get(role or "") or ("the crew" if name else None)
 
-        # a station named in free text reads as its role: the stations that have a session, the ones
-        # that hold a ticket here (when the name has a station's shape), and the crew's own names. A
-        # name inside a path or a longer word (origin/main, src/crew-reviewer/x.md) is left alone.
-        stations = {n for n in [*roles, *(x.get("holder") for x in tickets)]
-                    if n and (n in roles or n.startswith("crew-") or "-build" in n)}
+        # a station named in free text reads as its role: the ones that hold a ticket here (when the
+        # name has a station's shape), and the crew's own names. A name inside a path or a longer
+        # word (origin/main, src/crew-reviewer/x.md) is left alone.
+        stations = {n for n in (x.get("holder") for x in tickets)
+                    if n and (n.startswith("crew-") or "-build" in n)}
         station_re = (re.compile(r"(?<![\w/.-])(?:" + "|".join(
             re.escape(n) for n in sorted(stations, key=len, reverse=True)) + r")(?![\w/-]|\.\w)")
                       if stations else None)
@@ -190,18 +187,7 @@ def register(app, store, h, ctx):
                             "when": plain_ago(x["at"], now), "at": _iso(x["at"]),
                             "text": clean(x["reason"]) or None})
 
-        # the builder's session opens in a terminal only while someone works on the ticket
-        terminal = []
         holder = t.get("holder")
-        if holder and not done:
-            mine = [r for r in station_rows if r.get("station") == holder]
-            newest = max(mine, key=lambda r: _stamp(r.get("last_at")), default=None)
-            if (newest and newest.get("role") == "builder"
-                    and factory_mod.shown_state(newest.get("state") or "working", newest.get("last_at"),
-                                                now) not in _GONE):
-                terminal = [{"label": "Open the builder's session",
-                             "command": factory_mod.attach_command(holder)}]
-
         # what a blocked ticket waits for: the tickets it depends on that have not delivered (a
         # canceled one did not), or, when a station marked it blocked, that no ticket is named
         waiting = [by_id[d] for d in t["depends_on"] if d in by_id and not factory_mod.delivered(by_id[d])]
@@ -219,13 +205,13 @@ def register(app, store, h, ctx):
                                "name": clean(ms_row[1]["name"])} if ms_row else None),
                 "in": {"linear": "Linear", "github": "GitHub"}.get(owner or "", "Tares"),
                 "url": t.get("url"),
-                "who": None if done and not holder else who_words(holder, roles, number.get(ms)),
+                "who": None if done and not holder else who_words(holder, number.get(ms)),
                 "blocked_reason": reason,
                 "depends_on": [other(by_id[d]) for d in t["depends_on"] if d in by_id],
                 "blocks": [other(x) for x in tickets if t["id"] in x["depends_on"]],
                 "pr": _pr_out(t), "reviews": reviews, "checks": checks, "calls": calls,
                 "decisions": decisions, "history": history,
-                "notes": clean(full.get("working_doc_body")), "terminal": terminal,
+                "notes": clean(full.get("working_doc_body")),
                 "project": {"id": p["id"], "name": p["name"], "icon": p.get("icon"),
                             "href": f"/projects/{quote(p['id'], safe='')}"},
                 "now": _iso(now)}

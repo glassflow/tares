@@ -1,10 +1,6 @@
 // Tares enterprise licence, see ee/LICENSE
-import { countLine } from "@/components/ProgressRing";
-import type { HomeArea, HomeData, HomeItem, HomeProject, HomeProjectRow, HomeRef, HomeSample, HomeTeamCrew, HomeWaitingOn } from "./home.types";
-import { busy, project } from "@/editions/factory/homeSamples";
-
-/** A row's ticket counts with their line, as the server sends them. */
-const counted = <T extends { merged: number; total: number }>(c: T) => ({ ...c, label: countLine(c) });
+import type { HomeArea, HomeData, HomeItem, HomeRef, HomeSample, HomeTeamCrew, HomeWaitingOn } from "./home.types";
+import { busy } from "@/editions/factory/homeSamples";
 
 // Sample bodies of the factory home on a cell with more than one person (the keys tares/factory_team.py
 // adds). They show only behind the sample flag, never on a live cell. Every name here is invented.
@@ -42,15 +38,6 @@ const asked: HomeItem[] = [
     detail: "The builder wants to use `make check` in project-y.", meta: "Waiting 5 minutes · project-y", waited: "5 minutes",
     actions: [{ label: "Allow", primary: true, do: "allow" }],
   }),
-  item("milestone:project-y:m1", {
-    kind: "milestone_to_check", label: "Milestone to check", title: "project-y, M1: API returns nicknames", project: projectY,
-    detail: "Your builder merged the API ticket. Check it before Kim's web ticket starts.",
-    meta: "Your crew · example-org/service-a", waited: "3 hours",
-    actions: [
-      { label: "Accept", primary: true, do: "accept_milestone", project: "project-y", milestone: "m1" },
-      { label: "Check it", primary: false, href: "/projects/project-y" },
-    ],
-  }),
   item("prs_to_review:project-y:T3", {
     kind: "prs_to_review", label: "PR to review", title: "project-y, Show nicknames", project: projectY,
     detail: "T3, Show nicknames, PR 88. It holds up a milestone.", meta: "Waiting 6 days · example-org/service-a", waited: "6 days",
@@ -73,73 +60,6 @@ const waitingOn: HomeWaitingOn[] = [
     actions: [],
   },
 ];
-
-// ── projects: the Team list, each row with its lead, members and yours_text ──
-
-function row(id: string, lead: HomeRef, members: HomeRef[], over: Partial<HomeProject>): HomeProject {
-  return project(id, { lead, members, scope: "team", yours: 0, yours_text: "", mine: false, ...over });
-}
-
-const TEAM_PROJECTS: HomeProject[] = [
-  row("project-y", alex, [kim], {
-    scope: "private", goal: "A nickname field on the API, shown on the web page.", state: "waiting_on_you", state_label: "Waiting for you",
-    milestone: "M1 ready to check", tickets: counted({ merged: 1, closed: 0, queued: 0, stuck: 1, total: 2 }), yours: 1, yours_text: "1 ticket yours, 1 Kim's", mine: true,
-  }),
-  row("project-x", kim, [alex], {
-    goal: "Bill teams per seat, monthly or yearly.", state: "not_started", state_label: "Not started",
-    milestone: "Waiting for your answer", tickets: counted({ merged: 0, closed: 0, queued: 0, stuck: 0, total: 7 }), yours: 3, yours_text: "3 tickets yours, 4 Kim's", mine: true,
-  }),
-  row("project-z", alex, [], {
-    goal: "About 1,000 answer articles so AI assistants cite the product.", milestone: "Now on M4: 1,000 articles live",
-    tickets: counted({ merged: 13, closed: 0, queued: 5, stuck: 1, total: 20 }), yours: 20, yours_text: "20 tickets yours", mine: true,
-  }),
-  row("project-w", kim, [lee], {
-    goal: "A new sign-in page for the web app.", milestone: "Now on M2: sign-in page", tickets: counted({ merged: 4, closed: 0, queued: 0, stuck: 0, total: 9 }),
-  }),
-  row("project-v", lee, [], {
-    goal: "Move the build to a faster runner.", state: "not_started", state_label: "Not started", milestone: "3 milestones",
-    tickets: counted({ merged: 0, closed: 0, queued: 0, stuck: 0, total: 5 }),
-  }),
-  row("project-u", kim, [], {
-    goal: "Fix the date shown on invoices.", state: "ready_to_close", state_label: "Ready to close", milestone: "Ready to close",
-    tickets: counted({ merged: 6, closed: 0, queued: 0, stuck: 0, total: 6 }),
-  }),
-];
-
-const LONG_LEAD = { id: "alexandria", name: "Alexandria Kimberley-Lee-Hargreaves-Montgomery" };
-const LONG_PROJECT = row("project-long", LONG_LEAD, [kim, lee], {
-  name: "project-for-the-enterprise-edition-with-a-name-that-keeps-going-on-and-on-and-on-2026-v2-b",
-  scope: "private", mine: true, yours: 2, yours_text: "2 tickets yours, 1 Alexandria Kimberley-Lee-Hargreaves-Montgomery's",
-  goal: "A goal written as a long sentence that goes on to describe the whole piece of work in some detail so the row has to wrap onto several lines on a phone.",
-  milestone: "Now on M2: a milestone with a long name that also has to wrap", tickets: counted({ merged: 2, closed: 0, queued: 0, stuck: 1, total: 9 }),
-});
-
-const LEADS = [alex, kim, lee];
-const MANY_PROJECTS: HomeProject[] = Array.from({ length: 12 }, (_, i) => {
-  const b = TEAM_PROJECTS[i % 6];
-  const id = `project-${String.fromCharCode(97 + i)}`;
-  return { ...b, id, name: id, lead: LEADS[i % 3], mine: i % 3 === 0, scope: i % 4 === 0 ? "private" : "team", yours_text: i % 3 === 0 ? "2 tickets yours" : "" };
-});
-
-const and = (xs: string[]) => (xs.length === 1 ? xs[0] : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
-
-/** The three keys a team cell adds for its projects: the list as the Team view has it (a stub for each private
- *  project the person is not on), the counts and the one line about the hidden ones. */
-function projectKeys(rows: HomeProjectRow[]): Pick<HomeData, "projects" | "counts" | "hidden_summary"> {
-  const shown = rows.filter((r): r is HomeProject => !("hidden" in r));
-  const stubs = rows.filter((r) => "hidden" in r);
-  const leads = [...new Set(stubs.flatMap((s) => ("hidden" in s && s.lead ? [s.lead.name] : [])))];
-  return {
-    projects: rows, counts: { mine: shown.filter((p) => p.mine).length, team: shown.length },
-    hidden_summary: stubs.length ? `${stubs.length} private project${stubs.length > 1 ? "s" : ""} you are not on${leads.length ? `, led by ${and(leads)}` : ""}` : undefined,
-  };
-}
-
-/** What the cell sends for `?projects=mine|team`: Mine drops the stubs and the projects that are not the person's. */
-export function sampleView(data: HomeData, view: "mine" | "team"): HomeData {
-  if (view === "team" || data.summary === undefined) return data;   // a cell of one has one list
-  return { ...data, projects: data.projects.filter((r) => !("hidden" in r) && r.mine) };
-}
 
 // ── the side column: the crews as the cell lists them (the person's own first), the limit, the repos owned ──
 
@@ -166,7 +86,6 @@ const MORE_CREWS: HomeTeamCrew[] = [
 const TEAM_KEYS = {
   summary: "5 things wait for you. You are waiting on Kim for 2 and Lee for 1.",
   you_are_waiting_on: waitingOn,
-  ...projectKeys(TEAM_PROJECTS),
   crews: [OWN_CREW, KIM_CREW],
   crews_quiet: ["Lee's crew"],
   crew_limit: CREW_LIMIT,
@@ -215,7 +134,6 @@ export const longText: HomeData = team(
   })],
   "1 thing waits for you.",
   {
-    ...projectKeys([LONG_PROJECT, TEAM_PROJECTS[3]]),
     summary: "1 thing waits for you. You are waiting on Kim for 1.",
     crews: [OWN_CREW, crewRow({ ...kim, name: "Alexandria Kimberley-Lee-Hargreaves-Montgomery" }, "Alexandria Kimberley-Lee-Hargreaves-Montgomery's crew",
                               "a-laptop-with-a-long-machine-name-2026", "1 minute ago", `Building ${LONG_NAME}.`, 1)],
@@ -234,15 +152,12 @@ export const manyItems: HomeData = team(
     actions: [{ label: "Answer", primary: true, do: "answer" }],
   })),
   "30 things wait for you, the oldest for 31 hours.",
-  { summary: "30 things wait for you.", you_are_waiting_on: [], ...projectKeys(MANY_PROJECTS),
+  { summary: "30 things wait for you.", you_are_waiting_on: [], project_count: 12,
     crews: [OWN_CREW, KIM_CREW, ...MORE_CREWS] },
 );
 
-/** A private project the person is not on: a quiet row in Team, one line under the list in Mine. */
-export const privateNotOn: HomeData = team(
-  asked.slice(0, 2), "2 things wait for you.",
-  { summary: "2 things wait for you.", ...projectKeys([...TEAM_PROJECTS, { hidden: true, lead: { name: "Lee" } }]) },
-);
+/** A private project the person is not on: Home says nothing of it (the Projects list has its line). */
+export const privateNotOn: HomeData = team(asked.slice(0, 2), "2 things wait for you.", { summary: "2 things wait for you." });
 
 /** The person owns no repo: the side column has no "Repos you own" block at all. */
 export const noOwnedRepos: HomeData = team(asked.slice(0, 2), "2 things wait for you.", { summary: "2 things wait for you.", areas: [] });
@@ -253,11 +168,9 @@ export const ownCrewQuiet: HomeData = team(
   { summary: "2 things wait for you.", crews: [KIM_CREW], crews_quiet: ["Your crew", "Lee's crew"] },
 );
 
-/** A team cell whose Team list is only private projects the person is not on: quiet rows, never "No projects yet." */
-export const privateOnly: HomeData = team(
-  asked.slice(0, 2), "2 things wait for you.",
-  { summary: "2 things wait for you.", ...projectKeys([{ hidden: true, lead: { name: "Lee" } }]) },
-);
+/** A team cell where the person sees no open project: Home counts none. */
+export const privateOnly: HomeData = team(asked.slice(0, 2), "2 things wait for you.",
+  { summary: "2 things wait for you.", project_count: 0 });
 
 /** A cell of one person: no team keys, so the page keeps the v2 list. */
 export const onePerson: HomeData = busy;
@@ -266,8 +179,5 @@ const HOME_SAMPLES_TEAM: Record<string, HomeData> = {
   onePerson, threePeople, nothingWaitingTeam: nothingWaiting, longText, manyItems, privateNotOn, privateOnly, noOwnedRepos, ownCrewQuiet,
 };
 
-/** What ee adds to the home's samples (registered in ee/index.ts): each is shown for the view the
- *  person picked, as the cell would send it for `?projects=mine|team`. */
-export const HOME_SAMPLES_EE: Record<string, HomeSample> = Object.fromEntries(
-  Object.entries(HOME_SAMPLES_TEAM).map(([name, data]) => [name, (view: "mine" | "team") => sampleView(data, view)]),
-);
+/** What ee adds to the home's samples (registered in ee/index.ts). */
+export const HOME_SAMPLES_EE: Record<string, HomeSample> = HOME_SAMPLES_TEAM;

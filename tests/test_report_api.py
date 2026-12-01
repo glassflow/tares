@@ -10,9 +10,9 @@ waiting on a person and agent time and its start-to-merge buckets, what "stuck n
 reads it, that each stuck question has its row on the project page (TR-1669), the Review section's
 pass rate, rounds, findings by kind and severity and rows per project, its recurring findings against
 GET /api/recurring-findings, per reader and scope (TR-1670), and the time of the read on a large cell
-(20 projects, 12 weeks, 600 merged tickets).
+(20 projects, 12 weeks, 600 merged tickets), printed and not a gate (TR-1840).
 
-Run: python tests/test_report_api.py
+Run: python tests/test_report_api.py [--enforce-timing]
 """
 import asyncio
 import contextlib
@@ -30,12 +30,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 from _env import scrub_os_environ
+from _timing import timing
 scrub_os_environ()
 
 ROOT = "root-token-report-api"
 # The daemon reads its database, catalog and token when it is imported.
 HOME = tempfile.mkdtemp(prefix="tares-test-report-api-")
-os.environ.update({"TARES_DB": os.path.join(HOME, "import.duckdb"),
+os.environ.update({"TARES_HOME": os.path.join(HOME, "import"),
                    "TARES_CATALOG": os.path.join(HOME, "catalog.yaml"),
                    "TARES_OTLP_GRPC_PORT": "off", "TARES_AUTH_TOKEN": ROOT,
                    "TARES_EDITION": "factory",
@@ -82,7 +83,7 @@ def bearer(secret: str) -> dict:
 @contextlib.asynccontextmanager
 async def cell():
     """A factory cell with auth on and a database of its own: (store, root client, bare client)."""
-    daemon.DB_PATH = os.path.join(tempfile.mkdtemp(dir=HOME), "api.duckdb")
+    daemon.DATA_DIR = os.path.join(tempfile.mkdtemp(dir=HOME), "api")
     app = daemon.make_app()
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
@@ -93,7 +94,7 @@ async def cell():
 
 # ── seeding ───────────────────────────────────────────────────────────────────
 def project(s, uid, name, lead=None, kind="software_factory", private=False, status="active"):
-    s.create_project(uid, "custom", name, {}, status=status, goal="g", lead_person_id=lead)
+    s.create_project(uid, name, status=status, goal="g", lead_person_id=lead)
     if kind:
         s.set_project_kind(uid, kind)
     if private:
@@ -346,7 +347,10 @@ async def scopes():
 
             print("== mine ==")
             await reads("a lead", k_ada, "mine", ["uc_alpha", "uc_beta"], 3)
-            await reads("a ticket's assignee, not the private one they cannot open", k_cy, "mine",
+            # TR-1845: holding a ticket does not make a project the person's; its lead adds them
+            await reads("a ticket's assignee who was never added to the project", k_cy, "mine", [], 0)
+            s.add_project_member("uc_gamma", cy, reason="manual")
+            await reads("a member, not of the private one they hold a ticket in", k_cy, "mine",
                         ["uc_gamma"], 4)
             await reads("the lead of Private", k_pat, "mine", ["uc_priv"], 8)
             await reads("someone with no project", k_dee, "mine", [], 0)
@@ -500,12 +504,11 @@ async def scopes():
                        and asked(p.get("acme/by-label", {})) == ["Named by its label?"]
                        for p in placed), placed)
                 ck("one read of the weekly table for each", len(reads_of_weeks) == 3, len(reads_of_weeks))
-                del s.tickets_by_project          # mine is Home's rule, which reads the tickets
                 try:
                     got = (await get(root, k_cy, scope="mine")).status_code
                 except RuntimeError as e:
                     got = str(e)
-                ck("mine also reads the tickets, for Home's rule, and nothing else raw",
+                ck("mine reads no ticket and nothing else raw: lead and members only (TR-1845)",
                    got == 200 and not touched, (got, touched))
             finally:
                 report.read_weeks = real_read
@@ -925,8 +928,9 @@ async def stuck_rows():
         ck("each has a row on the project page that names it", bool(listed) and not missing,
            (missing, [(i["id"], i.get("desk_labels")) for i in shown]))
         took_in = {i["kind"]: i.get("desk_labels") for i in shown if i.get("desk_labels")}
-        ck("the pull request row names the merge ask it took in, the calls row its batch",
-           took_in == {"prs_to_review": [merge_ask], "calls_to_confirm": [batch]}, took_in)
+        ck("the pull request row names the merge ask it took in; the batch is its own row (TR-1832)",
+           took_in == {"prs_to_review": [merge_ask]}
+           and any(i["id"] == f"question:{batch}" for i in shown), (took_in, [i["id"] for i in shown]))
 
 
 _NUMBERS = itertools.count(1)
@@ -1623,9 +1627,14 @@ async def large():
                 seed_usage(s, f"s-{i}-{back}", f"m-{i}-{back}", replied_at=noon(week(back)),
                            project=uid, cost_usd=2.0)
         report.rebuild_all(s)
-        k = key(s, "klarge", ["read"], person=people[7])     # leads nothing: mine walks the tickets
+        k = key(s, "klarge", ["read"], person=people[7])     # leads nothing: mine is what they were added to
+        for uid in uids[:5]:
+            s.add_project_member(uid, people[7], reason="manual")
         for scope, who in (("factory", None), ("mine", k), (f"team:{people[0]}", k),
                            (f"project:{uids[0]}", k)):
+            # one warm-up call, then 5 timed ones; the second slowest is judged, so one moment
+            # of a busy runner among the 5 does not fail it, and 4 of the 5 must meet the target
+            await get(root, who, scope=scope, from_=week(11).isoformat())
             took = []
             for _ in range(5):
                 start = time.perf_counter()
@@ -1656,9 +1665,13 @@ async def large():
                    and sum(w["unrecorded"] for w in merged["weeks"]) == 60
                    and sum(w["L3-review"] for w in merged["weeks"]) == 540,
                    (merged["total"], len(merged["rows"]), merged["weeks"]))
-            ck(f"{label}: answered under 300 ms, the slowest of 5 ({max(took) * 1000:.0f} ms)",
-               r.status_code == 200 and r.json()["scope"]["count"] > 0 and max(took) < 0.3,
-               (r.status_code, [round(t * 1000) for t in took]))
+            second = sorted(took)[-2]
+            ck(f"{label}: answered, with something in scope", r.status_code == 200 and r.json()["scope"]["count"] > 0,
+               (r.status_code, r.text[:300]))
+            # a report, not a gate (TR-1840); the route's statements and round trips are counted by
+            # ee/tests/test_factory_round_trips.py
+            timing(ck, f"{label}: answered under 300 ms, the second slowest of 5 ({second * 1000:.0f} ms)",
+                   second < 0.3, [round(t * 1000) for t in took])
 
 
 def main():

@@ -49,6 +49,7 @@ from . import factory_api
 from . import factory_github
 from . import merge_ledger
 from .envelope import now_utc
+from .factory_store import BOUNCE_LADDER
 from .factory_waiting import crew_has, effective_autonomy, handover_of
 from .merge_ready import merge_ready
 
@@ -65,7 +66,7 @@ APPROVE_CHOICE = "Yes, merge"
 _FAR = 10 ** 9        # sorts after every real position
 UNKNOWN_LIMIT = 10    # ticks in a row GitHub may answer "mergeable: null" before the row blocks
 FILES_SHOWN = 5       # conflict files named in a reason
-LADDER = (3, 5)       # bounces at which a ticket climbs a step (TR-1092): the orchestrator, then the desk
+LADDER = BOUNCE_LADDER   # bounces at which a ticket climbs a step (TR-1092): the orchestrator, then the desk
 REASON_SHOWN = 200    # characters of the last reason a desk line carries
 CI_WAIT = timedelta(hours=2)    # an updated row keeps the turn this long for its checks (CI runs about 30 minutes)
 ASK_WAIT = timedelta(hours=4)   # a row waiting for the person's yes keeps the turn this long
@@ -450,9 +451,9 @@ def _sent_before(store, ticket: str, kind: str, head: str) -> bool:
 
 async def send_back(store, row: dict, kind: str, reason: str) -> None:
     """Return the ticket to its builder: stage `changes` with the reason, two ticket history rows
-    (the stage move, then field `send_back` with value `<kind>:<head>`, which the bounce count of
-    TR-1092 reads), the row (when it has an id) ends as `sent_back`, and the status follows in
-    the ticket system. `kind` is conflict, ci_failure or guardrail. The queue moves on."""
+    (the stage move, then field `send_back` with value `<kind>:<head>`), one more bounce on the
+    ticket (TR-1847, `climb`), the row (when it has an id) ends as `sent_back`, and the status
+    follows in the ticket system. `kind` is conflict, ci_failure or guardrail. The queue moves on."""
     reason = _plain(reason)
     uid, tid = row["project_uid"], row["ticket"]
 
@@ -463,6 +464,7 @@ async def send_back(store, row: dict, kind: str, reason: str) -> None:
             store.add_ticket_history(tid, uid, "stage", "changes", reason, BY, BY, now_utc())
             store.add_ticket_history(tid, uid, "send_back", f"{kind}:{row.get('head') or ''}",
                                      reason, BY, BY, now_utc())
+            climb(store, uid, tid, store.add_bounce(tid, reason))   # a bounce (TR-1847)
         if row.get("id"):
             _withdraw(store, row, "the pull request was sent back to its builder")
             _set(store, row, "sent_back", reason)
@@ -537,55 +539,12 @@ def _first_line(text, limit: int = REASON_SHOWN) -> str:
     return one if len(one) <= limit else one[:limit - 3].rstrip() + "..."
 
 
-def _bounce_events(store, ticket: str | None) -> list[tuple]:
-    """Every time the ticket came back, oldest first, as (when, reason): a review whose verdict is
-    changes or block, and a `send_back` history row (the queue's own return for a conflict, failing
-    CI or a blocking guardrail). Each row is one bounce. Not counted: a pass (the same-changes
-    review Tares writes for a head the queue moved is a pass), the `merge_queue` history rows, and
-    a pull request waiting on CI or on a person."""
-    if not ticket:
-        return []
-    out = []
-    for r in store.ticket_reviews(ticket) or []:
-        if r.get("verdict") not in ("changes", "block"):
-            continue
-        fs = r.get("findings") or []
-        pick = next((f for f in fs if f.get("blocking")), fs[0] if fs else None)
-        out.append((r.get("at"), (pick or {}).get("text") or ""))
-    for h in store.ticket_history(ticket) or []:
-        if h.get("field") == "send_back":
-            out.append((h.get("at"), h.get("reason") or ""))
-    out.sort(key=lambda e: e[0].timestamp() if hasattr(e[0], "timestamp") else 0.0)
-    return out
-
-
-def bounces(store, ticket: str | None) -> int:
-    """How many times the ticket came back from review or from the queue: reviews that asked for
-    changes or blocked, plus send backs, each once. A ticket with neither is 0."""
-    return len(_bounce_events(store, ticket))
-
-
-def last_bounce_reason(store, ticket: str | None) -> str:
-    """The reason of the latest bounce, in one short line; empty when it gave none."""
-    events = _bounce_events(store, ticket)
-    return _first_line(events[-1][1]) if events else ""
-
-
-def ladder_step(store, ticket: str | None) -> int:
-    """The highest step of LADDER the ticket has a `ladder` history row for; 0 when none."""
-    if not ticket:
-        return 0
-    steps = [int(h["value"]) for h in store.ticket_history(ticket) or []
-             if h.get("field") == "ladder" and str(h.get("value") or "").isdigit()]
-    return max(steps, default=0)
-
-
 def _desk_five(store, uid: str, t: dict, n: int, reason: str) -> None:
     """The one desk item at the last step: the hand-over's person, not blocking. It is not
-    written again when the project already has an item with this question."""
+    written again while the project has an open item with this question."""
     label = factory_mod.label(t)
     said = f"{label} has come back {n} times" + (f": {reason}" if reason else "") + ". What should happen?"
-    if any(x["question"] == said for x in store.list_desk(None, uid)):
+    if any(x["question"] == said for x in store.list_desk("open", uid)):
         return
     store.add_desk_item(
         uid, said,
@@ -597,48 +556,76 @@ def _desk_five(store, uid: str, t: dict, n: int, reason: str) -> None:
         to_person_id=_person_id(store, uid))
 
 
-def climb_ladder(store, g: dict) -> None:
-    """For each ticket of a project the queue covers that is in review or changes: at LADDER[0]
-    bounces one `ladder` history row (value `3`), at LADDER[1] another (value `5`) and one desk
-    item. Each step is written once; the rows are what `my_work` lists as `bouncing`."""
-    for uid in g["projects"]:
-        for t in g["tickets"].get(uid, []):
-            if t.get("stage") not in ("review", "changes"):
-                continue
-            try:
-                n = bounces(store, t["id"])
-                if n < LADDER[0]:
+PASSED = "the ticket passed review"
+
+
+def climb(store, uid: str, tid: str, bounce: dict | None) -> None:
+    """What a bounce or a pass does past the ticket's own state (TR-1847), right after the write
+    that changed it (`bounce` as store._bounce or store._clear_bounce gives it). A bounce that
+    reaches a step of LADDER writes a `ladder` history row for it (value `3` or `5`, the last
+    reason with it) and, at the last step, first the one desk item; only in a project a crew has,
+    as before. A pass that clears a ticket from the last step withdraws that desk item while it is
+    still open: the question it asked is moot. A failure is printed and never undoes the write."""
+    if not bounce or not tid:
+        return
+    try:
+        t = store.get_ticket(uid, tid)
+        if t is None:
+            return
+        if bounce["step"] > bounce["was"]:
+            if not crew_has(store, store.get_project(uid) or {"id": uid}):
+                return
+            reason = _first_line(bounce.get("reason") or "")
+            for step in LADDER:
+                if not bounce["was"] < step <= bounce["step"]:
                     continue
-                have = {str(h.get("value")) for h in store.ticket_history(t["id"])
-                        if h.get("field") == "ladder"}
-                reason = last_bounce_reason(store, t["id"])
-                for step in LADDER:
-                    if n < step or str(step) in have:
-                        continue
-                    if step == LADDER[-1]:      # the item first: a failed write retries next tick
-                        _desk_five(store, uid, t, n, reason)
-                    store.add_ticket_history(
-                        t["id"], uid, "ladder", str(step), reason or None, BY, BY, now_utc())
-            except Exception as e:  # noqa: BLE001 - one ticket never stops the others
-                print(f"[tares] merge queue ladder of {t.get('id')} failed: "
-                      f"{type(e).__name__}: {e}", flush=True)
+                if step == LADDER[-1]:
+                    _desk_five(store, uid, t, bounce["count"], reason)
+                store.add_ticket_history(tid, uid, "ladder", str(step), reason or None, BY, BY, now_utc())
+        elif bounce["was"] >= LADDER[-1] and bounce["step"] == 0:
+            asked = f"{factory_mod.label(t)} has come back "
+            for d in store.list_desk("open", uid):
+                if d.get("asked_by") == BY and str(d.get("question") or "").startswith(asked):
+                    store.close_desk_item(d["id"], "withdrawn", PASSED, now_utc())
+    except Exception as e:  # noqa: BLE001 - the review or send-back is recorded whatever this does
+        print(f"[tares] merge queue ladder of {tid} failed: {type(e).__name__}: {e}", flush=True)
 
 
 # ── the tick ──────────────────────────────────────────────────────────────────
 
 def _gather(store) -> dict:
-    """What one tick works on, read together: the projects a crew has, their tickets and
-    milestone positions, and the open rows."""
+    """What one tick works on, read together: the projects a crew has, the tickets it works on
+    (those in review or changes, those of the queue's rows and what they depend on: never a
+    finished ticket of its own, TR-1833), the milestone positions, and the open rows."""
     projects = [p for p in store.list_projects(kind="software_factory") if crew_has(store, p)]
     ids = [p["id"] for p in projects]
-    tickets = store.tickets_by_project(ids)
-    by_id = {t["id"]: t for ts in tickets.values() for t in ts}
     ms = {m["id"]: m["position"] for uid in ids for m in store.list_milestones(uid)}
     rows = [r for r in store.merge_queue_open() if r["project_uid"] in ids]
     sent = [r for r in store.merge_queue_sent_back() if r["project_uid"] in ids]
+    tickets = store.tickets_in_work(ids, [r["ticket"] for r in rows + sent])
+    by_id = {t["id"]: t for ts in tickets.values() for t in ts}
     return {"projects": {p["id"]: p for p in projects}, "tickets": tickets, "by_id": by_id,
             "ms": ms, "rows": rows, "sent": sent,
             "level": {uid: autonomy_of(store, uid) for uid in ids}}
+
+
+def _load_needed(store, g: dict) -> None:
+    """The tickets of the open rows, and the tickets they depend on, that `g` has not read: a row
+    `_enter` added this tick names a ticket whose dependencies `_gather` never looked for, and a
+    dependency left unread would read as met. One statement, only when something is missing."""
+    have = g["by_id"]
+    missing = {r["ticket"] for r in g["rows"] if r.get("ticket") and r["ticket"] not in have}
+    missing |= {d for r in g["rows"] for d in (have.get(r.get("ticket")) or {}).get("depends_on") or []
+                if d not in have}
+    if not missing:
+        return
+    got = store.tickets_by_ids(missing)
+    for t in got:
+        have[t["id"]] = t
+    deps = {d for r in g["rows"] for d in (have.get(r.get("ticket")) or {}).get("depends_on") or []
+            if d not in have}
+    for t in (store.tickets_by_ids(deps) if deps else []):
+        have[t["id"]] = t
 
 
 def _key(g: dict, row: dict):
@@ -838,40 +825,69 @@ async def _back_to_review(store, g: dict) -> None:
                       f"{type(e).__name__}: {e}", flush=True)
 
 
+def _note(store, p: dict, ans: dict) -> None:
+    """What merge_ready just read of a pull request, kept on its row (TR-1833): its head, state,
+    draft and base, the review verdict and the CI state on that head. Nothing when GitHub could
+    not be read, and no write when the row says it all already."""
+    head = str(ans.get("head") or "")
+    brief = ans.get("pr") or {}
+    if not head:
+        return
+    cols = {"head": head, "draft": bool(brief.get("draft")),
+            "state": "merged" if brief.get("merged") else (brief.get("state") or "open")}
+    if brief.get("base"):
+        cols["base"] = brief["base"]
+    review = (ans.get("review") or {}).get("state")
+    review = "none" if review == "stale" else review       # a verdict on an older commit
+    if review in ("approved", "changes", "pending", "none"):
+        cols.update(review=review, review_head=head)
+    ci = (ans.get("ci") or {}).get("state")
+    if ci in ("success", "failure", "pending", "none"):
+        cols.update(ci=ci, ci_head=head)
+    if all(p.get(k) == v for k, v in cols.items()):
+        return
+    # read from GitHub just now: taken as it is (no time of GitHub's own to compare with)
+    store.pull_request_seen(p["repo"], int(p["number"]), at=None, **cols)
+
+
 async def _enter(store, g: dict, fresh: dict[str, dict]) -> None:
-    """Tickets in review with an open pull request and no open row: a ready one gets a row."""
-    have = {r["ticket"] for r in await asyncio.to_thread(store.merge_queue_open)}
-    for uid in g["projects"]:
-        for t in g["tickets"].get(uid, []):
-            pr = t.get("pr") or {}
-            if (t.get("stage") != "review" or not pr.get("repo") or not pr.get("number")
-                    or pr.get("merged") or pr.get("state") == "closed" or t["id"] in have):
+    """Open pull requests of a ticket in review with no open row: a ready one gets a row. They
+    come from the pull request table in one statement (TR-1833), read now, so a ticket that
+    `_back_to_review` returned to review this tick is among them."""
+    found = await asyncio.to_thread(store.pull_requests_to_enter, list(g["projects"]))
+    for p in found:
+        tid, uid = p["ticket"], p["project_uid"]
+        repo, number = p["repo_name"] or p["repo"], int(p["number"])
+        try:
+            branch = p.get("branch")
+            if not branch:
+                prev = (g["by_id"].get(tid) or {}).get("pr")
+                got = await factory_github.read_pr(store, repo, number, prev)
+                branch = got.get("branch")
+                if not branch or got.get("error"):
+                    continue        # unread: whether it is a milestone branch is not known
+                await asyncio.to_thread(
+                    store.pull_request_seen, repo, number,
+                    at=store._pr_fact_time(got) or now_utc(),
+                    **store.pr_facts(got))
+            if is_milestone_branch(branch):
                 continue
-            try:
-                branch = pr.get("branch")
-                if not branch:
-                    got = await factory_github.read_pr(store, pr["repo"], int(pr["number"]), pr)
-                    branch = got.get("branch")
-                    if not branch:
-                        continue        # unread: whether it is a milestone branch is not known
-                if is_milestone_branch(branch):
-                    continue
-                ans = await merge_ready(store, f"{pr['repo']}#{pr['number']}")
-                brief = ans.get("pr") or {}
-                if not ans.get("ready") or not ans.get("head") or not brief.get("base"):
-                    if ans.get("head"):     # reviewed, but CI or a guardrail fails: back it goes
-                        await _back_if_failed(store, {
-                            "ticket": t["id"], "project_uid": uid, "head": ans["head"],
-                            "repo": pr["repo"], "pr": int(pr["number"])}, ans)
-                    continue
-                row = await asyncio.to_thread(
-                    store.merge_queue_add, pr["repo"], brief["base"], int(pr["number"]),
-                    ans["head"], t["id"], uid)
-                g["rows"].append(row)
-                fresh[row["id"]] = ans
-            except Exception as e:  # noqa: BLE001
-                print(f"[tares] merge queue entry of {t.get('id')} failed: "
-                      f"{type(e).__name__}: {e}", flush=True)
+            ans = await merge_ready(store, f"{repo}#{number}")
+            await asyncio.to_thread(_note, store, p, ans)
+            brief = ans.get("pr") or {}
+            if not ans.get("ready") or not ans.get("head") or not brief.get("base"):
+                if ans.get("head"):     # reviewed, but CI or a guardrail fails: back it goes
+                    await _back_if_failed(store, {
+                        "ticket": tid, "project_uid": uid, "head": ans["head"],
+                        "repo": repo, "pr": number}, ans)
+                continue
+            row = await asyncio.to_thread(
+                store.merge_queue_add, repo, brief["base"], number, ans["head"], tid, uid)
+            g["rows"].append(row)
+            fresh[row["id"]] = ans
+        except Exception as e:  # noqa: BLE001
+            print(f"[tares] merge queue entry of {tid} failed: "
+                  f"{type(e).__name__}: {e}", flush=True)
 
 
 async def _merge(store, row: dict, t: dict, level: str | None = None) -> None:
@@ -1182,5 +1198,5 @@ async def tick(store) -> None:
     await _enter(store, g, fresh)
     # what changed above is in `g["rows"]` (the same dicts); re-read states the walkers wrote
     g["rows"] = await asyncio.to_thread(store.merge_queue_open)
+    await asyncio.to_thread(_load_needed, store, g)
     await _run_queue(store, g, fresh)
-    await asyncio.to_thread(climb_ladder, store, g)

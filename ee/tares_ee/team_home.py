@@ -52,10 +52,10 @@ class HomeRead:
         """{project id: the people on it besides its lead}, one read for the ids asked."""
         return self._read(("members", tuple(ids)), lambda: self.store.members_by_project(ids))
 
-    def items(self) -> list[dict]:
-        """Every builder's items for everyone (all_items), built once: team_home and a project's
-        waiting list read the same build."""
-        return self._read("items", lambda: all_items(self))
+    def items(self, only: str | None = None) -> list[dict]:
+        """Every builder's items for everyone (all_items), built once per request; `only` is a
+        project's page, whose builders read that project's rows alone (TR-1832)."""
+        return self._read(("items", only), lambda: all_items(self, only))
 
     def projects(self) -> dict[str, dict]:
         """{project id: project row} of every project."""
@@ -90,7 +90,7 @@ class HomeRead:
 def _home_read(c, request, now) -> HomeRead:
     """The caller's HomeRead for this request: one per request, so Home, Projects, Tickets and a
     project's page build the team home at most once however many parts of the route ask (the
-    team seams: team_home, project_waiting, team_projects). With no request there is nothing to
+    team seams: team_home and project_waiting). With no request there is nothing to
     keep it on, and each call reads afresh."""
     state = getattr(request, "state", None)
     got = getattr(state, "tares_home_read", None) if state is not None else None
@@ -138,9 +138,9 @@ def _owned(t: HomeRead, item: dict, ids, pid: str | None, fell: bool) -> dict:
 
 # ── a question a spec asked of someone ───────────────────────────────────────
 
-def question_items(t: HomeRead) -> list[dict]:
+def question_items(t: HomeRead, only: str | None = None) -> list[dict]:
     out = []
-    for q in t.store.list_spec_questions(state="open"):
+    for q in t.store.open_spec_questions(only):
         project = _project(t, q["project"])
         if project is None:
             continue
@@ -159,8 +159,8 @@ def question_items(t: HomeRead) -> list[dict]:
 
 # ── a grant that waits for someone to agree ──────────────────────────────────
 
-def grant_items(t: HomeRead) -> list[dict]:
-    rows = [g for g in t.store.all_grant_rows() if g["state"] == "waiting" and g["kind"] == "project"]
+def grant_items(t: HomeRead, only: str | None = None) -> list[dict]:
+    rows = t.store.waiting_grant_rows(only)
     if not rows:
         return []
     refs = t.store._person_refs({g["given_by"] for g in rows})
@@ -205,17 +205,16 @@ def grant_items(t: HomeRead) -> list[dict]:
 # ── a desk item ──────────────────────────────────────────────────────────────
 
 def _desk_from(t: HomeRead, d: dict) -> dict | None:
-    """The person's own crew when the crew that asked is theirs, else the person whose crew
-    asked; an item no crew is known for comes from the person who put it on the desk, else from
-    the person's crew."""
-    name = d.get("station") or d.get("asked_by") or ""
-    rows = [s for s in t.stations() if s["name"] == name]
-    if any((s.get("person") or {}).get("id") == t.me["id"] for s in rows):
-        return YOUR_CREW
-    for s in rows:
-        if _ref(s.get("person")):
-            return _ref(t.store.get_person(s["person"]["id"]) or s["person"])
-    # no station known for it: a crew asked it (asked_by names a station) of this person, so it is
+    """Whom a desk item comes from, from its own columns (TR-1835): the person's own crew when
+    the crew that asked is theirs, else the person whose crew asked (`crew_person_id`, written
+    when it was asked); an item no crew is known for comes from the person who put it on the
+    desk, else from the person's crew. No read of the Crew page's roll-up."""
+    crew_person = d.get("crew_person_id")
+    if crew_person:
+        if crew_person == t.me["id"]:
+            return YOUR_CREW
+        return _ref(t.store.get_person(crew_person) or {"id": crew_person})
+    # no crew known for it: a crew asked it (asked_by names a station) of this person, so it is
     # their crew's, never "from" themselves (TR-1021); else the person who put it on the desk
     who = _ref(d.get("person"))
     if who is None or who["id"] == t.me["id"]:
@@ -223,20 +222,16 @@ def _desk_from(t: HomeRead, d: dict) -> dict | None:
     return _ref(t.store.get_person(who["id"])) or who
 
 
-def _open_calls(t: HomeRead, d: dict) -> list[dict]:
-    """The assumptions of a desk batch nobody has decided yet."""
-    found = (t.store.get_assumption(d["project"], x) for x in d["assumptions"])
-    return [a for a in found if a and a["state"] == "open"]
+def _desk(t: HomeRead, only: str | None = None) -> list[dict]:
+    """The open desk the caller may see, read once per request; `only` is a project's page."""
+    return t._read(("desk", only), lambda: [d for d in t.store.open_desk(only) if d["project"] not in t.hidden])
 
 
-def _desk(t: HomeRead) -> list[dict]:
-    """The open desk the caller may see, read once per request."""
-    return t._read("desk", lambda: [d for d in t.store.list_desk("open") if d["project"] not in t.hidden])
-
-
-def desk_items(t: HomeRead) -> list[dict]:
+def desk_items(t: HomeRead, only: str | None = None) -> list[dict]:
     out = []
-    for d in _desk(t):
+    desk = _desk(t, only)
+    calls = fw.batch_calls(t.store, desk)
+    for d in desk:
         project = _project(t, d["project"])
         ids = t.owners.desk(d, t.projects().get(d["project"]))
         fell = t.owners.here(d.get("to_person_id")) is None
@@ -251,15 +246,15 @@ def desk_items(t: HomeRead) -> list[dict]:
         if d.get("assumptions"):
             # A batch of calls: a free answer can never name them all, so the row keeps them all
             # in one step or sends the person to the page where one can be overturned.
-            calls = _open_calls(t, d)
-            n = len(calls)
+            batch = calls.get(d["id"], [])
+            n = len(batch)
             actions = ([{"label": "Change some", "primary": False, "href": f"/projects/{d['project']}/calls"}]
                        if project else [])
             actions.append({"label": "Keep it" if n == 1 else "Keep both" if n == 2 else "Keep all",
                             "primary": True, "do": "keep_batch", "desk": d["label"],
-                            "kept": [a["label"] for a in calls]})
+                            "kept": [a["label"] for a in batch]})
             item = fh.home_item("desk", label="1 crew answer to confirm" if n == 1 else f"{n} crew answers to confirm",
-                                detail=d["question"], lines=fw.call_lines(calls), **base, actions=actions,
+                                detail=d["question"], lines=fw.call_lines(batch), **base, actions=actions,
                                 ask=fw.ask_calls(n, project["name"] if project else "every project"))
         elif d.get("command"):
             who = fw._role_of_station(d.get("station"))
@@ -281,57 +276,41 @@ def desk_items(t: HomeRead) -> list[dict]:
     return out
 
 
-# ── milestones whose tickets all merged (factory_waiting, tagged for the project's owner) ──
+# ── pull requests the merge queue asks a person to merge ──────────────────────
 
-def milestone_items(t: HomeRead) -> list[dict]:
-    """The single-person rule (factory_waiting.milestones_to_check, TR-1017 and TR-1021): only
-    what truly needs a person, nothing for a project ready to close, and the crew's unrecorded
-    checks stay the crew's on a project it works on."""
-    return [{**i, "from": YOUR_CREW}
-            for i in fw.milestones_to_check(t.store, None, t.now, t.handovers())
-            if (i.get("project") or {}).get("id") not in t.hidden]
-
-
-# ── pull requests the reviewer passed (tagged for the owner of each ticket) ───
-
-def pr_items(t: HomeRead) -> list[dict]:
-    from types import SimpleNamespace
-    fx = SimpleNamespace(queue=t.queue, settings=lambda: t.c.settings(t.request))
-    return [i for i in fw.prs_to_review(t.store, fx, t.now, t.handovers())
+def pr_items(t: HomeRead, only: str | None = None) -> list[dict]:
+    return [i for i in fw.prs_to_review(t.store, None, t.now, only)
             if (i["project"] or {}).get("id") not in t.hidden]
 
 
-# ── a spec ready to hand over, calls the crew made, a project ready to close ──
+# ── a spec ready to start ─────────────────────────────────────────────────────
 
-def lead_items(t: HomeRead) -> list[dict]:
-    """What the single-person home asks of its one person, tagged for each project's owner."""
-    from types import SimpleNamespace
-    fx = SimpleNamespace(queue=t.queue, settings=lambda: t.c.settings(t.request))
-    # calls already on someone's desk as a batch show once, there, whoever's desk it is
-    batched = {(d["project"], x) for d in _desk(t) if d.get("assumptions") for x in d["assumptions"]}
-    calls = fw.calls_to_confirm(t.store, fx, t.now, skip=batched)
-    return [i for i in [*fw.ready_to_start(t.store, fx, t.now), *calls,
-                        *fw.projects_to_close(t.store, fx, t.now, t.handovers())]
+def lead_items(t: HomeRead, only: str | None = None) -> list[dict]:
+    """A project whose spec is complete and that nobody has started (factory_waiting.ready_to_start),
+    tagged for its owner."""
+    return [i for i in fw.ready_to_start(t.store, None, t.now, only)
             if (i["project"] or {}).get("id") not in t.hidden]
 
 
-# ── the whole answer ─────────────────────────────────────────────────────────
+# ── a station stuck on a prompt in its terminal ──────────────────────────────
 
-def station_items(t: HomeRead) -> list[dict]:
-    """A station stuck on a prompt in its terminal, for its crew's person (TR-1461)."""
-    rows = t.stations()
-    if not any(st.get("state") == "waiting" for st in rows):
+def station_items(t: HomeRead, only: str | None = None) -> list[dict]:
+    """A station stuck on a prompt in its terminal, for its crew's person (TR-1461), read directly
+    (factory_waiting.stuck_rows), never from the Crew page's roll-up."""
+    rows = fw.stuck_rows(t.store, t.now, only)
+    if not rows:
         return []
     return fw.station_items(rows, t.owners, t.now, t.hidden, t.projects())
 
 
-BUILDERS = [question_items, grant_items, desk_items, milestone_items, pr_items,
+BUILDERS = [question_items, grant_items, desk_items, pr_items,
             lead_items, station_items]
 
 
-def all_items(t: HomeRead) -> list[dict]:
-    """Every builder's items, for everyone on the cell, each tagged with whom it waits for."""
-    return fh.order_waiting([i for build in BUILDERS for i in build(t)], t.now)
+def all_items(t: HomeRead, only: str | None = None) -> list[dict]:
+    """Every builder's items, for everyone on the cell, each tagged with whom it waits for.
+    `only` is a project's page: each builder reads that project's rows alone (TR-1832)."""
+    return fh.order_waiting([i for build in BUILDERS for i in build(t, only)], t.now)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -345,8 +324,11 @@ def waiting_on(t: HomeRead) -> list[dict]:
     lead, marked `no_lead`) that is not handed over yet and has a question open for someone else. Nothing
     else holds a project back: a project with nothing open is ready to start, and one kept for
     later is left out."""
-    handed = set(t.store.handed_over_projects())
+    handed = set(t.store.handed_over_projects(to=None))   # the crew's or one session's
     everything = bool(t.c.h.is_system(t.request))   # the cell's own credential waits on every project
+    open_by: dict[str, list[dict]] = {}              # the open questions, one read (TR-1835)
+    for q in t.store.open_spec_questions():
+        open_by.setdefault(q["project"], []).append(q)
     out = []
     for p in t.store.list_projects(kind="software_factory", status_not_in=("done", "later"),
                                    exclude_ids=handed | t.hidden):
@@ -355,7 +337,7 @@ def waiting_on(t: HomeRead) -> list[dict]:
         questions = [{"id": q["id"], "to": _ref(q["to_person"]) or t.person(q["to_person_id"]),
                       "asked_at": fh._iso(fh._dt(q["asked_at"])),
                       "waited": fh.plain_wait(fh._minutes(q["asked_at"], t.now))}
-                     for q in t.store.list_spec_questions(p["id"], state="open")
+                     for q in open_by.get(p["id"], [])
                      if q["to_person_id"] != t.me["id"]]
         if not questions:
             continue
@@ -381,73 +363,6 @@ def waiting_counts(entries: list[dict]) -> list[tuple[str, int]]:
             names[who["id"]] = who["name"]
             n[who["id"]] = n.get(who["id"], 0) + 1
     return sorted(((names[i], k) for i, k in n.items()), key=lambda kv: (-kv[1], kv[0]))
-
-
-# ── the project list: lead, members, scope, and what is the person's ─────────
-
-PROJECT_VIEWS = ("mine", "team")
-
-
-def _yours_text(t: HomeRead, tickets: list[dict], p: dict) -> tuple[int, str]:
-    """(how many of the project's tickets are the person's, "1 ticket yours, 1 Kim's")."""
-    mine, others = 0, {}
-    for tk in tickets:
-        if tk["status"] == "canceled":
-            continue
-        if t.c.is_mine(tk, t.me["id"], p, t.owners):
-            mine += 1
-            continue
-        who = tk.get("assignee_person_id") or p.get("lead_person_id")
-        name = t.people().get(who) if who else None
-        others[name or "unassigned"] = others.get(name or "unassigned", 0) + 1
-    parts = [f"{fh._count(mine, 'ticket')} yours"] if mine else []
-    for i, (name, n) in enumerate(sorted(others.items(), key=lambda kv: (-kv[1], kv[0]))):
-        who = f"{name}'s" if name != "unassigned" else name
-        parts.append(f"{fh._count(n, 'ticket')} {who}" if not parts and i == 0 else f"{n} {who}")
-    return mine, ", ".join(parts)
-
-
-def _hidden_summary(stubs: list[dict]) -> str:
-    n = len(stubs)
-    leads = list(dict.fromkeys(s["lead"]["name"] for s in stubs if s["lead"]))
-    return (f"{fh._count(n, 'private project')} you are not on"
-            + (f", led by {fw._and(leads)}" if leads else ""))
-
-
-def team_projects(c, request, open_ps: list[dict], tickets: dict, rows: list[dict], which: str,
-                  now, waiting: list[dict] = ()) -> dict:
-    """The `projects`, `counts` and `hidden_summary` keys. A project is mine when the person leads
-    it, holds a ticket in it, or an item in `waiting` is in it. `rows` are the home's project rows of
-    the projects the person can see (`open_ps`, with their `tickets`); a private project they are
-    not on is not among them and shows only as {hidden: true, lead: {name}} in the team view."""
-    if not _for_team(c, request):
-        return {}
-    t = _home_read(c, request, now)
-    by_id = {p["id"]: p for p in open_ps}
-    members = t.members([r["id"] for r in rows])
-    asked = {(i["project"] or {}).get("id") for i in waiting}   # projects with something for the person
-    shown = []
-    for r in rows:
-        p = by_id[r["id"]]
-        yours, text = _yours_text(t, tickets.get(p["id"], []), p)
-        lead_id = p.get("lead_person_id")
-        shown.append({**r, "lead": t.person(lead_id),
-                      "members": [t.person(m["person_id"]) for m in members.get(p["id"], [])
-                                  if m["person_id"] != lead_id],
-                      "scope": p.get("scope") or "team", "yours": yours, "yours_text": text,
-                      "mine": bool(t.c.leads(p, t.me["id"], t.owners) or yours or r["id"] in asked)})
-    stubs = []
-    for p in t.store.list_projects(ids=t.hidden, kind="software_factory",
-                                   status_not_in=("done", "later")):
-        lead = t.person(p.get("lead_person_id"))
-        stubs.append({"hidden": True, "lead": {"name": lead["name"]} if lead else None})
-    counts = {"mine": sum(1 for r in shown if r["mine"]), "team": len(shown)}
-    view = which if which in PROJECT_VIEWS else "mine"
-    out = {"projects": [r for r in shown if r["mine"]] if view == "mine" else shown + stubs,
-           "counts": counts}
-    if stubs:
-        out["hidden_summary"] = _hidden_summary(stubs)
-    return out
 
 
 # ── the crews: the person's own first, then the team's; the silent ones named apart ──
@@ -580,14 +495,15 @@ def waiting_for_person(c, person: dict, hidden: set, now) -> list[dict] | None:
 
 
 def project_waiting(c, request, now, project: str) -> dict | None:
-    """What waits in one project on a team cell, from one build of every item (all_items): `mine`
-    is the caller's, the ones their home lists, so the project page and the home never disagree;
+    """What waits in one project on a team cell, from the builders read for that project alone
+    (all_items with `only`, TR-1832): `mine` is the caller's, the ones their home lists for the
+    project, so the project page and the home never disagree;
     `others` is the rest, named for the people they wait for ("Milestone to check for Kiran"),
     with nothing to press. None on a cell the single-person home answers."""
     if not _for_team(c, request):
         return None
     t = _home_read(c, request, now)
     # copies: the items are the request's own cached ones, and a caller cleans what it gets in place
-    items = [dict(i) for i in t.items() if (i.get("project") or {}).get("id") == project]
+    items = [dict(i) for i in t.items(project) if (i.get("project") or {}).get("id") == project]
     mine, others = fh.split_waiting(t.store, items, t.caller(), now)
     return {"mine": mine, "others": others}

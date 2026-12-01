@@ -21,10 +21,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from _env import scrub_os_environ
+from _routes import flat_routes
 scrub_os_environ()
 
 TMP = tempfile.mkdtemp(prefix="tares-team-")
-os.environ["TARES_DB"] = os.path.join(TMP, "team.duckdb")
+os.environ["TARES_HOME"] = os.path.join(TMP, "team")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = AUTH = "root-token-team"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -47,7 +48,7 @@ METHODS = [
     "assignee_join", "assignee_resolve",
     "grant_waiting_for", "grants_waiting_for_me", "settle_grant",
     "handover_blockers", "open_questions_for", "resolve_crew",
-    "team_home", "project_waiting", "waiting_for_person", "own_stations", "own_desk", "own_tickets", "team_projects",
+    "team_home", "project_waiting", "waiting_for_person", "own_stations", "own_desk", "own_tickets",
     "register_routes", "mcp_tools",
 ]
 
@@ -91,14 +92,13 @@ class FakeEeTeam(SingleTeam):
     def own_stations(self, c, request, rows): return rows[:1]
     def own_desk(self, c, request, rows): return rows[:1]
     def own_tickets(self, c, request, tickets, projects): return {}
-    def team_projects(self, c, request, open_ps, tickets, rows, which, now, waiting): return {"team": True}
     def mcp_tools(self): return [print]
 
-    def register_routes(self, app, host):
+    def register_routes(self, app, deps):
         @app.post(PING[1])
         def ping():
             if not L.ee_allowed():
-                host.licence_required("Ping needs an enterprise licence (ee route).")
+                deps.licence_required("Ping needs an enterprise licence (ee route).")
             return {"pong": True}
 
         @app.get("/api/ee-info")
@@ -186,8 +186,7 @@ def defaults(store):
              work_person=lambda r: {"id": "local"})
     ck("team home: {} and the own_* hooks pass their rows on unchanged on a one-person cell",
        t.team_home(one, None, None) == {} and t.project_waiting(one, None, None, "p") is None and t.own_stations(one, None, rows) is rows
-       and t.own_desk(one, None, rows) is rows and t.own_tickets(one, None, tickets, []) is tickets
-       and t.team_projects(one, None, [], [], [], "all", None, []) == {})
+       and t.own_desk(one, None, rows) is rows and t.own_tickets(one, None, tickets, []) is tickets)
     many = NS(store=NS(only_local_person=lambda: False, list_people=lambda: []),
               h=NS(current_person=lambda r: {"id": "ann"}, is_system=lambda r: False),
               work_person=lambda r: {"id": "ann"},
@@ -317,7 +316,7 @@ async def routes_with_ee():
     team_mod._set_ee_for_tests(FakeEeTeam())
     team_mod.FALLBACKS[:] = [PING, GONE]
     app = make_app()
-    paths = [getattr(r, "path", "") for r in app.routes]
+    paths = [getattr(r, "path", "") for r in flat_routes(app.routes)]
     ping_at = paths.index("/api/ee-ping")
     gone_at = paths.index("/api/ee-gone")
     catch_at = paths.index("/{path:path}")
@@ -398,7 +397,7 @@ def main():
     import subprocess
     global P, F
     for name in ("no-ee", "ee"):
-        env = dict(os.environ, TARES_DB=os.path.join(tempfile.mkdtemp(prefix="tares-team-"), "team.duckdb"))
+        env = dict(os.environ, TARES_HOME=os.path.join(tempfile.mkdtemp(prefix="tares-team-"), "team"))
         r = subprocess.run([sys.executable, os.path.abspath(__file__), name], env=env,
                            capture_output=True, text=True)
         out = r.stdout.strip().split("\n")

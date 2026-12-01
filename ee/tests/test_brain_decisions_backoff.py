@@ -317,15 +317,16 @@ async def wakes():
     ck("and the waits asked for were 0.2 and 0.4", waits[:2] == [(0.2, True), (0.4, True)], str(waits[:3]))
     ck("the loop stops with its task", await stop(dec))
 
-    dec, lore = make(1.0)
+    # an interval of a minute: a second pass inside the test's wait can only be the wake's (TR-1840: the order
+    # is the gate, not a fraction of a second)
+    dec, lore = make(60.0)
     waits, starts = instrument(dec)
     dec.task = asyncio.create_task(dec.run())
     ok = await until(lambda: len(starts) == 1 and len(waits) == 1)
-    ck("a clean pass waits the interval, a wake can end it", ok and waits == [(1.0, False)], str(waits))
-    t = time.monotonic()
+    ck("a clean pass waits the interval, a wake can end it", ok and waits == [(60.0, False)], str(waits))
     dec.wake()
-    ok = await until(lambda: len(starts) == 2, 0.5)
-    ck("a wake on the interval wait starts the next pass at once", ok and starts[1] - t < 0.3, f"{starts[1] - t:.3f}" if len(starts) > 1 else "no pass")
+    ok = await until(lambda: len(starts) == 2)
+    ck("a wake on the interval wait starts the next pass, long before the interval", ok, f"{len(starts)} passes")
     ck("the loop stops with its task", await stop(dec))
 
     dec, lore = make()
