@@ -1,7 +1,8 @@
-"""The session store starts from one revision, 0001_baseline, with the 2.0 tables (TR-1816).
+"""The session store starts from 0001_baseline, with the 2.0 tables (TR-1816), and the revisions
+after it (REVISIONS) only bring an older store up to the same tables.
 
-A fresh SQLite store and a fresh Postgres schema are built from it: the revision table holds
-0001_baseline, the tables are exactly the list below, and each one is what tables.py declares
+A fresh SQLite store and a fresh Postgres schema are built from them: the revision table holds
+the head, the tables are exactly the list below, and each one is what tables.py declares
 (columns, types, nullability, defaults, primary keys, unique constraints and indexes, as Alembic's
 own comparison sees them). No 1.x name is left (`usecases`, `usecase_objects`, `usecase_log`).
 A downgrade drops every table and an upgrade builds them again.
@@ -49,6 +50,10 @@ TABLES = [
     "waiting_told",
 ]
 VERSION_TABLE = "session_store_version"
+# Every revision, oldest first. 0001_baseline is frozen since 2.0.0-rc.1 shipped; a schema change is a
+# new revision appended here (tests/test_revisions_frozen.py fails on an edit of a shipped one).
+REVISIONS = ["0001_baseline", "0002_rc1_stores"]
+HEAD = REVISIONS[-1]
 
 # The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,
 # unique)}. `tickets_project_status_stage` took the place of `tickets_project`.
@@ -110,7 +115,7 @@ def differences(sdb):
 
 def check(sdb, where):
     sdb.upgrade()
-    ck(f"{where}: the revision table holds 0001_baseline", versions(sdb) == ["0001_baseline"], versions(sdb))
+    ck(f"{where}: the revision table holds the head, {HEAD}", versions(sdb) == [HEAD], versions(sdb))
     names = sorted(inspect(sdb.engine).get_table_names())
     ck(f"{where}: the tables are the 2.0 list", names == sorted(TABLES + [VERSION_TABLE]),
        (sorted(set(names) - set(TABLES)), sorted(set(TABLES) - set(names))))
@@ -132,7 +137,7 @@ def check(sdb, where):
     ck(f"{where}: a downgrade drops every table",
        inspect(sdb.engine).get_table_names() == [VERSION_TABLE], inspect(sdb.engine).get_table_names())
     sdb.upgrade()
-    ck(f"{where}: an upgrade builds them again", versions(sdb) == ["0001_baseline"]
+    ck(f"{where}: an upgrade builds them again", versions(sdb) == [HEAD]
        and sorted(inspect(sdb.engine).get_table_names()) == sorted(TABLES + [VERSION_TABLE])
        and differences(sdb) == [])
 
@@ -141,9 +146,9 @@ def one_revision():
     print("== one revision ==")
     sdb = SessionStore(":memory:")
     revs = list(ScriptDirectory.from_config(sdb._config()).walk_revisions())
-    ck("the migrations hold one revision, 0001_baseline", [r.revision for r in revs] == ["0001_baseline"],
-       [r.revision for r in revs])
-    ck("it has no parent", revs and revs[0].down_revision is None)
+    order = [r.revision for r in reversed(revs)]
+    ck("the revisions start at 0001_baseline and end at the head", order == REVISIONS, order)
+    ck("0001_baseline has no parent", revs and revs[-1].down_revision is None)
     ck("tables.py declares the same tables", sorted(metadata.tables) == sorted(TABLES),
        sorted(set(metadata.tables) ^ set(TABLES)))
     sdb.close()
@@ -196,10 +201,84 @@ def old_store():
         ck("and the database is left as it was", versions(sdb) == ["0024_merge_ledger"], versions(sdb))
         sdb.close()
 
+
+def rc1_store(sdb, where):
+    """A store that 2.0.0-rc.1 built: 0001_baseline as rc.1 shipped it had no
+    `pull_requests.in_review_since` and no `tickets_project_updated_at` (rc.2 added both by editing it
+    in place, TR-1876). Make one, with a ticket that moved to review twice, then open it with this
+    code: 0002_rc1_stores adds both and fills the column from the ticket's history."""
+    sdb.upgrade()
+    with sdb.engine.begin() as c:
+        c.execute(text("DROP INDEX tickets_project_updated_at"))
+        c.execute(text("ALTER TABLE pull_requests DROP COLUMN in_review_since"))
+        c.execute(text(f"UPDATE {VERSION_TABLE} SET version_num = '0001_baseline'"))
+    cols = [c["name"] for c in inspect(sdb.engine).get_columns("pull_requests")]
+    ck(f"{where}: the rc.1 store has no in_review_since", "in_review_since" not in cols, cols)
+    tickets = {c["name"] for c in inspect(sdb.engine).get_columns("tickets")}
+    hist = {c["name"] for c in inspect(sdb.engine).get_columns("ticket_history")}
+    prs = {c["name"]: c for c in inspect(sdb.engine).get_columns("pull_requests")}
+    with sdb.engine.begin() as c:
+        def row(table, cols, values):
+            keep = {k: v for k, v in values.items() if k in cols}
+            c.execute(text(f"INSERT INTO {table} ({', '.join(keep)}) VALUES ({', '.join(':' + k for k in keep)})"), keep)
+        for tid in ("t_rev", "t_never"):
+            row("tickets", tickets, {"id": tid, "project": "p1", "ref": tid, "title": tid, "stage": "review",
+                                     "status": "open", "created_at": "2026-11-20 10:00:00+00:00",
+                                     "updated_at": "2026-11-20 10:00:00+00:00"})
+        for i, at in enumerate(("2026-11-21 09:00:00+00:00", "2026-11-22 15:30:00+00:00")):
+            row("ticket_history", hist, {"id": f"h{i}", "ticket": "t_rev", "field": "stage", "value": "review",
+                                         "changed_at": at, "changed_by": "crew"})
+        for n, tid in ((1, "t_rev"), (2, "t_never"), (3, None)):
+            row("pull_requests", prs, {"repo": "acme/web", "number": n, "repo_name": "web", "project": "p1",
+                                       "ticket": tid, "url": f"https://github.com/acme/web/pull/{n}",
+                                       "state": "open", "draft": False, "updated_at": "2026-11-22 16:00:00+00:00"})
+    sdb.upgrade()
+    ck(f"{where}: opened by this code it is at the head", versions(sdb) == [HEAD], versions(sdb))
+    ck(f"{where}: and its tables are what tables.py declares", differences(sdb) == [], differences(sdb)[:5])
+    with sdb.engine.begin() as c:
+        got = {r[0]: r[1] for r in c.execute(text("SELECT number, in_review_since FROM pull_requests"))}
+    def day(v):
+        return str(v)[:16] if v is not None else None
+    ck(f"{where}: a pull request's in_review_since is its ticket's last move to review",
+       day(got.get(1)) == "2026-11-22 15:30", got)
+    ck(f"{where}: NULL when the ticket never moved to review, or there is no ticket",
+       got.get(2) is None and got.get(3) is None, got)
+    idx = {i["name"] for i in inspect(sdb.engine).get_indexes("tickets")}
+    ck(f"{where}: tickets_project_updated_at is there", "tickets_project_updated_at" in idx, sorted(idx))
+    sdb.upgrade()
+    ck(f"{where}: opening it again changes nothing", versions(sdb) == [HEAD] and differences(sdb) == [])
+
+
+def rc1_sqlite():
+    print("== a SQLite store built by 2.0.0-rc.1 ==")
+    sdb = SessionStore(tempfile.mkdtemp())
+    rc1_store(sdb, "SQLite")
+    sdb.close()
+
+
+def rc1_postgres():
+    print("== a Postgres store built by 2.0.0-rc.1 ==")
+    if not PG:
+        print("  skip  TARES_TEST_PG is not set")
+        return
+    import psycopg
+    schema = "rc1_" + uuid.uuid4().hex[:12]
+    with psycopg.connect(PG, autocommit=True) as c:
+        c.execute(f"CREATE SCHEMA {schema}")
+    try:
+        sdb = SessionStore(tempfile.mkdtemp(), f"{PG}?options=-csearch_path%3D{schema}")
+        rc1_store(sdb, "Postgres")
+        sdb.close()
+    finally:
+        with psycopg.connect(PG, autocommit=True) as c:
+            c.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+
 if __name__ == "__main__":
     one_revision()
     sqlite()
     postgres()
     old_store()
+    rc1_sqlite()
+    rc1_postgres()
     print("FAIL " + ", ".join(FAILS) if FAILS else "OK")
     sys.exit(1 if FAILS else 0)
