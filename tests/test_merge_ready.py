@@ -36,7 +36,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-merge-ready-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-merge-ready"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -528,14 +528,13 @@ async def main():
 
         print("== a project the caller cannot see ==")
         from fastapi import HTTPException
-        helpers = app.state.host._helpers
-        real_404 = helpers["project_or_404"]
+        deps = app.state.deps
         seen_404 = []
 
         def hidden(uid):
             seen_404.append(uid)
             raise HTTPException(404, "no such project")
-        helpers["project_or_404"] = hidden
+        deps.project_or_404 = hidden   # the instance's own, over the method
         try:
             GH["calls"].clear()
             async with mk() as cx:
@@ -550,7 +549,7 @@ async def main():
                    and hid["project"] is None and hid["reasons"][0].startswith("No ticket has acme/shop#")
                    and set(hid) == set(r.json()), (hid, r.json()))
         finally:
-            helpers["project_or_404"] = real_404
+            del deps.project_or_404
 
         print("== the tool ==")
         reset()

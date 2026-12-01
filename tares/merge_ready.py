@@ -22,6 +22,7 @@ The time of each part (`pr_read`, `review`, `ci`, `pr_files`, `guardrails`) is r
 """
 from __future__ import annotations
 
+import asyncio
 from . import factory as factory_mod
 from . import factory_github
 from . import metrics
@@ -57,7 +58,7 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
                                 f"{said[:80]!r} is not a pull request reference")
                                + ": give a PR URL or owner/repo#12"])
     repo, number = parsed
-    t = store.ticket_for_pr(repo, number)
+    t = await asyncio.to_thread(store.ticket_for_pr, repo, number)
     if t is None:
         return no_ticket(repo, number)
     uid = t["project"]

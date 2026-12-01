@@ -26,13 +26,14 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _env import scrub_os_environ
+from _routes import flat_routes
 scrub_os_environ()
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-merge-queue-api-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-merge-queue-api"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -137,7 +138,7 @@ async def main():
         def project(name, level="L4-ship", handed=True, kind="software_factory", status=None):
             counter["n"] += 1
             uid = f"uc_mq{counter['n']}"
-            store.create_project(uid, "custom", name, {}, goal="A project for the test",
+            store.create_project(uid, name, goal="A project for the test",
                                  status=status or "active")
             store.set_project_kind(uid, kind)
             if handed:
@@ -559,9 +560,11 @@ async def main():
         uid = project("Sent back")
 
         def bounced(tid, n):
+            # as the queue's send_back writes it: the history row and one more bounce (TR-1847)
             for _ in range(n):
                 store.add_ticket_history(tid, uid, "send_back", "sent back", "a conflict",
                                          "merge-queue", None, now_utc())
+                store.add_bounce(tid, "a conflict")
 
         t1, r1 = pull(uid, API, 235, "ORD-59", "Use one rounding rule for every price",
                       "ord-59-one-rule", builder=marcus["id"])
@@ -721,8 +724,8 @@ async def main():
            hidden.status_code == 404 and "unknown project" in hidden.text and uid in hidden.text, hidden.text)
         drafted = project("A draft", status="draft")
         t1, r1 = pull(drafted, API, 321, "ORD-89", "Draft work", "ord-89")
-        ck("a draft project is 404 though it has rows and is a software factory",
-           (await read(drafted)).status_code == 404)
+        ck("a draft project's merge queue opens like any other (TR-1832)",
+           (await read(drafted)).status_code == 200)
         store.update_project(drafted, status="active")
         ck("the same project is read once it is no longer a draft", (await read(drafted)).status_code == 200)
         other = project("Not a factory", kind="custom")
@@ -874,7 +877,7 @@ async def main():
         # ── the route only reads ────────────────────────────────────────────────────────────────
         print("== the route only reads ==")
         TABLES = ("merge_queue", "desk_items", "decisions", "tickets", "ticket_history", "reviews",
-                  "usecases", "milestones")
+                  "projects", "milestones")
 
         def snapshot():
             with store.sessions_db.read() as conn:
@@ -909,7 +912,7 @@ async def main():
         same = {k: before[k] == after[k] for k in TABLES}
         ck("every table is the same after the reads", all(same.values()), same)
         ck("no write route exists for the page: only a GET", all(
-            rt.methods == {"GET"} for rt in app.routes
+            rt.methods == {"GET"} for rt in flat_routes(app.routes)
             if getattr(rt, "path", "") == "/api/projects/{uid}/merge-queue"))
 
     print(f"\n{P} passed, {F} failed")

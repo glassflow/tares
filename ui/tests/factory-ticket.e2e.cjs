@@ -5,7 +5,7 @@
  * where it lives, who works on it, what it depends on and what waits for it, its pull request, every
  * review round with its findings (newest first, the latest open, three shown), the checks the builder
  * ran (eight shown), the calls and decisions, its history (ten shown), its working notes (a cap with
- * "Show the whole document") and the command that opens the builder's session. A ticket the project
+ * "Show the whole document"); no command that opens the builder's session (TR-1837). A ticket the project
  * does not have, and a project that is not a factory project, say so. The old ?view=ticket:<ref>
  * address lands here. Every state shows only words from words.json and none scrolls sideways at 390 px.
  *
@@ -111,11 +111,9 @@ async function waitFor(url, tries = 100) {
     ck("the pull request opens in a new tab and says how it stands",
        (await prLink.getAttribute("href")) === "https://github.com/example-org/docs-site/pull/12" && (await prLink.getAttribute("target")) === "_blank"
        && (await txt(T("fact-pr"))).includes("PR #12, open, checks failing"));
-    ck("the terminal command is the one that opens the builder's session",
-       (await raw(T("command-text"))) === "tares factory crew attach project-y-build-m1");
-    await T("command-copy").click();
-    await page.getByRole("button", { name: "Copied" }).waitFor();
-    ck("Copy puts the command on the clipboard", (await page.evaluate(() => navigator.clipboard.readText())) === "tares factory crew attach project-y-build-m1");
+    ck("no Open the builder's session, though a builder works on it (TR-1837)",
+       (await T("fact-terminal").count()) === 0 && (await T("command-text").count()) === 0
+       && !(await txt(T("ticket-facts"))).includes("Open in a terminal"));
 
     // reviews: four rounds, three shown, the latest open
     ck("four rounds, three shown, newest first", (await T("ticket-reviews").locator("small, span").filter({ hasText: /^4 rounds$/ }).count()) === 1
@@ -257,8 +255,14 @@ async function waitFor(url, tries = 100) {
     ck("dark: the fade over the cut-off notes ends in the paper's colour", fadeBg.includes(notesBg), `${fadeBg} / ${notesBg}`);
     await setTheme(page, "light");
 
+    // a draft, a project being specced, opens like any other (TR-1832): an old ticket address lands on its ticket page
+    await page.goto(`${BASE}/projects/${ids["project-z"]}?view=ticket:T1`, { waitUntil: "load" });
+    await page.waitForFunction(() => location.pathname.endsWith("/tickets/T1"), null, { timeout: 15000 }).catch(() => {});
+    await T("factory-ticket").waitFor({ timeout: 15000 }).catch(() => {});
+    ck("?view=ticket:T1 on a draft factory project opens its ticket page (TR-1832)",
+       new URL(page.url()).pathname === `/projects/${ids["project-z"]}/tickets/T1` && (await T("factory-ticket").count()) === 1, page.url());
     // an old ticket address stays on today's project page for a project the ticket page does not answer for
-    for (const [what, pid] of [["a draft factory project", ids["project-z"]], ["a project that is not a factory project", ids["project-w"]]]) {
+    for (const [what, pid] of [["a project that is not a factory project", ids["project-w"]]]) {
       await page.goto(`${BASE}/projects/${pid}?view=ticket:T1`, { waitUntil: "load" });
       await page.waitForLoadState("networkidle");
       await page.getByTestId("route-probe").waitFor({ state: "detached" });
@@ -356,8 +360,8 @@ async function waitFor(url, tries = 100) {
                (await q("round").count()) === 3 && (await q("round").evaluateAll((r) => r.every((e) => e.getAttribute("data-open") === "true")))
                && (await txt(q("ticket-lives-in"))) === "Lives in Linear" && (await txt(q("fact-who"))).includes("Nobody, it is finished"));
           } else if (name === "changes") {
-            ck("changes: the builder's command, an open call, a pull request that passes",
-               (await q("command-text").count()) === 1 && (await raw(q("call-row"))).includes("Waiting for you") && (await txt(q("fact-pr"))).includes("open, checks passed"));
+            ck("changes: no builder's command, an open call, a pull request that passes",
+               (await q("command-text").count()) === 0 && (await raw(q("call-row"))).includes("Waiting for you") && (await txt(q("fact-pr"))).includes("open, checks passed"));
           } else if (name === "blocked") {
             ck("blocked: the Blocked state, no review, no pull request", (await raw(q("ticket-state"))) === "Blocked" && (await q("reviews-empty").count()) === 1
                && (await txt(q("fact-pr"))).includes("No pull request yet"));

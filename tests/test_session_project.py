@@ -24,7 +24,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "claude-plugin", "scripts"))
 
 _TMP = tempfile.mkdtemp(prefix="tares-session-project-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-sp"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -241,9 +241,6 @@ async def tares(shipped):
     async with app.router.lifespan_context(app):
         cx = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                headers={"Authorization": f"Bearer {TOKEN}"})
-        r = await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                "poll": "10s", "config": {"push": True}})
-        ck("claude_code source", r.status_code in (200, 201), r.text)
         uid = (await cx.post("/api/projects", json={"template": "custom", "name": "Invoices",
                                                     "objects": []})).json()["id"]
         nd = "\n".join(json.dumps(o) for o in shipped) + "\n"
@@ -265,15 +262,16 @@ async def tares(shipped):
         with store.sessions_db.begin() as _c:        # a session the table does not hold in full
             _c.execute(_update(_sessions).values(lines_complete=False))
         r = await cx.get(f"/api/projects/{uid}/sessions/{SID}")
-        ck("the lines come from DuckDB until the table holds them all: lines_from says events",
-           r.json().get("lines_from") == "events", r.json().get("lines_from"))
+        ck("a session born in the table but not marked complete answers from the table (TR-1613)",
+           r.json().get("lines_from") == "table", r.json().get("lines_from"))
         from tares import session_ingest
-        session_ingest.reconcile_sessions(store)
+        session_ingest.repair_table_sessions(store)
         r2 = await cx.get(f"/api/projects/{uid}/sessions/{SID}")
         ck("once the lines are complete the same session reads from the table, with the same text",
            r2.json().get("lines_from") == "table" and [x["text"] for x in r2.json()["lines"]] == texts,
            r2.json().get("lines_from"))
-        ck("the claude_code source is in the project", "claude_code" in store.project_sources(uid))
+        ck("the session is tied to the project (TR-1811)",
+           SID in [x["session"] for x in store.project_sessions(uid)])
         print("== Tares: session state ==")
         ck("no state before the plugin reports one", ss[0]["state"] is None, ss[0])
         said = {"type": "assistant", "sessionId": SID, "timestamp": at(1, 0),

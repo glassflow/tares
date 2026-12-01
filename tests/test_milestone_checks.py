@@ -1,14 +1,15 @@
 """A milestone's acceptance checks, run and accepted (TR-1017).
 
 The crew runs its checks and records each result; only checks marked for a person reach the
-person; "Milestone to check" ends once the person answers. Checked here: a check can be marked
+person. What waits for the person is the milestone's own `needs_person` on its Milestones tab: the
+orchestrator brings it to them, and Home has no "Milestone to check" item for it (TR-1835). Checked here: a check can be marked
 `for: "person"`; a milestone whose crew checks were never recorded waits for the person, who may
 accept it as it is; a crew pass with no person checks accepts it without asking; a person check
 waits until the person says it works; "something's wrong" needs a sentence, opens a fix ticket in
 the milestone on a project whose tickets are Tares's, and the milestone leaves the person's list
 (it is the crew's work now); a crew fail never reaches the person; a station cannot record a
-person check or accept a milestone, a person cannot record a crew check; a project ready to close
-folds its milestone items into its Ready to close item, naming the ones not accepted.
+person check or accept a milestone, a person cannot record a crew check; a project whose work is
+all merged still has its milestones to check: nothing asks to close it any more (TR-1832).
 
 Run: .venv/bin/python tests/test_milestone_checks.py
 """
@@ -25,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-milestone-checks-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-ms-checks"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -63,14 +64,29 @@ async def main():
                                      headers=hdr) as cx:
             return await cx.request(method, path, json=body)
 
+    HOME_KINDS: set = set()
+
     async def waiting():
-        fh._cache.clear()
-        r = await call("GET", "/api/home")
-        return [i for i in r.json()["waiting_for_you"] if i["kind"] in ("milestone_to_check", "signoff")]
+        """The milestones that wait for the person, as the Milestones tab says (needs_person), each
+        {title: "<project>, <milestone>", detail}; and Home lists none of them (TR-1835)."""
+        fh.clear_cache()
+        home = (await call("GET", "/api/home")).json()["waiting_for_you"]
+        HOME_KINDS.update(i["kind"] for i in home)
+        out = []
+        for p in store.list_projects(kind="software_factory"):
+            for m in (await call("GET", f"/api/projects/{p['id']}/milestones")).json()["milestones"]:
+                if not m["needs_person"]:
+                    continue
+                person = [c for c in m["check_results"] if c["for"] == "person" and c["result"] != "pass"]
+                n = len(person) or len(m["crew_to_run"])
+                detail = (f"{n} check{'s' if n > 1 else ''} needs you to try it" if person
+                          else f"the crew has not recorded its {n} checks")
+                out.append({"title": f"{p['name']}, {m['name']}", "detail": detail, "kind": "milestone"})
+        return out
 
     def project(name):
         uid = f"uc_{name.replace('-', '')}"
-        store.create_project(uid, "custom", name, {}, goal="A project for the test")
+        store.create_project(uid, name, goal="A project for the test")
         store.set_project_kind(uid, "software_factory")
         return uid
 
@@ -160,15 +176,17 @@ async def main():
         ck("a crew fail is recorded and listed for the crew", r.json()["crew_failed"] == [1] and not r.json()["accepted"], r.json())
         ck("and never reaches the person", "project-f, M1 red" not in {i["title"] for i in await waiting()})
 
-        print("== ready to close folds the milestone items ==")
+        print("== a project whose work is all merged still lists its milestones (TR-1832) ==")
         pr = project("project-r")
         milestone(pr, "M1 a", [{"check": "pytest"}])
         milestone(pr, "M2 b", [{"check": "pytest"}, {"check": "Look at it", "for": "person"}])
         w = await waiting()
         titles = [i["title"] for i in w]
-        ck("no milestone items for a project ready to close", not any(t.startswith("project-r, ") for t in titles), titles)
-        rc = next((i for i in w if i["title"] == "project-r"), None)
-        ck("its Ready to close names the milestones not accepted", rc and "M1 and M2 are not accepted yet." in rc["detail"], rc)
+        ck("its milestones to check are listed, one item each",
+           "project-r, M1 a" in titles and "project-r, M2 b" in titles, titles)
+
+        ck("Home never lists a milestone to check, nor a project to close (TR-1835)",
+           not HOME_KINDS & {"milestone_to_check", "signoff"}, sorted(HOME_KINDS))
 
         print("== bad input ==")
         r = await call("POST", f"/api/projects/{px}/milestones/{m_crew}/checks/9", {"result": "pass"}, crew)

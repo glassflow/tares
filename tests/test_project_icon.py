@@ -14,7 +14,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-project-icon-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-icon"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -22,7 +22,7 @@ os.environ["TARES_EDITION"] = "factory"
 
 import httpx
 
-from tares.projects.icon import ICON_MAX_CODEPOINTS, NOT_ONE_EMOJI, normalize_icon
+from tares.project_icon import ICON_MAX_CODEPOINTS, NOT_ONE_EMOJI, normalize_icon
 
 P = F = 0
 
@@ -152,9 +152,8 @@ async def main():
             rows = (await cx.get("/api/factory/projects")).json()["projects"]
             by = {x["name"]: x for x in rows}
             ck("the Projects list has it", by["project-y"]["icon"] == "🔥" and by["project-a"]["icon"] == "🚀", rows)
-            home = (await cx.get("/api/home")).json()
-            ck("Home's project rows have it, and the name is clean",
-               {x["name"]: x["icon"] for x in home["projects"]} == {"project-y": "🔥", "project-a": "🚀"}, home["projects"])
+            # Home sends no project rows since TR-1831; the Projects list above is where rows are
+            ck("the Projects list's names are clean", {"project-y", "project-a"} <= set(by), sorted(by))
             r = await cx.get(f"/api/factory/projects/{uid}/github")
             ck("the GitHub page has it", r.json().get("icon") == "🔥", r.text[:100])
             r = await cx.get(f"/api/factory/projects/{uid}/docs")

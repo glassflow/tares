@@ -20,6 +20,8 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+from _timing import timing  # noqa: E402
 HOOK = ROOT / "claude-plugin" / "hooks" / "session_start.py"
 PLUGIN = ROOT / "claude-plugin"
 SKILL = (PLUGIN / "skills" / "spec-project" / "SKILL.md").read_text(encoding="utf-8")
@@ -52,6 +54,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 for i in range(len(body)):
                     self.wfile.write(body[i:i + 1])
                     self.wfile.flush()
+                    ANSWER["whole"] = i == len(body) - 1   # the last byte went out: a reader could have it all
                     time.sleep(0.5)
             except OSError:
                 pass
@@ -173,14 +176,16 @@ ck("exactly five: all five, no count", "acme/r4)" in ctx and "more" not in ctx.s
 
 print("a slow cell")
 answer(200, READY)
-ANSWER["slow"] = True
+ANSWER["slow"], ANSWER["whole"] = True, False
 t0 = time.time()
 r, ctx = hook(STATION)
 took = time.time() - t0
 ANSWER["slow"] = False
-ck("a body that trickles in: the station text still comes out within about 3 seconds, without the brain paragraph",
-   took < 3.5 and ctx.startswith("You are the builder station") and "brain" not in ctx and r.returncode == 0 and r.stderr == b"",
-   (round(took, 1), ctx[-200:], r.returncode))
+# the gate is the order (TR-1840): the hook answered while the body was still trickling in (about 50 s of it)
+ck("a body that trickles in: the station text still comes out, without the brain paragraph, before the body ends",
+   not ANSWER["whole"] and ctx.startswith("You are the builder station") and "brain" not in ctx and r.returncode == 0
+   and r.stderr == b"", (round(took, 1), ANSWER["whole"], ctx[-200:], r.returncode))
+timing(ck, "...within about 3 seconds", took < 3.5, f"{took:.1f} s")
 
 print("the skill")
 step0 = SKILL.split("## 0. Read what is already decided")[1].split("## 1.")[0]

@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-crew-onboarding-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-onboarding"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -180,13 +180,13 @@ async def main():
     from tares.daemon import make_app
     app = make_app()
     store = app.state.store
-    fx = factory_api.register(FastAPI(), store, SimpleNamespace(cc_source=lambda: "claude_code", hidden_ids=lambda: set()))
+    fx = factory_api.register(FastAPI(), SimpleNamespace(store=store, cc_source=lambda: "claude_code", hidden_ids=lambda: set()))
     mk = lambda token=TOKEN: httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://t",
         headers={"Authorization": f"Bearer {token}"} if token else {})
 
     def home():
-        fh._cache.clear()
+        fh.clear_cache()
         return fh.home(store, fx, fh.now_utc())
 
     async with app.router.lifespan_context(app):
@@ -273,7 +273,7 @@ async def main():
             h = (await cx.get("/api/home")).json()
             ck("nothing chosen, no GitHub: setup waits", h["start"]["steps"][0]["done"] is False)
             store.upsert_github_credential("main", "ghp_example", "token", "", "example-org")
-            fh._cache.clear()      # a credential written straight to the store: the API would clear it
+            fh.clear_cache()      # a credential written straight to the store: the API would clear it
             h = (await cx.get("/api/home")).json()
             ck("GitHub alone: setup still waits for the choices", h["start"]["steps"][0]["done"] is False
                and h["onboarding"]["github"] == {"connected": True, "text": "GitHub connected as example-org"},

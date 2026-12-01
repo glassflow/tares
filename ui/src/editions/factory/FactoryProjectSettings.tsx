@@ -4,13 +4,14 @@ import { Link } from "react-router-dom";
 import { ApiError } from "../../api";
 import { Button, useToast } from "../../components/edition";
 import { cn } from "../../lib/utils";
-import { DeleteProject } from "./FactoryProject";
+import { CloseProject, DeleteProject } from "./FactoryProject";
 import type { FactoryProjectData } from "./FactoryProject.api";
 import { ProjectIconHeader } from "./ProjectIcon";
 import { PageHead, ProjectShell, type ProjectActions } from "./ProjectShell";
+import { sampleClose } from "./projectSamples";
 
 // /projects/:id/settings (TR-1245): the project's icon, its plan, where its tickets live, the repos
-// handed over to the crew, keeping it for later, and Delete, last.
+// handed over to the crew, keeping it for later, then Close (TR-1832) and Delete, last.
 
 const NOT_SAVED = "That was not saved. Try again in a moment.";
 const LINK = "text-foreground underline";
@@ -84,7 +85,7 @@ function Later({ d, act }: { d: FactoryProjectData; act: ProjectActions }) {
 export default function FactoryProjectSettings() {
   return (
     <ProjectShell page="settings">
-      {({ d, act }) => {
+      {({ d, act, sample }) => {
         const repos = d.repos ?? [];
         return (
           <div className="grid min-w-0 max-w-[920px] gap-6" data-testid="settings-page">
@@ -114,7 +115,11 @@ export default function FactoryProjectSettings() {
               </Part>
               <Part title="Later" testid="settings-later"><Later d={d} act={act} /></Part>
             </div>
-            <div className={cn("min-w-0")}><DeleteProject name={d.name} onDelete={act.remove} /></div>
+            <div className={cn("grid min-w-0 gap-5")}>
+              <CloseProject name={d.name} finished={d.state === "finished"} onClose={act.close}
+                            start={sample ? sampleClose(sample) : undefined} />
+              <DeleteProject name={d.name} onDelete={act.remove} />
+            </div>
           </div>
         );
       }}

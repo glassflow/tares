@@ -10,7 +10,6 @@ export type HomeItemKind =
   | "calls_to_confirm"
   | "question"
   | "permission"
-  | "milestone_to_check"
   | "signoff"
   | "grant"
   | "desk"
@@ -29,8 +28,7 @@ export type HomeVerb =
   | "decline"
   | "close"
   | "later"
-  | "approve_merge"
-  | "accept_milestone";
+  | "approve_merge";
 
 // A link (`href`) or something the page does (`do`), never both.
 export interface HomeAction {
@@ -92,44 +90,6 @@ export interface HomeItem {
   /** A desk question's options and the crew's recommendation, answered on the row. */
   question?: { desk: string; options: string[]; recommendation: string | null; why?: string | null; blocks: string | null } | null;
 }
-
-export type HomeProjectState = "building" | "waiting_on_you" | "not_started" | "ready_to_close";
-
-export interface HomeProject {
-  id: string;
-  name: string;
-  icon?: string | null;
-  goal: string;
-  state: HomeProjectState;
-  state_label: string;
-  milestone: string | null; // "Now on M2: search", "3 milestones", "Ready to close"
-  /** Tickets by count group (tares/factory.py `progress`): merged only for a merge, closed for done
-   *  without one, queued waits on another ticket, stuck a station stopped. `label` is the line
-   *  ("5 merged, 2 queued, 1 stuck of 8", status_words.count_line). */
-  tickets: { merged: number; closed: number; queued: number; stuck: number; total: number; label: string };
-  repos: string[];
-  builders: number;
-  last_activity_at: string | null;
-  last_activity: string | null; // "27 minutes ago"
-  meta: string; // "1 builder · docs-site · active 2 minutes ago"
-  can_close: boolean;
-  // A cell with more than one person adds these.
-  lead?: HomeRef | null;
-  members?: HomeRef[]; // besides the lead
-  scope?: "team" | "private";
-  yours?: number; // tickets assigned to the person
-  yours_text?: string; // "2 tickets yours, 1 Alex's"
-  mine?: boolean; // the person leads it, holds a ticket in it, or it waits on them
-}
-
-// What stands where a private project the person is not on would be: no name, no goal, only who
-// leads it. Shown in the Team view of the projects.
-export interface HomeHiddenProject {
-  hidden: true;
-  lead: { name: string } | null;
-}
-
-export type HomeProjectRow = HomeProject | HomeHiddenProject;
 
 // A project the person leads with a question open for someone else, so it is not ready to start.
 export interface HomeWaitingOn {
@@ -233,10 +193,12 @@ export interface HomeOnboarding {
 }
 
 /** The people and open projects a person joining sees (factory_home.joiner_team). Both lists arrive
- *  ordered, and a private project the person is not on is not in them. */
+ *  ordered, and a private project the person is not on is not in them: `private` stands for each, with
+ *  only whom to ask, its lead. */
 export interface HomeTeam {
   people: HomeTeamPerson[];
   projects: HomeTeamProject[];
+  private?: { lead: { name: string } | null }[];
 }
 
 export interface HomeTeamPerson {
@@ -252,6 +214,9 @@ export interface HomeTeamPerson {
 export interface HomeTeamProject {
   id: string;
   name: string;
+  icon?: string | null;
+  goal?: string;
+  scope?: "team" | "private";
   lead: { id: string; name: string } | null;
   members: { id: string; name: string }[];
 }
@@ -303,13 +268,10 @@ export interface HomeData {
   waiting_total: number;
   // One sentence on what waits for the person; only a cell with more than one person sends it.
   summary?: string;
-  // Only a cell with more than one person sends the keys below. `projects=mine|team` picks the view.
+  // Only a cell with more than one person sends the keys below.
   you_are_waiting_on?: HomeWaitingOn[];
-  // In the Team view of a team cell the list also holds HomeHiddenProject stubs (see
-  // HomeProjectRow); narrow on `"hidden" in row` before reading a project field.
-  projects: HomeProjectRow[];
-  counts?: { mine: number; team: number };
-  hidden_summary?: string; // "1 private project you are not on, led by Lee"
+  // Home lists no project (TR-1275, TR-1831): how many are open, for the first-run hint.
+  project_count: number;
   crews?: HomeTeamCrew[];
   crews_quiet?: string[]; // crews not heard from in a day
   crew_limit?: HomeCrewLimit;
@@ -336,11 +298,8 @@ export interface TeamHomeHandler {
   answer(project: string, question: string, words: string): Promise<unknown>;
 }
 
-/** Which projects a cell with more than one person lists on the home. */
-export type ProjectsView = "mine" | "team";
-
-/** A sample of the home: the data, or the data for the view the person picked (a team sample). */
-export type HomeSample = HomeData | ((view: ProjectsView) => HomeData);
+/** A sample of the home. */
+export type HomeSample = HomeData;
 
 // What the core home gives each slot of the team home (ee/home). The map of slot names to these is
 // SlotProps in src/slotProps.ts; the ee components take the same types through ee/home/home.types.ts.

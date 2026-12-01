@@ -14,11 +14,12 @@ as Codex 0.171.0 sends them (TR-1576: `session_id`, `turn_id`, `tool_use_id`, `c
     through; a session that is not a station's is never touched;
  e. a halted crew, the events log, and the folder the call runs in reach the rules as they do on Claude Code;
  f. `asked` and `input_closed`, for whoever stores or compares a station's commands;
- g. the adapter is light: it loads nothing heavy, and starts within the limit a hook has.
+ g. the adapter is light: it loads nothing heavy; its start time is printed against the limit a hook has,
+    not a gate (TR-1840; --enforce-timing makes it a check, on a quiet machine by hand).
 
 The same guard against the real Codex, by hand: tests/factory/codex_probe/probe_guard.py.
 
-Run: python tests/test_codex_guard.py
+Run: python tests/test_codex_guard.py [--enforce-timing]
 """
 import io
 import json
@@ -33,7 +34,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 from tares.crew import codex_guard as cg  # noqa: E402
+from _timing import timing  # noqa: E402
 
 KIT = ROOT / "claude-plugin"
 GUARD = KIT / "hooks" / "guard.py"
@@ -317,7 +320,8 @@ for _ in range(7):
     times.append((time.perf_counter() - t) * 1000)
 med = statistics.median(times)
 print(f"  `tares hook codex-guard`: median {med:.0f} ms over {len(times)} runs (min {min(times):.0f}, max {max(times):.0f}); limit {LIMIT_MS} ms")
-ck(f"one run, start to answer, is under {LIMIT_MS} ms (it was {med:.0f} ms)", r.returncode == 0 and med < LIMIT_MS, med)
+ck("each run answers, exit 0", r.returncode == 0, (r.returncode, r.stderr[-300:]))
+timing(ck, f"one run, start to answer, is under {LIMIT_MS} ms (it was {med:.0f} ms)", med < LIMIT_MS, med)
 
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)

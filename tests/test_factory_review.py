@@ -31,7 +31,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-review-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-review"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -101,8 +101,8 @@ FX = {}
 _register = factory_api.register
 
 
-def _register_keeping_fx(app, store, h):
-    FX["fx"] = _register(app, store, h)
+def _register_keeping_fx(app, h):
+    FX["fx"] = _register(app, h)
     FX["h"] = h
     return FX["fx"]
 
@@ -303,9 +303,6 @@ async def main():
 
     async with app.router.lifespan_context(app):
         shop = json.loads(await m.create_project("Shop", "Sell things"))["id"]
-        async with mk() as cx:
-            await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                "poll": "10s", "config": {"push": True}, "project": shop})
         await mf.write_milestone("Store", "", [], project="Shop")
         for t in ("Catalog", "Cart", "Checkout"):
             await m.write_ticket(t, milestone="Store", project="Shop")
@@ -654,6 +651,9 @@ async def outside_gate_cases(store, mf, m, as_station, shop):
             if x["field"] == "stage" and x["value"] == "changes" and x["by"] == "fakegate"]
     ck("the move is in the ticket's history, by the tool", len(hist) == 1 and hist[0]["reason"] == "Two problems", hist)
     ck("the status is written for it", (gated["id"], "changes") in statuses, statuses)
+    ck("the tool asking for changes is a bounce, kept on the ticket with its first finding (TR-1847)",
+       store.bounce_of(gated["id"]) == {"count": 1, "reason": "the cart total is wrong", "step": 0},
+       store.bounce_of(gated["id"]))
     ck("the findings are the tool's, blocking",
        {f["text"] for f in store.open_findings(gated["id"])} >= {"the cart total is wrong", "no test for an empty cart"},
        store.open_findings(gated["id"]))
@@ -668,6 +668,8 @@ async def outside_gate_cases(store, mf, m, as_station, shop):
     t = await refresh()
     ck("changes with no findings and no words still moves it, with the tool's name",
        t["stage"] == "changes" and "FakeBot" in (t.get("stage_reason") or ""), (t["stage"], t.get("stage_reason")))
+    ck("a second bounce, with no finding: no reason", store.bounce_of(gated["id"]) == {"count": 2, "reason": "", "step": 0},
+       store.bounce_of(gated["id"]))
 
     print("  -- approval clears the tool's findings only --")
     from tares.envelope import now_utc
@@ -683,6 +685,8 @@ async def outside_gate_cases(store, mf, m, as_station, shop):
     left = {f["text"] for f in store.open_findings(gated["id"])}
     ck("approved: the tool's findings are fixed and the reviewer's stay open", left == {"crew finding"}, left)
     ck("approval writes no status", (gated["id"], "review") not in statuses, statuses)
+    ck("the tool's approval is a pass: the bounce state is cleared (TR-1847)",
+       store.bounce_of(gated["id"]) == {"count": 0, "reason": "", "step": 0}, store.bounce_of(gated["id"]))
 
     print("  -- a ticket that moved, a pull request that closed --")
     HEAD["value"] = "d0d0d0d0006"

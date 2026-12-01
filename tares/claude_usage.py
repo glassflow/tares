@@ -11,13 +11,11 @@ the parts of each report the console shows, and answers /api/claude-code/usage.
 from __future__ import annotations
 
 import json
-import threading
-import time
-import weakref
 from datetime import datetime, timedelta, timezone
 
 from .claude_usage_store import PLAN_SETTING
 from .envelope import now_utc
+from .deps import Deps
 
 SESSION_WINDOW = timedelta(hours=5)
 MAX_SKILLS = 10
@@ -252,35 +250,11 @@ def _shares(rows: list[dict], hidden) -> list[dict]:
     return out
 
 
-WEEK_KEEP_SECONDS = 60
-_week: dict = {}        # id(store) -> (monotonic time, weakref to the store, rows)
-_week_lock = threading.Lock()
-
-
 def week_by_project(store, now, hidden=frozenset()) -> list[dict]:
-    """`by_project` over the 7 days up to `now`, kept in this process for 60 seconds per store
-    (TR-1627). Home, Crew and Setup each show it; the query behind it costs about 150 ms on a
-    factory-sized cell, and a share of the week does not change in a minute. The kept rows do not
-    depend on who asks: `hidden` (as in `by_project`) is taken off them on every read. Losing the
-    entry changes no answer, only the time the next read takes. A read within the minute shows the
-    week as of the first one."""
-    key, at = id(store), time.monotonic()
-    with _week_lock:
-        hit = _week.get(key)
-        if hit and hit[1]() is store and at - hit[0] < WEEK_KEEP_SECONDS:
-            return _shares(hit[2], hidden)
-    rows = by_project(store, now - timedelta(days=7))
-    with _week_lock:
-        for k in [k for k, v in _week.items() if v[1]() is None]:
-            del _week[k]            # a store that is gone leaves nothing behind
-        _week[key] = (at, weakref.ref(store), rows)
-    return _shares(rows, hidden)
-
-
-def clear_week_by_project() -> None:
-    """Forget the kept week, so the next read asks the store."""
-    with _week_lock:
-        _week.clear()
+    """`by_project` over the 7 days up to `now`, read afresh on every call: nothing of it is kept
+    between requests (TR-1828). Home, Crew and Setup each show it. `hidden` is as in
+    `by_project`."""
+    return _shares(by_project(store, now - timedelta(days=7)), hidden)
 
 
 def usage(store, days: int = 7, hidden=frozenset()) -> dict:
@@ -295,7 +269,8 @@ def usage(store, days: int = 7, hidden=frozenset()) -> dict:
             "now": now}
 
 
-def register(app, store, hidden_ids) -> None:
+def register(app, h: Deps) -> None:
+    store, hidden_ids = h.store, h.hidden_ids
     @app.get("/api/claude-code/usage")
     def get_claude_code_usage(days: int = 7):
         """What the Claude Code sessions reporting here spend: the plan's limits (as the crew's

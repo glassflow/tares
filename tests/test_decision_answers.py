@@ -26,7 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-decision-answers-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-decision-answers"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -115,9 +115,6 @@ async def main():
 
     async with app.router.lifespan_context(app):
         uid = json.loads(await m.create_project("Teams", "Share one cell"))["id"]
-        async with mk() as cx:
-            await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                "poll": "10s", "config": {"push": True}, "project": uid})
         await ingest([{"type": "session_station", "sessionId": "o1", "cwd": "/w", "timestamp": now_plus(-60),
                        "station": "crew-orchestrator", "role": "orchestrator"}])
         as_station("crew-orchestrator", "orchestrator")
@@ -160,7 +157,7 @@ async def main():
         as_station()
         async with mk() as cx:
             ds = (await cx.get(f"/api/projects/{uid}/decisions")).json()["decisions"]
-            page = (await cx.get(f"/api/factory/projects/{uid}")).json()
+            page = (await cx.get(f"/api/factory/projects/{uid}/calls")).json()   # Crew questions (TR-1844)
         choice = {d["desk_item_label"] if "desk_item_label" in d else d.get("label"): d["choice"] for d in ds}
         ck("the choices stored", choice.get(d1["label"]) == OPTS[0] and choice.get(d3["label"]) == OPTS[1]
            and choice.get(d4["label"]) == "keep all but change A3: the lead decides"

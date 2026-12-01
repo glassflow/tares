@@ -17,7 +17,7 @@ has_commit).
 claude_code source. Neither makes a model call; hooks and the status line are off for them.
 
 Where bash and this port differ, bash is right. The one thing bash does not have is `projects --json`, a contract document (schemas/projects.json).
-Standard library plus the Tares client (httpx). Nothing here imports the daemon or DuckDB.
+Standard library plus the Tares client (httpx). Nothing here imports the daemon or the store.
 """
 from __future__ import annotations
 
@@ -491,6 +491,7 @@ def cmd_projects(argv: list, env: dict) -> int:
 
 def _projects(args: list, env: dict) -> int:
     client = prelude(["projects", *args], env)
+    client.want_progress = True     # the table prints each project's progress (TR-1846)
     with client:
         if "--json" in args:
             # a script must tell "no projects" from "Tares refused the list"; the text view keeps bash's answer
@@ -1397,6 +1398,17 @@ def session_dir(client: TaresClient, project_id: str) -> str:
     return root or here
 
 
+def _start_session_build(client: TaresClient, pid: str) -> None:
+    """Tell Tares this session builds the project (TR-1832), so it stops reading "Ready to start":
+    the project's hand-over row, held by the person. Tares leaves a project already handed over
+    as it is. Best effort: the session opens whatever Tares answers."""
+    try:
+        headers = {"Content-Type": "application/json", **client._auth(client.tares_token())}
+        client._request("POST", f"{client.tares}/api/projects/{pid}/session", headers, b"{}", 15)
+    except (TaresHTTPError, CrewError):
+        pass
+
+
 def session_project(client: TaresClient, env: dict, row: dict) -> int:
     pid, name = _t_raw(row.get("id")), _t_raw(row.get("name"))
     crew = client.project_row(name)
@@ -1430,6 +1442,8 @@ def session_project(client: TaresClient, env: dict, row: dict) -> int:
         taken = "1"
         print(f"{name} was taken over from the crew; the session checks its builders have stopped, then carries on.",
               file=sys.stderr)
+    else:
+        _start_session_build(client, pid)
     slug = _cut_slug(name)
     prompt = f"/tares:session {name}" + (" (taken over from the crew)" if taken else "")
     return person_claude(client, env, session_dir(client, pid), f"{slug}-session", "session", prompt,
@@ -1458,6 +1472,7 @@ def cmd_session(argv: list, env: dict) -> int:
 
 def _session(args: list, env: dict) -> int:
     client = prelude(["session", *args], env)
+    client.want_progress = True     # a project with the crew is named with its progress (TR-1846)
     with client:
         if not on_codex(client, env):
             claude_bin(env)  # a crew on Claude Code looks for it first, as bash did

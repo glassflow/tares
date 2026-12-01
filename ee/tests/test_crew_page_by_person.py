@@ -29,7 +29,7 @@ ROOT = licensed.REPO
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-crew-page-by-person-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_LICENSE"] = licensed.test_licence()
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-crew-page-by-person"
@@ -76,7 +76,6 @@ def nd(lines) -> str:
 
 
 async def main():
-    from tares import factory_home
     from tares.daemon import make_app
     app = make_app()
     root = {"Authorization": f"Bearer {TOKEN}"}
@@ -85,9 +84,6 @@ async def main():
     nd_h = {"Content-Type": "application/x-ndjson"}
     async with app.router.lifespan_context(app):
         async with mk() as cx:
-            r = await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                    "poll": "10s", "config": {"push": True}})
-            ck("the claude_code source is made", r.status_code < 300, r.text)
             keys, pid = {}, {}
             for who, name in (("ashish", "Ashish"), ("adam", "Adam")):
                 r = await cx.post("/api/keys", json={"name": f"{who}-laptop", "scopes": ["admin", "ingest", "read"],
@@ -99,7 +95,6 @@ async def main():
             async with mk(keys[who]) as cx:
                 r = await cx.post("/ingest/claude_code", content=nd(lines), headers=nd_h)
                 ck(f"{who}'s lines are taken in", r.status_code < 300, r.text)
-            factory_home.clear_cache()   # the Crew page is kept 5 s (TR-1630): the next read sees the lines
 
         await push("ashish", [st_line("a-o", "crew-orchestrator", "orchestrator", "ashish-mbp", ago=50),
                               say("a-o", "crew-orchestrator", "handing out work", 1), state("a-o", "working", 1),

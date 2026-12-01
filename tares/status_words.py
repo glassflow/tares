@@ -50,14 +50,13 @@ CI_UNREAD = "Checks not read"
 
 # ── projects ──────────────────────────────────────────────────────────────────
 
-# factory_home.project_state, then the two states the Projects list and a project's page add.
-# The key stays `waiting_on_you` (the API's), the words are "for you" like every other surface
-PROJECT_STATE = {"building": "Building", "waiting_on_you": "Waiting for you",
-                 "not_started": "Not started", "ready_to_close": "Ready to close"}
+# a project's own status (projects.status) as the Projects list and its page tag it; an open
+# project has no tag (TR-1831)
+PROJECT_DRAFT = "Draft"
 PROJECT_LATER = "Later"
 PROJECT_DONE = "Done"
 
-# the waiting item that asks a person to close a project; the state keeps "Ready to close"
+# the waiting item that asks a person to close a project
 SIGNOFF = "Close the project?"
 
 

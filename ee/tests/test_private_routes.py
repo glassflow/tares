@@ -58,8 +58,8 @@ def H(tok):
 
 
 def start(name):
-    db, port = os.path.join(TMP, name + ".duckdb"), free_port()
-    env = {**clean_env(), "TARES_DB": db, "TARES_PORT": port, "TARES_OTLP_GRPC_PORT": "off",
+    db, port = os.path.join(TMP, name), free_port()
+    env = {**clean_env(), "TARES_HOME": db, "TARES_PORT": port, "TARES_OTLP_GRPC_PORT": "off",
            "TARES_AUTH_TOKEN": AUTH, "TARES_LICENSE": licensed.test_licence()}
     proc = subprocess.Popen(licensed.daemon_argv(),
                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -184,7 +184,7 @@ async def main():
             ck("Bob sees it as a name and its lead, nothing else", row == {
                 "id": uid, "name": "Secret", "scope": "private", "hidden": True,
                 "lead": {"id": pa, "name": "Ann"}}, str(row))
-            ck("... and the team project whole", any(p["id"] == team and "template" in p for p in lst))
+            ck("... and the team project whole", any(p["id"] == team and "goal" in p and "objects" in p for p in lst))
             lst = (await cx.get(f"{B}/api/projects", headers=A_)).json()["projects"]
             row = next(p for p in lst if p["id"] == uid)
             ck("Ann sees it whole", "hidden" not in row and row["name"] == "Secret" and "members" in row, str(row)[:200])
@@ -192,45 +192,14 @@ async def main():
             ck("the system credential sees it whole", "hidden" not in next(p for p in lst if p["id"] == uid))
 
             print("== naming it ==")
-            r = await cx.get(f"{B}/api/triggers", headers=B_, params={"project": "Secret"})
-            ck("by name, to a stranger, it is as unknown as a name that does not exist",
-               r.status_code == (await cx.get(f"{B}/api/triggers", headers=B_,
-                                              params={"project": "No such"})).status_code, f"{r.status_code} {r.text[:100]}")
-
             for ref, what in (("Secret", "by name"), (uid, "by id")):
                 r = await cx.post(f"{B}/api/keys", headers=B_, json={"name": "peek", "project": ref})
                 nope = await cx.post(f"{B}/api/keys", headers=B_, json={"name": "peek", "project": "No such"})
                 ck(f"a key for it, {what}, to a stranger: as unknown as a name that does not exist",
                    r.status_code == nope.status_code == 400 and "unknown project" in r.text and "secret" not in r.text,
                    f"{r.status_code} {r.text[:120]}")
-            r = await cx.post(f"{B}/api/sources", headers=B_, json={
-                "name": "peek-src", "connector": "docker_logs", "config": {"container": "x"}, "project": "Secret"})
-            ck("a source created into it, to a stranger: unknown project, and no source made",
-               r.status_code == 400 and "unknown project" in r.text
-               and "peek-src" not in [x["name"] for x in (await cx.get(f"{B}/api/sources", headers=ROOT)).json()],
-               f"{r.status_code} {r.text[:120]}")
             r = await cx.post(f"{B}/api/keys", headers=A_, json={"name": "mine", "project": "Secret"})
             ck("... while its lead gets the key", r.status_code == 201 and r.json().get("secret"), f"{r.status_code} {r.text[:120]}")
-
-            print("== a private default project ==")
-            await cx.post(f"{B}/api/sources", headers=ROOT, json={
-                "name": "mk-default", "connector": "docker_logs", "config": {"container": "x"}})
-            dflt = next(p for p in (await cx.get(f"{B}/api/projects", headers=ROOT)).json()["projects"] if p["name"] == "Default")
-            await cx.patch(f"{B}/api/projects/{dflt['id']}", headers=ROOT, json={"lead_person_id": pa})
-            r = await cx.patch(f"{B}/api/projects/{dflt['id']}", headers=A_, json={"scope": "private"})
-            ck("set up: the default project is private, Ann leads it", r.status_code == 200
-               and r.json()["scope"] == "private", f"{r.status_code} {r.text[:120]}")
-            def mk(hd):
-                return cx.post(f"{B}/api/sources", headers=hd, json={
-                    "name": "dflt-src", "connector": "docker_logs", "config": {"container": "x"}})
-            r = await mk(B_)
-            ck("a create with no project by someone who cannot see the default: asked to name one",
-               r.status_code == 400 and "name the project" in r.text and dflt["id"] not in r.text
-               and "Default" not in r.text, f"{r.status_code} {r.text[:160]}")
-            names = [x["name"] for x in (await cx.get(f"{B}/api/sources", headers=ROOT)).json()]
-            ck("... and nothing was written into it", "dflt-src" not in names, str(names)[:160])
-            r = await mk(A_)
-            ck("... while its lead creates in it", r.status_code == 201, f"{r.status_code} {r.text[:160]}")
 
             print("== an admin who is not on it hands the lead over, and nothing else ==")
             r = await cx.patch(f"{B}/api/projects/{uid}", headers=B_, json={"scope": "team"})

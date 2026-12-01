@@ -22,7 +22,7 @@ from tares.session_store.tables import merge_queue as merge_queue_table  # noqa:
 from tares.store import Store, now_utc  # noqa: E402
 
 home = sys.argv[1]
-store = Store(os.path.join(home, "tares.duckdb"))
+store = Store(home)
 ids = {}
 API, WEB = "example-org/api", "example-org/web"
 lee = store.create_person("Lee Okafor", email="lee@example.com")
@@ -36,7 +36,7 @@ def ago(**kw):
 
 def project(name, level="L4-ship", kind="software_factory"):
     uid = f"uc_{name.replace('-', '')}"
-    store.create_project(uid, "custom", name, {}, goal="A project for the merge queue page.")
+    store.create_project(uid, name, goal="A project for the merge queue page.")
     store.set_project_kind(uid, kind)
     store.set_handover(uid, [{"path": "/w/a", "name": name}], level, None, now_utc(), person_id=lee["id"])
     ids[name] = uid
@@ -117,10 +117,14 @@ t, r = pull(u, API, 312, "BLK-3", "Move the price rules into one file", "blk-3-p
             reason="conflicts with PR 218 in app/pricing.py")
 for _ in range(2):
     store.add_ticket_history(t, u, "send_back", "sent back", "a conflict", "merge-queue", None, now_utc())
+    # the ticket keeps its bounce state, as merge_queue.send_back writes it (TR-1847)
+    merge_queue.climb(store, u, t, store.add_bounce(t, "a conflict"))
 t, r = pull(u, API, 313, "BLK-4", "Split the pricing module", "blk-4-split", state="sent_back",
             reason="the checks failed twice on main")
 for _ in range(5):
     store.add_ticket_history(t, u, "send_back", "sent back", "the checks", "merge-queue", None, now_utc())
+    # the ticket keeps its bounce state, as merge_queue.send_back writes it (TR-1847)
+    merge_queue.climb(store, u, t, store.add_bounce(t, "the checks"))
 
 # ── p-wd, p-wd2 ──  (the second is the one a test clicks, so the first stays as it was seeded)
 for k, name in enumerate(("p-wd", "p-wd2")):
