@@ -32,12 +32,15 @@ test_crew_capabilities
 test_crew_cc_update
 test_crew_claude
 test_crew_client
+test_crew_codex_challenger
+test_crew_codex_login
 test_crew_codex_mail
 test_crew_codex_pace
 test_crew_codex_planning
 test_crew_codex_prompts
 test_crew_codex_station
 test_crew_codex_up
+test_crew_codex_windows
 test_crew_context
 test_crew_contract
 test_crew_conversation
@@ -201,6 +204,7 @@ test_metrics
 test_migrate_to_2_script
 test_milestone_checks
 test_milestone_done
+test_milestone_targets
 test_model_provider
 test_model_providers
 test_monitoring_integration

@@ -1,8 +1,7 @@
 import * as React from "react";
 
 import { ApiError } from "../../api";
-import { Banner, Button, Collapse, Dialog, ListRow, LoadingBlocks } from "../../components/edition";
-import { Switch } from "@paper-kit/ui/switch";
+import { Banner, Button, Collapse, Dialog, ListRow, LoadingBlocks, Switch } from "../../components/edition";
 import { cn } from "@/lib/utils";
 import { usePagePolling } from "../usePagePolling";
 import { changeAutonomy, factoryCrewAutonomy, type Autonomy, type AutonomyChange, type CrewAutonomy } from "./FactoryCrew.api";
@@ -28,7 +27,9 @@ function Card({ dim, className, ...props }: { dim?: boolean } & React.HTMLAttrib
   return <div className={cn("border border-border bg-card", dim && "opacity-50", className)} {...props} />;
 }
 
-function Row({ title, text, children, ...props }: { title: string; text: string; children?: React.ReactNode } & React.HTMLAttributes<HTMLDivElement>) {
+function Row({ title, text, children, ...props }: {
+  title: string; text: string; children?: React.ReactNode;
+} & React.HTMLAttributes<HTMLDivElement>) {
   return (
     <ListRow {...props}>
       <div className={ROW_TEXT}>
@@ -36,6 +37,19 @@ function Row({ title, text, children, ...props }: { title: string; text: string;
         <div className="mt-0.5 text-[13px] text-muted-foreground">{text}</div>
       </div>
       {children && <div className="flex flex-none items-center gap-2">{children}</div>}
+    </ListRow>
+  );
+}
+
+/** A row whose control is the kit's switch, which carries its own label and line; `why` says what the
+ *  team's ceiling holds it to. */
+function SwitchRow({ why, children, ...props }: { why?: string | null; children: React.ReactNode } & React.HTMLAttributes<HTMLDivElement>) {
+  return (
+    <ListRow {...props}>
+      <div className={ROW_TEXT}>
+        {children}
+        {why && <div className="mt-1 text-[13px] text-foreground" data-testid="autonomy-locked">{why}</div>}
+      </div>
     </ListRow>
   );
 }
@@ -55,6 +69,9 @@ export function AutonomyTabView({ data, error, reload, onChange, problem }: {
   }
   const dim = !data.can_change;
   const level = data.how_far.value;
+  // what the team's ceiling forbids the reader: that choice is off, and says why
+  const lockedMerge = data.locked?.merge_on_its_own ?? null;
+  const lockedCheck = data.challenger ? (data.locked?.second_check_off ?? null) : null;
   return (
     <section className="grid min-w-0 max-w-[900px] gap-4" data-testid="crew-autonomy" data-whose={data.whose}>
       <div className="min-w-0">
@@ -68,7 +85,8 @@ export function AutonomyTabView({ data, error, reload, onChange, problem }: {
         <div className={HEAD}><b className="text-[13px]">Who merges</b></div>
         <div role="radiogroup" aria-label="Who merges">
           {CHOICES.map((c) => (
-            <button key={c.value} type="button" role="radio" aria-checked={level === c.value} disabled={dim} data-testid={`how-${c.value}`} data-ctl
+            <button key={c.value} type="button" role="radio" aria-checked={level === c.value} data-testid={`how-${c.value}`} data-ctl
+                    disabled={dim || (c.value === "L4-ship" && !!lockedMerge && level !== c.value)}
                     onClick={() => { if (c.value === level) return; if (c.value === "L4-ship") setConfirm(true); else onChange({ autonomy: c.value }); }}
                     className={CHOICE}>
               <span aria-hidden className={cn("mt-[3px] grid size-4 flex-none place-items-center rounded-full border-[1.5px] border-foreground bg-field", level === c.value && "after:size-2 after:rounded-full after:bg-foreground")} />
@@ -79,12 +97,15 @@ export function AutonomyTabView({ data, error, reload, onChange, problem }: {
             </button>
           ))}
         </div>
-        <Row title="Releases" text={data.releases_text} data-testid="row-releases">
-          {data.release_profile && (
-            <Switch aria-label="Releases" checked={data.how_far.releases} disabled={dim} data-testid="toggle-releases"
+        {lockedMerge && level !== "L4-ship" && (
+          <div className="border-b border-border px-4 py-2.5 text-[13px]" data-testid="autonomy-locked">{lockedMerge}</div>
+        )}
+        {data.release_profile ? (
+          <SwitchRow data-testid="row-releases">
+            <Switch label="Releases" hint={data.releases_text} checked={data.how_far.releases} disabled={dim} data-testid="toggle-releases"
                     onCheckedChange={(v) => onChange({ releaser: v })} />
-          )}
-        </Row>
+          </SwitchRow>
+        ) : <Row title="Releases" text={data.releases_text} data-testid="row-releases" />}
       </Card>
       <Card dim={dim}>
         <Row title="Builders at once" text={data.builders_text} data-testid="row-builders">
@@ -98,13 +119,24 @@ export function AutonomyTabView({ data, error, reload, onChange, problem }: {
                     className="size-8 border-0 bg-transparent p-0 text-lg text-foreground cursor-pointer disabled:cursor-not-allowed">+</button>
           </div>
         </Row>
-        <Row title="Second check" data-testid="row-challenger"
-             text={data.challenger ? "A second model checks every commit before the review. Findings land on the ticket." : "Off. Only the reviewer checks a pull request."}>
-          <Switch aria-label="Second check" checked={data.challenger} disabled={dim} data-testid="toggle-challenger" onCheckedChange={(v) => onChange({ challenger: v })} />
-        </Row>
-        <Row title="Pacing" text={data.pace_text} data-testid="row-pace">
-          <Switch aria-label="Pacing" checked={data.pace} disabled={dim} data-testid="toggle-pace" onCheckedChange={(v) => onChange({ pace: v })} />
-        </Row>
+        {data.runtime !== "codex" ? (
+          <SwitchRow data-testid="row-challenger" why={lockedCheck}>
+            <Switch label="Second check" checked={data.challenger} disabled={dim || !!lockedCheck} data-testid="toggle-challenger"
+                    hint={data.challenger ? "A second model checks every commit before the review. Findings land on the ticket." : "Off. Only the reviewer checks a pull request."}
+                    onCheckedChange={(v) => onChange({ challenger: v })} />
+          </SwitchRow>
+        ) : data.challenger_note && (
+          // A Codex crew has no second check (TR-1853): not offered, and said when a setting turns it on
+          data.challenger_required ? <Row title="Second check" text={data.challenger_note} data-testid="row-challenger" data-codex="true" /> : (
+            <SwitchRow data-testid="row-challenger" data-codex="true">
+              <Switch label="Second check" hint={data.challenger_note} checked={data.challenger} disabled={dim} data-testid="toggle-challenger"
+                      onCheckedChange={(v) => onChange({ challenger: v })} />
+            </SwitchRow>
+          )
+        )}
+        <SwitchRow data-testid="row-pace">
+          <Switch label="Pacing" hint={data.pace_text} checked={data.pace} disabled={dim} data-testid="toggle-pace" onCheckedChange={(v) => onChange({ pace: v })} />
+        </SwitchRow>
       </Card>
       <Dialog open={confirm} onOpenChange={setConfirm} data-testid="confirm-ship"
               title="Let the crew merge on its own?"
@@ -119,6 +151,17 @@ export function AutonomyTabView({ data, error, reload, onChange, problem }: {
 
 const PACE_ON = "Pacing is on. The crew slows down before the plan's limits.";
 const PACE_OFF = "Pacing is off. The crew keeps starting builders whatever the plan has left.";
+
+/** A refused save in plain words: the cell's own message names fields and values. */
+function saveProblem(e: unknown, whose: CrewAutonomy["whose"]): string {
+  if (!(e instanceof ApiError)) return SAVE_FAILED;
+  if (e.status === 403) return whose === "team" ? "Only an admin can change this." : "Your key can look but not change these.";
+  if (e.status === 400) {
+    return /looser/.test(e.message ?? "") ? "The team does not allow that. Yours can be stricter, not looser."
+      : "The cell did not take that value. Try another one.";
+  }
+  return SAVE_FAILED;
+}
 
 /** What was just changed shows at once, in the words the cell would answer; the next read replaces it. */
 function withChange(d: CrewAutonomy, c: AutonomyChange): CrewAutonomy {
@@ -135,10 +178,11 @@ function withChange(d: CrewAutonomy, c: AutonomyChange): CrewAutonomy {
   };
 }
 
-/** The tab with its read: `person` is the address's ?person=, empty for the reader. */
-export function AutonomyTabLoad({ sample, person }: { sample: string | null; person: string }) {
+/** The tab with its read: `person` is the address's ?person=, empty for the reader, and `crew` its ?crew=,
+ *  so it shows whom the dropdown shows. */
+export function AutonomyTabLoad({ sample, person, crew = "" }: { sample: string | null; person: string; crew?: string }) {
   const { data, error, reload } = usePagePolling<CrewAutonomy>(
-    () => (sample ? sampleAutonomy(sample, person) : factoryCrewAutonomy(person || undefined)), POLL_MS,
+    () => (sample ? sampleAutonomy(sample, person) : factoryCrewAutonomy(person || undefined, crew || undefined)), POLL_MS,
   );
   const [over, setOver] = React.useState<AutonomyChange>({});
   const [problem, setProblem] = React.useState("");
@@ -151,9 +195,7 @@ export function AutonomyTabLoad({ sample, person }: { sample: string | null; per
       await changeAutonomy(data.whose, c);
     } catch (e) {
       setOver({});
-      setProblem(e instanceof ApiError && e.status === 403
-        ? (data.whose === "team" ? "Only an admin can change this." : "Your key can look but not change these.")
-        : e instanceof ApiError && e.status === 400 && e.message ? e.message : SAVE_FAILED);
+      setProblem(saveProblem(e, data.whose));
     }
     reload();
   };

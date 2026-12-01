@@ -109,6 +109,9 @@ class FakeTares:
                         return self._send(403, {"detail": "this needs the admin scope"})
                     w["runtime"] = json.loads(raw or b"{}").get("name") or w["runtime"]
                     return self._send(200, {"slot": "runtime", "integration": w["runtime"]})
+                if urlparse(self.path).path == "/api/crew/settings":   # the setup's answers (TR-1853)
+                    w["settings"].update(json.loads(raw or b"{}"))
+                    return self._send(200, w["settings"])
                 return self._send(404, {"detail": "no"})
 
             def do_POST(self):

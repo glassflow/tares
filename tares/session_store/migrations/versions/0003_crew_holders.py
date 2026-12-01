@@ -11,17 +11,20 @@
   The Crew page puts a crew away under its ended crews by this column alone. It is filled here for the
   crews whose stations all ended already, with the time the last of them ended.
 
-The existing tickets keep an empty holder crew and session: a ticket assigned before this revision does
-not say which crew's station took it.
+An open ticket assigned before this revision gets the holder crew when its `holder` is the name of a station
+of exactly one crew, and that crew's station's newest session as its holder session, so a builder shows
+the ticket it works on. When crews share the name, both stay empty: nothing says which crew's station took
+it, and the next assign or session fills them.
 
 Revision ID: 0003_crew_holders
-Revises: 0002_rc1_stores
+Revises: 0003_milestone_target (both began as the third revision; main took 0003_milestone_target first, so
+this one follows it and keeps its id, which the revisions after it name)
 """
 from alembic import op
 import sqlalchemy as sa
 
 revision = "0003_crew_holders"
-down_revision = "0002_rc1_stores"
+down_revision = "0003_milestone_target"
 branch_labels = None
 depends_on = None
 
@@ -57,6 +60,26 @@ def _ended_crews(bind) -> list:
     return out
 
 
+def _held_tickets(bind) -> list:
+    """(ticket id, crew id, session) of each open ticket whose holder names a station of exactly one crew,
+    with that crew's station's newest session (NULL when it has none with a time)."""
+    out = []
+    for tid, holder in bind.execute(sa.text(
+            "SELECT id, holder FROM tickets WHERE holder IS NOT NULL AND holder <> ''"
+            " AND (status IS NULL OR status NOT IN ('done', 'canceled'))"
+            " AND (stage IS NULL OR stage NOT IN ('merged', 'shipped'))")).fetchall():
+        crews = [r[0] for r in bind.execute(sa.text(
+            "SELECT DISTINCT crew_id FROM session_stations WHERE station = :h AND crew_id IS NOT NULL"),
+            {"h": holder}).fetchall()]
+        if len(crews) != 1:
+            continue
+        session = bind.execute(sa.text(
+            "SELECT session FROM session_stations WHERE crew_id = :c AND station = :h AND seen_at IS NOT NULL"
+            " ORDER BY seen_at DESC LIMIT 1"), {"c": crews[0], "h": holder}).scalar()
+        out.append((tid, crews[0], session))
+    return out
+
+
 def upgrade() -> None:
     op.create_index("session_stations_crew_station_seen_at", "session_stations",
                     ["crew_id", "station", "seen_at"], unique=False)
@@ -69,6 +92,9 @@ def upgrade() -> None:
     bind = op.get_bind()
     for crew, at in _ended_crews(bind):
         bind.execute(sa.text("UPDATE crews SET ended_at = :at WHERE id = :c"), {"at": at, "c": crew})
+    for tid, crew, session in _held_tickets(bind):
+        bind.execute(sa.text("UPDATE tickets SET holder_crew_id = :c, holder_session = :s WHERE id = :t"),
+                     {"c": crew, "s": session, "t": tid})
 
 
 def downgrade() -> None:

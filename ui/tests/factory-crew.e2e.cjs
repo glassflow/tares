@@ -39,7 +39,7 @@ const { checkWords, expectOneCall } = require("./words.cjs");
 const PORT = Number(process.env.TARES_E2E_PORT || 8851);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS_DIR;
-const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err"];
+const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err", "codex", "codexon", "codexteam"];
 
 let pass = 0, fail = 0;
 const ck = (label, cond, detail = "") => {
@@ -87,6 +87,8 @@ async function waitFor(url, tries = 100) {
     const heads = (page) => page.locator("[data-testid=factory-crew] h2").evaluateAll((a) => a
       .filter((e) => !e.parentElement.matches("[data-testid=crew-of-person]")).map((e) => e.textContent.trim()));
     const api = (p, init) => fetch(BASE + p, { headers: { "content-type": "application/json" }, ...init });
+    // a tab of the page, by the start of its name (the Rules tab's name ends with its count)
+    const tabOf = (page, name) => page.getByRole("tab", { name: new RegExp(`^${name}\\b`) }).first();
 
     const { ctx, page } = await newPage(1440);
 
@@ -109,8 +111,8 @@ async function waitFor(url, tries = 100) {
        && !pageCalls.includes("/api/factory/crew/grants"), pageCalls.join(", "));
     ck("the page has its heading", await page.getByRole("heading", { name: "Crew", exact: true }).isVisible());
     ck("four tabs, Crew the current one, Autonomy second, Grants third, and the Rules tab counts the open ones",
-       (await page.getByTestId("crew-tab-crew").getAttribute("aria-current")) === "page"
-       && /^Crew\s+Autonomy\s+Grants\s+Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tabs").innerText()).trim()),
+       (await tabOf(page, "Crew").getAttribute("aria-selected")) === "true"
+       && /^Crew\s+Autonomy\s+Grants\s+Rules the crew proposes\s*2$/.test((await page.getByRole("tablist").innerText()).trim()),
        await page.getByTestId("crew-tabs").innerText());
     ck("the person dropdown sits above the tabs",
        await page.evaluate(() => !!(document.querySelector("[data-testid=crew-person-filter]").compareDocumentPosition(
@@ -177,7 +179,7 @@ async function waitFor(url, tries = 100) {
 
     // 4. the Rules tab: its own read only; where accepted rules go; markup is text; reject one, accept the other
     pageCalls.length = 0;
-    await page.getByTestId("crew-tab-rules").click();
+    await tabOf(page, "Rules the crew proposes").click();
     await page.getByTestId("crew-rules").waitFor();
     await settle(page);
     ck("the Rules tab is in the address and reads only the rules",
@@ -186,7 +188,7 @@ async function waitFor(url, tries = 100) {
     ck("the Rules tab hides the person dropdown", (await page.getByTestId("crew-person-filter").count()) === 0);
     const rules = page.getByTestId("crew-rule");
     ck("two rules the reviewer proposes, counted on the tab", (await rules.count()) === 2
-       && /^Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tab-rules").innerText()).trim()), `${await rules.count()}`);
+       && /^Rules the crew proposes\s*2$/.test((await tabOf(page, "Rules the crew proposes").innerText()).trim()), `${await rules.count()}`);
     const where = page.getByTestId("crew-rules-where");
     ck("a line says where accepted rules go, and links the crew's rules in Docs and memory",
        /^Accepted rules are added to the crew's rules in Docs and memory\. A rule for one project goes to that project's AGENTS\.md, under the project's Docs and memory\.$/.test((await where.innerText()).trim())
@@ -209,7 +211,7 @@ async function waitFor(url, tries = 100) {
     ck("Accept is one POST that answers 200", (await accepted).status() === 200);
     await settle(page);
     ck("no rules are left, and it says so", /No rules are proposed\./.test(await page.getByTestId("crew-rules").innerText()) && (await rules.count()) === 0);
-    await page.getByTestId("crew-tab-crew").click();
+    await tabOf(page, "Crew").click();
     await page.getByTestId("crew-builders").waitFor();
     await settle(page);
     await checkWords(page, ck, "live");
@@ -560,6 +562,19 @@ async function waitFor(url, tries = 100) {
         await c.close();
       }
     }
+    // a link to one crew (Home's "Open in Crew", ?crew=<id>&member=<station>) opens that crew, even another
+    // person's ended one, which the page would keep folded (review of TR-1856)
+    {
+      const { ctx: c, page: p } = await newPage(1440, true);
+      await p.goto(`${BASE}/crew?sample=team&crew=c2&member=crew-orchestrator`, { waitUntil: "load" });
+      await p.locator("[data-crew=c2] [data-testid=crew-of-person-body]").waitFor();
+      ck("a link to Adam's ended crew shows the ended crews and opens his, and not the others",
+         (await p.locator("[data-crew=c2] [data-testid=crew-of-person-summary]").count()) === 1
+         && (await p.getByTestId("crew-ended-toggle").getAttribute("aria-expanded")) === "true"
+         && (await p.locator("[data-crew=c3] [data-testid=crew-of-person-body]").count()) === 0);
+      await c.close();
+    }
+
     // a sample rule is taken off the page (the sample has no cell to write to); each rule says where it goes
     {
       const { ctx: c, page: p } = await newPage(1440, true);
@@ -620,7 +635,7 @@ async function waitFor(url, tries = 100) {
       await reads(ck, "/crew?tab=autonomy");
       ck("the Autonomy tab reads no crew, session or rule", !calls.some((x) => !["/api/factory/crew/autonomy", "/api/factory/crew/people"].includes(x)), calls.join(", "));
       ck("Autonomy is the current tab, under the dropdown on Your crews",
-         (await p.getByTestId("crew-tab-autonomy").getAttribute("aria-current")) === "page"
+         (await tabOf(p, "Autonomy").getAttribute("aria-selected")) === "true"
          && /Your crews \(1\)/.test(await p.getByTestId("crew-person").innerText()));
       const au = p.getByTestId("crew-autonomy");
       ck("the cell's own person: their settings are the team's, so no team line, and they change them",
@@ -660,7 +675,7 @@ async function waitFor(url, tries = 100) {
       ck("a change there is one PUT to the team's own route", tsent.postData() === JSON.stringify({ challenger: true }), tsent.postData());
       await p.waitForFunction(() => document.querySelector("[data-testid=toggle-challenger]")?.getAttribute("aria-checked") === "true");
       await checkWords(p, ck, "live team autonomy");
-      await p.getByTestId("crew-tab-crew").click();
+      await tabOf(p, "Crew").click();
       await p.getByTestId("crew-of-person").first().waitFor();
       ck("the Crew tab keeps the choice", new URL(p.url()).search === "?person=all", p.url());
       await c.close();
@@ -675,7 +690,8 @@ async function waitFor(url, tries = 100) {
     // 13. the Autonomy tab's samples: another person's is read only, by name; the team's; the L3 crew
     {
       const { ctx: c, page: p } = await newPage(1440, true);
-      for (const [q, label] of [["team&person=p2", "another person"], ["team&person=all", "the team"], ["l3", "L3"], ["load", "loading"], ["err", "failed"]]) {
+      for (const [q, label] of [["team&person=p2", "another person"], ["team&person=all", "the team"], ["team&person=p1", "held by the team"],
+                                ["l3", "L3"], ["codex", "codex"], ["codexon", "codexon"], ["codexteam", "codexteam"], ["load", "loading"], ["err", "failed"]]) {
         await p.goto(`${BASE}/crew?sample=${q}&tab=autonomy`, { waitUntil: "load" });
         if (label === "loading") {
           await p.getByTestId("crew-autonomy-loading").waitFor();
@@ -696,6 +712,16 @@ async function waitFor(url, tries = 100) {
              && (await p.getByTestId("toggle-pace").isDisabled()) && (await p.getByTestId("builders-more").isDisabled())
              && (await p.getByTestId("how-L4-ship").isDisabled()), text);
         }
+        if (label === "held by the team") {
+          ck("sample: what the team's ceiling forbids is off on your own, and says why",
+             (await p.getByTestId("how-L4-ship").isDisabled()) && !(await p.getByTestId("how-L3-review").isDisabled())
+             && (await p.getByTestId("toggle-challenger").isDisabled()) && !(await p.getByTestId("toggle-pace").isDisabled())
+             && /The team requires you to approve each merge\./.test(text) && /The team requires the second check\./.test(text), text);
+        }
+        // a factory whose crews start on Codex has no second check (TR-1853), moved here from Settings
+        if (label === "codex") ck("sample: on Codex with it off, no Second check row", (await p.getByTestId("row-challenger").count()) === 0 && (await p.getByTestId("row-pace").count()) === 1);
+        if (label === "codexon") ck("sample: on Codex and on, the row warns and keeps its switch to turn it off", /reviewer is the only check before the merge gate/.test(await p.getByTestId("row-challenger").innerText()) && (await p.getByTestId("toggle-challenger").getAttribute("aria-checked")) === "true");
+        if (label === "codexteam") ck("sample: the team requires it on Codex: the row says so, with no switch", /^Second check\s+Your team requires a second check/.test((await p.getByTestId("row-challenger").innerText()).trim()) && (await p.getByTestId("toggle-challenger").count()) === 0, await p.getByTestId("row-challenger").innerText());
         if (label === "the team") ck("sample: All crews is the team's ceiling", (await p.getByTestId("crew-autonomy-title").innerText()) === "The team's ceiling", text);
         if (label === "L3") {
           ck("sample: a release profile shows the Releases switch with its words",
@@ -721,7 +747,7 @@ async function waitFor(url, tries = 100) {
       await reads(ck, "/crew?tab=grants");
       ck("the Grants tab reads no crew, session or rule", !calls.some((x) => !["/api/factory/crew/grants", "/api/factory/crew/people"].includes(x)), calls.join(", "));
       ck("Grants is the current tab, under the dropdown on Your crews, titled What you allowed",
-         (await p.getByTestId("crew-tab-grants").getAttribute("aria-current")) === "page"
+         (await tabOf(p, "Grants").getAttribute("aria-selected")) === "true"
          && /Your crews \(1\)/.test(await p.getByTestId("crew-person").innerText())
          && (await p.getByTestId("crew-grants-title").innerText()) === "What you allowed");
       const g = p.getByTestId("grant");
@@ -748,12 +774,12 @@ async function waitFor(url, tries = 100) {
       await p.waitForURL(/\?tab=grants&person=all$/);
       await p.waitForFunction(() => document.querySelector("[data-testid=crew-grants-title]")?.textContent === "What the team allowed");
       ck("All crews keeps the tab and is the team's", true);
-      await p.getByTestId("crew-tab-crew").click();
+      await tabOf(p, "Crew").click();
       await p.getByTestId("crew-of-person").first().waitFor();
       ck("the Crew tab keeps the choice", new URL(p.url()).search === "?person=all", p.url());
       await p.goto(`${BASE}/crew?tab=allowed`, { waitUntil: "load" });
       await p.getByTestId("crew-grants").waitFor();
-      ck("?tab=allowed opens the Grants tab", (await p.getByTestId("crew-tab-grants").getAttribute("aria-current")) === "page");
+      ck("?tab=allowed opens the Grants tab", (await tabOf(p, "Grants").getAttribute("aria-selected")) === "true");
       await c.close();
       const { ctx: c2, page: p2 } = await newPage(390);
       await p2.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });

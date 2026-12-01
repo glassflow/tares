@@ -12,6 +12,8 @@
      among the person's. A `config.toml` a last run left there is removed, so the folder never grows a setup
      of its own. Codex writes a renewed login through the link, into the person's file (measured: `codex
      login` kept the link and wrote its target), so the person and their stations stay signed in together.
+     The login must be a ChatGPT sign-in (check_login, TR-1854): an API key, an access token or a file that
+     cannot be read stops the start here.
   3. clears the way for the socket, <crew home>/stations/<station>.sock (see socket_path for a name too long
      for one): a file nothing listens on (a killed app-server leaves one) is removed; one that answers means
      the station is running, and the start stops. On macOS Codex 0.171.0 keeps the socket itself in
@@ -30,11 +32,14 @@
 What happens to a station after its start (is it alive, where is it in its turn, the next prompt, the stop)
 is tares.crew.codex_station (TR-1593).
 
-Unix only: the app-server listens on a Unix socket. psutil and the standard library.
+Unix only: the app-server listens on a Unix socket. On Windows a Codex station is refused before anything of
+it is written (refuse_windows, TR-1852): `crew up` asks first (up.codex_ready), then spawn, revive, restart and
+launch, and `start` last. psutil and the standard library.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -51,7 +56,7 @@ import psutil
 from . import state
 from .codex_wire import Wire, WireError
 from .errors import CrewError, GuardOffError, NeverComparedError
-from .paths import CrewPaths, home_dir
+from .paths import ME, CrewPaths, home_dir
 
 RUNTIME = "codex"
 TESTED_VERSION = (0, 171, 0)
@@ -61,12 +66,33 @@ VERSION_TIMEOUT = 30
 # The longest path a Unix socket takes, in bytes: the address holds 104 on macOS and 108 on Linux, with
 # the zero that ends it.
 SOCKET_MAX = 103 if sys.platform == "darwin" else 107
+# Codex runs on macOS and Linux only (TR-1789). What a start on Windows says, and what the doctor says there.
+WINDOWS_WHY = ("a crew on Codex does not run on Windows: a Codex station listens on a Unix socket, which Tares "
+               "does not set up on Windows yet")
+WINDOWS_FIX = (f"run the crew on macOS or Linux; on Windows a crew runs on Claude Code ({ME} runtime claude_code, "
+               "before its first crew up)")
+WINDOWS_TEXT = f"{WINDOWS_WHY}. {WINDOWS_FIX[:1].upper()}{WINDOWS_FIX[1:]}."
 
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?")
 
 
 def _dotted(version: tuple) -> str:
     return ".".join(str(n) for n in version)
+
+
+# ---------- the platform ----------
+
+
+def on_windows(platform: str | None = None) -> bool:
+    """Is this Windows? `platform` is for tests ("win32"), as in tares.crew.claude."""
+    return (sys.platform if platform is None else platform) == "win32"
+
+
+def refuse_windows(platform: str | None = None) -> None:
+    """Dies on Windows, where no Codex station starts (WINDOWS_TEXT). Every way a station on Codex starts calls
+    it before it writes anything of the crew's or the station's."""
+    if on_windows(platform):
+        raise CrewError(WINDOWS_TEXT)
 
 
 # ---------- the codex program ----------
@@ -151,6 +177,68 @@ def person_login(env=None) -> Path:
     return Path(os.path.realpath(os.path.join(base, "auth.json")))
 
 
+# The one login a station runs on (TR-1854): a ChatGPT sign-in, saved in the login file. `auth_mode` is what Codex
+# writes in the file; the names are those of Codex 0.171.0 (AuthMode in codex-rs/protocol/src/auth.rs).
+CHATGPT = "chatgpt"
+KNOWN_MODES = ("apikey", "chatgpt", "chatgptAuthTokens", "headers", "agentIdentity", "personalAccessToken",
+               "bedrockApiKey", "bedrockAccessKeys")
+# A file with no `auth_mode` (Codex wrote none before it had modes, and writes none for a personal access token):
+# Codex 0.171.0 tells its mode by these keys, in this order, the first that holds a value (AuthDotJson::resolved_mode).
+# A file with none of them is a ChatGPT sign-in.
+MODE_KEYS = (("personal_access_token", "personalAccessToken"), ("bedrock_api_key", "bedrockApiKey"),
+             ("bedrock_access_keys", "bedrockAccessKeys"), ("OPENAI_API_KEY", "apikey"))
+_MODE_NAME = re.compile(r"[A-Za-z]{1,40}")
+LOGIN_RUN = "Run `codex login` and sign in with ChatGPT, then run this again."
+# Codex 0.171.0 also signs in from the environment, ahead of the login file: the app-server with CODEX_ACCESS_TOKEN (a
+# personal access token or an agent identity), and `codex exec`, which a reviewer station runs for its second look
+# (second_look), with that or CODEX_API_KEY. A station gets neither (start), so it and what it runs sign in with the
+# login check_login read. OPENAI_API_KEY in the environment is not a login to either.
+LOGIN_ENV = ("CODEX_ACCESS_TOKEN", "CODEX_API_KEY")
+
+
+def login_mode(login: Path) -> tuple:
+    """(mode, said) for the login file `login`: its mode as Codex 0.171.0 reads it, and what was found, in words
+    with the mode's name and nothing else of the file. `mode` is "" when there is none to tell (the file cannot be
+    read, is not a JSON object, or its `auth_mode` is not a mode's name). Only `auth_mode` is read, and of the
+    keys in MODE_KEYS only whether they hold a value: no other value of the file is kept, said or logged."""
+    try:
+        with open(login, "rb") as f:
+            raw = f.read()
+    except OSError as e:
+        return "", f"it cannot be read ({e.strerror or type(e).__name__})"
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):   # the error's text is not used: it can quote the file
+        return "", "it is not valid JSON"
+    if not isinstance(doc, dict):
+        return "", "it is not a JSON object"
+    mode = doc.get("auth_mode")
+    if mode is None:   # as Codex reads a file without one
+        mode = next((name for key, name in MODE_KEYS if doc.get(key) is not None), CHATGPT)
+        return mode, f"it names no auth_mode, and Codex reads it as {mode}"
+    if not isinstance(mode, str) or not _MODE_NAME.fullmatch(mode):
+        return "", "its auth_mode is not a mode's name"
+    if mode not in KNOWN_MODES:
+        return mode, f"its auth_mode is {mode}, which Codex {_dotted(TESTED_VERSION)} does not know"
+    return mode, f"its auth_mode is {mode}"
+
+
+def check_login(env=None) -> Path:
+    """The person's login file (person_login) when it holds a ChatGPT sign-in, the one login a station runs on.
+    Dies (CrewError) otherwise, with what was found (login_mode) and how to sign in. The one check of the login:
+    `crew up`, a station's start and the doctor all make it."""
+    login = person_login(env)
+    if not login.is_file():
+        raise CrewError(f"no Codex login at {login}: a station runs on the ChatGPT sign-in of the person who starts "
+                        "it, saved in that file (a login kept in the system keyring, or an API key in the environment, "
+                        f"is not used by a station yet). {LOGIN_RUN}")
+    mode, said = login_mode(login)
+    if mode != CHATGPT:
+        raise CrewError(f"the Codex login at {login} is not a ChatGPT sign-in: {said}. A station runs on a ChatGPT "
+                        f"sign-in only. {LOGIN_RUN}")
+    return login
+
+
 def _git_folder(cwd: str, *args: str) -> str:
     try:
         out = subprocess.run(["git", "-C", cwd, "rev-parse", *args], capture_output=True, text=True, timeout=5,
@@ -199,13 +287,9 @@ def home_config(cwd: str, shell_path: str = "") -> str:
 def prepare_home(paths: CrewPaths, station: str, env=None, cwd: str = "", shell_path: str = "") -> Path:
     """Make the station's own Codex folder, link the person's login into it and write its `config.toml` anew:
     the folder the station works in (`cwd`) marked not trusted and, when given, the shell commands' PATH,
-    nothing else. Dies when the person has no login file, or when the folder holds a login of its own where the
-    link belongs."""
-    login = person_login(env)
-    if not login.is_file():
-        raise CrewError(f"no Codex login at {login}: a station runs on the login of the person who starts it. Run "
-                        "`codex login`, then run this again. A login kept in the system keyring, or an API key in "
-                        "the environment, is not used by a station yet.")
+    nothing else. Dies when the person's login file does not hold a ChatGPT sign-in (check_login), or when the
+    folder holds a login of its own where the link belongs."""
+    login = check_login(env)
     home = station_home(paths, station)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(home, 0o700)
@@ -436,16 +520,16 @@ def _put_back(paths: CrewPaths, station: str, before) -> None:
 
 
 def start(client, station: str, plan: dict, cwd: str, prompt: str, row: dict, *, drop_env=(), codex: str | None = None,
-          sleep=time.sleep) -> None:
+          sleep=time.sleep, platform: str | None = None) -> None:
     """Start the station's app-server, record it and hand it its first prompt (see the module's note for the
     steps). `plan` is `launch.launch_plan`'s answer for the Codex runtime. `row` is what the caller records of
     a station whatever its runtime (role, parent, project, repo, cwd, model, effort, settings, kit, plugin,
     grants, sessionId: the conversation to carry on, "" for a new one). `prompt` may be "" for a station
     that is to get no turn yet. `drop_env` names variables of this process the station must not inherit.
     Dies (CrewError) for anything that stops a start; an app-server that came up wrong, or would not take
-    its prompt, is stopped first and the station's record is left as it was."""
-    if sys.platform == "win32":
-        raise CrewError("a Codex station listens on a Unix socket, which a start does not set up on Windows yet")
+    its prompt, is stopped first and the station's record is left as it was. `platform` is for tests ("win32"):
+    on Windows the start is refused before anything is written, the last of the checks that refuse it earlier."""
+    refuse_windows(platform)
     from . import codex_station   # here: it imports this module
     from .github_access import shell_path
     paths = client.paths
@@ -460,6 +544,8 @@ def start(client, station: str, plan: dict, cwd: str, prompt: str, row: dict, *,
 
     env = {k: v for k, v in os.environ.items() if k not in drop_env}
     env.update({k: str(v) for k, v in plan["env"].items()})
+    for k in LOGIN_ENV:   # Codex would sign in with them ahead of the login file (TR-1854)
+        env.pop(k, None)
     log = paths.station_file(station, "codex.log")
     fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:

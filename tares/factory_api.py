@@ -14,6 +14,7 @@ import asyncio
 import os
 import json
 import re
+import socket
 import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -280,6 +281,16 @@ def crew_settings(store, person: dict | None = None, system: bool = False) -> di
             stored_crew_setting(store, CREW_SETTING), out).items()
             if k in ("autonomy", "challenger")})
     return factory_mod.crew_effective(out)
+
+
+def team_requires(store, person: dict | None, system: bool = False) -> list:
+    """The settings the team's value holds `person` to (TR-1853): the ones the cell's own crew settings turn on,
+    which a person's own can only follow (stricter_than_team). Today that is the challenger. [] for no person,
+    the person `local` and the system credential: their settings are the cell's own, the team's value itself.
+    No challenger runs on a Codex crew, so `crew up` refuses to start one for a person this names it for."""
+    if not person or not person.get("id") or person.get("id") == "local" or system:
+        return []
+    return ["challenger"] if stored_crew_setting(store, CREW_SETTING).get("challenger") else []
 
 
 async def mark_merged(store, uid: str, t: dict, reason: str, by: str = "github",
@@ -661,8 +672,9 @@ def review_state(h: Deps, uid: str, t: dict, source: str) -> dict:
     checks = []
     if raw:
         commands, since = commands_for(store, uid, t, source)
+        chain_steps = {}
         for c in raw:
-            state, recorded = (factory_mod.match_check(c, commands, since)
+            state, recorded = (factory_mod.match_check(c, commands, since, chain_steps=chain_steps)
                                if commands is not None else (None, None))
             checks.append({**c, "match": state, "recorded": recorded})
         if any(c["recorded"] for c in checks):
@@ -670,7 +682,7 @@ def review_state(h: Deps, uid: str, t: dict, source: str) -> dict:
             if closed:
                 readable = [r for r in commands if r["session"] not in closed]
                 for c in checks:
-                    if c["recorded"] and (factory_mod.match_check(c, readable, since)
+                    if c["recorded"] and (factory_mod.match_check(c, readable, since, chain_steps=chain_steps)
                                           != (c["match"], c["recorded"])):
                         c["recorded"] = None
     reviews = store.ticket_reviews(t["id"])
@@ -877,6 +889,12 @@ def register(app, h: Deps) -> SimpleNamespace:
         mine = bool(person and person.get("id") and person.get("id") != "local")
         return crew_settings(store, person, system=mine and h.is_system(request))
 
+    def held(request: Request) -> list:
+        """team_requires for the caller, decided as settings() decides whose settings they are."""
+        person = h.current_person(request)
+        mine = bool(person and person.get("id") and person.get("id") != "local")
+        return team_requires(store, person, system=mine and h.is_system(request))
+
     @app.get("/api/crew/settings")
     def get_crew_settings(request: Request):
         """The crew's settings for every project: autonomy (L3-review, L4-ship), whether it runs
@@ -888,8 +906,9 @@ def register(app, h: Deps) -> SimpleNamespace:
         when it has work, and hold the station's liveness tick, instead of each station ticking
         on its own. `pace` (true or false; null counts as false) makes the crew slow down before
         the plan's limits: see GET /api/crew/pace. The caller's own come over the cell's
-        default."""
-        return {**settings(request), "autonomy_levels": factory_mod.AUTONOMY}
+        default. `team_requires` lists the settings the team's value holds the caller to, which
+        their own cannot turn off (TR-1853): ["challenger"] or []."""
+        return {**settings(request), "autonomy_levels": factory_mod.AUTONOMY, "team_requires": held(request)}
 
     @app.put("/api/crew/settings")
     def put_crew_settings(request: Request, body: dict = Body(...)):
@@ -919,7 +938,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             h.err(e)
         store.set_setting(key, json.dumps(out))
         factory_home.clear_cache()   # the home card shows the change on the next read
-        return {**settings(request), "autonomy_levels": factory_mod.AUTONOMY}
+        return {**settings(request), "autonomy_levels": factory_mod.AUTONOMY, "team_requires": held(request)}
 
     @app.put("/api/crew/settings/team")
     def put_crew_settings_team(request: Request, body: dict = Body(...)):
@@ -1309,6 +1328,109 @@ def register(app, h: Deps) -> SimpleNamespace:
             out = [s for s in out if project in s["projects"]]
         return in_crew_order(out)
 
+    def crew_stations(crew: dict, whole: bool = False, meters: bool = False) -> dict:
+        """One crew's stations, each from its newest session only (store.crew_heads, TR-1856):
+        {"rows": what the caller may see, as `stations()` words a row, "all": every station of the
+        crew, those hidden from the caller included, each {name, role, state, session}}. `all` is what
+        decides whether the crew may be marked ended and what that ends; it is never shown.
+        A station whose newest session worked only in projects the caller cannot see is left out of
+        `rows` (TR-629, TR-1708 on that session); the reason of a newest session that touched one is
+        taken off its row, for the crew's own person too; and the session is blanked for a caller who
+        must not read it and is not the crew's own person (TR-1704). `whole` leaves the session on,
+        for a write that acts on it. `meters` keeps each row's meter readings as read (`meters`), for a
+        caller that shows them, so they are not read again."""
+        now = now_utc()
+        hidden = h.hidden_ids()
+        every = store.crew_heads(h.cc_source(), crew["id"])
+
+        def shown(x) -> str:
+            state = factory_mod.shown_state(x["state"] or "working", x["last_at"], now)
+            return "ended" if state == "replaced" else state
+
+        everything = [{"name": x["station"], "role": x["role"], "state": shown(x), "session": x["session"]}
+                      for x in every]
+        # a station is left out when its newest session worked only in projects the caller cannot see: its
+        # own project and every project it is linked to (Ashish's rule on TR-629 for the newest session)
+        def worked(x) -> set:
+            return {p for p in (x["own_project"], *x["linked"]) if p}
+        heads = [x for x in every if not (worked(x) and worked(x) <= hidden)] if hidden else every
+        own = bool(own_crew_ids(h, [crew])) if hidden else True
+        codex = {x["session"] for x in heads if x.get("runtime") == "codex"}
+        # which project each reply of the current sessions counts for, from their own rows: what the
+        # caller may read of a session and of its cost (TR-1696, TR-1704), and a Codex station's tokens
+        used = store.heads_usage([x["session"] for x in heads if hidden or x["session"] in codex])
+        deleted = set(store.deleted_private_projects()) if used else set()
+        unread, no_cost, touched, tokens = set(), set(), set(), {}
+        for x in heads:
+            u = used.get(x["session"])
+            if x["own_project"] in hidden or set(x["linked"]) & hidden:
+                touched.add(x["session"])
+            if u is None:
+                continue
+            counts: dict = {}
+            for stamped, (n, total) in u["replies"].items():
+                p = store.reply_project(stamped, x["own_project"], x["role"], u["linked"], deleted)
+                counts.setdefault(p, [0, 0])
+                counts[p][0] += n
+                counts[p][1] += total
+            seen_hidden = any(p in hidden for p in counts)
+            if seen_hidden:
+                no_cost.add(x["session"])
+            if seen_hidden or set(u["linked"]) & hidden:
+                touched.add(x["session"])
+            if x["session"] in codex:
+                kept = [v for p, v in counts.items() if p not in hidden]
+                tokens[x["session"]] = {"replies": sum(v[0] for v in kept), "tokens": sum(v[1] for v in kept)}
+        if not own:   # a session that touched a project the caller cannot see is not read (TR-1704)
+            unread = set(touched)
+        names = {p["id"]: p["name"] for p in store.list_projects()}
+        out = []
+        for x in heads:
+            row = {"name": x["station"], "role": x["role"], "parent": x["parent"], "project": x["project"],
+                   "project_name": names.get(x["project"]), "state": shown(x), "stored_state": x["stored_state"],
+                   "state_reason": None if x["session"] in touched else x["state_reason"],
+                   "state_at": x["state_at"], "session": x["session"], "started_at": x["started_at"],
+                   "last_at": x["last_at"], "lines": x["lines"], "crew_id": crew["id"], "crew": crew.get("name"),
+                   "machine": crew.get("machine") or "", "person": crew.get("person"),
+                   "runtime": x.get("runtime") or "claude_code", "model": x.get("model") or None,
+                   "usage": tokens.get(x["session"])}
+            if row["project"] in hidden:
+                row["project"], row["project_name"] = None, None
+                no_cost.add(x["session"])
+            row["context"] = claude_usage.context_now(x["meters"])
+            if row["context"] and x["session"] in no_cost:
+                row["context"]["cost_usd"] = None
+            row["claude_version"] = claude_usage.code_version(x["meters"])
+            if meters:
+                row["meters"] = x["meters"] or {}
+            if row["runtime"] != "codex":
+                row["model"] = (row["context"] or {}).get("model") or None
+            out.append(row)
+        for row in out:
+            row["children"] = sorted(c["name"] for c in out if c["parent"] == row["name"])
+            if row["session"] in unread and not whole:
+                blank_session(row)
+        return {"rows": out, "all": everything}
+
+    def crew_of_id(crew_id: str | None) -> dict | None:
+        """The crew whose id is `crew_id`, from the crews table; None for none."""
+        return store.get_crew(crew_id) if crew_id else None
+
+    def may_end(request: Request, crew: dict,
+                refused: str = "this station belongs to another person's crew: only its owner or an admin "
+                               "ends it") -> None:
+        """Who may mark a crew's sessions ended (TR-1856): the crew's own person or an admin; the system
+        credential too. A key with no person is refused: it is nobody's, not the person `local`.
+        `refused` is what a caller who is neither is told."""
+        if h.is_system(request):
+            return
+        person = h.current_person(request)
+        if person is None:
+            h.err(PermissionError(NO_PERSON), 403)
+        owner = (crew.get("person") or {}).get("id") or crew.get("person_id")
+        if owner != person["id"] and not h.is_admin(request):
+            h.err(PermissionError(refused), 403)
+
     def crew_runtime(asked: str = "") -> str:
         """The runtime whose limits pace the crew: the one the caller names (a crew knows what it runs on),
         else the cell's (the `runtime` slot, which is what a new station is started on)."""
@@ -1424,6 +1546,19 @@ def register(app, h: Deps) -> SimpleNamespace:
         me = caller_person_id(request)
         rows.sort(key=lambda s: (((s["person"] or {}).get("id") != me), -_ts(s["last_at"])))
         return rows[0]
+
+    def station_of(name: str, request: Request, crew: str | None = None, whole: bool = False,
+                   meters: bool = False) -> dict:
+        """The station called `name`: through its crew's newest sessions (`crew_stations`) when `crew` is a
+        crew's id, as the Crew page sends it, so the read is that crew's alone (TR-1856); else
+        `pick_station`, among every station, as before. 404 for a name the crew has not."""
+        c = crew_of_id(crew)
+        if c is None:
+            return pick_station(name, request, crew, whole=whole)
+        st = next((r for r in crew_stations(c, whole=whole, meters=meters)["rows"] if r["name"] == name), None)
+        if st is None:
+            h.err(KeyError(f"no station {name!r} has reported to Tares in crew {crew!r}"), 404)
+        return st
 
     @app.get("/api/crew")
     @reads.route(reads.OPEN)
@@ -1758,7 +1893,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         from an earlier answer) reads the lines before that point instead, for "Show earlier". `since`
         reads from that line to the newest, at most SINCE_MAX lines (the newest when there are more), so a
         reader who loaded earlier lines refreshes without a gap; `conversation_from` says where it starts."""
-        st = pick_station(name, request, crew)
+        st = station_of(name, request, crew, meters=True)
         held = []
         hidden = h.hidden_ids()
         mine = store.tickets_held_by(name)       # one read at the station's scope (TR-1828)
@@ -1779,7 +1914,9 @@ def register(app, h: Deps) -> SimpleNamespace:
             lines, where = store.key_events_from(h.cc_source(), st["session"], limit=n,
                                                  offset=max((st["lines"] or 0) - n, 0), tail={})
             read.append(where)
-        m = (store.session_meters([st["session"]]).get(st["session"]) or {}) if st["session"] else {}
+        kept = st.pop("meters", None)   # read with the crew's stations when the call named the crew's id
+        m = ((kept if kept is not None else store.session_meters([st["session"]]).get(st["session"]) or {})
+             if st["session"] else {})
         convo = {}
         c = min(max(conversation, 0), 500)
         if c and st["session"]:
@@ -1804,7 +1941,7 @@ def register(app, h: Deps) -> SimpleNamespace:
     def station_tool(name: str, tool_id: str, request: Request, crew: str | None = None):
         """One tool call's whole result in the station's current session (TR-1177): what a card on
         the Crew page loads when it is opened and the list held only the start of it."""
-        st = pick_station(name, request, crew)
+        st = station_of(name, request, crew)
         b, where = (store.key_tool_result_from(h.cc_source(), st["session"], tool_id)
                     if st["session"] else (None, "events"))
         if b is None:
@@ -1820,21 +1957,32 @@ def register(app, h: Deps) -> SimpleNamespace:
         lines are kept. The orchestrator or the person (unlabeled, such as `factory retire`) may.
         A session that is still alive turns the row back with its next line. The crew's own person
         or an admin ends it (TR-1856); when it was the crew's last session running, the crew is
-        ended too."""
+        ended too. `crew` (a crew's id, as the Crew page sends it) finds the station by the crew's
+        index alone, and the answer is that crew's row of it, read from its newest session (no earlier
+        session); a crew's name, or none, picks it among every station and answers its full row, as
+        before. A key with no person is refused (403), whatever its scope."""
         deny(request, "end_station")
-        st = pick_station(name, request, crew, whole=True)
-        # `crew` narrows the name; with none, pick_station falls back to another person's station
-        # of that name, which a caller must not end unless an admin (the system credential may)
-        if (not h.is_system(request) and (st["person"] or {}).get("id") != caller_person_id(request)
-                and not h.is_admin(request)):
-            h.err(PermissionError(f"{name} belongs to another person's crew: only its owner "
-                                  "or an admin ends it"), 403)
+        if not h.is_system(request) and h.current_person(request) is None:
+            h.err(PermissionError(NO_PERSON), 403)
+        c = by_id = crew_of_id(crew)
+        if c is not None:
+            st = next((r for r in crew_stations(c, whole=True)["rows"] if r["name"] == name), None)
+            if st is None:
+                h.err(KeyError(f"no station {name!r} has reported to Tares in crew {crew!r}"), 404)
+        else:
+            st = pick_station(name, request, crew, whole=True)
+            c = crew_of_id(st["crew_id"]) or {"id": st["crew_id"], "person": st["person"]}
+        # with no crew, pick_station falls back to another person's station of that name, which a caller
+        # must not end unless an admin (the system credential may)
+        may_end(request, c)
         reason = " ".join(str((body or {}).get("reason") or "").split())[:100] or "marked ended"
         if (store.session_state(st["session"]) or {}).get("state") != "ended":
             store.set_session_state(st["session"], "ended", reason, now_utc(), force=True)
             factory_home.clear_cache()   # Home shows it ended on the next read
-        row = (st["crew_id"], st["name"])
-        return next(s for s in stations() if (s["crew_id"], s["name"]) == row)
+        if by_id is None:   # found by name: answered with its row as GET /api/crew gives it, as before
+            return next(s for s in stations() if (s["crew_id"], s["name"]) == (st["crew_id"], st["name"]))
+        # found by the crew's id (the Crew page): that crew's row of the station, from its newest session
+        return next((r for r in crew_stations(c)["rows"] if r["name"] == name), {**st, "session": None})
 
     # ── a station's context by category: asked from the console, read on the crew's machine ──
     ASK_TTL = 15   # minutes an unanswered ask stays open; the watch reads on the crew's machine
@@ -1845,7 +1993,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         crew's machine reads it (no model call) within a few seconds, if it runs. `session` is
         null for a caller who must not read that session (TR-1710); the ask is recorded all the
         same."""
-        st = pick_station(name, request, crew, whole=True)
+        st = station_of(name, request, crew, whole=True)
         # the reading is taken on its owner's machine: nobody else asks it (the system credential may)
         if not h.is_system(request) and (st["person"] or {}).get("id") != caller_person_id(request):
             h.err(PermissionError(f"{name} belongs to another person's crew: only its owner "
@@ -1940,10 +2088,17 @@ def register(app, h: Deps) -> SimpleNamespace:
         # the station's session when it already runs in that crew (its next ticket); a station not
         # started yet gets it when its session first reports in (store.set_session_station)
         session = store.station_live_session(crew_id, holder) if crew_id else None
-        fields = {"holder": holder, "holder_crew_id": crew_id, "holder_session": session}
+        if crew_id is None and holder == t["holder"]:
+            # the same holder again, from a call that names no crew (the console): what the ticket says
+            # of its crew and session stays
+            crew_id, session = store.ticket_holder(t["id"])
+            fields = {}
+        else:
+            fields = {"holder": holder, "holder_crew_id": crew_id, "holder_session": session}
         if not t["stage"]:
             fields["stage"] = "todo"
-        store.update_ticket(t["id"], **fields)
+        if fields:
+            store.update_ticket(t["id"], **fields)
         by, role = who(request, body)
         store.add_ticket_history(t["id"], uid, "holder", holder, None, by, role, now_utc(),
                                  person_of(request), holder_crew_id=crew_id, holder_session=session)
@@ -1952,11 +2107,12 @@ def register(app, h: Deps) -> SimpleNamespace:
     def holder_crew(request: Request) -> str | None:
         """The crew an assign comes from, so the ticket names whose station holds it (TR-1856): the
         caller's person, the crew's name (X-Tares-Crew) and its machine (X-Tares-Machine), as a station
-        line files them. None when the call names no machine (a plugin from before TR-1856), or no crew
-        has those three."""
-        machine = (request.headers.get("x-tares-machine") or "").strip()
-        if not machine:
-            return None
+        line files them. A call that names no machine (a plugin from before TR-1856) is taken to come
+        from this machine, by the recorder's own rule (the host name up to its first dot, as
+        claude-plugin/scripts/ship.py and tares/crew/codex_record.py name it); a team that keeps no
+        machine resolves the crew without one. None when no crew has those three."""
+        machine = ((request.headers.get("x-tares-machine") or "").strip()
+                   or socket.gethostname().split(".")[0].strip())
         try:
             name = crew_name_of(request)
         except ValueError:
@@ -3867,7 +4023,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         Needs the admin scope, as every write does; a project key is refused."""
         return report_mod.rebuild_all(store)
 
-    fx = SimpleNamespace(stations=stations, station_states=station_states, queue=queue_all, pace=pace,
+    fx = SimpleNamespace(stations=stations, station_states=station_states, crew_stations=crew_stations,
+                         may_end=may_end, queue=queue_all, pace=pace,
                          settings=settings,
                          team_home=team_home, project_waiting=project_waiting,
                          waiting_for_person=waiting_for_person,

@@ -578,6 +578,13 @@ def planned_runtime(client: TaresClient) -> str:
     return ""
 
 
+def refuse_codex_on_windows(client: TaresClient, platform: str | None = None) -> None:
+    """Dies on Windows for a crew on Codex (planned_runtime), before anything of a station is written (TR-1852).
+    Asks Tares nothing off Windows. `platform` is for tests ("win32")."""
+    if cx.on_windows(platform) and planned_runtime(client) == cx.RUNTIME:
+        cx.refuse_windows(platform)
+
+
 def check_runtime(paths: CrewPaths, station: str, spec: dict) -> None:
     """A crew stays on the runtime it was started on: a conversation of one cannot be carried on by another,
     and its stations would be half one and half the other. Dies when the spec is for another runtime."""
@@ -937,9 +944,12 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
 
     A launch for the Codex runtime starts the station's own app-server instead (tares.crew.codex.start) and
     hands it the prompt as a turn, on the conversation `resume` names or on a new one. No `claude` is looked
-    for."""
+    for. On Windows it is refused before the station's launch copy, settings or grants are written. A person's
+    Codex login that is not a ChatGPT sign-in stops it before any file of the station is written
+    (codex.check_login)."""
     paths = client.paths
     check_model(model, station)
+    refuse_codex_on_windows(client, platform)
     # The grants it starts with, read before its settings are written: one that lands in between costs
     # an extra restart from the watch, never a missed grant. Unreadable: no fingerprint, nothing to compare.
     grants = gsum = ""
@@ -949,6 +959,8 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
     except CrewError:  # bash: the die runs in a subshell, so it only leaves no fingerprint
         grants = gsum = ""
     plan = launch_plan(client, station, role, parent, project, repo, model, effort)
+    if plan.get("runtime") == cx.RUNTIME:
+        cx.check_login(client.env)   # a login no station runs on stops here, before any file of the station is written
     settings = write_settings(client, station, role, parent, project, repo, plan)
     if plan.get("runtime") == cx.RUNTIME:
         kd = kit_dir(client)
