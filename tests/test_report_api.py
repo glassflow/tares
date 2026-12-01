@@ -125,9 +125,10 @@ async def get(cx, who=None, headers=None, **params):
 def probe(rows, weeks, before=()):
     """A section that says what it was handed."""
     return {"projects": sorted({r["project"] for r in rows}),
-            "weeks": [w.isoformat() for w in weeks],
+            "weeks": [{"week": w.isoformat()} for w in weeks],
             "merged": sum(r["merged"] for r in rows),
-            "before": sorted({r["project"] for r in before})}
+            "before": sorted({r["project"] for r in before}),
+            "previous": None}            # the page adds the pull request figures to a section
 
 
 # ── the weeks of a range ──────────────────────────────────────────────────────
@@ -189,7 +190,9 @@ async def scopes():
         r = await get(root)
         body = r.json()
         ck("it answers", r.status_code == 200, r.text[:200])
-        ck("four keys", sorted(body) == ["cannot_see", "range", "scope", "sections"], sorted(body))
+        ck("five keys, and nothing about pull request facts where there is no pull request",
+           sorted(body) == ["cannot_see", "pr_facts", "range", "scope", "sections"]
+           and body["pr_facts"] is None, (sorted(body), body.get("pr_facts")))
         ck("the range: 8 weeks to this Sunday, this week running, nothing merged",
            body.get("range") == {"from": week(7).isoformat(),
                                  "to": (MONDAY + timedelta(days=6)).isoformat(),
@@ -239,8 +242,9 @@ async def scopes():
                "merged": 0, "milestones_accepted": 0, "projects_merged": 0,
                "start_to_merge": {"p50": None, "p90": None, "tickets": 0},
                "first_pass": {"passed": 0, "reviewed": 0}, "rounds_per_ticket": None,
-               "previous": None,
-               "weeks": [{"week": week(n).isoformat(), "merged": 0, "p50": None}
+               "previous": None, "prs_merged": 0, "prs_open": 0,
+               "weeks": [{"week": week(n).isoformat(), "merged": 0, "p50": None,
+                          "prs_merged": 0, "prs_opened": 0}
                          for n in range(7, -1, -1)]}, built.get("delivered"))
         nothing = dict.fromkeys(report.STAGES)
         ck("and no time spent, no share in any week, nothing worked out yet as stuck",
@@ -412,7 +416,8 @@ async def scopes():
             r = (await get(root, from_=(TODAY - timedelta(days=21)).isoformat())).json()
             ck("three weeks back is four weeks", r["range"]["weeks"]
                == [week(n).isoformat() for n in (3, 2, 1, 0)]
-               and r["sections"]["delivered"]["weeks"] == r["range"]["weeks"], r["range"])
+               and [w["week"] for w in r["sections"]["delivered"]["weeks"]] == r["range"]["weeks"],
+               r["range"])
             r = (await get(root, to=(week(3) + timedelta(days=2)).isoformat())).json()
             ck("a last date in the past ends there, with no running week and only what merged by then",
                r["range"]["weeks"][-1] == week(3).isoformat() and r["range"]["running_week"] is None
@@ -602,15 +607,15 @@ async def delivered():
             return r.json()["sections"]["delivered"] if r.status_code == 200 else {"error": r.text}
 
         def weekly(*values):
-            return [{"week": week(3 - i).isoformat(), "merged": n, "p50": p}
-                    for i, (n, p) in enumerate(values)]
+            return [{"week": week(3 - i).isoformat(), "merged": n, "p50": p,
+                     "prs_merged": 0, "prs_opened": 0} for i, (n, p) in enumerate(values)]
 
         got = await read(k_ada)
         want = figures(5, 3, 2, 4.0, 6.4, 4, 2, 3, 4 / 3)
         ck("the range: merged, milestones, projects, start to merge, first pass and rounds",
            close({k: got.get(k) for k in want}, want), got)
         ck("the weeks before: the same figures for the 4 weeks just before, and no further",
-           close(got.get("previous"), figures(2, 2, 1, 15.0, 19.0, 2, 1, 1, 1.0)),
+           close(got.get("previous"), {**figures(2, 2, 1, 15.0, 19.0, 2, 1, 1, 1.0), "prs_merged": 0}),
            got.get("previous"))
         ck("week by week: merged, and the median of the week, none in a week without a merge",
            close(got.get("weeks"), weekly((1, 5.0), (0, None), (4, 3.0), (0, None))),
@@ -618,15 +623,18 @@ async def delivered():
         got = await read()
         ck("a reader who sees Hidden has it in the range and in the weeks before",
            close({k: got.get(k) for k in want}, figures(6, 4, 3, 5.0, 32.8, 5, 2, 3, 4 / 3))
-           and close(got.get("previous"), figures(3, 3, 2, 20.0, 36.0, 3, 1, 1, 1.0)), got)
+           and close(got.get("previous"), {**figures(3, 3, 2, 20.0, 36.0, 3, 1, 1, 1.0),
+                                           "prs_merged": 0}), got)
         got = await read(k_ada, scope="project:uc_two")
         ck("one project: every figure is its own, and it has no earlier week",
            close(got, {**figures(1, 2, 1, 7.0, 7.0, 1, 0, 0, None), "previous": None,
+                       "prs_merged": 0, "prs_open": 0,
                        "weeks": weekly((0, None), (0, None), (1, 7.0), (0, None))}), got)
         got = await read(from_=week(30).isoformat(), to=week(30).isoformat())
         ck("a review with no merge: nothing merged, no start to merge, the review counted",
            close({k: got.get(k) for k in want}, figures(0, 0, 0, None, None, 0, 0, 1, 1.0))
-           and got.get("weeks") == [{"week": week(30).isoformat(), "merged": 0, "p50": None}], got)
+           and got.get("weeks") == [{"week": week(30).isoformat(), "merged": 0, "p50": None,
+                                     "prs_merged": 0, "prs_opened": 0}], got)
         ck("cost nothing claims in the week before is nothing earlier", got.get("previous", 0) is None,
            got.get("previous"))
 

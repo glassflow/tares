@@ -53,14 +53,15 @@ from datetime import date, datetime, time, timedelta, timezone
 from itertools import groupby
 from typing import Callable
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, case, delete, func, select
 
 from . import factory as factory_mod
 from . import merge_ledger
 from . import report_cost
 from .claude_usage_store import TICKET_ROLES
 from .envelope import now_utc
-from .session_store.tables import report_weeks
+from .pr_facts import UNREADABLE
+from .session_store.tables import pull_requests, report_weeks
 
 EVERY = 5 * 60.0          # seconds between passes
 FIRST_AFTER = 30.0        # after a start, so startup work goes first
@@ -819,6 +820,54 @@ def delivered(rows: list[dict], weeks: list[date], before: list[dict] | tuple = 
     }
 
 
+def pr_figures(store, ids: list[str], weeks: list[date], section: dict) -> dict | None:
+    """Add the pull requests of the projects `ids` to the Delivered `section` (TR-1679), in one
+    grouped statement on the pull request table, which the facts pass keeps (pr_facts.py): those
+    merged in the range and in as many weeks before it, those open now, and those merged and opened
+    week by week. Answers what the page says about the reads: when facts were last read
+    (`read_at`, null before the first read) and the repositories the cell cannot read
+    (`unreadable`: reading one failed that way after the last read that worked). None with no pull
+    request in these projects."""
+    p = pull_requests
+
+    def in_weeks(column, first: date, after: date):
+        return and_(column >= datetime.combine(first, time(), timezone.utc),
+                    column < datetime.combine(after, time(), timezone.utc))
+
+    def count(*when):
+        return func.sum(case((and_(*when), 1), else_=0))
+
+    week = timedelta(weeks=1)
+    columns = [func.max(p.c.repo_name).label("name"),
+               count(p.c.state == "open", p.c.state_seen.is_(True)).label("open"),
+               count(in_weeks(p.c.merged_at, weeks[0] - len(weeks) * week, weeks[0])).label("before"),
+               func.max(case((p.c.facts_error.is_(None), p.c.facts_at))).label("good"),
+               func.max(case((p.c.facts_error.startswith(UNREADABLE), p.c.facts_at))).label("bad")]
+    for i, w in enumerate(weeks):
+        columns += [count(in_weeks(p.c.merged_at, w, w + week)).label(f"merged{i}"),
+                    count(in_weeks(p.c.created_at, w, w + week)).label(f"opened{i}")]
+    rows = []
+    if ids:
+        with store.sessions_db.read() as conn:
+            rows = conn.execute(select(p.c.repo, *columns).where(p.c.project.in_(ids))
+                                .group_by(p.c.repo).order_by(p.c.repo)).mappings().all()
+
+    def total(column: str) -> int:
+        return sum(int(r[column] or 0) for r in rows)
+
+    for i, its in enumerate(section["weeks"]):
+        its.update(prs_merged=total(f"merged{i}"), prs_opened=total(f"opened{i}"))
+    section.update(prs_merged=sum(w["prs_merged"] for w in section["weeks"]), prs_open=total("open"))
+    if section["previous"]:
+        section["previous"]["prs_merged"] = total("before")
+    if not rows:
+        return None
+    good = [r["good"] for r in rows if r["good"]]
+    return {"read_at": max(good).isoformat() if good else None,
+            "unreadable": [r["name"] or r["repo"] for r in rows
+                           if r["bad"] and (not r["good"] or r["bad"] > r["good"])]}
+
+
 def _finding_split(rows: list[dict]) -> list[dict]:
     """The findings first raised in the weekly rows `rows`, by kind and severity as they stand
     today, fixed and still open, most open first. The kinds FINDING_KINDS does not name are one
@@ -1253,6 +1302,7 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
     sections["cost"]["by_ticket"] = _costs_now(store, visible, ids, weeks, rest)
     sections["merges"] = merges(store, visible, ids, weeks)
     sections["architecture"] = architecture(store, visible, ids, weeks, read, finished)
+    facts = pr_figures(store, ids, weeks, sections["delivered"])
     return {
         "range": {"from": weeks[0].isoformat(),
                   "to": (weeks[-1] + timedelta(days=6)).isoformat(),
@@ -1262,6 +1312,7 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         "scope": {"value": scope, "name": name, "count": len(ids), "teams": teams,
                   "projects": [{"id": p["id"], "name": p["name"]} for p in factory_projects]},
         "cannot_see": list(CANNOT_SEE),
+        "pr_facts": facts,
         "sections": sections,
     }
 
