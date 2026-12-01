@@ -27,6 +27,11 @@ For the Merges section (TR-1672): project-a is handed over at L4-ship. Its two r
 tickets went through the merge queue 1 week ago (one at L3-review, approved by Ada, one at L4-ship),
 project-b's reviewed one 2 weeks ago, merged outside Tares, and one more of project-b has a merged
 queue row with no record, so it counts today. "merged" lists their labels, newest first.
+For the Guardrails section (TR-1682): 1 week ago build-a of project-a was refused two merges, and a
+grant of Ada's later allowed the first, so that refusal is waived and the grant is used once; 2 weeks
+ago build-b of project-b was refused a deploy and Ada waived one second check finding; and a check
+that only warns warned about a merge of project-a today. So 8 weeks hold 3 denials, 2 waivers, 1
+grant use and 1 warning.
 Starts a daemon on the scratch data dir with TARES_EDITION=factory (so the cell settles to the
 factory edition), stops it, then writes the people, projects, tickets, reviews and milestones
 straight into the database, starts the daemon once more to read the ids of the rule offers, and
@@ -34,8 +39,9 @@ rolls everything up into the report's figures. Prints a JSON map of names to ids
 used, on the last line; "questions" and "tickets" in it map the age in hours of each stuck candidate
 to its label (D7, T12).
 usage: python seed-factory-report.py <data-dir> <port> <mcp-port> <ui-dist> <tares-bin>"""
-import json, os, subprocess, sys, time, urllib.request
+import hashlib, json, os, subprocess, sys, time, urllib.request
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 home, port, mcp, dist, tares = sys.argv[1:6]
 env = {**os.environ, "PYTHONPATH": os.getcwd(), "TARES_HOME": home, "TARES_PORT": port, "TARES_MCP_PORT": mcp,
@@ -68,7 +74,8 @@ with_daemon()
 sys.path.insert(0, os.getcwd())
 sys.path.insert(0, os.path.join(os.getcwd(), "tests"))
 from session_helpers import seed_station, seed_usage  # noqa: E402
-from tares import factory, merge_ledger, report  # noqa: E402
+from tares import factory, guardrail_log, merge_ledger, report  # noqa: E402
+from tares.integrations.types import Decision  # noqa: E402
 from tares.store import Store  # noqa: E402
 
 store = Store(home)
@@ -247,6 +254,37 @@ queued(b, third, 3, level="L3-review", ci_state="success", outside=True, merged_
 queued(b, older[0], 4)     # no record: it counts at the time the queue last wrote on it, now
 ids["merged"] = [factory.label(store.get_ticket(uid, tid))
                  for uid, tid in ((b, older[0]), (a, second), (a, first), (b, third))]
+
+# ---- the Guardrails section: what the crew guard, a check and the second check did
+ALLOWED = "The builder build-a may merge pull request 1 of the example repository"
+
+
+def line(kind, uid, member, at, data, labels=None):
+    """Hands the cell one session line of `member`, as the ingest does."""
+    payload = {"tares_project": uid, "factory_station": member, kind[1]: data}
+    guardrail_log.record_lines(store, [SimpleNamespace(
+        key_value=member, payload=payload, event_type=kind[0], event_time=at, labels=labels or {})])
+
+
+def guarded(uid, member, at, kind, rule, command, words=""):
+    line(("guard_event", "guard"), uid, member, at, {
+        "kind": kind, "rule": rule, "tool": "Bash", "command": command, "words": words,
+        "session": member, "at": at.isoformat(),
+        "action_key": hashlib.sha256(command.encode()).hexdigest()})
+
+
+store.add_grant_row("team", ALLOWED, given_by=ids["Ada"], given_at=wednesday(1, 9))
+guarded(a, "build-a", wednesday(1, 8), "denial", "merge a pull request", "gh pr merge 1")
+guarded(a, "build-a", wednesday(1, 10), "grant", "merge a pull request", "gh pr merge 1",
+        factory.grant_line(ALLOWED, "today"))
+guarded(a, "build-a", wednesday(1, 11), "denial", "merge a pull request", "gh pr merge 2")
+guarded(b, "build-b", wednesday(2, 9), "denial", "deploy", f"kubectl apply -f {LONG}.yaml")
+line(("challenge_waived", "challenge"), b, "build-b", wednesday(2, 10), {
+    "sha": "abc1234", "findings": [{"priority": "P1", "title": "A secret in the log",
+                                    "reason": "The line is a test value"}]},
+     labels={"tares_person": ids["Ada"]})
+guardrail_log.record_hook(store, "pre_merge", a, {"repo": REPO, "pr": 2, "head": "abc1234"}, [
+    Decision(allow=False, reason="The size limit is passed", integration="size-check", warn_only=True)])
 store.close()
 
 

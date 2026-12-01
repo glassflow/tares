@@ -20,6 +20,7 @@ The facts, each with `sessionId` (the Codex conversation), `timestamp`, and the 
             command with its real exit code, folder and output, an MCP call           tool_result of its start
   unknown   a command that started and whose end will never be known: `call`, `why`   -> a tool_result line
   usage     the tokens of one model reply, when Codex wrote them down: `n`, `usage`   -> session_usage
+  guard     one refusal or grant use the guard spooled: `guard`, the entry            -> guard_event
 
 What makes a repeat harmless: every line carries a `uuid` made of the conversation and the item (or call) it
 is about, and a command's row in `session_commands` is keyed by `codex:<conversation>:<call>`. The recorder
@@ -34,6 +35,8 @@ Pure: no store, no network. A fact that is not one of the kinds, or lacks what i
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timezone
 
 MARK = "codex"                 # a fact's `type`, and the key of what a line keeps of Codex's own
@@ -250,7 +253,18 @@ def _usage(fact: dict) -> list:
     return [line]
 
 
-KINDS = {"session": _session, "state": _state, "start": _start, "item": _item, "unknown": _unknown, "usage": _usage}
+def _guard(fact: dict) -> list:
+    entry = fact.get("guard")
+    if not isinstance(entry, dict):
+        return []
+    seen = hashlib.sha1(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+    line = _base(fact, "guard_event", f"guard:{seen}")
+    line["guard"] = entry
+    return [line]
+
+
+KINDS = {"session": _session, "state": _state, "start": _start, "item": _item, "unknown": _unknown,
+         "usage": _usage, "guard": _guard}
 
 
 def session_lines(body) -> list:

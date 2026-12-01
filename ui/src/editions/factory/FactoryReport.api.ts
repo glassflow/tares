@@ -4,7 +4,7 @@
 
 import { ApiError, request } from "../../api";
 
-export type SectionKey = "delivered" | "time" | "review" | "cost" | "merges" | "architecture";
+export type SectionKey = "delivered" | "time" | "review" | "cost" | "merges" | "guardrails" | "architecture";
 
 /** What was delivered in some weeks. Durations are in hours, null with no ticket to say them from. */
 export interface DeliveredFigures {
@@ -135,6 +135,33 @@ export interface MergesData {
   csv: string;
   levels: { project: string; name: string; level: MergeLevel; level_words: string }[];
   weeks: ({ week: string; unrecorded: number } & Record<MergeLevel, number>)[];
+}
+
+/** Denials, waivers, uses of a grant, and the warnings of checks that only warn. */
+export interface GuardFigures { denials: number; waivers: number; grants: number; warnings: number }
+
+export interface GuardRuleCount { rule: string; denials: number }
+
+/** One week of the Guardrails section, `rules` its denials by rule, the most first. */
+export type GuardWeek = GuardFigures & { week: string; rules: GuardRuleCount[] };
+
+/** A guardrail event as the section lists it. `project` is "" for one of no project. `station` is the
+ *  crew member's name, and `action` what was stopped or allowed. `hidden`: it is of a session the
+ *  reader cannot read, so its text is empty. */
+export interface GuardRow {
+  project: string; name: string; rule: string; action: string; station: string; hidden: boolean; at: string;
+}
+
+/** `sections.guardrails` (tares/guardrail_log.py `section`). `projects` come most denials first, each
+ *  with the weeks it has something in; `rules` are those that stopped the most, each with an example;
+ *  `waivers` and `grants` hold the newest rows of the `total`. */
+export interface GuardrailsData {
+  totals: GuardFigures;
+  weeks: GuardWeek[];
+  projects: (GuardFigures & { project: string; name: string; rules: GuardRuleCount[]; weeks: GuardWeek[] })[];
+  rules: (GuardRuleCount & { example: GuardRow & { reason: string } })[];
+  waivers: { total: number; rows: (GuardRow & { by: string; reason: string })[] };
+  grants: { total: number; rows: (GuardRow & { words: string })[] };
 }
 
 /** A decision a person made. `name` is its project's, `answer` the choice picked, else their words,

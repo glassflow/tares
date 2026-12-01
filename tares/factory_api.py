@@ -3976,7 +3976,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             return report_mod.page(
                 store, projects, lambda: my_projects(request), o, scope, from_, to,
                 asks_me=lambda d: me is not None and desk_is_mine(d, me, o),
-                accepted_rules=accepted_rules)
+                accepted_rules=accepted_rules, unread=lambda sids: unread_sessions(h, sids))
         except report_mod.UnknownScope as e:
             raise HTTPException(404, str(e))
         except ValueError as e:

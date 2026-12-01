@@ -29,12 +29,12 @@ from .read_sets import CELL, PROJECT
 from sqlalchemy import (Date, Text, and_, case, cast, delete, func, insert, or_, select, text,
                         update)
 
-from . import session_ingest, session_read
+from . import guardrail_log, session_ingest, session_read
 from .session_store import SessionStore
 from .session_store.engine import MEMORY, SQLITE_FILE
 from .session_store.pr_columns import fill_pr_columns, pr_columns
-from .session_store.tables import (merge_records, project_sessions, report_texts,
-                                   report_weeks, session_stations, session_states)
+from .session_store.tables import (guardrail_events, merge_records, project_sessions,
+                                   report_texts, report_weeks, session_stations, session_states)
 from .session_store.tables import settings as settings_table
 from .session_store.tables import api_keys as api_keys_table
 from .session_store.tables import people as people_table
@@ -306,8 +306,9 @@ class Store(FactoryStore, ClaudeUsageStore):
     # ── ingest ──────────────────────────────────────────────────────────────
     def append(self, envelopes: list[Envelope]) -> None:
         """Store a batch: its claude_code lines in the session store (`session_ingest.record_first`,
-        which raises `session_ingest.LinesNotStored` when it took none of them), and the
-        challenger's lines in `challenges`. A line of no session is not kept."""
+        which raises `session_ingest.LinesNotStored` when it took none of them), the
+        challenger's lines in `challenges`, and what the lines say a guardrail did in
+        `guardrail_events`. A line of no session is not kept."""
         if not envelopes:
             return
         cc = session_ingest.claude_code_lines(self, envelopes)
@@ -320,8 +321,10 @@ class Store(FactoryStore, ClaudeUsageStore):
                     # written (a repeat is skipped). While the store takes no write it is lost,
                     # said in the log and counted: accepted (decision A9)
                     self._keep_challenges(envelopes)
+                    self._keep_guard_events(envelopes)
                     raise
         self._keep_challenges(envelopes)
+        self._keep_guard_events(envelopes)
 
     def start_session_reconcile(self):
         """Start the ten minute pass over the session store (`session_ingest.start_reconcile`)."""
@@ -342,6 +345,15 @@ class Store(FactoryStore, ClaudeUsageStore):
                     self._record_challenges(ch)
             except Exception as ex:   # never fail an ingest, or hide why one was refused, for this
                 self._challenges_not_kept(ch, ex)
+
+    def _keep_guard_events(self, envelopes) -> None:
+        """The crew guard's refusals and grant uses, and the challenger's waivers, go to
+        `guardrail_events` (guardrail_log.py), which never raises. A batch with none costs
+        nothing."""
+        found = [e for e in envelopes if e.event_type in guardrail_log.LINE_TYPES
+                 and e.source == "claude_code" and e.key_value]
+        if found:
+            guardrail_log.record_lines(self, found)
 
     def projects_of_sessions(self, sessions: list[str]) -> set[str]:
         """The projects any of the sessions is linked to."""
@@ -750,6 +762,7 @@ class Store(FactoryStore, ClaudeUsageStore):
             # its weekly figures (report.py); a pass running now sees the project gone, above
             conn.execute(delete(report_weeks).where(report_weeks.c.project == uid))
             conn.execute(delete(merge_records).where(merge_records.c.project == uid))
+            conn.execute(delete(guardrail_events).where(guardrail_events.c.project == uid))
             # a crew station's session serves every project: its state stays
             linked = select(project_sessions.c.session).where(project_sessions.c.project.not_in(over))
             conn.execute(delete(session_states).where(

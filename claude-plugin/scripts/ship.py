@@ -477,6 +477,55 @@ def stamp_station(objs: list) -> list:
     return objs
 
 
+# ── what the crew's guard did (TR-1682) ──────────────────────────────────────
+# The guard (hooks/guard.py) does no network I/O: it spools each refusal and each grant used in the crew's
+# home, and the station's next hook here sends them.
+
+GUARD_PY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "guard.py")
+
+
+def guard_lines(cfg: dict, hook: dict, flow: str, entries: list) -> list:
+    """One `guard_event` line for each spooled entry, under the session it happened in and at its time. The
+    same entry always gives the same line, so one sent twice is listed once."""
+    current = str(hook.get("session_id") or "")
+    base = synthetic_line(hook, "guard_event", flow)
+    out = []
+    for entry in entries:
+        sid = entry.get("session")
+        sid = sid if isinstance(sid, str) and sid else current
+        line = dict(base)
+        if sid != current:   # an earlier session of the station: this one's folder, branch and flow are not its
+            for k in ("cwd", "gitBranch", "flow"):
+                line.pop(k, None)
+        seen = hashlib.sha1(json.dumps(entry, sort_keys=True).encode()).hexdigest()
+        line.update(sessionId=sid, uuid=f"guard:{sid}:{seen}", guard={**entry, "session": sid})
+        if entry.get("at"):
+            line["timestamp"] = entry["at"]
+        project = read_project(cfg["data_dir"], sid) or env_project()
+        if project:
+            line["tares_project"] = project
+        out.append(line)
+    return stamp_station(out)
+
+
+def ship_guard_events(cfg: dict, hook: dict, flow: str) -> None:
+    """Send what the guard spooled for this station. An entry stays spooled until Tares takes it. Does nothing
+    outside a crew station, and never raises."""
+    try:
+        home, station = os.environ.get("FACTORY_HOME", ""), os.environ.get("FACTORY_STATION", "")
+        if not (home and station and hook.get("session_id")
+                and os.path.isdir(os.path.join(home, "guard-spool"))):
+            return
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("tares_guard_spool", GUARD_PY)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        guard.drain_spool(home, station,
+                          lambda entries: ship_lines(cfg, guard_lines(cfg, hook, flow, entries)))
+    except Exception:   # noqa: BLE001 - the transcript and the session's state matter more
+        pass
+
+
 # ── subagent transcripts (TR-434) ─────────────────────────────────────────────
 # Claude Code keeps each subagent's transcript next to the session's own:
 # <transcript without .jsonl>/subagents/agent-<id>.jsonl, with agent-<id>.meta.json holding its
@@ -818,6 +867,7 @@ def main() -> None:
         if session_id and event != "SessionEnd":
             # whatever became of the transcript: a session whose lines can't get through is still alive
             report_state(cfg, hook, event, flow)
+        ship_guard_events(cfg, hook, flow)
 
         if event == "SessionEnd" and session_id and flow:
             # the marker goes with the session (no session_end line: nothing on Tares reads it)

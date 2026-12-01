@@ -160,6 +160,7 @@ test_github_tickets
 test_github_token_endpoint
 test_github_webhooks
 test_grants_single
+test_guardrail_log
 test_guardrail_pairs
 test_guardrail_rules
 test_handover_single

@@ -73,6 +73,10 @@ already running gets past it. The crew proves the guard is on: a turn whose star
 interrupted before the model answers, and every command of a turn is compared with the guard's record. A station
 that ran something the guard has no record of is stopped and shows as stopped by the crew.
 
+Each command the guard refuses, and each one a grant lets through, is also kept in the factory home
+(`guard-spool/`), with the tokens and passwords it recognises taken out, until the watch sends it to Tares for
+the Report's Guardrails section.
+
 What it does not stop, on either runtime: a command hidden in a script file, or one that opens a terminal of its
 own. A hook that times out lets the command through, as on Claude Code. The comparison is after the fact: Codex lists
 a command once it has ended. The guard is a check on a cooperating station, not a sandbox; the sandbox and the

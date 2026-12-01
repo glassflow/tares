@@ -57,7 +57,7 @@ def ck(l, c, d=""):
 
 
 SEEN = "Work done outside Tares."
-FIXED = ["delivered", "time", "review", "cost", "merges", "architecture"]
+FIXED = ["delivered", "time", "review", "cost", "merges", "guardrails", "architecture"]
 BAD_DATE = "A date is written as year-month-day, for example 2026-11-25."
 BACKWARDS = "The first date is after the last date."
 AHEAD = "The range starts in the future."
@@ -218,6 +218,13 @@ async def scopes():
            and merges.get("csv", "").splitlines() == [
                "Merged at (UTC),Project,Ticket,Title,Repository,Pull request,Level,Gate,"
                "Reviewed commit,Merged commit,Review rounds,Approver"], merges)
+        quiet = {"denials": 0, "waivers": 0, "grants": 0, "warnings": 0}
+        ck("with no guardrail event: nothing refused, waived or granted, every week at 0",
+           built.get("guardrails") == {
+               "totals": quiet, "projects": [], "rules": [],
+               "waivers": {"total": 0, "rows": []}, "grants": {"total": 0, "rows": []},
+               "weeks": [{"week": week(n).isoformat(), **quiet, "rules": []}
+                         for n in range(7, -1, -1)]}, built.get("guardrails"))
         none = {"cost_usd": 0.0, "unpriced": 0}
         ck("with no reply: nothing spent, a row for each role, no project, no ticket costs yet",
            built.get("cost") == {
