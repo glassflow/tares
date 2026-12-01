@@ -149,6 +149,8 @@ class MapChanged(Exception):
 BOUNCE_LADDER = (3, 5)
 BOUNCE_REASON_KEPT = 2000
 MERGE_QUEUE_BY = "merge-queue"
+PR_UNANSWERED = "GitHub did not answer for"     # starts the error of a pull request it did not answer
+IN_CHUNK = 500      # most values in one IN list: a first pass names every pull request at once
 
 # ── the sets of the small factory tables (TR-1828): each read whole, once per request ──
 reads.define("crews", lambda scope: select(crews_table).order_by(
@@ -3870,12 +3872,21 @@ class FactoryStore:
         if not found:
             return 0
         projects = projects_table.c.id
+        live, have = set(), set()
         with self.sessions_db.read() as conn:       # only the projects and rows these name
-            live = set(conn.execute(select(projects).where(
-                projects.in_(sorted({x[3] for x in found})))).scalars())
-            have = {(x.repo, x.number) for x in conn.execute(select(p.c.repo, p.c.number).where(
-                p.c.repo.in_(sorted({x[0] for x in found})),
-                p.c.number.in_(sorted({x[1] for x in found}))))}
+            names = sorted({x[3] for x in found})
+            for i in range(0, len(names), IN_CHUNK):    # a first pass can name thousands
+                live.update(conn.execute(select(projects).where(
+                    projects.in_(names[i:i + IN_CHUNK]))).scalars())
+            wanted = {(x[0], x[1]) for x in found}
+            keys = sorted(wanted)
+            for i in range(0, len(keys), IN_CHUNK):
+                part = keys[i:i + IN_CHUNK]
+                have.update((x.repo, x.number) for x in conn.execute(
+                    select(p.c.repo, p.c.number).where(
+                        p.c.repo.in_(sorted({k[0] for k in part})),
+                        p.c.number.in_(sorted({k[1] for k in part}))))
+                    if (x.repo, x.number) in wanted)
         now, new = now_utc(), {}
         for key, n, name, project in found:
             if project in live and (key, n) not in have:
@@ -3887,54 +3898,50 @@ class FactoryStore:
                     index_elements=["repo", "number"]), list(new.values()))
         return len(new)
 
-    def pr_facts_due(self, open_before, retry_before,
-                     late: timedelta) -> list[tuple[str, int, str]]:
-        """The pull requests to read now, as (repo key, number, repo as GitHub is asked for it):
-        the never read first, newest first, then the longest since a read. An open one is due when
-        it was last read before `open_before`. A closed or merged one is due once: never read, or
-        read before it closed. It is also due when its row still lacks the time it closed, or, for
-        up to `late` after the merge, the merge commit. A read that failed is due again when it
-        was before `retry_before`. Repos a sample project made up are left out, told by the
-        tickets that link the pull requests due."""
+    def pr_facts_due(self, open_before, retry_before, again_before, late: timedelta,
+                     limit: int) -> list[tuple[str, int, str]]:
+        """At most `limit` pull requests to read now, as (repo key, number, repo as GitHub is
+        asked for it), in one statement: the never read first, newest first, then the longest
+        since a read. An open one is due when it was last read before `open_before`. A closed or
+        merged one is due once: never read, or read before it closed. It is also due when its row
+        still lacks the time it closed, or the merge commit, until a read taken `late` or more
+        after the merge found none (then it has none, and it is not asked again). A read that failed is due again when it was before `retry_before`, or before
+        `again_before` when GitHub did not answer for it (PR_UNANSWERED: a blip, not a refusal).
+        A pull request a sample project made up (a ticket links it with `sample` set) is never
+        due: GitHub has no such pull request. Both are told in SQL, so a row that is left out
+        never takes one of the `limit` places."""
         p, t = prs_table, tickets_table
         unfinished = or_(p.c.state.is_(None), p.c.state == "open")
         old = p.c.facts_at < open_before
+        if self.sessions_db.dialect == "sqlite":           # no interval arithmetic there
+            waited = (func.julianday(p.c.facts_at) - func.julianday(p.c.merged_at)) * 86400
+        else:
+            waited = func.extract("epoch", p.c.facts_at - p.c.merged_at)
+        given_up = and_(p.c.merge_commit.is_(None), p.c.merged_at.is_not(None),
+                        p.c.facts_at.is_not(None), waited >= late.total_seconds())
         lacks = or_(and_(p.c.state == "closed", p.c.closed_at.is_(None)),
                     and_(p.c.state == "merged",
-                         or_(p.c.merged_at.is_(None), p.c.merge_commit.is_(None))))
+                         or_(p.c.merged_at.is_(None),
+                             and_(p.c.merge_commit.is_(None), ~given_up))))
         due = or_(
             p.c.facts_at.is_(None),
-            and_(p.c.facts_error.is_not(None), p.c.facts_at < retry_before),
+            and_(p.c.facts_error.is_not(None), p.c.facts_at < case(
+                (p.c.facts_error.like(PR_UNANSWERED + "%"), again_before), else_=retry_before)),
             and_(p.c.facts_error.is_(None), or_(
                 and_(unfinished, old),
                 and_(~unfinished, or_(p.c.facts_at < p.c.merged_at,
                                       p.c.facts_at < p.c.closed_at)),
                 and_(old, lacks))))
-        q = (select(p.c.repo, p.c.number, p.c.repo_name, p.c.state, p.c.merged_at, p.c.facts_at,
-                    p.c.facts_error, p.c.merge_commit)
-             .where(due).order_by(p.c.facts_at.asc().nulls_first(),
-                                  p.c.updated_at.desc().nulls_last(), p.c.repo, p.c.number.desc()))
+        made_up = (select(literal(1))                       # the tickets_pr index: repo, number
+                   .where(t.c.pr_repo == p.c.repo, t.c.pr_number == p.c.number,
+                          cast(t.c.pr, Text).like('%"sample"%')).exists())
+        q = (select(p.c.repo, p.c.number, p.c.repo_name)
+             .where(due, ~made_up)
+             .order_by(p.c.facts_at.asc().nulls_first(), p.c.updated_at.desc().nulls_last(),
+                       p.c.repo, p.c.number.desc())
+             .limit(limit))
         with self.sessions_db.read() as conn:
-            rows = conn.execute(q).all()
-            if not rows:
-                return []
-            marked = conn.execute(select(t.c.pr_repo, cast(t.c.pr, Text).label("pr")).where(
-                t.c.pr_repo.in_(sorted({r.repo for r in rows})),    # the tickets_pr index
-                t.c.pr_number.in_(sorted({r.number for r in rows})),
-                cast(t.c.pr, Text).like('%"sample"%'))).all()
-        sample = set()
-        for x in marked:
-            try:
-                if json.loads(x.pr).get("sample"):
-                    sample.add(x.pr_repo)
-            except (ValueError, AttributeError, RecursionError):
-                continue
-        # GitHub gave a merged pull request no merge commit long after the merge: it has none
-        return [(r.repo, r.number, r.repo_name or r.repo) for r in rows
-                if r.repo not in sample
-                and not (r.state == "merged" and r.merge_commit is None and r.facts_error is None
-                         and r.merged_at is not None and r.facts_at is not None
-                         and r.facts_at - r.merged_at >= late)]
+            return [(r.repo, r.number, r.repo_name or r.repo) for r in conn.execute(q)]
 
     def pr_facts_write(self, repo: str, number: int, pr: dict, files: list[dict],
                        complete: bool, read_at) -> bool:

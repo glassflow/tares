@@ -20,11 +20,13 @@ import httpx
 
 from . import factory_github as gh
 from .envelope import now_utc
+from .factory_store import PR_UNANSWERED
 
 BATCH = 40                                  # pull requests in one query
-PASS_MOST = 300                             # a pass asks for no more, give or take one query
+PASS_MOST = 300                             # a pass asks for no more than this many
 OPEN_AFTER = timedelta(minutes=15)
-RETRY_AFTER = timedelta(hours=1)
+RETRY_AFTER = timedelta(hours=1)            # a read GitHub refused is asked again after this
+ANSWER_AGAIN = timedelta(minutes=15)        # one GitHub did not answer (a blip) is asked sooner
 MERGE_COMMIT_LATE = timedelta(hours=1)      # how long a merged one is asked again for its commit
 FILES_MOST = 1000                           # of one pull request
 WAKE_MOST = 300                             # seconds between passes, at most
@@ -143,8 +145,6 @@ async def _ask(tokens: list[tuple[str, str]], repo: str, numbers: list[int],
     refused, unanswered = "no GitHub credential on this Tares can read it (Settings, GitHub)", ""
     for tok, api in tokens:
         url = graphql_url(api)
-        if gh.held(api):                    # a limit on the REST side stops these reads too
-            return {}
         try:
             async with httpx.AsyncClient(timeout=30, transport=gh._transport,
                                          headers=gh._headers(tok)) as cx:
@@ -215,7 +215,7 @@ async def _halving(tokens, repo: str, numbers: list[int], trouble: list[str],
     if got is not None:
         return got
     if len(numbers) == 1:
-        error = f"GitHub did not answer for {repo}#{numbers[0]}"
+        error = f"{PR_UNANSWERED} {repo}#{numbers[0]}"
         return {numbers[0]: {"error": error}} if one_of_many else {}
     halves = numbers[:len(numbers) // 2], numbers[len(numbers) // 2:]
     answers = [await _ask(tokens, repo, half, trouble) for half in halves]
@@ -296,22 +296,19 @@ def _write(store, repo: str, numbers: list[int], got: dict, read_at) -> None:
 
 
 async def refresh(store, reader=read_batch, since=None) -> None:
-    """One pass over the pull requests that are due, at most PASS_MOST of them, a repository's
-    together. `reader(store, repo, numbers)` answers {number: facts or {"error": why}}."""
+    """One pass over the pull requests that are due, at most PASS_MOST of them (the store's
+    statement stops there), a repository's together. `reader(store, repo, numbers)` answers
+    {number: facts or {"error": why}}."""
     await asyncio.to_thread(store.pr_facts_rows, since)
     now = now_utc()
     due = await asyncio.to_thread(store.pr_facts_due, now - OPEN_AFTER, now - RETRY_AFTER,
-                                  MERGE_COMMIT_LATE)
+                                  now - ANSWER_AGAIN, MERGE_COMMIT_LATE, PASS_MOST)
     repos: dict[str, tuple[str, list[int]]] = {}
     for repo, number, name in due:
         repos.setdefault(repo, (name, []))[1].append(number)
-    asked = 0
     for repo, (name, numbers) in repos.items():
         for i in range(0, len(numbers), BATCH):
-            if asked >= PASS_MOST:
-                return
             some = numbers[i:i + BATCH]
-            asked += len(some)
             read_at = now_utc()                 # before the call: what it saw is no newer
             try:
                 got = await reader(store, name, some) or {}

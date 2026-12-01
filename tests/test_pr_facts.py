@@ -3,14 +3,14 @@ the Report figures made from them (report.pr_figures).
 
 Checked here, with a fake reader: which pull requests get a row and which are due (a new one once,
 an open one again after 15 minutes, a closed one once after it closed, a failed one after an hour),
-that a pass is bounded, that a later pass reads no more on a larger store, and what is written (the facts, the merge commit, the files, never an older
+that a pass is bounded and takes only rows it can read, that a later pass reads no more on a larger store, and what is written (the facts, the merge commit, the files, never an older
 fact over a newer one). With a fake GitHub behind factory_github's transport: the GraphQL reader's
 batches of 40, its pages of files, what a rate limit and a repository nobody can read look like.
 Then the Report's pull request figures and its last-read line, from the table with no GitHub call,
 and the daemon's loop. GitHub is never called.
 
 Run: python tests/test_pr_facts.py [section ...]
-(rows due bounded reads written reader figures loop)
+(rows due bounded limited reads written reader figures loop)
 """
 import asyncio
 import contextlib
@@ -352,7 +352,7 @@ async def bounded():
         with Clock():
             first = await hub.asked(store)
             sizes = [len(some) for _, some in hub.calls]
-            ck("a pass asks for 300, give or take one query", 300 <= len(first) < 340, len(first))
+            ck("a pass asks for 300", len(first) == 300, len(first))
             ck("40 to a query", max(sizes) == 40, sizes)
             ck("the never read go before the longest since a read", not set(first) & set(old),
                sorted(set(first) & set(old)))
@@ -360,6 +360,65 @@ async def bounded():
             second = await hub.asked(store)
             ck("the next pass takes the rest", sorted(first + second) == sorted(never + old),
                (len(first), len(second)))
+
+
+# ── a pass takes only rows it can read ────────────────────────────────────────
+async def limited():
+    print("== a pass takes only rows it can read ==")
+    SAMPLE = "example-org/sample"
+    async with cell() as (store, _):
+        uid = project(store, "uc_limited")
+        for n in range(1, 31):              # a sample project's pull requests, never read
+            tid = store.create_ticket(uid, "tares", f"s{n}", repo=SAMPLE)
+            store.update_ticket(tid, pr={"url": f"https://github.com/{SAMPLE}/pull/{n}", "number": n,
+                                         "repo": SAMPLE, "state": "open", "sample": True})
+        add_rows(store,
+                 *[{"number": n, "repo": SAMPLE, "updated_at": T0} for n in range(1, 31)
+                   if not row(store, n, SAMPLE)],
+                 # merged an hour and more before they were read, with no merge commit: given up
+                 *[{"number": n, "state": "merged", "merged_at": T0 - DAY, "facts_at": T0 - DAY + 2 * HOUR,
+                    "updated_at": T0} for n in range(201, 231)],
+                 *[{"number": n, "updated_at": T0 - DAY + timedelta(seconds=n)} for n in range(101, 106)])
+        now = T0 + 3 * DAY
+
+        def due_now(limit):
+            return [n for _, n, _ in store.pr_facts_due(now - 15 * MIN, now - HOUR, now - 15 * MIN,
+                                                        HOUR, limit)]
+
+        ck("a sample project's pull requests and the given up take none of the places",
+           due_now(5) == [105, 104, 103, 102, 101], due_now(5))
+        ck("the limit is the number of rows the statement returns",
+           due_now(3) == [105, 104, 103] and len(due_now(1000)) == 5, (due_now(3), due_now(1000)))
+        ck("a sample pull request is never due, however many places there are",
+           not [n for n in due_now(1000) if n < 100], due_now(1000))
+
+    async with cell() as (store, _):
+        add_rows(store,
+                 {"number": 1, "state": "merged", "merged_at": T0, "facts_at": T0 + 30 * MIN,
+                  "facts_error": "GitHub did not answer for example-org/web#1"},
+                 {"number": 2, "state": "open", "facts_at": T0 + 30 * MIN,
+                  "facts_error": "GitHub answered 404"},
+                 {"number": 3, "state": "merged", "merged_at": T0, "facts_at": T0 + 30 * MIN})
+        got = {}
+        for label, at in (("soon", T0 + 40 * MIN), ("mid", T0 + 50 * MIN), ("later", T0 + 100 * MIN)):
+            got[label] = sorted(n for _, n, _ in store.pr_facts_due(
+                at - 15 * MIN, at - HOUR, at - 15 * MIN, HOUR, 10))
+        ck("one GitHub did not answer for is asked again after 15 minutes, a refusal after an hour",
+           got == {"soon": [], "mid": [1, 3], "later": [1, 2, 3]}, got)
+
+    async with cell() as (store, _):
+        uid = project(store, "uc_chunks")
+        tid = store.create_ticket(uid, "tares", "t", repo=REPO)
+        for n in range(1, 1201):
+            store.merge_queue_add(REPO, "main", n, "a" * 40, tid, uid)
+        with statements(store) as seen:
+            made = store.pr_facts_rows()
+        most = max(len(p) for text, p in seen if text.startswith("SELECT"))
+        ck("the first pass names 1200 pull requests and makes them all",
+           made == 1200 and bool(row(store, 1)) and bool(row(store, 1200)), made)
+        ck("no statement carries more than 500 values in an IN list",
+           most <= 502, most)
+        ck("a second pass makes none", store.pr_facts_rows() == 0)
 
 
 # ── what a pass reads ─────────────────────────────────────────────────────────
@@ -421,9 +480,14 @@ async def reads():
        rounds and all("reviews.reviewed_at >=" in s for s in rounds), rounds)
     ck("it reads the merge queue rows changed since the last pass, not all of them",
        queued and all("merge_queue.updated_at >=" in s for s in queued), queued)
-    ck("it asks the tickets only about the pull requests that are due",
-       linked and all("tickets.pr_number IN" in s and "tickets.pr_repo IN" in s
-                      and len(p) < 10 for s, p in linked), linked)
+    chosen = [s for s, _ in selects if s.startswith("SELECT pull_requests.repo, pull_requests.number, "
+                                                    "pull_requests.repo_name FROM pull_requests")]
+    ck("the pull requests due come from one statement, which stops at the limit and leaves out the "
+       "sample ones itself",
+       len(chosen) == 1 and " LIMIT " in chosen[0]
+       and re.search(r"NOT \(EXISTS \(SELECT \S+ AS anon_1 FROM tickets WHERE tickets\.pr_repo = pull_requests\.repo "
+                     r"AND tickets\.pr_number = pull_requests\.number", chosen[0])
+       and not [x for x, _ in linked if x not in chosen], (chosen, linked))
 
     async with cell() as (store, _):
         uid = project(store, "uc_since")
@@ -803,10 +867,6 @@ async def reader():
         ck("GraphQL's remaining calls never count as the REST API's",
            factory_github.rate_remaining == before and not factory_github.rate_low(),
            factory_github.rate_remaining)
-        calls = github()
-        factory_github.hold(factory_github.API, 60)
-        got = await read(store, name, [1])
-        ck("a hold on the REST API stops these reads too", got == {} and calls == [], (got, len(calls)))
 
         with Clock():
             add_rows(store, {"number": 1})
@@ -1041,7 +1101,7 @@ async def loop():
 
 
 async def main():
-    for section in (rows, due, bounded, reads, written, reader, figures, loop):
+    for section in (rows, due, bounded, limited, reads, written, reader, figures, loop):
         if sys.argv[1:] and section.__name__ not in sys.argv[1:]:
             continue
         try:
