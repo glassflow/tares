@@ -163,12 +163,12 @@ ROWS = {"crew": "none", "crew_person": "none", "crew_all": "none", "crew_rules":
 ENTRIES_PER_STATION = 3
 
 # The tables a Crew page read may name, and nothing else (TR-1859): the person dropdown reads the crews and
-# the people; the Autonomy tab reads the settings (the cell's default and the chosen person's own) and, for
-# another person, their name; the caller's key is every route's.
+# the people; the Autonomy tab chooses its person by the dropdown's rule (the same crews and people) and
+# reads the settings (the cell's default and the chosen person's own); the caller's key is every route's.
 ONLY_TABLES = {"crew_people": {"api_keys", "crews", "people"},
-               "crew_autonomy": {"api_keys", "people", "settings"},
-               "crew_autonomy_person": {"api_keys", "people", "settings"},
-               "crew_autonomy_team": {"api_keys", "people", "settings"}}
+               "crew_autonomy": {"api_keys", "crews", "people", "settings"},
+               "crew_autonomy_person": {"api_keys", "crews", "people", "settings"},
+               "crew_autonomy_team": {"api_keys", "crews", "people", "settings"}}
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
 _IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
@@ -259,12 +259,12 @@ BUDGET: dict = {
     "crew_all": (14, 14),
     "crew_open": (9, 9),
     "crew_rules": (4, 4),
-    # TR-1859: the person dropdown above the tabs reads the crews and people; the Autonomy tab only the
-    # settings, and another person's name
+    # TR-1859: the person dropdown above the tabs reads the crews and people; the Autonomy tab the same,
+    # to choose its person by the dropdown's rule, and the settings
     "crew_people": (3, 3),
-    "crew_autonomy": (2, 2),
-    "crew_autonomy_person": (3, 3),
-    "crew_autonomy_team": (2, 2),
+    "crew_autonomy": (4, 4),
+    "crew_autonomy_person": (4, 4),
+    "crew_autonomy_team": (4, 4),
     "crew_member": (11, 13),
     "crew_tool": (10, 12),
     "docs": (5, 5),

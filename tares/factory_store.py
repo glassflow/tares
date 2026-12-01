@@ -927,12 +927,16 @@ class FactoryStore:
                 self._station_reported(conn, session, station, crew_id, new)
 
     def _station_reported(self, conn, session: str, station: str, crew_id: str, new: bool) -> None:
-        """A station's session reported in (TR-1856). Its crew runs again unless that session has ended,
-        and a session reporting for the first time takes over the open tickets its station holds in that
-        crew, so the Crew page finds them by crew and session."""
+        """A station's session reported in (TR-1856). Its crew runs again when that session is the
+        station's newest and has not ended, and a session reporting for the first time takes over the
+        open tickets its station holds in that crew, so the Crew page finds them by crew and session."""
         cr, st, tk = crews_table, session_states, tickets_table
+        nw = session_stations.alias("newest")
+        newest = (select(nw.c.session).where(nw.c.crew_id == crew_id, nw.c.station == station,
+                                             nw.c.seen_at.is_not(None))
+                  .order_by(nw.c.seen_at.desc()).limit(1).scalar_subquery())
         conn.execute(update(cr).where(
-            cr.c.id == crew_id, cr.c.ended_at.is_not(None),
+            cr.c.id == crew_id, cr.c.ended_at.is_not(None), newest == session,
             ~select(st.c.session).where(st.c.session == session, st.c.state.in_(ENDED_STATES)).exists())
             .values(ended_at=None))
         if new:
@@ -1375,35 +1379,39 @@ class FactoryStore:
                                     "context_asked_at": mt.context_asked_at} if mt else None)})
         return out
 
-    def crew_all_ended(self, crew_id: str) -> bool:
-        """Every station of the crew has ended its newest session (TR-1856): one session_stations row per
-        station name, as crew_heads reads them. False for a crew with no station."""
-        st = session_states
-        with self.sessions_db.read() as conn:
-            ids = [h["session"] for h in self._crew_head_rows(conn, crew_id) if h["session"]]
-            if not ids:
-                return False
-            states = dict(conn.execute(select(st.c.session, st.c.state).where(st.c.session.in_(ids))).all())
-        return all(states.get(x) in ENDED_STATES for x in ids)
-
-    def crew_after_state(self, session: str, state: str, at) -> None:
-        """A session's state was written (TR-1856). A station's session that ended may have been its
-        crew's last one running: the crew is marked ended then, at `at`. Any other state means the crew
-        runs, so its mark goes."""
-        ss, cr = session_stations, crews_table
-        with self.sessions_db.read() as conn:
-            crew_id = conn.execute(select(ss.c.crew_id).where(ss.c.session == session)).scalar()
-        if not crew_id:
-            return
+    def _crew_after_state(self, conn, session: str, state: str, at) -> None:
+        """A session's state was written, on `conn`, in the transaction that wrote it (TR-1856). A
+        station's session that ended may have been its crew's last one running: the crew is marked ended
+        then, at `at`, by one statement that marks it only while no station's newest session still runs
+        (the walk of `_crew_station_names`, one index entry and one state per station name): the one
+        place the rule "a crew is ended when every station's newest session is" is decided. Any other
+        state of a station's newest session means the crew runs: one statement clears the mark where
+        there is one; a late line of an older session leaves it. A session of no crew changes nothing."""
+        ss, cr, st = session_stations, crews_table, session_states
+        crew = select(ss.c.crew_id).where(ss.c.session == session).scalar_subquery()
         if state not in ENDED_STATES:
-            with self.sessions_db.begin() as conn:
-                conn.execute(update(cr).where(cr.c.id == crew_id, cr.c.ended_at.is_not(None))
-                             .values(ended_at=None))
+            # only the station's newest session brings the crew back: a late line of an older one does
+            # not (the same index lookup as below)
+            me = session_stations.alias("me")
+            nw = session_stations.alias("newest")
+            station = select(me.c.station).where(me.c.session == session).scalar_subquery()
+            newest = (select(nw.c.session).where(nw.c.crew_id == crew, nw.c.station == station,
+                                                 nw.c.seen_at.is_not(None))
+                      .order_by(nw.c.seen_at.desc()).limit(1).scalar_subquery())
+            conn.execute(update(cr).where(cr.c.id == crew, cr.c.ended_at.is_not(None), newest == session)
+                         .values(ended_at=None))
             return
-        if self.crew_all_ended(crew_id):
-            with self.sessions_db.begin() as conn:
-                conn.execute(update(cr).where(cr.c.id == crew_id, cr.c.ended_at.is_(None))
-                             .values(ended_at=at or now_utc()))
+        names = self._crew_station_names(crew)
+        nw = session_stations.alias("newest")
+        newest = (select(nw.c.session).where(nw.c.crew_id == crew, nw.c.station == names.c.station,
+                                             nw.c.seen_at.is_not(None))
+                  .order_by(nw.c.seen_at.desc()).limit(1).correlate(names).scalar_subquery())
+        its_state = select(st.c.state).where(st.c.session == newest).correlate(names).scalar_subquery()
+        running = (select(literal(1)).select_from(names)
+                   .where(names.c.station.is_not(None),
+                          func.coalesce(its_state, type_coerce(literal(""), Text)).not_in(ENDED_STATES)))
+        conn.execute(update(cr).where(cr.c.id == crew, cr.c.ended_at.is_(None), ~running.exists())
+                     .values(ended_at=at or now_utc()))
 
     def crew_named(self, person_id: str, name: str, machine: str) -> str | None:
         """The id of the crew (person, name, machine), as resolve_crew files a station line under it, or

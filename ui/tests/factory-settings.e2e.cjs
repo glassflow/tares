@@ -736,7 +736,19 @@ const until = async (fn, tries = 40) => {
       ck("not an admin: it is not told to try again", !/try again|did not load/i.test(await p.getByTestId("factory-settings-refused").innerText()));
       await checkWords(p, ck, "read key");
       await shot(p, "live-readonly-1440.png");
+      // How it works moved to the Crew page (TR-1859): its old addresses go there for a key Settings refuses too
+      for (const address of ["/settings?tab=crew", "/settings#crew"]) {
+        await p.goto(`${BASE}${address}`, { waitUntil: "load" });
+        await p.getByTestId("crew-autonomy").waitFor();
+        ck(`not an admin: ${address} opens the Crew page's Autonomy tab`, new URL(p.url()).pathname === "/crew"
+           && new URL(p.url()).search === "?tab=autonomy" && (await p.getByTestId("settings-admin-only").count()) === 0, p.url());
+      }
       await n.ctx.close();
+      const sm = await newPage(1440, { sampleFlag: true });
+      await sm.page.goto(`${BASE}/settings?sample=busy&tab=crew`, { waitUntil: "load" });
+      await sm.page.getByTestId("crew-autonomy").waitFor();
+      ck("the old address keeps its sample on the way", new URL(sm.page.url()).search === "?sample=busy&tab=autonomy", sm.page.url());
+      await sm.ctx.close();
     }
 
     // 12. narrow

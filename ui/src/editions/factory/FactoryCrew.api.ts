@@ -76,9 +76,9 @@ export interface CrewOpened {
   builders: CrewBuilders[];
   /** Every member not ended is quiet. */
   all_quiet: boolean;
-  /** The viewer may mark the whole crew ended: then `to_end` names the stations that ends. */
+  /** Every station not ended is quiet, those the viewer does not see and the helpers included, and the
+   *  viewer may mark the whole crew ended (POST /api/factory/crew/{id}/end). */
   can_end: boolean;
-  to_end: string[];
   now: string;
 }
 
@@ -131,6 +131,8 @@ export interface CrewPage {
   mine: boolean;
   crews_total: number;
   crews: CrewLine[];
+  /** The crew a link named (`?crew=<id>`), for the page to open; null without one. */
+  open_crew?: string | null;
   /** How many rule proposals are open, for the Rules tab's name. */
   rules_open: number;
   /** A sentence while the plan's limits press on the crew, else null. */
@@ -156,6 +158,8 @@ export interface CrewAutonomy {
   /** Why the controls are off ("Only an admin can change these."), or null. */
   read_only: string | null;
   can_change: boolean;
+  /** What the team's ceiling forbids the reader's own settings, each a sentence, or null. */
+  locked?: { merge_on_its_own: string | null; second_check_off: string | null };
   how_far: { value: Autonomy; releases: boolean };
   release_profile: boolean;
   releases_text: string;
@@ -207,24 +211,37 @@ export interface MemberDetail {
   conversation_from?: number;
 }
 
-export const factoryCrewPeople = (person?: string) =>
-  request<CrewPeople>(`/api/factory/crew/people${person ? `?person=${encodeURIComponent(person)}` : ""}`);
+/** `?person=` and `?crew=` (a link to one crew), as the page's address holds them. */
+const whoseQ = (person?: string, crew?: string) => {
+  const q = new URLSearchParams();
+  if (person) q.set("person", person);
+  if (crew) q.set("crew", crew);
+  const qs = q.toString();
+  return qs ? `?${qs}` : "";
+};
 
-export const factoryCrewAutonomy = (person?: string) =>
-  request<CrewAutonomy>(`/api/factory/crew/autonomy${person ? `?person=${encodeURIComponent(person)}` : ""}`);
+export const factoryCrewPeople = (person?: string, crew?: string) =>
+  request<CrewPeople>(`/api/factory/crew/people${whoseQ(person, crew)}`);
+
+export const factoryCrewAutonomy = (person?: string, crew?: string) =>
+  request<CrewAutonomy>(`/api/factory/crew/autonomy${whoseQ(person, crew)}`);
 
 /** Saves the reader's own crew settings (all their crews), or, for an admin, the team's ceiling. */
 export const changeAutonomy = (whose: "mine" | "team", change: AutonomyChange) =>
   request<unknown>(whose === "team" ? "/api/crew/settings/team" : "/api/crew/settings",
                    { method: "PUT", body: JSON.stringify(change) });
 
-export const factoryCrew = (person?: string) =>
-  request<CrewPage>(`/api/factory/crew${person ? `?person=${encodeURIComponent(person)}` : ""}`);
+export const factoryCrew = (person?: string, crew?: string) =>
+  request<CrewPage>(`/api/factory/crew${whoseQ(person, crew)}`);
 
 /** One crew's members, read when its line is opened. */
 export const factoryCrewOpened = (id: string) => request<CrewOpened>(`/api/factory/crew/${encodeURIComponent(id)}`);
 
 export const factoryCrewRules = () => request<CrewRules>("/api/factory/crew/rules");
+
+/** Marks every station of a quiet crew ended, the ones the viewer does not see included. */
+export const endCrew = (crew: string) =>
+  request<CrewOpened>(`/api/factory/crew/${encodeURIComponent(crew)}/end`, { method: "POST", body: "{}" });
 
 /** Marks a quiet member's session ended (POST /api/crew/{station}/end); its next line turns it back. */
 export const markEnded = (station: string, crew: string) =>

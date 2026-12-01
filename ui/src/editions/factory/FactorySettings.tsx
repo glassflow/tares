@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { api, ApiError } from "../../api";
 import { licenceWordsOn, slugFromHost, useCloud, useWorkspaceOverview } from "../../cloud";
@@ -301,11 +301,6 @@ function SettingsPage() {
     q.set("step", toIntegrations);
     navigate(`/integrations?${q}`, { replace: true });
   }, [toIntegrations, navigate, loc.search]);
-  // How it works is the Crew page's Autonomy tab now (TR-1859): its old addresses go there
-  const toAutonomy = movedToCrew(loc.search, loc.hash);
-  React.useEffect(() => {
-    if (toAutonomy) navigate("/crew?tab=autonomy", { replace: true });
-  }, [toAutonomy, navigate]);
   const { data, error, reload } = usePagePolling<SettingsPage>(() => (sample ? sampleLoad(sample) : factorySettings()), POLL_MS);
 
   // What a cell has decides what the sidebar lists: Tares Cloud has General, a self-hosted cell has
@@ -408,10 +403,21 @@ export default function FactorySettings() {
   return <SettingsGate />;
 }
 
-// A key that can only read is refused by the cell, so the page does not ask.
+/** The Crew page's Autonomy tab, for an old address of How it works (TR-1859), with a sample kept. */
+function autonomyAddress(search: string): string {
+  const q = new URLSearchParams();
+  const sample = new URLSearchParams(search).get("sample");
+  if (sample) q.set("sample", sample);
+  q.set("tab", "autonomy");
+  return `/crew?${q}`;
+}
+
+// A key that can only read is refused by the cell, so the page does not ask. How it works moved to the
+// Crew page (TR-1859): its old addresses go there first, for every key, the ones Settings refuses too.
 function SettingsGate() {
   const refused = useSettingsRefused(isSample(useSample()));
   const { search, hash } = useLocation();
+  if (movedToCrew(search, hash)) return <Navigate to={autonomyAddress(search)} replace />;
   if (!refused) return <SettingsPage />;
   // The licence is the one thing a person with such a key may still look at.
   if (settingFrom(search, hash) === "licence") return <div className="grid gap-3"><SettingsBack /><LicencePanel /></div>;
