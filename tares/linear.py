@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 
 import httpx
 
+from . import milestone_targets
 from . import team as team_mod
 from .envelope import Envelope, now_utc
 
@@ -360,7 +361,7 @@ _ISSUES = """query($id: String!, $after: String) {
 _MILESTONES = """query($id: String!, $after: String) {
   project(id: $id) {
     projectMilestones(first: 100, after: $after) {
-      nodes { id name description sortOrder }
+      nodes { id name description sortOrder targetDate }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -522,10 +523,10 @@ async def sync_project(store, uid: str) -> list[Envelope]:
 
 
 def _sync_milestones(store, uid: str, milestones: list[dict]) -> dict[str, str]:
-    """Linear's project milestones mirrored on the project (name and order from Linear; goal
-    from its description until someone writes one on Tares; checks always Tares's). A milestone
-    gone from Linear goes here too, its tickets keep going without one. Returns {Linear id:
-    milestone id}."""
+    """Linear's project milestones mirrored on the project (name, order and target date from
+    Linear; goal from its description until someone writes one on Tares; checks always Tares's).
+    A milestone gone from Linear goes here too, its tickets keep going without one. Returns
+    {Linear id: milestone id}."""
     have = {m["external_id"]: m for m in store.list_milestones(uid) if m["owner"] == "linear"}
     ids: dict[str, str] = {}
     for lm in milestones:
@@ -550,6 +551,12 @@ def _sync_milestones(store, uid: str, milestones: list[dict]) -> dict[str, str]:
             store.update_milestone(cur["id"], name=name)   # a rename onto another's name waits
         if cur["position"] != pos:
             store.update_milestone(cur["id"], position=pos)
+    # every mirrored row, the new and the adopted ones too, takes Linear's date, none included
+    held = {m["id"]: m["target"] for m in store.list_milestones(uid)}
+    for lm in milestones:
+        day = milestone_targets.from_tracker(lm.get("targetDate"), f"Linear milestone {lm['id']}")
+        if held.get(ids[lm["id"]]) != day:
+            store.update_milestone(ids[lm["id"]], target=day)
     for ext, cur in have.items():
         if ext not in ids:
             store.delete_milestone(cur["id"])

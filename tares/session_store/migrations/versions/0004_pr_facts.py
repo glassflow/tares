@@ -5,13 +5,13 @@ every row there is, and the table `pull_request_files`. The facts pass (pr_facts
 each pull request there is gets one read after this revision.
 
 Revision ID: 0004_pr_facts
-Revises: 0002_rc1_stores
+Revises: 0003_milestone_target
 """
 from alembic import op
 import sqlalchemy as sa
 
 revision = "0004_pr_facts"
-down_revision = "0002_rc1_stores"
+down_revision = "0003_milestone_target"
 branch_labels = None
 depends_on = None
 

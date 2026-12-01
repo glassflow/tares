@@ -370,14 +370,34 @@ def _req(url: str, token: str, method: str = "GET", body: dict | None = None):
         return json.loads(r.read() or b"{}")
 
 
-def missing_settings(s: dict) -> list[str]:
-    """The settings the person has to choose (the release ones only with a releaser)."""
-    out = [k for k in ("autonomy", "releaser", "challenger", "builders_max") if s.get(k) is None]
+def missing_settings(s: dict, codex: bool = False) -> list[str]:
+    """The settings the person has to choose (the release ones only with a releaser). A crew on Codex (`codex`)
+    is not asked for the challenger, which no Codex station runs (TR-1853)."""
+    out = [k for k in ("autonomy", "releaser", "challenger", "builders_max")
+           if s.get(k) is None and not (k == "challenger" and codex)]
     if s.get("autonomy") not in (None, "L3-review", "L4-ship") and "autonomy" not in out:
         out.insert(0, "autonomy")   # a level the crew no longer has
     if s.get("releaser") and s.get("release_profile") is None:
         out.append("release_profile")
     return out
+
+
+def crew_runtime(tares: str, token: str, home: Path) -> str:
+    """The runtime the crew of `home` runs on, or will, as `crew up` decides it (proc.planned_runtime): the one
+    its recorded stations were started on, else the cell's runtime slot. "" when neither says."""
+    from .crew.launch import crew_runtime as recorded   # here: the crew's launch code is heavier than the box
+    from .crew.paths import CrewPaths
+    have = recorded(CrewPaths.at(home))
+    if have:
+        return have
+    try:
+        doc = _req(f"{tares}/api/factory/integrations/effective", token)
+    except (urllib.error.URLError, OSError, ValueError):
+        return ""
+    for row in (doc.get("slots") if isinstance(doc, dict) else None) or []:
+        if isinstance(row, dict) and row.get("slot") == "runtime":
+            return str(row.get("integration") or "")
+    return ""
 
 
 def _team_line(tares: str, token: str, settings: dict) -> str:
@@ -445,9 +465,15 @@ def setup(tares: str, token: str, home: Path, claude: str) -> bool:
         settings = _req(f"{tares}/api/crew/settings", token)
     except (urllib.error.URLError, OSError, ValueError):
         return True
-    if not ask_trust(home, claude):
+    # A crew on Codex loads nothing of Claude Code's, so Claude Code is not asked to trust its folder, and it is
+    # not asked for the challenger, which no Codex station runs (TR-1853). When its team requires one, crew up
+    # refuses the crew before it asks anything and says why: nothing is asked here either.
+    codex = crew_runtime(tares, token, home) == "codex"
+    if codex and "challenger" in (settings.get("team_requires") or []):
+        return True
+    if not codex and not ask_trust(home, claude):
         return False
-    missing = missing_settings(settings)
+    missing = missing_settings(settings, codex=codex)
     if not missing:
         return True
     print("\n Setting up your crew. Asked once, saved on Tares.\n")

@@ -28,7 +28,7 @@ from tares.store import Store, StoreUnavailable  # noqa: E402
 
 PG = os.environ.get("TARES_TEST_PG")
 HEAD = "0004_pr_facts"            # the newest revision: tests that count revisions move with it
-REVISIONS = 3                     # 0001_baseline, 0002_rc1_stores and 0004_pr_facts
+REVISIONS = 4                     # 0001_baseline, 0002_rc1_stores, 0003_milestone_target and 0004_pr_facts
 FAILS = []
 
 
