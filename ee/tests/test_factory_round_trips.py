@@ -275,10 +275,11 @@ BUDGET: dict = {
     # stations' newest sessions by index; the Rules tab reads the open proposals. TR-1858: no standup line,
     # so no ticket history, tickets, milestones, hand-overs or desk (14 before). TR-1857: the plan is the person's
     # one saved reading and their crews' hourly totals, the same count as the search and the join it replaces;
-    # All crews of more than one person reads no plan (9 before)
+    # All crews of more than one person reads no plan, only the caller's own pacing when the caller has crews
+    # among them: their settings and their one saved reading (9 before)
     "crew": (9, 9),
     "crew_person": (9, 9),
-    "crew_all": (6, 6),
+    "crew_all": (8, 8),
     "crew_open": (9, 9),
     "crew_rules": (4, 4),
     # TR-1859: the person dropdown above the tabs reads the crews and people; the Autonomy tab only the
