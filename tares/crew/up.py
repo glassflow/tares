@@ -36,6 +36,9 @@ Differences from the old bash crew (each one a decision, none an accident):
     settings. The box and the contract do the same.
  7. The contract refuses an answer for a question that is not outstanding, an unknown answer, and any
     invalid answer, and saves nothing in that case. The prompts re-ask instead.
+ 8. A crew on Codex is not asked for the challenger, which no Codex station runs (TR-1853, codex_challenger): a
+    person's own setting that turns it on is said once before the stations start, and a team that requires it
+    stops `crew up` before anything is asked or started.
 """
 from __future__ import annotations
 
@@ -49,7 +52,7 @@ import time
 from pathlib import Path
 
 from ..words import team_choices
-from . import contract, doctor_lsp, jsonrun, state
+from . import codex_challenger, contract, doctor_lsp, jsonrun, state
 from . import watch as watch_mod
 from .client import (TaresClient, TaresHTTPError, looser_than_team, settings_defaults, settings_missing,
                      team_settings)
@@ -261,6 +264,7 @@ class Up:
         self.input_ended = False
         self._asked_over: dict = {}   # the settings the outstanding questions were made from
         self._kit = None
+        self.codex = None             # is the crew on Codex? None until asked (on_codex)
 
     def say(self, msg: str) -> None:
         _err(f"{ME}: {msg}\n")
@@ -274,6 +278,15 @@ class Up:
         except CrewError:
             rows = []
         return doctor_lsp.offer(doctor_lsp.missing(rows, plugins, self.env), self.assume_yes, claude_path, say=self.say)
+
+    def on_codex(self) -> bool:
+        """Is this crew on Codex: its recorded stations', else the cell's runtime slot (proc.planned_runtime)?
+        Setup does not ask a Codex crew for the challenger, which no Codex station runs (TR-1853)."""
+        if self.codex is None:
+            from . import proc
+            from .codex import RUNTIME
+            self.codex = proc.planned_runtime(self.client) == RUNTIME
+        return self.codex
 
     @property
     def kit(self) -> str:
@@ -442,7 +455,7 @@ class Up:
 
     def ensure_settings(self) -> None:
         raw = self.client.settings_raw()
-        missing = settings_missing(raw)
+        missing = settings_missing(raw, codex=self.on_codex())
         if not missing:
             return
         self.ask_settings(missing, raw)
@@ -565,7 +578,7 @@ class Up:
                                      text="More than one person works on this Tares. What should this crew be called, so it is "
                                           "told apart from the crews of the others (and from yours on another machine)?"))
         self._asked_over = self.client.settings_raw()
-        missing = settings_missing(self._asked_over)
+        missing = settings_missing(self._asked_over, codex=self.on_codex())
         shipping_done = False
         for k in missing:
             if k == "releaser":
@@ -769,6 +782,10 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | Non
     c.need_capability("integrations")
     c.need_capability("merge_queue")
     c.require_mcp()
+    up.codex = on_codex
+    # No challenger runs on a Codex crew (TR-1853): a team that requires one stops the crew here, before a
+    # question is asked or a station started; a person's own setting is said once, before the stations start.
+    challenger_note = codex_challenger.check(c, c.settings_raw()) if on_codex else ""
     if json_mode:
         ids = [q["id"] for q in up.outstanding()]
         if ids:
@@ -794,6 +811,8 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | Non
         up.lsp_offer(claude)
     if not roles:
         roles = c.crew_roles()
+    if challenger_note:
+        up.say(challenger_note)
     code = start_stations(c, env, roles, claude or None, platform)
     if code:
         return code
