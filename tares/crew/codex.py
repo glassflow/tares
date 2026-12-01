@@ -166,6 +166,10 @@ MODE_KEYS = (("personal_access_token", "personalAccessToken"), ("bedrock_api_key
              ("bedrock_access_keys", "bedrockAccessKeys"), ("OPENAI_API_KEY", "apikey"))
 _MODE_NAME = re.compile(r"[A-Za-z]{1,40}")
 LOGIN_RUN = "Run `codex login` and sign in with ChatGPT, then run this again."
+# Codex 0.171.0 also signs in from the environment, ahead of the login file: the app-server takes CODEX_ACCESS_TOKEN
+# (a personal access token or an agent identity) over auth.json. A station does not get it (start): it runs on the
+# sign-in check_login read. The app-server reads no API key from the environment (CODEX_API_KEY is `codex exec`'s).
+LOGIN_ENV = ("CODEX_ACCESS_TOKEN",)
 
 
 def login_mode(login: Path) -> tuple:
@@ -516,6 +520,8 @@ def start(client, station: str, plan: dict, cwd: str, prompt: str, row: dict, *,
 
     env = {k: v for k, v in os.environ.items() if k not in drop_env}
     env.update({k: str(v) for k, v in plan["env"].items()})
+    for k in LOGIN_ENV:   # Codex would sign in with it ahead of the login file (TR-1854)
+        env.pop(k, None)
     log = paths.station_file(station, "codex.log")
     fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
