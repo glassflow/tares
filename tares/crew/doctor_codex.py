@@ -3,7 +3,8 @@
 A crew on Codex is asked for what its stations start on and run with, and never for `claude`:
 
   the machine   the `codex` program, its version against the oldest one a station starts on
-                (codex.TESTED_VERSION), the person's login file, and the kit's guard (`hooks/guard.py`
+                (codex.TESTED_VERSION), the person's login file and that it holds a ChatGPT sign-in
+                (codex.check_login, the check a start makes), and the kit's guard (`hooks/guard.py`
                 under the plugin root, which `tares hook codex-guard` loads) with a `tares` on PATH to
                 run it;
   a station     the app-server it runs on and its Codex version; its own Codex folder (the owner's
@@ -64,13 +65,12 @@ def machine(env: dict) -> tuple:
                              f"use Codex {cx._dotted(cx.TESTED_VERSION)}, or check the stations on this one"))
             else:
                 rows.append(("ok", "codex", f"codex: {path} ({version})", ""))
-    login = cx.person_login(env)
-    if login.is_file():
-        rows.append(("ok", "codex_login", f"Codex login: {login}", ""))
+    try:
+        login = cx.check_login(env)   # the check `crew up` and a station's start make
+    except CrewError as e:
+        rows.append(("fix", "codex_login", e.message, "codex login"))
     else:
-        rows.append(("fix", "codex_login", f"no Codex login at {login}: a station runs on the login of the person who "
-                     "starts it (a login kept in the system keyring, or an API key in the environment, is not used "
-                     "by a station yet)", "codex login"))
+        rows.append(("ok", "codex_login", f"Codex login: {login} (a ChatGPT sign-in)", ""))
     return rows, version
 
 

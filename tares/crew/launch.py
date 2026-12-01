@@ -928,7 +928,8 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
 
     A launch for the Codex runtime starts the station's own app-server instead (tares.crew.codex.start) and
     hands it the prompt as a turn, on the conversation `resume` names or on a new one. No `claude` is looked
-    for."""
+    for. A person's Codex login that is not a ChatGPT sign-in stops it before any file of the station is written
+    (codex.check_login)."""
     paths = client.paths
     check_model(model, station)
     # The grants it starts with, read before its settings are written: one that lands in between costs
@@ -940,6 +941,8 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
     except CrewError:  # bash: the die runs in a subshell, so it only leaves no fingerprint
         grants = gsum = ""
     plan = launch_plan(client, station, role, parent, project, repo, model, effort)
+    if plan.get("runtime") == cx.RUNTIME:
+        cx.check_login(client.env)   # a login no station runs on stops here, before any file of the station is written
     settings = write_settings(client, station, role, parent, project, repo, plan)
     if plan.get("runtime") == cx.RUNTIME:
         kd = kit_dir(client)

@@ -10,9 +10,15 @@ troubleshooting.
 | | |
 | -- | -- |
 | Codex CLI | 0.171.0, the version the crew was tested on. An older one is refused at a station's start; a newer one starts with a note. |
-| Codex login | The login file `codex login` writes (`~/.codex/auth.json`, or `$CODEX_HOME/auth.json`). A login kept in the system keyring and an API key in the environment are not supported yet. |
+| Codex login | A ChatGPT sign-in, saved in the login file `codex login` writes (`~/.codex/auth.json`, or `$CODEX_HOME/auth.json`). An API key (`codex login --with-api-key`), an access token (`codex login --with-access-token`), a login kept in the system keyring and an API key in the environment are not supported. |
 | Platforms | Measured on macOS (arm64). Linux has not been run end to end. Windows cannot run a Codex station: a station listens on a Unix socket. |
 | Runtime per crew | A crew keeps the runtime it was started on. A crew whose stations recorded no runtime is on Claude Code. |
+
+`crew up`, each station's start and `tares factory doctor` check the login file. Tares reads one value from it,
+`auth_mode`, and accepts `chatgpt` only. A file without `auth_mode` (one an older Codex wrote, or an access token)
+is read as Codex 0.171.0 reads it: by which of its keys hold a value. No other value of the file is read, shown or
+logged. Any other login stops `crew up` before a station starts and stops a station's start, with the mode that was
+found; the doctor marks it FIX.
 
 ## Setup
 
@@ -116,7 +122,8 @@ says which. The optional challenger does not run on Codex stations yet.
 | -- | -- |
 | `codex` not found | Install it, or set `CODEX_BIN`. |
 | An older Codex is refused | Install 0.171.0 or newer. |
-| No Codex login | Run `codex login`. A keyring login or an API key is not supported yet. |
+| No Codex login | Run `codex login`. A keyring login or an API key is not supported. |
+| The Codex login "is not a ChatGPT sign-in" | Run `codex login` and sign in with ChatGPT. It replaces the API key or access token in the login file. |
 | "this crew runs on Claude Code, and Tares now gives ... a launch for Codex" | A crew never moves to another runtime. Set the runtime back, or start a Codex crew in a crew home of its own. |
 | A station "cannot reach an MCP server it is started with" | `tares factory doctor`: the Tares address, the crew's key, the endpoint. |
 | A station says Tares does not answer | Tares is up; the station's sandbox has no network. It asks for more, and its rules decide. |

@@ -12,6 +12,8 @@
      among the person's. A `config.toml` a last run left there is removed, so the folder never grows a setup
      of its own. Codex writes a renewed login through the link, into the person's file (measured: `codex
      login` kept the link and wrote its target), so the person and their stations stay signed in together.
+     The login must be a ChatGPT sign-in (check_login, TR-1854): an API key, an access token or a file that
+     cannot be read stops the start here.
   3. clears the way for the socket, <crew home>/stations/<station>.sock (see socket_path for a name too long
      for one): a file nothing listens on (a killed app-server leaves one) is removed; one that answers means
      the station is running, and the start stops. On macOS Codex 0.171.0 keeps the socket itself in
@@ -35,6 +37,7 @@ Unix only: the app-server listens on a Unix socket. psutil and the standard libr
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -151,6 +154,63 @@ def person_login(env=None) -> Path:
     return Path(os.path.realpath(os.path.join(base, "auth.json")))
 
 
+# The one login a station runs on (TR-1854): a ChatGPT sign-in, saved in the login file. `auth_mode` is what Codex
+# writes in the file; the names are those of Codex 0.171.0 (AuthMode in codex-rs/protocol/src/auth.rs).
+CHATGPT = "chatgpt"
+KNOWN_MODES = ("apikey", "chatgpt", "chatgptAuthTokens", "headers", "agentIdentity", "personalAccessToken",
+               "bedrockApiKey", "bedrockAccessKeys")
+# A file with no `auth_mode` (Codex wrote none before it had modes, and writes none for a personal access token):
+# Codex 0.171.0 tells its mode by these keys, in this order, the first that holds a value (AuthDotJson::resolved_mode).
+# A file with none of them is a ChatGPT sign-in.
+MODE_KEYS = (("personal_access_token", "personalAccessToken"), ("bedrock_api_key", "bedrockApiKey"),
+             ("bedrock_access_keys", "bedrockAccessKeys"), ("OPENAI_API_KEY", "apikey"))
+_MODE_NAME = re.compile(r"[A-Za-z]{1,40}")
+LOGIN_RUN = "Run `codex login` and sign in with ChatGPT, then run this again."
+
+
+def login_mode(login: Path) -> tuple:
+    """(mode, said) for the login file `login`: its mode as Codex 0.171.0 reads it, and what was found, in words
+    with the mode's name and nothing else of the file. `mode` is "" when there is none to tell (the file cannot be
+    read, is not a JSON object, or its `auth_mode` is not a mode's name). Only `auth_mode` is read, and of the
+    keys in MODE_KEYS only whether they hold a value: no other value of the file is kept, said or logged."""
+    try:
+        with open(login, "rb") as f:
+            raw = f.read()
+    except OSError as e:
+        return "", f"it cannot be read ({e.strerror or type(e).__name__})"
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):   # the error's text is not used: it can quote the file
+        return "", "it is not valid JSON"
+    if not isinstance(doc, dict):
+        return "", "it is not a JSON object"
+    mode = doc.get("auth_mode")
+    if mode is None:   # as Codex reads a file without one
+        mode = next((name for key, name in MODE_KEYS if doc.get(key) is not None), CHATGPT)
+        return mode, f"it names no auth_mode, and Codex reads it as {mode}"
+    if not isinstance(mode, str) or not _MODE_NAME.fullmatch(mode):
+        return "", "its auth_mode is not a mode's name"
+    if mode not in KNOWN_MODES:
+        return mode, f"its auth_mode is {mode}, which Codex {_dotted(TESTED_VERSION)} does not know"
+    return mode, f"its auth_mode is {mode}"
+
+
+def check_login(env=None) -> Path:
+    """The person's login file (person_login) when it holds a ChatGPT sign-in, the one login a station runs on.
+    Dies (CrewError) otherwise, with what was found (login_mode) and how to sign in. The one check of the login:
+    `crew up`, a station's start and the doctor all make it."""
+    login = person_login(env)
+    if not login.is_file():
+        raise CrewError(f"no Codex login at {login}: a station runs on the ChatGPT sign-in of the person who starts "
+                        "it, saved in that file (a login kept in the system keyring, or an API key in the environment, "
+                        f"is not used by a station yet). {LOGIN_RUN}")
+    mode, said = login_mode(login)
+    if mode != CHATGPT:
+        raise CrewError(f"the Codex login at {login} is not a ChatGPT sign-in: {said}. A station runs on a ChatGPT "
+                        f"sign-in only. {LOGIN_RUN}")
+    return login
+
+
 def _git_folder(cwd: str, *args: str) -> str:
     try:
         out = subprocess.run(["git", "-C", cwd, "rev-parse", *args], capture_output=True, text=True, timeout=5,
@@ -199,13 +259,9 @@ def home_config(cwd: str, shell_path: str = "") -> str:
 def prepare_home(paths: CrewPaths, station: str, env=None, cwd: str = "", shell_path: str = "") -> Path:
     """Make the station's own Codex folder, link the person's login into it and write its `config.toml` anew:
     the folder the station works in (`cwd`) marked not trusted and, when given, the shell commands' PATH,
-    nothing else. Dies when the person has no login file, or when the folder holds a login of its own where the
-    link belongs."""
-    login = person_login(env)
-    if not login.is_file():
-        raise CrewError(f"no Codex login at {login}: a station runs on the login of the person who starts it. Run "
-                        "`codex login`, then run this again. A login kept in the system keyring, or an API key in "
-                        "the environment, is not used by a station yet.")
+    nothing else. Dies when the person's login file does not hold a ChatGPT sign-in (check_login), or when the
+    folder holds a login of its own where the link belongs."""
+    login = check_login(env)
     home = station_home(paths, station)
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(home, 0o700)
