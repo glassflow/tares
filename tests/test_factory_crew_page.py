@@ -1,9 +1,10 @@
-"""The factory Crew page (TR-736, TR-1856): GET /api/factory/crew, the opened crew
-(GET /api/factory/crew/{crew_id}) and the Rules tab (GET /api/factory/crew/rules).
+"""The factory Crew page (TR-736, TR-1856, TR-1859): GET /api/factory/crew, the opened crew
+(GET /api/factory/crew/{crew_id}), the person dropdown (GET /api/factory/crew/people), the Autonomy tab
+(GET /api/factory/crew/autonomy) and the Rules tab (GET /api/factory/crew/rules).
 
 Who is on the crew by role, each member's state in words, the builders on the crew now grouped by
-project (no finished builder, helpers counted under their builder), a quiet member's last state, how
-far the crew may go, the pacing sentence, the plan with the share of each project, the rule proposals
+project (no finished builder, helpers counted under their builder), a quiet member's last state, the
+Autonomy tab's controls and words, the pacing sentence, the plan with the share of each project, the rule proposals
 and the standup, plus the cases that must not break the page: nothing started, a station never heard
 from, text with markup in it. The body is checked against tares/words.py. The Crew page has no
 questions of its own: Home answers them (TR-1856).
@@ -121,17 +122,25 @@ def units():
     print("== the helpers ==")
     ck("a cost in dollars, or under one", [fc._cost(12.4), fc._cost(0.2), fc._cost(None), fc._cost("x")]
        == ["$12 at API prices", "under $1 at API prices", "", ""], fc._cost(12.4))
-    ck("how far: L3 with a releaser and no limit", fc._how({"autonomy": None, "releaser": None}) ==
-       {"text": "You approve each merge.", "detail": "Releases wait for you.",
-        "settings_href": "/settings#crew"}, fc._how({"autonomy": None, "releaser": None}))
-    ck("how far: L4 with no releaser and 4 builders", fc._how(
-        {"autonomy": "L4-ship", "releaser": False, "builders_max": 4}) ==
-       {"text": "The crew merges after its review and green CI.",
-        "detail": "No releases. Up to 4 builders at once.", "settings_href": "/settings#crew"})
-    ck("how far: one builder, a junk limit is ignored",
-       fc._how({"releaser": True, "builders_max": 1})["detail"] == "Releases wait for you. Up to 1 builder at once."
-       and fc._how({"releaser": True, "builders_max": "x"})["detail"] == "Releases wait for you."
-       and fc._how({"releaser": True, "builders_max": True})["detail"] == "Releases wait for you.")
+    a = fc._autonomy({"autonomy": None, "releaser": None})
+    ck("autonomy: nothing set is L3, releases wait, 3 builders, no second check, pacing off", a == {
+        "how_far": {"value": "L3-review", "releases": True}, "release_profile": False,
+        "releases_text": "Releases wait for you.", "builders_max": 3, "builders_text": "Up to 3 builders at once",
+        "challenger": False, "pace": False,
+        "pace_text": "Pacing is off. The crew keeps starting builders whatever the plan has left."}, a)
+    a = fc._autonomy({"autonomy": "L4-ship", "releaser": False, "builders_max": 4, "challenger": True, "pace": True})
+    ck("autonomy: L4 with no releaser, 4 builders, the second check, pacing on in words that read no plan",
+       a["how_far"] == {"value": "L4-ship", "releases": False} and a["releases_text"] == "No releases."
+       and a["builders_text"] == "Up to 4 builders at once" and a["challenger"] is True
+       and a["pace_text"] == "Pacing is on. The crew slows down before the plan's limits.", a)
+    ck("autonomy: a release profile gives the Releases switch its Settings words; one builder; a junk limit is 3",
+       fc._autonomy({"release_profile": "milestone", "releaser": True})["releases_text"]
+       == "The crew may ship a finished milestone when you say so."
+       and fc._autonomy({"release_profile": "milestone", "releaser": False})["releases_text"]
+       == "The crew does not ship. Merged work waits."
+       and fc._autonomy({"builders_max": 1})["builders_text"] == "Up to 1 builder at once"
+       and fc._autonomy({"builders_max": "x"})["builders_max"] == 3
+       and fc._autonomy({"builders_max": True})["builders_max"] == 3)
     now = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
     ck("no pacing sentence while pacing is off or the plan has room",
        fc._pacing({"on": False, "level": 1}, now) is None and fc._pacing({"on": True, "level": 0}, now) is None
@@ -178,20 +187,31 @@ async def main():
             r = await cx.get("/api/factory/crew")
             a = r.json()
             ck("the page answers", r.status_code == 200, r.text)
-            ck("every key of the shape", set(a) == {"person", "people", "crews_total", "crews", "rules_open",
-               "how_far", "pacing", "plan", "standup", "now"}, sorted(a))
-            ck("no crew yet: the cell's own person is the viewer, with none, and the page shows all crews",
-               a["crews"] == [] and a["crews_total"] == 0 and a["person"] == "all"
-               and a["people"] == [{"id": "local", "name": None, "crews": 0, "you": True}], a)
+            ck("every key of the shape", set(a) == {"person", "mine", "crews_total", "crews", "rules_open",
+               "pacing", "plan", "standup", "now"}, sorted(a))
+            p = (await cx.get("/api/factory/crew/people")).json()
+            ck("no crew yet: the cell's own person is the viewer, with none, and the page opens on their crews (TR-1859)",
+               a["crews"] == [] and a["crews_total"] == 0 and a["person"] == "local" and a["mine"] is True
+               and p["person"] == "local"
+               and p["people"] == [{"id": "local", "name": None, "crews": 0, "you": True}], (a, p))
             ck("no pacing, no rules, no standup, the plan unknown",
                a["pacing"] is None and a["rules_open"] == 0 and (await rules(cx))["rule_proposals"] == []
                and a["standup"] is None
                and a["plan"]["known"] is False and a["plan"]["limits"] == []
                and a["plan"]["by_project"] == [], a["plan"])
-            ck("how far it may go has its words and the link to Settings",
-               a["how_far"] == {"text": "You approve each merge.", "detail": "Releases wait for you.",
-                                "settings_href": "/settings#crew"}, a["how_far"])
+            au = (await cx.get("/api/factory/crew/autonomy")).json()
+            ck("the Autonomy tab: the cell's own person's settings are the cell's, changed here, no team line",
+               au["whose"] == "mine" and au["person"] == "local" and au["title"] == "Your autonomy"
+               and au["team_line"] is None and au["can_change"] is True and au["read_only"] is None
+               and au["how_far"] == {"value": "L3-review", "releases": True}
+               and au["releases_text"] == "Releases wait for you.", au)
+            team = (await cx.get("/api/factory/crew/autonomy", params={"person": "all"})).json()
+            ck("all crews: the team's ceiling, which the cell's own credential may change",
+               team["whose"] == "team" and team["person"] == "all" and team["title"] == "The team's ceiling"
+               and team["can_change"] is True and team["read_only"] is None, team)
             clean("an empty cell", a)
+            clean("the Autonomy tab", au)
+            clean("the team's ceiling", team)
 
             print("== a crew at work ==")
             px = json.loads(await m.create_project("project-x", "Ship the docs site"))["id"]
@@ -257,7 +277,8 @@ async def main():
             ck("one crew line, the cell's own, from the crews table: its name and when it was last active",
                len(a["crews"]) == 1 and set(line) == LINE_KEYS and line["mine"] is True and line["ended"] is False
                and line["name"] == "crew" and line["last_active"].startswith("Last active ")
-               and a["person"] == "local" and a["people"][0]["crews"] == 1, a["crews"])
+               and a["person"] == "local" and (await cx.get("/api/factory/crew/people")).json()["people"][0]["crews"] == 1,
+               a["crews"])
             ck("the orchestrator: role, working, with its memory", t["role_label"] == "Orchestrator"
                and t["state"] == "working" and t["state_text"] == "Working" and t["memory_pct"] == 82
                and t["memory_text"] == "Memory 82% full" and t["helpers"] == 0, t)
@@ -327,9 +348,21 @@ async def main():
                                                          "builders_max": 4, "pace": True})
             ck("the settings are changed", r.status_code == 200, r.text)
             a = await page(cx)
-            ck("L4 with no releaser: the releaser leaves the page and the words follow",
-               a["releaser"] is None and a["how_far"]["text"] == "The crew merges after its review and green CI."
-               and a["how_far"]["detail"] == "No releases. Up to 4 builders at once.", a["how_far"])
+            au = (await cx.get("/api/factory/crew/autonomy")).json()
+            ck("L4 with no releaser: the releaser leaves the page and the Autonomy tab's words follow",
+               a["releaser"] is None and au["how_far"] == {"value": "L4-ship", "releases": False}
+               and au["releases_text"] == "No releases." and au["builders_text"] == "Up to 4 builders at once"
+               and au["pace"] is True
+               and au["pace_text"] == "Pacing is on. The crew slows down before the plan's limits.", au)
+            r = await cx.put("/api/crew/settings/team", json={"builders_max": 5})
+            team = (await cx.get("/api/factory/crew/autonomy", params={"person": "all"})).json()
+            ck("the team's ceiling is saved by its own route, and it is the cell's default the tab shows",
+               r.status_code == 200 and r.json()["builders_max"] == 5 and team["builders_max"] == 5
+               and (await cx.get("/api/factory/crew/autonomy")).json()["builders_max"] == 5, r.text)
+            r = await cx.put("/api/crew/settings/team", json={"kit": {"frozen": None}})
+            r2 = await cx.put("/api/crew/settings/team", json={"autonomy": "L9"})
+            ck("the team route refuses the kit, which stays the cell credential's, and a bad value",
+               r.status_code == 403 and "kit" in r.json()["detail"] and r2.status_code == 400, (r.text, r2.text))
             await ingest(cx, [plan_line(86, 61)])
             a = await page(cx)
             ck("pacing on with the window at 86%: the sentence names it and when it ends",

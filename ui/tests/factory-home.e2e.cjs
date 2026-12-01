@@ -177,7 +177,7 @@ function cleanEnv(extra) {
         ck(`busy @${width} (${theme}): a plan bar is ink`, plan.fill === plan.ink, `${plan.fill} vs ${plan.ink}`);
       }
       await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
-      ck(`busy @${width}: Autonomy links to Settings`, (await page.getByRole("link", { name: "Autonomy" }).getAttribute("href")) === "/settings#crew");
+      ck(`busy @${width}: Autonomy links to the Crew page's Autonomy tab`, (await page.getByRole("link", { name: "Autonomy" }).getAttribute("href")) === "/crew?tab=autonomy");
       ck(`busy @${width}: the plan card shows both limits`, (await page.getByText("1% used · resets 21:50").count()) === 1
          && (await page.getByText("11% used · resets Fri").count()) === 1);
       ck(`busy @${width}: the home lists no tools: they are on Integrations`, (await page.getByTestId("tool-chip").count()) === 0

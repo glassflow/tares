@@ -159,8 +159,17 @@ SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", 
 # crews have had no fewer sessions. The Claude plan's share by project, which the Crew tab also shows, is
 # TR-1857's read and is left out of the check (TR-1857 replaces it); what it reads is printed.
 ROWS = {"crew": "none", "crew_person": "none", "crew_all": "none", "crew_rules": "none", "crew_open": "stations",
+        "crew_people": "none", "crew_autonomy": "none", "crew_autonomy_person": "none", "crew_autonomy_team": "none",
         "crew_grants_tab": "none", "crew_grants_all": "none"}
 ENTRIES_PER_STATION = 3
+
+# The tables a Crew page read may name, and nothing else (TR-1859): the person dropdown reads the crews and
+# the people; the Autonomy tab reads the settings (the cell's default and the chosen person's own) and, for
+# another person, their name; the caller's key is every route's.
+ONLY_TABLES = {"crew_people": {"api_keys", "crews", "people"},
+               "crew_autonomy": {"api_keys", "people", "settings"},
+               "crew_autonomy_person": {"api_keys", "people", "settings"},
+               "crew_autonomy_team": {"api_keys", "people", "settings"}}
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
 _IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
@@ -251,6 +260,12 @@ BUDGET: dict = {
     "crew_all": (14, 14),
     "crew_open": (9, 9),
     "crew_rules": (4, 4),
+    # TR-1859: the person dropdown above the tabs reads the crews and people; the Autonomy tab only the
+    # settings, and another person's name
+    "crew_people": (3, 3),
+    "crew_autonomy": (2, 2),
+    "crew_autonomy_person": (3, 3),
+    "crew_autonomy_team": (2, 2),
     # TR-1860: the Grants tab reads one page of the grants, and the questions of only that page's desk labels
     "crew_grants_tab": (5, 5),
     "crew_grants_all": (5, 5),
@@ -712,6 +727,11 @@ def check(cells: dict) -> None:
         else:
             ck(f"{name}: {r['round_trips']} round trips within the {group} budget {GROUP_BUDGET[group]}",
                r["round_trips"] <= GROUP_BUDGET[group])
+    print("\n  the tables the person dropdown and the Autonomy tab read (TR-1859)")
+    for which, cell in cells.items():
+        for name, allowed in ONLY_TABLES.items():
+            got = set((cell["routes"].get(name) or {}).get("tables") or [])
+            ck(f"[{which}] {name} reads only {', '.join(sorted(allowed))}", got and got <= allowed, sorted(got))
     print("\n  the Crew page's reads of session_stations (TR-1856)")
     for which, cell in cells.items():
         for name, kind in ROWS.items():

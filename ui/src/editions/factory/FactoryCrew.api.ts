@@ -1,6 +1,7 @@
-// The bodies of the Crew page's reads on a factory cell (tares/screens/factory_crew.py, TR-1856): the Crew
-// tab (GET /api/factory/crew), one opened crew (GET /api/factory/crew/{crew_id}) and the Rules tab
-// (GET /api/factory/crew/rules). Every sentence is worded for people and shown as it is. What a member
+// The bodies of the Crew page's reads on a factory cell (tares/screens/factory_crew.py, TR-1856, TR-1859):
+// the person dropdown above the tabs (GET /api/factory/crew/people), the Crew tab (GET /api/factory/crew),
+// one opened crew (GET /api/factory/crew/{crew_id}), the Autonomy tab (GET /api/factory/crew/autonomy)
+// and the Rules tab (GET /api/factory/crew/rules). Every sentence is worded for people and shown as it is. What a member
 // is doing, a project's name and a rule's text carry a person's own words, so the page shows every
 // string as text, never as markup. `station` is only the key for the detail call; the page never shows it.
 
@@ -113,22 +114,61 @@ export interface CrewProposal {
   project?: { id: string; name: string } | null;
 }
 
+/** The person dropdown above the Crew page's tabs: whose crews the Crew, Autonomy and Grants tabs show. */
+export interface CrewPeople {
+  /** The one chosen: a person's id, or "all". */
+  person: string;
+  people: CrewPerson[];
+  crews_total: number;
+  now: string;
+}
+
 /** The Crew tab. */
 export interface CrewPage {
   /** Whose crews `crews` holds: a person's id, or "all". */
   person: string;
-  people: CrewPerson[];
+  /** `person` is the reader. */
+  mine: boolean;
   crews_total: number;
   crews: CrewLine[];
   /** How many rule proposals are open, for the Rules tab's name. */
   rules_open: number;
-  how_far: { text: string; detail: string; settings_href: string };
   /** A sentence while the plan's limits press on the crew, else null. */
   pacing: string | null;
   plan: CrewPlan;
   standup: { text: string; when: string } | null;
   now: string;
 }
+
+export type Autonomy = "L3-review" | "L4-ship";
+
+/** The Autonomy tab (TR-1859): the chosen person's crew settings, or the team's ceiling. */
+export interface CrewAutonomy {
+  /** The person shown, or "all" for the team's ceiling. */
+  person: string;
+  /** "mine" (changed here), "person" (someone else's, read only) or "team" (the team's ceiling). */
+  whose: "mine" | "person" | "team";
+  /** "Your autonomy", "Kiran Nambiar's autonomy" or "The team's ceiling". */
+  title: string;
+  lead: string;
+  /** "The team allows up to merge. Yours can be stricter, not looser."; null for the team and the cell's own person. */
+  team_line: string | null;
+  /** Why the controls are off ("Only an admin can change these."), or null. */
+  read_only: string | null;
+  can_change: boolean;
+  how_far: { value: Autonomy; releases: boolean };
+  release_profile: boolean;
+  releases_text: string;
+  builders_max: number;
+  builders_text: string;
+  challenger: boolean;
+  pace: boolean;
+  pace_text: string;
+  now: string;
+}
+
+/** The fields the Autonomy tab changes; each call sends only the one given. */
+export type AutonomyChange = Partial<{ autonomy: Autonomy; releaser: boolean; challenger: boolean; builders_max: number; pace: boolean }>;
 
 /** The Rules tab. */
 export interface CrewRules {
@@ -166,6 +206,17 @@ export interface MemberDetail {
   conversation?: ConvoItem[];
   conversation_from?: number;
 }
+
+export const factoryCrewPeople = (person?: string) =>
+  request<CrewPeople>(`/api/factory/crew/people${person ? `?person=${encodeURIComponent(person)}` : ""}`);
+
+export const factoryCrewAutonomy = (person?: string) =>
+  request<CrewAutonomy>(`/api/factory/crew/autonomy${person ? `?person=${encodeURIComponent(person)}` : ""}`);
+
+/** Saves the reader's own crew settings (all their crews), or, for an admin, the team's ceiling. */
+export const changeAutonomy = (whose: "mine" | "team", change: AutonomyChange) =>
+  request<unknown>(whose === "team" ? "/api/crew/settings/team" : "/api/crew/settings",
+                   { method: "PUT", body: JSON.stringify(change) });
 
 export const factoryCrew = (person?: string) =>
   request<CrewPage>(`/api/factory/crew${person ? `?person=${encodeURIComponent(person)}` : ""}`);

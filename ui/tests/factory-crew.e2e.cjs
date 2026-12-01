@@ -1,10 +1,13 @@
 /*
- * Browser e2e for TR-736 and TR-1856: the factory Crew page (/crew).
+ * Browser e2e for TR-736, TR-1856 and TR-1859: the factory Crew page (/crew).
  *
- * Two tabs, each read only while it is open. Crew: whose crews to show (the reader's by default, in the
- * address as ?person=), a line per crew, and an opened crew's members by role (the one you talk to, the
- * reviewer, the releaser, the builders on the crew now by project), what each is doing, how heard from,
- * how full its memory is; how far the crew may go, the Claude plan and the standup. A quiet member says
+ * Tabs, each read only while it is open, under one person dropdown (the reader's crews by default, in the
+ * address as ?person=) that the Crew and Autonomy tabs follow and the Rules tab hides. Crew: a line per
+ * crew, and an opened crew's members by role (the one you talk to, the reviewer, the releaser, the
+ * builders on the crew now by project), what each is doing, how heard from, how full its memory is; the
+ * Claude plan and the standup. Autonomy (?tab=autonomy): who merges, releases, builders at once, the
+ * second check and pacing, the reader's own changed here, another person's read only, All crews the
+ * team's ceiling an admin changes; Settings no longer has How it works. A quiet member says
  * what it was last doing and may be marked ended. Rules the crew proposes (?tab=rules): accept or reject
  * from here, and where an accepted rule goes. "Show what it did" opens a member's lines, its terminal
  * command and a way to ask for a new memory reading; those are read only when the fold is opened. No
@@ -88,7 +91,7 @@ async function waitFor(url, tries = 100) {
     // 1. two read calls: the tab, and the reader's own crew it opens; the page, in the order of the mock
     const tab = await (await api("/api/factory/crew")).json();
     const crewId = tab.crews[0].id;
-    const one = expectOneCall(page, "/api/factory/crew", [`/api/factory/crew/${crewId}`]);
+    const one = expectOneCall(page, "/api/factory/crew", [`/api/factory/crew/${crewId}`, "/api/factory/crew/people"]);
     const detailCalls = [];
     const pageCalls = [];
     page.on("request", (r) => {
@@ -102,12 +105,15 @@ async function waitFor(url, tries = 100) {
     await one(ck, "/crew");
     ck("the Crew tab never reads the rules", !pageCalls.includes("/api/factory/crew/rules"), pageCalls.join(", "));
     ck("the page has its heading", await page.getByRole("heading", { name: "Crew", exact: true }).isVisible());
-    ck("two tabs, Crew the current one, and the Rules tab counts the open ones",
+    ck("three tabs, Crew the current one, Autonomy second, and the Rules tab counts the open ones",
        (await page.getByTestId("crew-tab-crew").getAttribute("aria-current")) === "page"
-       && /^Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tab-rules").innerText()).trim()),
+       && /^Crew\s+Autonomy\s+Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tabs").innerText()).trim()),
        await page.getByTestId("crew-tabs").innerText());
-    ck("the sections, in order", JSON.stringify(await heads(page)) === JSON.stringify(["Orchestrator", "Reviewer", "Releaser", "Builders",
-       "Standup", "Autonomy", "Claude plan"]), JSON.stringify(await heads(page)));
+    ck("the person dropdown sits above the tabs",
+       await page.evaluate(() => !!(document.querySelector("[data-testid=crew-person-filter]").compareDocumentPosition(
+         document.querySelector("[data-testid=crew-tabs]")) & Node.DOCUMENT_POSITION_FOLLOWING)));
+    ck("the sections, in order, and no Autonomy box", JSON.stringify(await heads(page)) === JSON.stringify(["Orchestrator", "Reviewer", "Releaser", "Builders",
+       "Standup", "Claude plan"]), JSON.stringify(await heads(page)));
     ck("a line says whose crews it shows, and the dropdown is set to the reader's",
        (await page.getByTestId("crew-person-line").innerText()).trim() === "It shows only your crews."
        && /Your crews \(1\)/.test(await page.getByTestId("crew-person").innerText()), await page.getByTestId("crew-person-filter").innerText());
@@ -155,10 +161,9 @@ async function waitFor(url, tries = 100) {
        && !/\bsession\b/i.test(body), body.slice(0, 200));
     ck("no member's lines were read before a fold was opened", detailCalls.length === 0, detailCalls.join(", "));
 
-    // 3. how far, plan, standup
-    const how = await page.getByTestId("crew-how-far").innerText();
-    ck("how far it may go, with the link to Settings", /You approve each merge\./.test(how) && /Releases wait for you\./.test(how)
-       && (await page.getByTestId("crew-how-far").getByRole("link", { name: "Change in Settings" }).getAttribute("href")) === "/settings#crew", how);
+    // 3. no Autonomy box, the plan, the standup
+    ck("the Crew tab has no Autonomy box and no Change in Settings link (TR-1859)",
+       (await page.getByTestId("crew-how-far").count()) === 0 && (await page.getByRole("link", { name: "Change in Settings" }).count()) === 0);
     const plan = await page.getByTestId("crew-plan").innerText();
     ck("the plan: both limits and the share of each project", /Current 5 hours\s+1% used, resets /.test(plan) && /This week\s+11% used, resets /.test(plan)
        && /\d+%, (\$\d+|under \$1) at API prices/.test(plan), plan);
@@ -175,6 +180,7 @@ async function waitFor(url, tries = 100) {
     ck("the Rules tab is in the address and reads only the rules",
        new URL(page.url()).search === "?tab=rules" && JSON.stringify([...new Set(pageCalls)]) === JSON.stringify(["/api/factory/crew/rules"]),
        `${page.url()} ${pageCalls.join(", ")}`);
+    ck("the Rules tab hides the person dropdown", (await page.getByTestId("crew-person-filter").count()) === 0);
     const rules = page.getByTestId("crew-rule");
     ck("two rules the reviewer proposes, counted on the tab", (await rules.count()) === 2
        && /^Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tab-rules").innerText()).trim()), `${await rules.count()}`);
@@ -312,8 +318,7 @@ async function waitFor(url, tries = 100) {
       const t = await p.getByTestId("crew-pacing").innerText();
       ck("pacing is a sentence at the top, naming the window and when it ends", /^Pacing: the 5-hour window is at 86%, so no new builder starts until /.test(t.trim()), t);
       ck("no Releaser now, and the words follow", JSON.stringify(await heads(p)).indexOf("Releaser") < 0
-         && /The crew merges after its review and green CI\./.test(await p.getByTestId("crew-how-far").innerText())
-         && /No releases\. Up to 4 builders at once\./.test(await p.getByTestId("crew-how-far").innerText()));
+         && (await p.getByTestId("crew-how-far").count()) === 0);
       ck("the 5-hour bar at 86% is ink, the pacing sentence says it is full (TR-1273)", await p.getByTestId("crew-plan").locator("[role=progressbar]").first().evaluate((b) => !b.className.includes("--warn") && b.className.includes("bg-foreground")));
       await checkWords(p, ck, "live paced");
       await shot(p, "live-paced-1440.png");
@@ -350,7 +355,7 @@ async function waitFor(url, tries = 100) {
         await p.goto(`${BASE}/crew?sample=${name}`, { waitUntil: "load" });
         if (name === "load") await p.getByTestId("crew-loading").waitFor();
         else if (name === "err") await p.getByRole("button", { name: "Retry" }).waitFor();
-        else await p.getByTestId("factory-crew").getByRole("heading", { name: "Autonomy" }).waitFor();
+        else await p.locator("[data-testid=crew-people], [data-testid=crew-not-started]").first().waitFor();
         await settle(p);
         const text = await p.getByTestId("factory-crew").innerText();
         if (name === "load") ck(`${tag}: it is the loading state, no crew`, (await p.getByTestId("crew-member").count()) === 0 && (await p.getByTestId("crew-loading").isVisible()));
@@ -498,7 +503,7 @@ async function waitFor(url, tries = 100) {
           await checkWords(p, ck, `${tag} open`);
           await shot(p, `crew-fold-open-${width}.png`);
         }
-        if (name === "l3") ck(`${tag}: a Releaser, a reviewer waiting for you, and the L3 words`, /Releaser/.test(text) && /Waiting for you/.test(text) && /You approve each merge\./.test(text), text);
+        if (name === "l3") ck(`${tag}: a Releaser and a reviewer waiting for you`, /Releaser/.test(text) && /Waiting for you/.test(text), text);
         if (name === "pace") ck(`${tag}: the pacing banner and no switch`, (await p.getByTestId("crew-pacing").isVisible()) && (await p.getByRole("switch").count()) === 0);
         if (name === "quiet") {
           ck(`${tag}: everybody is not heard from and says what it last did, with no standup yet`,
@@ -507,9 +512,10 @@ async function waitFor(url, tries = 100) {
           ck(`${tag}: the crew may be marked ended, and each quiet member too`,
              (await p.getByTestId("crew-end").count()) === 1 && (await p.getByTestId("member-end").count()) === 4);
         }
-        if (name === "none") ck(`${tag}: not started, how to start it, no other section`, /The crew is not started\./.test(text) && (await p.getByTestId("crew-not-started").locator("code").innerText()) === "tares factory crew up"
-           && JSON.stringify(await heads(p)) === JSON.stringify(["Autonomy"]) && (await p.getByTestId("crew-member").count()) === 0
-           && (await p.getByTestId("crew-person-filter").count()) === 0, JSON.stringify(await heads(p)));
+        if (name === "none") ck(`${tag}: Your crews (0), not started, how to start it, no other section (TR-1859)`, /The crew is not started\./.test(text) && (await p.getByTestId("crew-not-started").locator("code").innerText()) === "tares factory crew up"
+           && JSON.stringify(await heads(p)) === JSON.stringify([]) && (await p.getByTestId("crew-member").count()) === 0
+           && /Your crews \(0\)/.test(await p.getByTestId("crew-person").innerText())
+           && (await p.getByTestId("crew-person-line").innerText()).trim() === "It shows only your crews.", JSON.stringify(await heads(p)));
         if (name === "team") {
           const crews = p.getByTestId("crew-of-person");
           ck(`${tag}: every crew, with the dropdown on All crews and its line (TR-1856)`,
@@ -596,6 +602,105 @@ async function waitFor(url, tries = 100) {
          /2 on the crew now/.test(await p.getByTestId("crew-builders").innerText()) && (await p.getByTestId("member-end").count()) === 0,
          await p.getByTestId("crew-builders").innerText());
       await checkWords(p, ck, "live after Mark as ended");
+      await c.close();
+    }
+
+    // 12. the Autonomy tab (TR-1859): its own read and the dropdown's; the reader's own changed here; All
+    // crews is the team's ceiling, saved by its own route
+    {
+      const { ctx: c, page: p } = await newPage(1440);
+      const calls = [];
+      p.on("request", (r) => { const u = new URL(r.url()); if (/^\/api\/factory\/crew/.test(u.pathname)) calls.push(u.pathname); });
+      const reads = expectOneCall(p, "/api/factory/crew/autonomy", ["/api/factory/crew/people"]);
+      await p.goto(`${BASE}/crew?tab=autonomy`, { waitUntil: "load" });
+      await p.getByTestId("crew-autonomy").waitFor();
+      await reads(ck, "/crew?tab=autonomy");
+      ck("the Autonomy tab reads no crew, session or rule", !calls.some((x) => !["/api/factory/crew/autonomy", "/api/factory/crew/people"].includes(x)), calls.join(", "));
+      ck("Autonomy is the current tab, under the dropdown on Your crews",
+         (await p.getByTestId("crew-tab-autonomy").getAttribute("aria-current")) === "page"
+         && /Your crews \(1\)/.test(await p.getByTestId("crew-person").innerText()));
+      const au = p.getByTestId("crew-autonomy");
+      ck("the cell's own person: their settings are the team's, so no team line, and they change them",
+         (await p.getByTestId("crew-autonomy-title").innerText()) === "Your autonomy"
+         && (await p.getByTestId("crew-autonomy-team").count()) === 0 && (await p.getByTestId("crew-autonomy-read-only").count()) === 0);
+      ck("who merges, releases, builders at once, the second check and pacing, as saved",
+         (await p.getByTestId("how-L4-ship").getAttribute("aria-checked")) === "true"
+         && /No releases\./.test(await p.getByTestId("row-releases").innerText())
+         && (await p.getByTestId("builders-count").innerText()) === "4"
+         && (await p.getByTestId("toggle-challenger").getAttribute("aria-checked")) === "false"
+         && (await p.getByTestId("toggle-pace").getAttribute("aria-checked")) === "true"
+         && /^Pacing is on\. The crew slows down before the plan's limits\.$/m.test(await p.getByTestId("row-pace").innerText()), await au.innerText());
+      const put = p.waitForRequest((r) => new URL(r.url()).pathname === "/api/crew/settings" && r.method() === "PUT");
+      await p.getByTestId("builders-more").click();
+      const sent = await put;
+      ck("one more builder is one PUT of that field to the person's own route", sent.postData() === JSON.stringify({ builders_max: 5 }), sent.postData());
+      await p.waitForFunction(() => document.querySelector("[data-testid=builders-count]")?.textContent === "5");
+      await p.getByTestId("how-L3-review").click();
+      await p.waitForFunction(() => document.querySelector("[data-testid=how-L3-review]")?.getAttribute("aria-checked") === "true");
+      const saved = await (await api("/api/crew/settings")).json();
+      ck("and both are saved", saved.builders_max === 5 && saved.autonomy === "L3-review", JSON.stringify(saved));
+      await p.getByTestId("how-L4-ship").click();
+      await p.getByTestId("confirm-ship").waitFor();
+      ck("letting the crew merge asks first", /Let the crew merge on its own\?/.test(await p.getByTestId("confirm-ship").innerText()));
+      await p.getByRole("button", { name: "Keep approving" }).click();
+      await checkWords(p, ck, "live autonomy");
+      await shot(p, "live-autonomy-1440.png");
+      await p.getByTestId("crew-person").click();
+      await p.getByRole("option", { name: "All crews (1)" }).click();
+      await p.waitForURL(/\?tab=autonomy&person=all$/);
+      await p.waitForFunction(() => document.querySelector("[data-testid=crew-autonomy-title]")?.textContent === "The team's ceiling");
+      ck("All crews keeps the tab and shows the team's ceiling, with what it holds every person to",
+         /a person can choose stricter, never looser/.test(await p.getByTestId("crew-autonomy-lead").innerText()));
+      const team = p.waitForRequest((r) => new URL(r.url()).pathname === "/api/crew/settings/team" && r.method() === "PUT");
+      await p.getByTestId("toggle-challenger").click();
+      const tsent = await team;
+      ck("a change there is one PUT to the team's own route", tsent.postData() === JSON.stringify({ challenger: true }), tsent.postData());
+      await p.waitForFunction(() => document.querySelector("[data-testid=toggle-challenger]")?.getAttribute("aria-checked") === "true");
+      await checkWords(p, ck, "live team autonomy");
+      await p.getByTestId("crew-tab-crew").click();
+      await p.getByTestId("crew-of-person").first().waitFor();
+      ck("the Crew tab keeps the choice", new URL(p.url()).search === "?person=all", p.url());
+      await c.close();
+      const { ctx: c2, page: p2 } = await newPage(390);
+      await p2.goto(`${BASE}/crew?tab=autonomy`, { waitUntil: "load" });
+      await p2.getByTestId("crew-autonomy").waitFor();
+      ck("390: the Autonomy tab does not scroll sideways", (await overflow(p2)) <= 0, `${await overflow(p2)}px`);
+      await shot(p2, "live-autonomy-390.png");
+      await c2.close();
+    }
+
+    // 13. the Autonomy tab's samples: another person's is read only, by name; the team's; the L3 crew
+    {
+      const { ctx: c, page: p } = await newPage(1440, true);
+      for (const [q, label] of [["team&person=p2", "another person"], ["team&person=all", "the team"], ["l3", "L3"], ["load", "loading"], ["err", "failed"]]) {
+        await p.goto(`${BASE}/crew?sample=${q}&tab=autonomy`, { waitUntil: "load" });
+        if (label === "loading") {
+          await p.getByTestId("crew-autonomy-loading").waitFor();
+          ck(`sample ${label}: the tab shows it is loading`, true);
+          continue;
+        }
+        if (label === "failed") {
+          await p.getByText("The autonomy did not load.").waitFor();
+          ck(`sample ${label}: the tab says it did not load, with Retry`, (await p.getByRole("button", { name: "Retry" }).count()) >= 1);
+          continue;
+        }
+        await p.getByTestId("crew-autonomy").waitFor();
+        const text = await p.getByTestId("crew-autonomy").innerText();
+        if (label === "another person") {
+          ck("sample: another person's autonomy is titled with their name, read only, every control off",
+             (await p.getByTestId("crew-autonomy-title").innerText()) === "Adam's autonomy"
+             && /Only Adam can change these\./.test(text) && /Theirs can be stricter, not looser\./.test(text)
+             && (await p.getByTestId("toggle-pace").isDisabled()) && (await p.getByTestId("builders-more").isDisabled())
+             && (await p.getByTestId("how-L4-ship").isDisabled()), text);
+        }
+        if (label === "the team") ck("sample: All crews is the team's ceiling", (await p.getByTestId("crew-autonomy-title").innerText()) === "The team's ceiling", text);
+        if (label === "L3") {
+          ck("sample: a release profile shows the Releases switch with its words",
+             (await p.getByTestId("toggle-releases").count()) === 1 && /The crew may ship a finished milestone when you say so\./.test(text), text);
+        }
+        await checkWords(p, ck, `sample autonomy ${label}`);
+        await shot(p, `crew-autonomy-${label.replace(/ /g, "-")}-1440.png`);
+      }
       await c.close();
     }
   } finally {

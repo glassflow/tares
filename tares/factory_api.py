@@ -921,6 +921,26 @@ def register(app, h: Deps) -> SimpleNamespace:
         factory_home.clear_cache()   # the home card shows the change on the next read
         return {**settings(request), "autonomy_levels": factory_mod.AUTONOMY}
 
+    @app.put("/api/crew/settings/team")
+    def put_crew_settings_team(request: Request, body: dict = Body(...)):
+        """Change the team's ceiling (TR-1859): the cell's default every person's crews start from,
+        whose autonomy and challenger no person's own may loosen. Only an admin (the system credential
+        counts); the console's Autonomy tab saves here from All crews. The fields given change, the rest
+        keep their value, as PUT /api/crew/settings checks them. The kit (the freeze) stays the cell
+        credential's, through PUT /api/crew/settings: 403 here. Answers the team's settings."""
+        h.require_admin(request)
+        deny(request, "grants")
+        if body.get("kit") is not None:
+            h.err(PermissionError("The kit (the freeze) belongs to the cell's own credential: change it "
+                                  "with PUT /api/crew/settings"), 403)
+        try:
+            out = factory_mod.crew_settings_ok(body, stored(CREW_SETTING))
+        except docs_mod.DocError as e:
+            h.err(e)
+        store.set_setting(CREW_SETTING, json.dumps(out))
+        factory_home.clear_cache()
+        return {**crew_settings(store, None), "autonomy_levels": factory_mod.AUTONOMY}
+
     # ── the first run (TR-1312): the machine the crew runs on ──
     def machine_key(request: Request | None) -> str | None:
         """Where the caller's machine report is kept, as `writes_default` and `personal_key` decide
