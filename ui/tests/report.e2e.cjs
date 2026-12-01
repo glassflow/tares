@@ -1,10 +1,10 @@
 /*
  * Browser e2e for TR-1667 (the factory Report page's frame), TR-1668 (its Delivered section),
- * TR-1669 (its Time section), TR-1670 (its Review section), TR-1672 (its Merges section) and TR-1673
- * (its Architecture section).
+ * TR-1669 (its Time section), TR-1670 (its Review section), TR-1672 (its Merges section), TR-1673
+ * (its Architecture section) and TR-1684 (its Budget section).
  *
  * A scratch factory cell seeded by tests/seed-factory-report.py (8 weeks hold 9 merged tickets, 4 weeks
- * 5). Checked: the menu entry; the page from one read of GET /api/factory/report; the six section
+ * 5). Checked: the menu entry; the page from one read of GET /api/factory/report; the seven section
  * headings, the "cannot see" line and the "API-equivalent" label; each range and each kind of scope
  * changing the address and the figures; Merges' ledger, weekly counts by level, current levels, CSV
  * download and empty state; a copied address opening the same view; two dates; a range with
@@ -15,7 +15,9 @@
  * and two weekly charts, its findings table sorted by each column, its projects with the weeks before,
  * and its recurring findings with the accepted rule marked, also empty and before the first pass;
  * Architecture's weekly table by repo, the Rising mark, the decisions by repo and of none, its empty
- * states and how it is counted (from a response made in the suite); a scope or a date the cell refuses; a read that fails; at 1440 and 390 wide, and embedded in the desktop
+ * states and how it is counted (from a response made in the suite); Budget's rows per project and
+ * month against the budget set now, with the reply with no price, one project's alone and the empty
+ * state; a scope or a date the cell refuses; a read that fails; at 1440 and 390 wide, and embedded in the desktop
  * (?embed=desktop).
  * Run:  npm run build && TARES_E2E_PORT=<free port> node tests/report.e2e.cjs
  * (tares installed in ../.venv or on PATH). Set SHOTS_DIR to keep screenshots. TARES_E2E_PORT
@@ -36,7 +38,7 @@ const PORT = Number(process.env.TARES_E2E_PORT || 8883);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS_DIR;
 const ROUTE = "/api/factory/report";
-const SECTIONS = ["delivered:Delivered", "time:Time", "review:Review", "cost:Cost", "merges:Merges", "architecture:Architecture"];
+const SECTIONS = ["delivered:Delivered", "time:Time", "review:Review", "cost:Cost", "budget:Budget", "merges:Merges", "architecture:Architecture"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const waited = (n) => `Waiting on a person: ${n}% of stage time.`;
 const CANNOT_SEE = "What this report cannot see: Work done outside Tares. Pushes that skipped the merge queue. "
@@ -103,7 +105,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       const w = document.documentElement.clientWidth;
       return [...document.querySelectorAll("main *")].every((e) => e.getBoundingClientRect().right <= w + 1
         || !!e.parentElement.closest('[data-week-chart] [role="region"], [data-testid^="merges-"] [role="region"], '
-          + '[data-testid="architecture-weeks"] [role="region"]'));
+          + '[data-testid="architecture-weeks"] [role="region"], [data-testid="budget-months"] [role="region"]'));
     });
     const shot = async (page, name) => {
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `report-${name}.png`), fullPage: true });
@@ -163,7 +165,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
                  `9 tickets merged. ${waited(14)} ${said(first)} to ${said(plus(ids.monday, 6))}, in weeks that start on Monday (UTC). This week is not over yet.`);
       ck("frame: what the report cannot see, in full", (await text(page, "report-cannot-see")) === CANNOT_SEE,
          await text(page, "report-cannot-see"));
-      ck("frame: six section headings in order", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
+      ck("frame: seven section headings in order", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("frame: no empty line while tickets were merged", (await count(page, "report-empty")) === 0);
       ck("frame: every section is built",
          (await page.locator('[data-testid^="report-section-"]').filter({ hasText: "This section is not built yet." }).count()) === 0
@@ -286,7 +288,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          (await text(page, "report-empty")).includes("No ticket was merged in these weeks")
          && !(await text(page, "report-summary")).includes("merged.")
          && !(await text(page, "report-summary")).includes("Waiting on a person"), await text(page, "report-summary"));
-      ck("empty: the six sections stay under that line", (await sections(page)).join("|") === SECTIONS.join("|")
+      ck("empty: the seven sections stay under that line", (await sections(page)).join("|") === SECTIONS.join("|")
          && await page.evaluate(() => {
            const line = document.querySelector('[data-testid="report-empty"]');
            const first = document.querySelector('[data-testid^="report-section-"]');
@@ -903,6 +905,58 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       await ctx.close();
     }
 
+    // ---- the Budget section
+    {
+      const { ctx, page } = await fresh(1440);
+      const eq = (label, got, want) => ck(label, JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+      const flat = (s) => s.replace(/\s+/g, " ").trim();
+      const said_ = async (id) => ((await count(page, id)) ? text(page, id) : "(not there)");
+      const rows = async () => (await page.getByTestId("budget-months").locator("tbody tr").allInnerTexts()).map(flat);
+      const view = async (to) => { await open(page, to); await page.getByTestId("budget-label").waitFor(); };
+      const today = iso(Date.now());
+      const months = [];     // every calendar month of the default 8 weeks, up to today's
+      for (let m = plus(ids.monday, -49).slice(0, 7); m <= today.slice(0, 7); m = plus(`${m}-28`, 7).slice(0, 7)) months.push(m);
+      // each project spent in one month: 1 week ago (project-a) and 2 weeks ago (project-b)
+      const rowsOf = (name, budget, spentIn, spent) => months.map((m) => `${name} ${MONTHS[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}`
+        + `${m === today.slice(0, 7) ? " so far" : ""} ${budget} ${m === spentIn ? spent : "$0.00 0% Within budget"}`);
+      const rowsA = rowsOf("project-a", "$20.00", plus(ids.monday, -5).slice(0, 7), "$17.00 85% Warning");
+      const rowsB = rowsOf("project-b", "$3.00", plus(ids.monday, -12).slice(0, 7),
+                           "$3.75 1 reply with no price, not counted 125% Budget reached");
+
+      await view("/report");
+      eq("budget: the amounts are labelled API-equivalent, by calendar month in UTC", await said_("budget-label"),
+         "Spend against each project's monthly budget, API-equivalent, by calendar month in UTC.");
+      ck("budget: it says when the spend was read", /^As of \d{4}-\d{2}-\d{2} \d{2}:\d{2}Z$/.test(await said_("budget-as-of")),
+         await said_("budget-as-of"));
+      eq("budget: a row per budgeted project and month, with its share used, its state and the reply with no price",
+         await rows(), [...rowsA, ...rowsB]);
+      ck("budget: it says each month is compared with the budget set now",
+         (await page.getByTestId("report-section-budget").locator("[data-note]").innerText())
+           .includes("Each month is compared with the budget set now, not the budget it had then."));
+      await checkWords(page, ck, "budget @1440");
+      ck("budget @1440: no horizontal scroll", (await overflow(page)) <= 0 && await inside(page), `${await overflow(page)}px over`);
+      if (SHOTS) await page.getByTestId("report-section-budget").screenshot({ path: path.join(SHOTS, "report-budget-1440.png") });
+
+      await view(`/report?scope=project:${ids["project-b"]}`);
+      eq("budget: one project's scope has that project's rows alone", await rows(), rowsB);
+
+      await view(`/report?scope=project:${ids["project-c"]}`);
+      eq("budget: a project with no budget says so, with no table",
+         [await said_("budget-empty"), await count(page, "budget-months")],
+         ["No project here has a budget with spend kept for these months. A project's budget is set in its Settings.", 0]);
+      await ctx.close();
+    }
+    {
+      const { ctx, page } = await fresh(390);
+      await open(page, "/report");
+      await page.getByTestId("budget-months").waitFor();
+      ck("390: the budget table stays inside the page", (await overflow(page)) <= 0 && await inside(page),
+         `${await overflow(page)}px over`);
+      await checkWords(page, ck, "budget @390");
+      if (SHOTS) await page.getByTestId("report-section-budget").screenshot({ path: path.join(SHOTS, "report-budget-390.png") });
+      await ctx.close();
+    }
+
     // ---- the Merges section
     {
       const { ctx, page } = await fresh(1440);
@@ -1184,7 +1238,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       const { ctx, page } = await fresh(390);
       await open(page, "/report?range=4w");
       await says(page, "390: the page reads", "5 tickets merged.");
-      ck("390: six section headings", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
+      ck("390: seven section headings", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("390: no horizontal scroll", (await overflow(page)) <= 0 && await inside(page), `${await overflow(page)}px over`);
       const at = await Promise.all(["merged", "milestones", "projects", "start-to-merge"].map((id) => page.getByTestId(`delivered-${id}`).boundingBox()));
       ck("390: the tiles sit two to a row",
@@ -1221,7 +1275,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       await says(page, `${tag}: the page reads`, "5 tickets merged.");
       ck(`${tag}: no header, the desktop's theme`, (await count(page, "edition-header")) === 0
          && (await attr(page, "data-embed")) === "desktop" && (await attr(page, "data-theme")) === theme);
-      ck(`${tag}: the title, pickers and six headings are there`,
+      ck(`${tag}: the title, pickers and seven headings are there`,
          await page.getByRole("heading", { level: 1, name: "Report", exact: true }).isVisible()
          && await page.getByTestId("report-pickers").isVisible() && (await sections(page)).join("|") === SECTIONS.join("|"));
       if (width === 390) {

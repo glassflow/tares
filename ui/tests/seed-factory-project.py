@@ -6,7 +6,8 @@ history shows it. Invented names only. Writes straight to the cell's database, s
       and two builders (so two commands to open their sessions);
   project-z (every ticket merged): no builder, one decision; closed from its Settings;
   project-x (not started): a starting prompt and no tickets;
-  project-p (building, no milestones): two tickets, one moving;
+  project-p (building, no milestones): two tickets, one moving; $82.00 spent this month and one reply
+      with no price, for its monthly budget (TR-1684);
   project-d (done): finished, every ticket merged;
   project-w (not a factory project): its page answers 404.
 Prints a JSON map of names to ids on the last line.
@@ -15,6 +16,8 @@ import json, os, sys
 from datetime import timedelta
 
 sys.path.insert(0, os.getcwd())
+sys.path.insert(0, os.path.join(os.getcwd(), "tests"))
+from session_helpers import seed_usage  # noqa: E402
 from tares import factory as factory_mod  # noqa: E402
 from tares.store import Store, now_utc  # noqa: E402
 
@@ -139,6 +142,9 @@ p = project("project-p", "Tidy the styles across the console.")
 hand(p, "project-p")
 ticket(p, "Move the colours to tokens", stage="doing", status="in_progress", holder="project-p-build-m1")
 ticket(p, "Remove the old classes")
+# this month's spend, for the budget the suite sets on it (a daemon prices no model it does not list)
+for n, (cost, model) in enumerate(((50.0, "claude-opus-5-5"), (32.0, "claude-opus-5-5"), (None, "unlisted-model"))):
+    seed_usage(store, "sess-p-spend", f"spend-{n}", model=model, project=p, cost_usd=cost, replied_at=now_utc())
 
 # project-d: finished
 d = project("project-d", "Move the blog to the new site.")

@@ -24,6 +24,7 @@ import {
 import type {
   HomeAction, HomeAnswered, HomeCrewMember, HomeData, HomeItem, HomeSample, HomeVerb, TeamHomeHandler,
 } from "./home.types";
+import { HomeBudgets } from "./budget";
 import { CHOICE, FOCUS_ROW, FocusLabel, FocusNote, parseFocus, sameItem, splitFocus, VIA } from "./homeFocus";
 import { HOME_SAMPLES } from "./homeSamples";
 import { COLS, isTeam, LEFT, MUTED, PAGE, reason, RIGHT, SectionHead } from "./homeShared";
@@ -382,6 +383,7 @@ export function FactoryHomeView({ data, onAction, rows, notice, panels, focus, f
     <div className={PAGE} data-testid="factory-home">
       <TopBar name={name} headline={<p className="m-0 max-w-[640px] text-[15px] text-muted-foreground" data-testid="home-headline">{data.headline}</p>} />
       {notice}
+      <HomeBudgets budgets={data.budgets} />
       {closed && <FocusNote answer={focusAnswer ?? null} more={data.waiting_for_you.length > 0} />}
       <div className={COLS}>
         <div className={LEFT}>
@@ -851,7 +853,12 @@ function LiveHome({ focus }: { focus?: string }) {
       const closed = !!focus && !splitFocus(shown.waiting_for_you, focus).focus && focusAnswer !== undefined;
       body = (
         <JoinerStart data={shown} onChanged={reload}
-          notice={<>{stale}{closed && <FocusNote answer={focusAnswer ?? null} more={shown.waiting_for_you.length > 0} />}</>}
+          notice={(
+            <>
+              {stale}<HomeBudgets budgets={shown.budgets} />
+              {closed && <FocusNote answer={focusAnswer ?? null} more={shown.waiting_for_you.length > 0} />}
+            </>
+          )}
           waiting={shown.waiting_for_you.length > 0
             ? <WaitingBlock data={shown} onAction={onAction} rows={rows} panels={panels} focus={focus} /> : null} />
       );

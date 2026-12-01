@@ -7,6 +7,7 @@ import { DAY, formatDayUTC } from "../../lib/time";
 import { usePagePolling } from "../usePagePolling";
 import { factoryReport, isRefused, type ReportData, type SectionKey, type TimeData } from "./FactoryReport.api";
 import { Architecture } from "./report/Architecture";
+import { Budget } from "./report/Budget";
 import { Cost } from "./report/Cost";
 import { Delivered } from "./report/Delivered";
 import { Merges } from "./report/Merges";
@@ -39,6 +40,8 @@ const SECTIONS: { key: SectionKey; title: string; aside?: string; body: (data: R
   { key: "review", title: "Review", body: (data) => <Review data={data} /> },
 
   { key: "cost", title: "Cost", aside: "API-equivalent cost", body: (data) => <Cost data={data} /> },
+
+  { key: "budget", title: "Budget", aside: "API-equivalent cost", body: (data) => <Budget data={data} /> },
 
   { key: "merges", title: "Merges", body: (data) => <Merges data={data} /> },
 
