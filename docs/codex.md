@@ -122,7 +122,7 @@ says which. The optional challenger does not run on Codex stations yet.
 | -- | -- |
 | `codex` not found | Install it, or set `CODEX_BIN`. |
 | An older Codex is refused | Install 0.171.0 or newer. |
-| No Codex login | Run `codex login`. A keyring login or an API key is not supported. |
+| No Codex login | Run `codex login` and sign in with ChatGPT. An API key or a keyring login is not supported. |
 | The Codex login "is not a ChatGPT sign-in" | Run `codex login` and sign in with ChatGPT. It replaces the API key or access token in the login file. |
 | "this crew runs on Claude Code, and Tares now gives ... a launch for Codex" | A crew never moves to another runtime. Set the runtime back, or start a Codex crew in a crew home of its own. |
 | A station "cannot reach an MCP server it is started with" | `tares factory doctor`: the Tares address, the crew's key, the endpoint. |
