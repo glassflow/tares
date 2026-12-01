@@ -155,6 +155,9 @@ ROUTES = [
     # the Grants tab (TR-1860): the reader's own grants, and the team's (every crew)
     ("crew_grants_tab", "/api/factory/crew/grants", lambda d: d["grants"] and d["total"]),
     ("crew_grants_all", "/api/factory/crew/grants?person=all", lambda d: d["grants"] and d["person"] == "all"),
+    # the Standup tab (TR-1858): the morning status settings, and the first page of the standups sent
+    ("crew_standup_tab", "/api/factory/crew/standup", lambda d: d["morning"]["last_result"]),
+    ("crew_standup_sends", "/api/factory/crew/standup/sends", lambda d: len(d["sends"]) == 20 and d["next_before"]),
     ("crew_member", "/api/crew/{station}?recent=0&conversation=200&crew={crew}", lambda d: d["lines"] and d["conversation"]),
     ("crew_tool", "/api/crew/{station}/tool/{tool}?crew={crew}", lambda d: d["output"]),
     ("docs", "/api/factory/docs", lambda d: d["shared"] and d["projects"]),
@@ -374,6 +377,14 @@ async def fixtures(cx, made: dict) -> dict:
     # another person with a crew, for the Autonomy tab of someone else (TR-1859)
     sam = (await get("/api/whoami"))["person"]["id"]
     ids["other_person"] = next(c["person_id"] for c in STORE.list_crews() if c["person_id"] not in (sam, "local", None))
+
+    # the standups sent (TR-1858): a month of weekday mornings, so the Standup tab's list has pages
+    from datetime import timedelta
+    for k in range(30):
+        STORE.add_standup_send({"id": f"times-standup-{k:02d}", "sent_at": fs.NOW - timedelta(days=k, hours=1),
+                                "trigger": "timer", "since": fs.NOW - timedelta(days=k + 1, hours=1),
+                                "until": fs.NOW - timedelta(days=k, hours=1), "slack_channel": "C0TIMES",
+                                "text": f"Nothing is waiting on anyone.\n\n# Crew standup {k}\n"})
 
     # Claude Code usage by hour: the app built these totals while the cell was still empty and the seed
     # writes its replies past them, so every "this week" read would be empty. Build them again.

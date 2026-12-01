@@ -85,7 +85,6 @@ def register(app, h: Deps):
         team = _text(os.getenv("TARES_WORKSPACE_URL"))
         return {
             "can_change": can_change,
-            "morning": safe(h.morning.page, None),
             "tools": factory_tools.tools(store, now, h.hidden_ids()),
             "crew": {
                 "how_far": {"value": how["autonomy"], "releases": how["releases"],
@@ -104,7 +103,7 @@ def register(app, h: Deps):
                        "cloud_team_href": team or None},
         }
 
-    # ── Morning status (TR-825): an admin's, like every other change here ────
+    # ── Morning status (TR-825): an admin's. The Crew page's Standup tab shows it (TR-1858) ────
     @app.put("/api/factory/settings/morning")
     def save_morning(request: Request, body: dict = Body(...)):
         """Saves the report's settings. The saved days are the timer's and are never taken from
@@ -120,6 +119,7 @@ def register(app, h: Deps):
         """One report now, on the saved settings; today's scheduled one still goes."""
         h.require_admin(request)
         try:
-            return await h.morning.send_now()
+            person = h.current_person(request)
+            return await h.morning.send_now(person["id"] if person else None)
         except ValueError as e:
             h.err(e)

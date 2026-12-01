@@ -101,8 +101,9 @@ _SQLITE = {**_TODAY, "home": 36, "projects": 15, "project": 40, "ticket": 44, "r
            "raw_ticket": 25}
 # Setup, its progress and Crew had no entry before TR-1634 and TR-1633; their counts are kept the
 # same way. TR-1856: the Crew tab reads the crews and people, not the stations (33 and 17 before).
-BUDGET = {"sqlite": {**_SQLITE, "setup": 23, "setup_progress": 21, "crew": 29},
-          "postgres": {**_TODAY, "setup": 12, "setup_progress": 11, "crew": 15}}
+# TR-1858: the Crew tab has no standup line, so it reads no ticket, milestone or history (29 and 15 before).
+BUDGET = {"sqlite": {**_SQLITE, "setup": 23, "setup_progress": 21, "crew": 19},
+          "postgres": {**_TODAY, "setup": 12, "setup_progress": 11, "crew": 10}}
 
 FLOOR = 0.9   # a count under this share of its budget means BUDGET is stale: the PR that saved the queries lowers it
 
@@ -305,9 +306,9 @@ async def done_projects(store, sam, call, base):
     ck("no ticket row is read", read[0] == 0, read[0])
 
 
-# Crew's standup reads the handed-over projects together (TR-1633): this many more of them, half open
-# and half finished in the last day, add no statement of its own. What each still adds is one: the
-# page's cut of the open desk to the caller (team.own_desk) reads the project of each desk item.
+# The Crew tab does not read the handed-over projects at all since its standup line went (TR-1858; before
+# that the standup read them together, TR-1633): this many more of them, half open and half finished in
+# the last day, add no statement.
 CREW_MORE = 8
 
 
@@ -350,20 +351,10 @@ async def crew_growth(store, sam, call):
     after_resp, after = await measure()
     ck("the Crew page answers 200 with more handed-over projects",
        before_resp.status_code == 200 and after_resp.status_code == 200, after_resp.text[:200])
-    was, now = before_resp.json()["standup"], after_resp.json()["standup"]
-    ck(f"its standup counts the added projects ({2 + CREW_MORE} questions asked)",
-       bool(now) and f"{2 + CREW_MORE} questions asked" in now["text"], (was, now))
+    ck("the Crew page has no standup line (TR-1858)", "standup" not in after_resp.json(), sorted(after_resp.json()))
     print(f"  crew: {before} statements; with {CREW_MORE} more handed-over projects: {after}")
-    # the one read left for each project is the desk cut's get_project: BEGIN and SELECT on SQLite
-    counter = [0]
-    token = _COUNTER.set(counter)
-    try:
-        store.get_project("uc_budgetcrew00")
-    finally:
-        _COUNTER.reset(token)
-    allowed = before + CREW_MORE * counter[0]
-    ck(f"{CREW_MORE} more handed-over projects add only the desk cut's {CREW_MORE} project reads "
-       f"({after} against {before})", 0 < counter[0] <= 2 and after <= allowed, f"{after} over {allowed}")
+    ck(f"{CREW_MORE} more handed-over projects add no statement ({after} against {before})", after == before,
+       (after, before))
 
 
 _EVENTS_SCAN = re.compile(r"\bFROM\s+events\b", re.IGNORECASE)

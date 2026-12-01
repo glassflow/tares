@@ -625,8 +625,7 @@
    "share_text": null,
    "title": "Claude plan"
   },
-  "rules_open": 0,
-  "standup": null
+  "rules_open": 0
  },
  "guardrail_rules": {
   "defaults": [

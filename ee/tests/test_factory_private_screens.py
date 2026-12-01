@@ -121,8 +121,7 @@ async def main():
                             False, "crew-orchestrator", [], now_utc() - timedelta(hours=1),
                             to_person_id=pid["kim"])
 
-        # both projects were handed to the crew, so the crew page's standup line names them; and the
-        # reviewer offered a rule from each
+        # both projects were handed to the crew, and the reviewer offered a rule from each
         for uid in (atlas, vault):
             store.set_handover(uid, [{"path": "/w/crew", "name": "example-org/service-a"}], None, None,
                                now_utc())

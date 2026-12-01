@@ -12,7 +12,8 @@ secret and guardrail tables (`merge_queue`, `project_merge_method`, `project_req
 `integration_choices`, `integration_connections`, `integration_keys`, `project_integrations`,
 `pending_writeback`, `pr_events`, `pull_requests`, `project_secrets`, `guardrail_rules`, `guardrail_pairs`) and the
 repo map and brain tables (`repo_maps`, `repo_map_history`, `brain_repos`, `brain_repo_folders`,
-`brain_repo_updates`, `brain_calls`). The column types are TEXT, BIGINT, DOUBLE PRECISION and
+`brain_repo_updates`, `brain_calls`) and the morning status sends (`standup_sends`). The column
+types are TEXT, BIGINT, DOUBLE PRECISION and
 TIMESTAMPTZ on Postgres; JSON that callers read as text is `Text`.
 
 The revision 0001_baseline makes these tables, column for column and index for index;
@@ -1245,3 +1246,24 @@ brain_calls = Table(
     Column("via", Text),
 )
 
+
+# Every morning status that went out (TR-1858), by the timer (`trigger` timer) or by "Send one now"
+# (`trigger` now, and `person_id` who pressed it): the range it covers, where it went (`slack_channel`;
+# `email_to` a list of {person_id, email} as sent), what failed (`failures`, a list of {to, error}), and
+# the markdown that went out. A report that could not be put together has no `text` and says why in
+# `reason`. Kept forever; the Crew page's Standup tab reads the newest by `sent_at`, a page at a time.
+standup_sends = Table(
+    "standup_sends", metadata,
+    Column("id", Text, primary_key=True),
+    Column("sent_at", UTCDateTime),
+    Column("trigger", Text),
+    Column("person_id", Text),
+    Column("since", UTCDateTime),
+    Column("until", UTCDateTime),
+    Column("slack_channel", Text),
+    Column("email_to", JSONText),
+    Column("failures", JSONText),
+    Column("text", Text),
+    Column("reason", Text),
+)
+Index("standup_sends_sent_at", standup_sends.c.sent_at)

@@ -169,7 +169,16 @@ ENTRIES_PER_STATION = 3
 ONLY_TABLES = {"crew_people": {"api_keys", "crews", "people"},
                "crew_autonomy": {"api_keys", "people", "settings"},
                "crew_autonomy_person": {"api_keys", "people", "settings"},
-               "crew_autonomy_team": {"api_keys", "people", "settings"}}
+               "crew_autonomy_team": {"api_keys", "people", "settings"},
+               # TR-1858: the Standup tab reads the setting and the newest standup sent; its list reads only the
+               # standups sent, with the name of who pressed Send one now
+               "crew_standup_tab": {"api_keys", "people", "settings", "standup_sends"},
+               "crew_standup_sends": {"api_keys", "people", "standup_sends"}}
+
+# The Crew tab makes none of the standup's reads since its standup line went (TR-1858): no ticket history (the
+# scan of the last day), no ticket, milestone or hand-over of the open projects, no desk, no standup sent.
+CREW_TAB = ("crew", "crew_person", "crew_all")
+NOT_ON_CREW_TAB = {"ticket_history", "tickets", "milestones", "handovers", "desk_items", "standup_sends"}
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
 _IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
@@ -254,10 +263,11 @@ BUDGET: dict = {
     "reviews": (10, 10),
     "report": (12, 16),
     # TR-1856: the Crew tab reads the crews and people, never the stations; one crew opened reads its
-    # stations' newest sessions by index; the Rules tab reads the open proposals
-    "crew": (14, 14),
-    "crew_person": (14, 14),
-    "crew_all": (14, 14),
+    # stations' newest sessions by index; the Rules tab reads the open proposals. TR-1858: no standup line,
+    # so no ticket history, tickets, milestones, hand-overs or desk (14 before)
+    "crew": (9, 9),
+    "crew_person": (9, 9),
+    "crew_all": (9, 9),
     "crew_open": (9, 9),
     "crew_rules": (4, 4),
     # TR-1859: the person dropdown above the tabs reads the crews and people; the Autonomy tab only the
@@ -269,6 +279,9 @@ BUDGET: dict = {
     # TR-1860: the Grants tab reads one page of the grants, and the questions of only that page's desk labels
     "crew_grants_tab": (5, 5),
     "crew_grants_all": (5, 5),
+    # TR-1858: the Standup tab reads the setting and the newest standup sent; its list one page, in one statement
+    "crew_standup_tab": (3, 3),
+    "crew_standup_sends": (2, 2),
     "crew_member": (11, 13),
     "crew_tool": (10, 12),
     "docs": (5, 5),
@@ -734,6 +747,12 @@ def check(cells: dict) -> None:
         for name, allowed in ONLY_TABLES.items():
             got = set((cell["routes"].get(name) or {}).get("tables") or [])
             ck(f"[{which}] {name} reads only {', '.join(sorted(allowed))}", got and got <= allowed, sorted(got))
+    print("\n  the Crew tab makes none of the standup's reads (TR-1858)")
+    for which, cell in cells.items():
+        for name in CREW_TAB:
+            got = set((cell["routes"].get(name) or {}).get("tables") or [])
+            ck(f"[{which}] {name} names none of {', '.join(sorted(NOT_ON_CREW_TAB))}", got and not got & NOT_ON_CREW_TAB,
+               sorted(got & NOT_ON_CREW_TAB))
     print("\n  the Crew page's reads of session_stations (TR-1856)")
     for which, cell in cells.items():
         for name, kind in ROWS.items():

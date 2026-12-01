@@ -5,7 +5,7 @@
 Who is on the crew by role, each member's state in words, the builders on the crew now grouped by
 project (no finished builder, helpers counted under their builder), a quiet member's last state, the
 Autonomy tab's controls and words, the pacing sentence, the plan with the share of each project, the rule proposals
-and the standup, plus the cases that must not break the page: nothing started, a station never heard
+and no standup (the Standup tab's, TR-1858), plus the cases that must not break the page: nothing started, a station never heard
 from, text with markup in it. The body is checked against tares/words.py. The Crew page has no
 questions of its own: Home answers them (TR-1856).
 
@@ -188,15 +188,14 @@ async def main():
             a = r.json()
             ck("the page answers", r.status_code == 200, r.text)
             ck("every key of the shape", set(a) == {"person", "mine", "crews_total", "crews", "rules_open",
-               "pacing", "plan", "standup", "now"}, sorted(a))
+               "pacing", "plan", "now"}, sorted(a))
             p = (await cx.get("/api/factory/crew/people")).json()
             ck("no crew yet: the cell's own person is the viewer, with none, and the page opens on their crews (TR-1859)",
                a["crews"] == [] and a["crews_total"] == 0 and a["person"] == "local" and a["mine"] is True
                and p["person"] == "local"
                and p["people"] == [{"id": "local", "name": None, "crews": 0, "you": True}], (a, p))
-            ck("no pacing, no rules, no standup, the plan unknown",
+            ck("no pacing, no rules, the plan unknown",
                a["pacing"] is None and a["rules_open"] == 0 and (await rules(cx))["rule_proposals"] == []
-               and a["standup"] is None
                and a["plan"]["known"] is False and a["plan"]["limits"] == []
                and a["plan"]["by_project"] == [], a["plan"])
             au = (await cx.get("/api/factory/crew/autonomy")).json()
@@ -327,10 +326,7 @@ async def main():
                and a["plan"]["by_project"][0]["share_text"].endswith("%")
                and a["plan"]["by_project"][0]["cost_text"].endswith(" at API prices"), a["plan"])
             ck("no pacing while the plan has room", a["pacing"] is None, a["pacing"])
-            ck("the standup counts what moved in the last day",
-               a["standup"] is not None and a["standup"]["text"].startswith("In the last day: ")
-               and "project-x" in a["standup"]["text"] and a["standup"]["when"] == "The last 24 hours",
-               a["standup"])
+            ck("the Crew tab has no standup line (TR-1858)", "standup" not in a, sorted(a))
             clean("a crew at work", a)
 
             print("== the lines a member shows come from the member route ==")

@@ -2,11 +2,14 @@
 
 Above the tabs, whose crews the page is about (GET /api/factory/crew/people): the reader by default, another
 person, or every crew; the Crew, Autonomy and Grants tabs follow it. The tabs: Crew, a line per crew from the
-crews table alone, what the plan has left and the crew's standup; an opened crew reads its members (GET
+crews table alone and what the plan has left; an opened crew reads its members (GET
 /api/factory/crew/{crew_id}), each station from its newest session, found by index, never by a walk over
 the crew's sessions. Autonomy (GET /api/factory/crew/autonomy, TR-1859): the chosen person's crew
 settings, or the team's ceiling for every crew, read from the settings alone. Rules the crew proposes: the
-open rule proposals (GET /api/factory/crew/rules). Every string is shown as it is, so the states, the times and the roles are
+open rule proposals (GET /api/factory/crew/rules). Standup (TR-1858), an admin's: the morning status settings
+(GET /api/factory/crew/standup, saved and sent through PUT /api/factory/settings/morning and POST
+/api/factory/settings/morning/send) and every standup that went out (GET /api/factory/crew/standup/sends).
+Every string is shown as it is, so the states, the times and the roles are
 worded for people. A station's own name (what `tares factory crew attach` takes) rides along as
 `station`, only so the page can ask for its detail; the page never shows it.
 
@@ -20,17 +23,17 @@ tab (GET /api/factory/crew/grants, TR-1860) adds and revokes through POST /api/g
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from fastapi import HTTPException, Request
 
 from .. import claude_usage
 from .. import factory as factory_mod
+from .. import morning_status as morning_mod
 from .. import read_sets as reads
-from .. import standup as standup_mod
 from ..envelope import now_utc
-from ..factory_api import (CREW_SETTING, blank_session, cell_wide, crew_settings, own_crew_ids, project_progress,
-                           readable_offers, stored_crew_setting)
+from ..factory_api import (CREW_SETTING, blank_session, cell_wide, crew_settings, own_crew_ids, readable_offers,
+                           stored_crew_setting)
 from ..factory_home import (_STALE_MINUTES, _count, _dt, _how_far, _minutes, _plan,
                             _resets, crew_member, for_caller, heard_ago, plain_wait)
 from .factory_docs import ago
@@ -40,6 +43,7 @@ _SHOWN_ROLES = ("orchestrator", "reviewer", "releaser", "builder")
 _NO_PROJECT = {"id": None, "name": "Not on a project yet"}
 _MAX_BY_PROJECT = 6
 GRANTS_PAGE = 50   # the Grants tab's page (TR-1860)
+SENDS_PAGE = 20    # the Standup tab's page of standups sent (TR-1858)
 _DESK_ANSWER = re.compile(r"^(D\d+)(?:\s+\S{1,20})?$")   # a grant that only answers a desk question
 
 
@@ -135,41 +139,6 @@ def register(app, h: Deps):
         out.sort(key=lambda x: -x["_share"])
         return [{k: v for k, v in x.items() if k != "_share"} for x in out[:_MAX_BY_PROJECT]]
 
-    def standup(now, hidden) -> dict | None:
-        """One line from the ledger over the last day; null when nothing moved."""
-        try:
-            rep = standup_mod.facts(store, now - timedelta(days=1), now,
-                                    lambda uid, tickets, ms: project_progress(store, uid, tickets, ms),
-                                    hide=hidden)
-        except Exception:
-            return None
-        ps = rep["projects"]
-        since, until = rep["since"], rep["until"]
-
-        def asked_in_range(d: dict) -> bool:
-            at = d.get("asked_at")
-            return isinstance(at, datetime) and since <= at < until
-
-        # only what happened inside the range: what is merely still standing (a ticket that has
-        # sat in review for a week, an old question) is not "in the last day"
-        counts = (
-            ("done", sum(len(p["done"]) for p in ps), "ticket done", "tickets done"),
-            ("started", sum(len(p["started"]) for p in ps), "started", "started"),
-            ("review", sum(1 for p in ps for x in p["review"] if x.get("new")),
-             "sent to review", "sent to review"),
-            ("blocked", sum(1 for p in ps for x in p["blocked"] if x.get("new")), "blocked", "blocked"),
-            ("needs_you", sum(1 for p in ps for d in p["needs_you"] if asked_in_range(d)),
-             # every open question on the cell: "for you" only when the cell has one person
-             *(("question for you", "questions for you") if store.only_local_person()
-               else ("question asked", "questions asked"))),
-        )
-        parts = [f"{n} {one if n == 1 else many}" for _, n, one, many in counts if n]
-        if not parts:
-            return None
-        names = ", ".join(p["name"] for p in ps[:3]) + (f" and {len(ps) - 3} more" if len(ps) > 3 else "")
-        return {"text": f"In the last day: {', '.join(parts)}. Projects that moved: {names}.",
-                "when": "The last 24 hours"}
-
     def viewer(request) -> str | None:
         """Whose crews are "your crews": the caller's person, `local` with auth off and for the system
         credential (its recordings are filed under `local`), none for a key with no person."""
@@ -216,8 +185,8 @@ def register(app, h: Deps):
         return {"me": me, "crews": crews, "by_person": by_person, "people": people, "chosen": chosen}
 
     def build(request, person: str = "") -> dict:
-        """The Crew tab (TR-1856): the chosen person's crew lines, and the crew's plan and standup. It
-        reads `crews` and `people`, never a session of a crew line."""
+        """The Crew tab (TR-1856): the chosen person's crew lines, and the crew's plan. It reads `crews`
+        and `people`, never a session of a crew line, and nothing of the standup (TR-1858)."""
         now = now_utc()
         fx_ = for_caller(fx, request)
         w = whose(request, person)
@@ -237,7 +206,7 @@ def register(app, h: Deps):
         plan["by_project"] = by_project(names, week)
         return {"person": chosen, "mine": bool(me) and chosen == me, "crews_total": len(crews), "crews": lines,
                 "rules_open": store.open_rule_count(hidden),
-                "pacing": _pacing(fx_.pace(), now), "plan": plan, "standup": standup(now, hidden),
+                "pacing": _pacing(fx_.pace(), now), "plan": plan,
                 "now": now.isoformat()}
 
     def build_people(request, person: str = "") -> dict:
@@ -575,8 +544,9 @@ def register(app, h: Deps):
         `last_active` is "Last active 3 hours ago"; `machine_shown` is true when that person has more than
         one crew. What a crew's members do is read when it is opened: GET /api/factory/crew/{crew_id}.
         `rules_open` counts the open rule proposals (the Rules tab's own read is GET
-        /api/factory/crew/rules). `pacing` is a sentence while the plan presses on the crew, else null;
-        `standup` is null when nothing moved. Read afresh on every call (TR-1828)."""
+        /api/factory/crew/rules). `pacing` is a sentence while the plan presses on the crew, else null.
+        The standup is the Standup tab's (GET /api/factory/crew/standup): nothing of it is read here.
+        Read afresh on every call (TR-1828)."""
         return build(request, person)
 
     @app.get("/api/factory/crew/rules")
@@ -632,6 +602,69 @@ def register(app, h: Deps):
         last. A private project the caller cannot see shows none of its grants. Reads no crew or
         session."""
         return build_grants(request, person, before)
+
+    def send_line(r: dict) -> dict:
+        """One standup that went out, as the Standup tab lists it."""
+        if r.get("trigger") == "now":
+            how = f"Send one now, by {r['person_name']}" if r.get("person_name") else "Send one now"
+        else:
+            how = "The morning timer"
+        where = []
+        if r.get("slack_channel"):
+            where.append(f"Slack, channel {r['slack_channel']}")
+        emails = [e.get("email") for e in r.get("email_to") or [] if e.get("email")]
+        if emails:
+            where.append("Email to " + ", ".join(emails))
+        failed = [f"{'Slack' if f.get('to') == 'slack' else 'Email'} failed: {f.get('error') or 'unknown'}"
+                  for f in r.get("failures") or []]
+        if r.get("reason"):
+            failed.insert(0, r["reason"])
+        at = r.get("sent_at")
+        return {"id": r["id"], "sent_at": at.isoformat() if isinstance(at, datetime) else None,
+                "started_by": "now" if r.get("trigger") == "now" else "timer",
+                "how": how, "where": where or ["Nowhere"], "failed": failed,
+                "ok": bool(morning_mod.sent_to(r)) and not r.get("reason"), "text": r.get("text")}
+
+    def build_sends(before: str = "") -> dict:
+        """One page of the standups sent, newest first, from one statement on `standup_sends`."""
+        after = None
+        if before:
+            at, _, rid = before.partition("|")
+            try:
+                when = datetime.fromisoformat(at)
+            except ValueError:
+                raise HTTPException(400, "before is not a place in the list") from None
+            after = (when if when.tzinfo else when.replace(tzinfo=timezone.utc), rid)
+        rows = store.standup_sends(before=after, limit=SENDS_PAGE + 1)
+        more, rows = len(rows) > SENDS_PAGE, rows[:SENDS_PAGE]
+        last = rows[-1] if rows else None
+        return {"sends": [send_line(r) for r in rows],
+                "next_before": f"{last['sent_at'].isoformat()}|{last['id']}" if more and last else None}
+
+    @app.get("/api/factory/crew/standup")
+    def get_crew_standup(request: Request):
+        """The Standup tab of the Crew page (TR-1858), an admin's (403 for anyone else): the morning
+        status as Settings had it. `morning` is {enabled, to_slack, to_email, channel, recipients,
+        time, timezone, email_available, last_result}, `last_result` the newest standup sent ("Last
+        sent Monday 09:00 to Slack and 2 people.", in the time zone saved now) or ""; `slack_connected`
+        says whether Slack can be picked. Saved with PUT /api/factory/settings/morning and sent with
+        POST /api/factory/settings/morning/send. Reads the setting and the newest row of
+        `standup_sends`; no ticket, project or history."""
+        h.require_admin(request)
+        return {"morning": h.morning.page(), "slack_connected": bool(h.morning.slack_connected())}
+
+    @app.get("/api/factory/crew/standup/sends")
+    def get_crew_standup_sends(request: Request, before: str = ""):
+        """Every standup that went out (TR-1858), an admin's (403 for anyone else): `sends` is a page
+        of 20, newest first by when it went, each {id, sent_at, started_by (timer or now), how ("The
+        morning timer", "Send one now, by Alex"), where (["Slack, channel C1", "Email to a@x.com"]),
+        failed (each destination that failed, with its error line, or why the report could not be
+        put together), ok (it reached at least one place), text (the markdown that went out, null
+        when the report could not be put together)}. `next_before` is passed as `before` for the
+        next page, null on the last. One statement on `standup_sends` (with the name of who pressed
+        Send one now); nothing else is read and no report is built again."""
+        h.require_admin(request)
+        return build_sends(before)
 
     @app.get("/api/factory/crew/{crew_id}")
     @reads.route(reads.OPEN)

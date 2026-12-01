@@ -73,6 +73,7 @@ from .session_store.tables import brain_repos as brain_table
 from .session_store.tables import brain_repo_folders as brain_folders_table
 from .session_store.tables import brain_repo_updates as brain_updates_table
 from .session_store.tables import brain_calls as brain_calls_table
+from .session_store.tables import standup_sends as standup_sends_table
 from .session_store.types import UTCDateTime
 
 log = logging.getLogger("tares.factory_store")
@@ -3161,6 +3162,40 @@ class FactoryStore:
                 row["repos"] = []
             row["deep"] = bool(row["deep"])
             row["ok"] = None if row["ok"] is None else bool(row["ok"])
+            out.append(row)
+        return out
+
+    # ── every morning status that went out (TR-1858) ──────────────────────────
+    def add_standup_send(self, row: dict) -> None:
+        """Keep one send: {id, sent_at, trigger, person_id, since, until, slack_channel, email_to,
+        failures, text, reason}. No row is changed or deleted afterwards."""
+        t = standup_sends_table
+        with self._swrite, self.sessions_db.begin() as conn:
+            conn.execute(insert(t).values(
+                id=row["id"], sent_at=row["sent_at"], trigger=row.get("trigger"),
+                person_id=row.get("person_id") or None, since=row.get("since"), until=row.get("until"),
+                slack_channel=_no_nul(row.get("slack_channel")) or None,
+                email_to=row.get("email_to") or [], failures=row.get("failures") or [],
+                text=_no_nul(row.get("text")), reason=_no_nul(row.get("reason"))))
+
+    def standup_sends(self, before: tuple | None = None, limit: int = 20) -> list[dict]:
+        """The newest sends first, by `sent_at` and then `id`, at most `limit`, each with `person_name`,
+        the name of who pressed Send one now (None for the timer). `before` is the (sent_at, id) of the
+        last row of the page before: the rows older than it. One statement."""
+        t, p = standup_sends_table, people_table
+        q = (select(t, p.c.name.label("person_name")).select_from(t.outerjoin(p, p.c.id == t.c.person_id))
+             .order_by(t.c.sent_at.desc(), t.c.id.desc()).limit(limit))
+        if before is not None:
+            at, rid = before
+            at = bindparam("before_at", at, type_=UTCDateTime)
+            q = q.where(or_(t.c.sent_at < at, and_(t.c.sent_at == at, t.c.id < rid)))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).fetchall()
+        out = []
+        for r in rows:
+            row = dict(r._mapping)
+            row["email_to"] = row["email_to"] if isinstance(row["email_to"], list) else []
+            row["failures"] = row["failures"] if isinstance(row["failures"], list) else []
             out.append(row)
         return out
 

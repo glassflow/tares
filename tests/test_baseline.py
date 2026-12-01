@@ -46,13 +46,14 @@ TABLES = [
     "session_files", "session_lines", "session_messages", "session_meters", "session_rollup_state",
     "session_said", "session_states", "session_stations", "session_turns", "session_usage",
     "session_usage_hourly", "sessions", "settings", "shared_skills", "signoffs",
-    "spec_questions", "ticket_checks", "ticket_history", "ticket_numbers", "tickets",
-    "waiting_told",
+    "spec_questions", "standup_sends", "ticket_checks", "ticket_history", "ticket_numbers",
+    "tickets", "waiting_told",
 ]
 VERSION_TABLE = "session_store_version"
 # Every revision, oldest first. 0001_baseline is frozen since 2.0.0-rc.1 shipped; a schema change is a
 # new revision appended here (tests/test_revisions_frozen.py fails on an edit of a shipped one).
-REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_crew_holders", "0004_grants_rows"]
+REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_crew_holders", "0004_grants_rows",
+             "0005_standup_sends"]
 HEAD = REVISIONS[-1]
 
 # The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,
@@ -78,6 +79,7 @@ SET_INDEXES = {
     "grants_project": ("grants", ["project"], False),
     "grants_kind_project_holder_state": ("grants", ["kind", "project", "holder_person_id", "state"], False),
     "desk_items_number": ("desk_items", ["number"], False),
+    "standup_sends_sent_at": ("standup_sends", ["sent_at"], False),
     "merge_queue_project_uid_state": ("merge_queue", ["project_uid", "state"], False),
     "api_keys_hash": ("api_keys", ["hash"], True),
     "project_members_person_id": ("project_members", ["person_id"], False),
