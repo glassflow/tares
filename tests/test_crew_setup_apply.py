@@ -50,6 +50,12 @@ from tares import licence  # noqa: E402
 from tares.crew import person  # noqa: E402
 from tares.crew.client import TaresClient  # noqa: E402
 from tares.daemon import make_app  # noqa: E402
+from tares import linear as _linear  # noqa: E402
+import httpx  # noqa: E402
+
+# Saving Linear's key asks Linear who it belongs to (TR-1878): a fake Linear that knows every key.
+_linear._transport = httpx.MockTransport(lambda r: httpx.Response(200, json={"data": {"viewer": {
+    "id": "u1", "name": "Ada", "email": "ada@example.dev", "organization": {"name": "Example", "urlKey": "example"}}}}))
 from tares.integrations import registry  # noqa: E402
 from tares.integrations.tickets import TicketBackend  # noqa: E402
 from tares.integrations.types import Field  # noqa: E402

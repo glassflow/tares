@@ -224,9 +224,10 @@ APPS = {
         "env": "TARES_LINEAR_CONNECT_URL", "service": "Linear", "app_name": "GlassFlow Linear app",
         "button": "Connect Linear", "repo_step": False,
         "steps": ["Linear opens in this window.", "Sign in and choose your workspace.",
-                  "Approve the GlassFlow Linear app. You come back to this step to save it."],
+                  "Approve the GlassFlow Linear app. You come back to this step, connected."],
         "note": "Tares keeps you signed in and renews the access for you, so there is no key to "
-                "create. Disconnect on the Tickets step takes the access away in Linear again.",
+                "create. Disconnect on the Tickets step takes the access away in Linear again, "
+                "and nothing is left on Tares Cloud.",
         "use_key_label": "Use an API key instead",
         "use_app_label": "Connect with the Linear app instead", "key_tag": "API key"},
     ("tickets", "github"): {
@@ -325,7 +326,22 @@ def register(app, h: Deps):
         if who and acct.get("org"):
             who += f", workspace {acct['org']}"
         return {"connected": bool(pc.get("connected")), "kind": pc.get("kind"),
-                "who": f"as {who}" if who else ""}
+                "who": f"as {who}" if who else "", "write_error": pc.get("write_error") or "",
+                "error": pc.get("error") or ""}
+
+    def linear_problem(via: str | None, row: dict | None) -> dict | None:
+        """What is wrong with the slot's Linear credential, and the way to fix it (TR-1878): a
+        token that can only read, a sign-in Linear refused to renew, or a connection with no
+        credential left. Connect again runs the sign-in again (no disconnect first) or opens the
+        form for another key."""
+        ls = linear_state()
+        if ls["connected"] and not ls["write_error"]:
+            return None
+        text = ls["write_error"] or ls["error"] or "Linear is not connected: it has no credential."
+        url = app_url("tickets", "linear")
+        if url and (via == "app" or ls["kind"] == "cloud" or not ls["kind"]):
+            return {"text": text, "action": {"key": "reconnect", "label": "Connect again", "url": url}}
+        return {"text": text, "action": {"key": "edit", "label": "Connect again"}}
 
     def github_apps() -> list[dict]:
         return [c for c in safe(store.list_github_credentials, []) or []
@@ -349,7 +365,7 @@ def register(app, h: Deps):
         if name == "linear":
             ls = linear_state()
             kept = bool((((row or {}).get("secrets") or {}).get("api_key") or {}).get("has_value"))
-            if ls["connected"] and ls["kind"] == "cloud" and not kept:
+            if ls["kind"] == "cloud" and not kept:
                 return "app", ls["who"]
             return "key", ""
         apps = github_apps()
@@ -492,6 +508,12 @@ def register(app, h: Deps):
             if via == "app":
                 desc = f"{title} is connected through the {APPS[(slot, n)]['app_name']}" \
                        + (f" {who}." if who else ".")
+            problem = None
+            if (slot, n) == ("tickets", "linear"):
+                ls = linear_state()
+                if via != "app" and ls["connected"] and ls["kind"] == "api_key" and ls["who"]:
+                    desc = f"{desc} Connected {ls['who']}.".strip()
+                problem = linear_problem(via, row)
             # what uses it
             if project_slot:
                 # which projects use it, in plain words: the default serves every project that has
@@ -553,8 +575,13 @@ def register(app, h: Deps):
                 confirm = {"title": f"{verb} {title}", "text": text, "yes": f"{verb} it",
                            "no": "Keep it", "moves_projects": bool(by)}
             others = [x for x in names if x != n]
+            # a Tares Cloud sign-in is disconnected on Tares Cloud, which revokes it at Linear and
+            # then clears it here; any other connection is removed on the cell
+            disconnect_url = (app_url(slot, n) if via == "app" and (slot, n) == ("tickets", "linear")
+                              else "")
             connected.append({
                 "id": n, "title": title, "description": desc, "tags": tags,
+                "problem": problem, "disconnect_url": disconnect_url,
                 "default": is_default, "built_in": built_in, "via": via, "who": who,
                 "picked_by": by, "follows": follow if is_default and project_slot else 0,
                 "use": use, "actions": actions, "blocked": blocked, "confirm": confirm,

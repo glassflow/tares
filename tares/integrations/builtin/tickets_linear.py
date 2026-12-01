@@ -16,8 +16,10 @@ safe: a milestone or issue with the same name or title is found first and return
 relations still missing are added. Linear limits how fast a connection may call it; `linear.query`
 waits that out for every call here (see MAX_WAIT and RATE_RETRIES in tares/linear.py).
 
-The integration needs the cell's store: `TicketsLinear(store)`. Without one (the settings page
-builds it bare to test the connection) only `check_connection` works.
+The credential is the slot's own (TR-1878): a key saved in its form, or the Tares Cloud sign-in the
+control plane hands to it (tares/linear.py). The integration needs the cell's store:
+`TicketsLinear(store)`. Without one (a connection test builds it bare) only `check_connection` works,
+and only with a key.
 
 `project` is a project dict or its id. `ticket` is a ticket dict as the store reads it (it holds
 the project), never a bare id, because a ticket is looked up inside its project.
@@ -151,21 +153,26 @@ class TicketsLinear(tickets.TicketBackend):
     settings_schema = [
         Field("api_key", "API key", "secret", False,
               "A Linear personal API key (in Linear: Settings, Security and access, Personal API "
-              "keys). Left empty, the connection already saved on this cell is used.")]
+              "keys). On Tares Cloud, Connect with Linear signs in instead.")]
+    # what Tares writes itself on this connection (tares/linear.py): the Tares Cloud sign-in, who a
+    # pasted key belongs to, and a write Linear refused. Never posted by a form; a save keeps them.
+    kept_settings = linear.KEPT
 
     def __init__(self, store=None):
         self.store = store
 
     # ── the connection ────────────────────────────────────────────────────────
     async def check_connection(self, settings: dict) -> tuple[bool, str]:
-        """Asks Linear who the key belongs to. With no key in `settings`, the cell's saved
-        connection is tried; there is nothing to check against without a store."""
+        """Asks Linear who the key belongs to. With no key in `settings`, the slot's saved
+        credential is tried; there is nothing to check against without a store."""
         key = str((settings or {}).get("api_key") or "").strip()
         conn = {"kind": "api_key", "token": key} if key else None
-        if conn is None and self.store is None:
+        if conn is None and self.store is not None:
+            conn = await asyncio.to_thread(linear.get_connection, self.store)
+        if conn is None:
             return False, "Paste a Linear API key to test it."
         try:
-            who = await linear._account(self.store, conn or await asyncio.to_thread(linear.get_connection, self.store))
+            who = await linear._account(None, conn)
         except linear.LinearError as e:
             return False, str(e)
         except Exception as e:  # noqa: BLE001 - a connection test returns its answer, never raises
@@ -173,6 +180,30 @@ class TicketsLinear(tickets.TicketBackend):
         name = who.get("name") or who.get("email") or "an account"
         org = f" in {who['org']}" if who.get("org") else ""
         return True, f"Connected to Linear as {name}{org}."
+
+    async def before_save(self, merged: dict, stored: dict, posted: dict) -> dict:
+        """What a save at the factory changes of the keys Tares writes (`kept_settings`), or
+        raises ValueError (a 422). The slot holds one credential: a key, or the Tares Cloud
+        sign-in. A key posted (a new one, or the same pasted again) is checked with Linear first and
+        records who it belongs to, and clears a refused write; a key is refused while the sign-in
+        is kept, and a save with neither is refused."""
+        key = str(merged.get("api_key") or "").strip()
+        cloud = stored.get("cloud") if isinstance(stored.get("cloud"), dict) else None
+        if not key:
+            if cloud is None:
+                raise ValueError("paste a Linear API key, or connect with Linear")
+            return {}
+        if cloud is not None:
+            raise ValueError("Linear is connected with the Linear app: disconnect it first to use "
+                             "an API key instead")
+        if not str((posted or {}).get("api_key") or "").strip() and stored.get("account"):
+            return {}         # the saved key, left blank in the form: nothing to check again
+        try:
+            account = await linear.account_of_key(key)
+        except linear.LinearError as e:
+            raise ValueError(str(e)) from e
+        return {"account": account, "connected_at": now_utc().isoformat(),
+                "write_refused_at": None}
 
     # ── the interface ─────────────────────────────────────────────────────────
     # how often the sync runner calls sync() for each linked project (tares/integrations/sync.py)

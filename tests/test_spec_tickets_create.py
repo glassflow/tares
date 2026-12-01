@@ -251,8 +251,8 @@ class Linear:
     @staticmethod
     def reset(store):
         lin_reset()
-        linear._save_connection(store, {"kind": "api_key", "token": GOOD_KEY,
-                                        "account": {"name": "Ada", "org": "Acme"}})
+        store.set_choice("tickets", "linear", {"api_key": GOOD_KEY}, "test", default=False,
+                         kept={"account": {"name": "Ada", "org": "Acme"}})
 
     @staticmethod
     def milestones():

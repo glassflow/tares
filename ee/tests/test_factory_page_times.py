@@ -238,7 +238,6 @@ NOT_TIMED = [
     ("/api/review-queue", _OLDER + "the older Crew page"),
     ("/api/rule-proposals", _OLDER + "the older Crew page"),
     ("/api/integrations/github/{name}/tree", _OLDER + "the older shared context setup"),
-    ("/api/linear", _OLDER + "the older Settings page"),
     ("/api/linear/projects", _OLDER + "the older project page"),
     ("/api/settings/edition", _OLDER + "the older Settings page"),
     ("/api/sre/incidents", "only a page of the AI SRE edition asks for it"),

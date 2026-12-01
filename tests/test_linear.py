@@ -1,9 +1,9 @@
-"""Linear (TR-408): the cell's connection and the sync that keeps a project's tickets current.
+"""Linear (TR-408): the tickets slot's connection (TR-1878) and the sync that keeps a project's tickets current.
 
 Runs against a fake Linear (httpx.MockTransport answering like Linear's GraphQL endpoint), never
 the live API. Covers connecting with an API key (refused key, account shown, token never
 returned), the Tares Cloud connection the control plane hands over (set, renewed, refused,
-expired, cleared; TR-537) and an old connection from the cell's own sign-in (TR-538), linking a project by URL (tickets, events on the
+expired, cleared; TR-537), all on the tickets slot (TR-1878), linking a project by URL (tickets, events on the
 `linear` source, the source in the project), changes made in Linear (status, rename, new issue,
 reorder, an issue leaving the project) picked up by the connector's poll, a revoked credential
 leaving the tickets as they were, and unlinking.
@@ -120,77 +120,83 @@ async def main():
         r = await cx.post("/api/keys", json={"name": "reader", "scopes": ["read"]})
         reader = {"Authorization": f"Bearer {r.json()['secret']}"}
 
-        print("== connecting ==")
-        r = await cx.get("/api/linear")
-        ck("not connected", r.json()["connected"] is False, r.text)
-        r = await cx.get("/api/linear", headers=reader)
-        ck("a read key cannot see the connection -> 403", r.status_code == 403, r.text)
-        r = await cx.post("/api/linear", json={"api_key": "lin_api_bad"})
-        ck("a refused key -> 400 that says so", r.status_code == 400
+        print("== connecting: the tickets slot holds the credential (TR-1878) ==")
+        pub = lambda: linear.public_connection(store)
+        ck("not connected", pub()["connected"] is False)
+        put = lambda settings, **kw: cx.put("/api/factory/integrations/tickets",
+                                            json={"name": "linear", "settings": settings,
+                                                  "default": False}, **kw)
+        r = await put({"api_key": GOOD_KEY}, headers=reader)
+        ck("a read key cannot connect -> 403", r.status_code == 403, r.text)
+        r = await put({"api_key": "lin_api_bad"})
+        ck("a refused key -> 422 that says so", r.status_code == 422
            and "did not accept" in r.json()["detail"], r.text)
-        ck("and nothing is saved", store.get_setting(linear.CONNECTION_SETTING) is None)
-        r = await cx.post("/api/linear", json={"api_key": GOOD_KEY})
-        ck("a good key connects, as whom", r.status_code == 200 and r.json()["connected"]
-           and r.json()["kind"] == "api_key" and r.json()["account"]["org"] == "Acme", r.text)
+        ck("and nothing is saved", store.get_connection("tickets", "linear") is None)
+        r = await put({})
+        ck("neither a key nor a sign-in -> 422", r.status_code == 422 and "API key" in r.json()["detail"], r.text)
+        r = await put({"api_key": GOOD_KEY})
+        ck("a good key connects the slot", r.status_code == 200 and pub()["connected"]
+           and pub()["kind"] == "api_key" and pub()["account"]["org"] == "Acme", r.text)
         ck("the key never comes back", GOOD_KEY not in r.text
-           and GOOD_KEY not in (await cx.get("/api/linear")).text)
+           and GOOD_KEY not in (await cx.get("/api/factory/integrations")).text)
         r = await cx.get("/api/linear/projects", params={"q": "invo"})
-        ck("project picker", [p["name"] for p in r.json()["projects"]] == ["Invoicing"], r.text)
+        ck("project picker uses the slot's key", [p["name"] for p in r.json()["projects"]] == ["Invoicing"], r.text)
+        for gone in (("GET", "/api/linear"), ("POST", "/api/linear"), ("DELETE", "/api/linear"),
+                     ("PUT", "/api/settings/linear-connection"),
+                     ("DELETE", "/api/settings/linear-connection")):
+            r = await cx.request(gone[0], gone[1], json={} if gone[0] in ("POST", "PUT") else None)
+            ck(f"no cell-level route {gone[0]} {gone[1]}", r.status_code in (404, 405), r.text[:80])
+        ck("no cell-level setting", store.get_setting("linear_connection") is None)
 
-        print("== Tares Cloud: the control plane hands the connection over ==")
-        saved_key = linear.get_connection(store)
+        print("== Tares Cloud: the control plane hands the sign-in to the slot ==")
+        CLOUD = "/api/factory/integrations/tickets/linear/cloud"
         acct = {"name": "Ada", "email": "ada@acme.dev", "org": "Acme", "url_key": "acme"}
-        r = await cx.put("/api/settings/linear-connection", headers=reader,
+        r = await cx.put(CLOUD, headers=reader,
                          json={"token": "cloud-access-1", "expires_at": int(time.time()) + 86000})
         ck("a read key cannot hand one over -> 403", r.status_code == 403, r.text)
-        r = await cx.put("/api/settings/linear-connection", json={"account": acct})
-        ck("no token and no error -> 400", r.status_code == 400, r.text)
-        r = await cx.put("/api/settings/linear-connection",
-                         json={"token": "cloud-access-1", "expires_at": int(time.time()) + 86000,
-                               "account": acct})
-        ck("connected as cloud, as whom, token not shown", r.status_code == 200
+        r = await cx.put(CLOUD, json={"token": "cloud-access-1", "expires_at": int(time.time()) + 86000,
+                                      "account": acct})
+        ck("a renewal while the slot holds no sign-in -> 410", r.status_code == 410, r.text)
+        r = await cx.put(CLOUD, json={"account": acct, "sign_in": True})
+        ck("no token and no error -> 422", r.status_code == 422, r.text)
+        r = await cx.put(CLOUD, json={"token": "cloud-access-1", "expires_at": int(time.time()) + 86000,
+                                      "account": acct, "sign_in": True, "scopes": ["read", "write"]})
+        ck("a sign-in takes the key's place: cloud, as whom, token not shown", r.status_code == 200
            and r.json()["connected"] and r.json()["kind"] == "cloud"
            and r.json()["account"]["org"] == "Acme" and "cloud-access-1" not in r.text, r.text)
+        ck("and the key is gone from the slot",
+           not store.stored_settings("tickets", "linear").get("api_key"))
         since = r.json()["connected_at"]
         data = await linear.query(store, "query { viewer { id name email organization { name urlKey } } }")
         ck("queries go out with it as a bearer token", data["viewer"]["name"] == "Ada")
-        r = await cx.put("/api/settings/linear-connection",
-                         json={"token": "cloud-access-2", "expires_at": int(time.time()) + 86000,
-                               "account": acct})
+        r = await put({"api_key": GOOD_KEY})
+        ck("a key is refused while the sign-in is kept", r.status_code == 422
+           and "disconnect it first" in r.json()["detail"], r.text)
+        r = await put({})
+        ck("saving the form with the sign-in keeps it", r.status_code == 200
+           and linear.get_connection(store)["token"] == "cloud-access-1", r.text)
+        r = await cx.put(CLOUD, json={"token": "cloud-access-2", "expires_at": int(time.time()) + 86000,
+                                      "account": acct})
         ck("a renewal replaces the token and keeps 'since'", r.json()["connected_at"] == since
            and linear.get_connection(store)["token"] == "cloud-access-2", r.text)
-        linear._save_connection(store, {**linear.get_connection(store),
-                                        "expires_at": int(time.time()) - 5})
+        cloud = store.stored_settings("tickets", "linear")["cloud"]
+        store.patch_connection("tickets", "linear", {"cloud": {**cloud, "expires_at": int(time.time()) - 5}})
         try:
             await linear.query(store, "query { viewer { id } }")
             ck("an expired cloud token is not used", False)
         except linear.LinearError as e:
             ck("an expired cloud token is not used, and says what to do",
                "connect Linear again" in str(e), str(e))
-        r = await cx.put("/api/settings/linear-connection",
-                         json={"error": "Linear refused to renew the sign-in", "account": acct})
+        r = await cx.put(CLOUD, json={"error": "Linear refused to renew the sign-in", "account": acct})
         ck("a refused renewal: not connected, says why", r.json()["connected"] is False
            and "refused" in r.json()["error"] and linear.get_connection(store)["token"] is None,
            r.text)
-        r = await cx.delete("/api/settings/linear-connection")
-        ck("cleared", r.json()["connected"] is False and linear.get_connection(store) is None,
-           r.text)
-
-        print("== an old connection from the cell's own sign-in (TR-538) ==")
-        linear._save_connection(store, {"kind": "oauth", "token": "old", "refresh_token": "r",
-                                        "expires_at": int(time.time()) + 3600, "account": acct})
-        r = await cx.get("/api/linear")
-        ck("not connected, asks for an API key", r.json()["connected"] is False
-           and "API key" in r.json()["error"], r.text)
-        try:
-            await linear.query(store, "query { viewer { id } }")
-            ck("and it is never used", False)
-        except linear.LinearError:
-            ck("and it is never used", True)
-        r = await cx.get("/api/linear/oauth/start")
-        ck("the cell's own sign-in is gone", r.status_code in (404, 405)
-           or "text/html" in r.headers.get("content-type", ""), r.status_code)
-        linear._save_connection(store, saved_key)
+        r = await cx.delete(CLOUD)
+        ck("cleared: the sign-in and the connection go", r.json()["connected"] is False
+           and linear.get_connection(store) is None
+           and store.get_connection("tickets", "linear") is None, r.text)
+        r = await put({"api_key": GOOD_KEY})
+        ck("connected with the key again", r.status_code == 200 and pub()["kind"] == "api_key", r.text)
 
         print("== linking a project ==")
         uid = (await cx.post("/api/projects", json={"template": "custom", "name": "Invoices",
@@ -314,9 +320,9 @@ async def main():
         await cx.post(f"/api/projects/{uid2}/tickets", json={"title": "mine"})
         r = await cx.put(f"/api/projects/{uid2}/tickets/link", json={"integration": "linear", "link_fields": {"project": PROJECT["id"]}})
         ck("a project with its own tickets cannot be linked", r.status_code == 409, r.text)
-        r = await cx.delete("/api/linear")
-        ck("disconnect", r.json()["connected"] is False and linear.get_connection(store) is None,
-           r.text)
+        r = await cx.delete("/api/factory/integrations/tickets/connections/linear")
+        ck("disconnect the slot: no Linear token is left", r.status_code == 200
+           and linear.get_connection(store) is None, r.text)
         await cx.aclose()
 
 

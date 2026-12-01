@@ -23,6 +23,11 @@ HTTP face of both.
   POST   /api/projects/{uid}/integrations/{slot}/test   admin or the project's lead
   GET    /api/projects/{uid}/required-checks        the commands the local ci integration requires
   PUT    /api/projects/{uid}/required-checks        admin or the project's lead: {commands: [...]}
+  PUT    /api/factory/integrations/tickets/linear/cloud
+                                                    the control plane: the Tares Cloud sign-in of the Linear
+                                                    connection, after a sign-in or a renewal (410: not connected)
+  DELETE /api/factory/integrations/tickets/linear/cloud
+                                                    the control plane: that sign-in was disconnected
   GET    /api/factory/github/token?repo=owner/name  a person's key, stations included: a GitHub token for one
                                                     repository and who to commit as (github_crew_token.py)
 
@@ -47,6 +52,7 @@ from fastapi import Body, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from . import github_crew_token, licence, outbound
+from . import linear as _linear
 from .factory_api import caller
 from .factory_store import FactoryStore, PROJECT_SLOTS
 from .integrations import registry, resolve
@@ -279,19 +285,29 @@ def register(app, h: Deps):
         return JSONResponse(answer, headers={"Cache-Control": "no-store"})
 
     @app.put("/api/factory/integrations/{slot}")
-    def put_integration(slot: str, request: Request, body: dict = Body(...)):
+    async def put_integration(slot: str, request: Request, body: dict = Body(...)):
         no_station(request)
         h.require_admin(request)
         slot_of(slot)
         licence.current(store)
-        _, name, merged, _, schema = checked(slot, body, None)
+        cls, name, merged, stored, schema = checked(slot, body, None)
         required_ok(refuse, schema, merged)
         make_default = body.get("default")
         if make_default is not None and not isinstance(make_default, bool):
             refuse(422, "default must be true or false")
-        store.set_choice(slot, name, body.get("settings"), h.by(request, body),
-                         default=make_default is not False)
-        return entry(slot)
+        kept = None
+        if hasattr(cls, "before_save"):
+            # the integration checks the credential and says what it keeps of it (Linear asks who
+            # a key belongs to, TR-1878); a refusal is the integration's own sentence
+            try:
+                kept = await asyncio.wait_for(cls(store).before_save(merged, stored, body.get("settings") or {}), TEST_SECONDS)
+            except asyncio.TimeoutError:
+                refuse(422, f"{cls.title or name} gave no answer within {TEST_SECONDS} seconds")
+            except ValueError as e:
+                refuse(422, str(e))
+        await asyncio.to_thread(store.set_choice, slot, name, body.get("settings"),
+                                h.by(request, body), default=make_default is not False, kept=kept)
+        return await asyncio.to_thread(entry, slot)
 
     @app.put("/api/factory/integrations/{slot}/default")
     def put_default(slot: str, request: Request, body: dict = Body(...)):
@@ -319,6 +335,40 @@ def register(app, h: Deps):
             refuse(404, f"{name} is not connected for {slot}")
         return {**entry(slot), "deleted": True}
 
+    # ── the Tares Cloud sign-in of the tickets slot's Linear connection (TR-1878) ──
+    @app.put("/api/factory/integrations/tickets/linear/cloud")
+    def put_linear_cloud(request: Request, body: dict = Body(...)):
+        """From the control plane: {token, expires_at, account, scopes, sign_in: true} after a
+        sign-in with the GlassFlow Linear app, the same without sign_in after a renewal, or
+        {error, account} when Linear refused to renew it. A sign-in connects Linear on the slot
+        (not as the default: the person saves it on the Tickets step); a renewal for a slot that
+        no longer holds a sign-in is 410, and the control plane then disconnects its record."""
+        no_station(request)
+        h.require_admin(request)
+        body = body if isinstance(body, dict) else {}
+        # a first sign-in on a slot nothing was chosen for becomes the default, as the connect
+        # form it was started from says ("It becomes the default"); otherwise it is added beside
+        first = bool(body.get("sign_in")) and store.get_connection("tickets", "linear") is None
+        try:
+            _linear.set_cloud_connection(store, body)
+        except _linear.NotConnected as e:
+            refuse(410, str(e))
+        except _linear.LinearError as e:
+            refuse(422, str(e))
+        if first and store.get_choice("tickets") is None:
+            store.set_default("tickets", "linear", "tares-cloud")
+        return _linear.public_connection(store)
+
+    @app.delete("/api/factory/integrations/tickets/linear/cloud")
+    def delete_linear_cloud(request: Request):
+        """From the control plane: it disconnected this workspace and revoked the token at Linear.
+        The sign-in goes from the slot, and the connection with it unless it is the default or a
+        project uses it."""
+        no_station(request)
+        h.require_admin(request)
+        _linear.clear_cloud_connection(store)
+        return _linear.public_connection(store)
+
     # ── the connection test ──
     async def run_test(request: Request, slot: str, body: dict, uid: str | None):
         licence.current(store)
@@ -336,7 +386,11 @@ def register(app, h: Deps):
             except ValueError as e:
                 refuse(422, f"{f.name}: {e}")
         try:
-            ok, message = await asyncio.wait_for(cls().check_connection(merged), TEST_SECONDS)
+            # a test at the factory with no key posted tries the saved credential (Linear: the
+            # slot's sign-in); a project's test, and every other integration, test bare
+            bare = uid is not None or not hasattr(cls, "kept_settings")
+            ok, message = await asyncio.wait_for(
+                (cls() if bare else cls(store)).check_connection(merged), TEST_SECONDS)
         except asyncio.TimeoutError:
             ok, message = False, f"no answer within {TEST_SECONDS} seconds"
         except Exception as e:         # a test never fails the request

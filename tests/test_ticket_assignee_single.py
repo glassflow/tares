@@ -157,7 +157,8 @@ async def main():
 
         kiran = store.create_person("Kiran", "kiran@x.dev", github="kiran-gh")["id"]
         lena = store.create_person("Lena", "lena@x.dev")["id"]
-        linear._save_connection(store, {"kind": "api_key", "token": "lin_api_good", "account": {"name": "Ada"}})
+        store.set_choice("tickets", "linear", {"api_key": "lin_api_good"}, "test", default=False,
+                         kept={"account": {"name": "Ada"}})
         store.upsert_github_credential("cred-a", "tok-a")
 
         print("== Linear sync: no assignee is written ==")

@@ -1,31 +1,34 @@
-"""Linear (TR-408): one connection per cell, and the sync that keeps a project's tickets current.
+"""Linear (TR-408): the connection of the tickets slot, and the sync that keeps a project's tickets current.
 
 When a project uses Linear, Linear owns its tickets. Sessions create and change them in Linear
 with Linear's own tools; Tares keeps a record of each (tickets table, owner 'linear') and notices
 changes by polling, since a local cell has no public address for Linear's webhooks. Each change
 is also an event on the `linear` source, so it shows on the timeline and triggers can react.
 
-The connection is one of two kinds:
+The credential lives on the tickets slot's Linear connection (TR-1878), the one a person sees and
+disconnects on the Tickets step. Its stored settings hold one of two:
 
-* a personal API key, pasted in Settings (every install);
-* on Tares Cloud, a token from the GlassFlow Linear app (TR-535..537). The control plane runs the
+* `api_key`: a personal API key, pasted in the slot's form (every install). Saving it asks Linear
+  who it belongs to (`account`, kept with `connected_at`).
+* `cloud`: on Tares Cloud, a token from the GlassFlow Linear app. The control plane runs the
   sign-in, holds the app's secret, renews the token before its 24 hours run out and hands each
-  new one to the cell (`set_cloud_connection`). The cell never renews it itself.
+  new one to the slot (`set_cloud_connection`). The cell never renews it itself. A renewal for a
+  slot that no longer has a sign-in is refused (`NotConnected`), and the control plane then drops
+  its own record and revokes the token at Linear.
 
-A connection from the cell's own Linear sign-in (kind 'oauth', before TR-538) is no longer used:
-it shows as needing to be connected again.
+There is no other Linear connection on the cell: every call here uses the slot's credential.
 
 The sync only reads from Linear; Tares also writes to it: status moves, new issues and their
 order (tares/integrations/builtin/tickets_linear.py). A ticket with a status change waiting to
 reach Linear (a pending_writeback row, TR-845) keeps the status Tares gave it until the write
 lands. A connection that can only read gets its writes refused with Linear's "Invalid scope"
 error: `query` notes that on the connection (`write_refused_at`), `public_connection` says so
-with the way to fix it, and saving a new connection clears it (TR-1243).
+with the way to fix it, and saving a new credential clears it (TR-1243). A sign-in the control
+plane says was granted without `write` is marked the same way at once.
 """
 from __future__ import annotations
 
 import asyncio
-import json
 import math
 import time
 from datetime import datetime, timezone
@@ -39,11 +42,10 @@ from .envelope import Envelope, now_utc
 
 API_URL = "https://api.linear.app/graphql"
 
-CONNECTION_SETTING = "linear_connection"
 SOURCE_NAME = "linear"
 MAX_ISSUES = 1000             # per project per sync; a factory project is far smaller
 
-RECONNECT = "connect Linear again in Settings"
+RECONNECT = "connect Linear again on the Tickets step of Integrations"
 
 # what the console shows for a connection Linear refused a write on, by the kind of connection
 WRITE_REFUSED = {
@@ -70,15 +72,37 @@ def _client(timeout: float = 20) -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=timeout, transport=_transport)
 
 
-# ── the connection, kept in settings ─────────────────────────────────────────
+# ── the connection: the tickets slot's Linear connection ─────────────────────
+
+SLOT, NAME = "tickets", "linear"
+# the keys of the slot's settings Tares writes itself, never a form: kept across a form save
+KEPT = ("cloud", "account", "connected_at", "write_refused_at")
+
+
+class NotConnected(LinearError):
+    """A renewal for a slot that has no Tares Cloud sign-in (it was disconnected meanwhile)."""
+
+
+def _settings(store) -> dict:
+    return store.stored_settings(SLOT, NAME) or {}
+
 
 def get_connection(store) -> dict | None:
-    raw = store.get_setting(CONNECTION_SETTING)
-    return json.loads(raw) if raw else None
-
-
-def _save_connection(store, conn: dict | None) -> None:
-    store.set_setting(CONNECTION_SETTING, json.dumps(conn) if conn else None)
+    """The slot's credential: {kind, token, account, connected_at, ...}, or None. A pasted key wins
+    over a sign-in; saving one is refused while a sign-in is kept, so the two never meet."""
+    s = _settings(store)
+    key = str(s.get("api_key") or "").strip()
+    refused = s.get("write_refused_at")
+    if key:
+        conn = {"kind": "api_key", "token": key, "account": s.get("account") or {},
+                "connected_at": s.get("connected_at")}
+    elif isinstance(s.get("cloud"), dict):
+        conn = {**s["cloud"], "kind": "cloud"}
+    else:
+        return None
+    if refused:
+        conn["write_refused_at"] = refused
+    return conn
 
 
 def _usable(conn: dict | None) -> bool:
@@ -93,26 +117,33 @@ def _scope_refused(text: str) -> bool:
     return "invalid scope" in (text or "").lower()
 
 
+def _same_token(token: str):
+    def check(stored: dict) -> bool:
+        key = str(stored.get("api_key") or "").strip()
+        cloud = stored.get("cloud") if isinstance(stored.get("cloud"), dict) else {}
+        return (key or cloud.get("token")) == token
+    return check
+
+
 def _note_write_refused(store, token: str) -> None:
-    """Linear refused a write for its scope: keep that on the saved connection so Settings can say
-    so, but only while the saved connection still holds the credential the write used (a key saved
-    meanwhile is a new connection). Cleared by a write that goes through, and when a new connection
-    is saved (connect_api_key, set_cloud_connection)."""
+    """Linear refused a write for its scope: keep that on the slot so its step can say so, but only
+    while the slot still holds the credential the write used (a key saved meanwhile is a new
+    connection). Cleared by a write that goes through, and when a new credential is saved."""
     conn = get_connection(store)
     if _usable(conn) and conn.get("token") == token and not conn.get("write_refused_at"):
-        _save_connection(store, {**conn, "write_refused_at": now_utc().isoformat()})
+        store.patch_connection(SLOT, NAME, {"write_refused_at": now_utc().isoformat()},
+                               when=_same_token(token))
 
 
 def _clear_write_refused(store, token: str) -> None:
     conn = get_connection(store)
     if _usable(conn) and conn.get("token") == token and conn.get("write_refused_at"):
-        _save_connection(store, {k: v for k, v in conn.items() if k != "write_refused_at"})
+        store.patch_connection(SLOT, NAME, {"write_refused_at": None}, when=_same_token(token))
 
 
 def public_connection(store) -> dict:
-    """What the console may see: never a token. A connection that cannot be used any more (the
-    cell's own sign-in from before TR-538, or a Tares Cloud one Linear refused to renew) is not
-    connected, and says why."""
+    """What the console may see: never a token. A Tares Cloud sign-in Linear refused to renew is
+    not connected, and says why."""
     conn = get_connection(store)
     out = {"connected": _usable(conn)}
     if conn:
@@ -120,36 +151,75 @@ def public_connection(store) -> dict:
                     "connected_at": conn.get("connected_at"), "error": conn.get("error")})
         if _usable(conn) and conn.get("write_refused_at"):
             out["write_error"] = WRITE_REFUSED.get(conn.get("kind"), WRITE_REFUSED["cloud"])
-        if conn.get("kind") == "oauth":
-            out["error"] = ("Linear sign-in from this workspace is no longer supported; "
-                            "connect again with a personal API key")
     return out
 
 
-def set_cloud_connection(store, body: dict) -> dict:
-    """What the control plane hands over (TR-537): {token, expires_at, account} after a sign-in
-    or a renewal, or {error, account} when Linear refused to renew it (TR-536). connected_at is
-    kept across renewals."""
-    prev = get_connection(store) or {}
+def _grants_write(scopes) -> bool | None:
+    """Whether the scopes Linear granted a sign-in include write; None when not given."""
+    if scopes is None:
+        return None
+    words = scopes if isinstance(scopes, list) else str(scopes).replace(",", " ").split()
+    return any(str(w).strip().lower() in ("write", "admin") for w in words)
+
+
+def set_cloud_connection(store, body: dict, by: str = "tares-cloud") -> dict:
+    """What the control plane hands over: {token, expires_at, account, scopes?, sign_in?} after a
+    sign-in or a renewal, or {error, account} when Linear refused to renew it. A sign-in
+    (`sign_in` true) connects Linear on the tickets slot, replacing a pasted key; a renewal or an
+    error only updates a sign-in the slot still holds, and raises NotConnected otherwise.
+    connected_at is kept across renewals."""
+    sign_in = bool(body.get("sign_in"))
     account = body.get("account") if isinstance(body.get("account"), dict) else {}
-    keep = prev.get("connected_at") if prev.get("kind") == "cloud" else None
-    if body.get("error"):
-        conn = {"kind": "cloud", "token": None, "account": account or prev.get("account") or {},
-                "error": str(body["error"])[:300], "connected_at": keep}
-    else:
-        token = str(body.get("token") or "").strip()
-        if not token:
-            raise LinearError("token is required (use DELETE to clear the connection)")
-        conn = {"kind": "cloud", "token": token, "expires_at": int(body.get("expires_at") or 0),
-                "account": account, "connected_at": keep or now_utc().isoformat()}
-    _save_connection(store, conn)
-    return conn
+    holder: dict = {}
+
+    def build(stored: dict) -> dict | None:
+        prev = stored.get("cloud") if isinstance(stored.get("cloud"), dict) else None
+        if not sign_in and prev is None:
+            return None
+        prev = prev or {}
+        keep = None if sign_in else prev.get("connected_at")
+        if body.get("error"):
+            cloud = {"token": None, "account": account or prev.get("account") or {},
+                     "error": str(body["error"])[:300], "connected_at": keep}
+        else:
+            cloud = {"token": token, "expires_at": int(body.get("expires_at") or 0),
+                     "account": account, "connected_at": keep or now_utc().isoformat()}
+        changes = {"cloud": cloud}
+        if sign_in:
+            # one credential: the sign-in takes the place of a key, and of what was known of it
+            changes.update(api_key=None, account=None, connected_at=None, write_refused_at=None)
+            if _grants_write(body.get("scopes")) is False:
+                changes["write_refused_at"] = now_utc().isoformat()
+        holder["cloud"] = cloud
+        return changes
+
+    token = str(body.get("token") or "").strip()
+    if not body.get("error") and not token:
+        raise LinearError("token is required (use DELETE to clear the connection)")
+    if not store.patch_connection(SLOT, NAME, build, by=by, create=sign_in):
+        raise NotConnected("Linear is not connected with the Linear app on the Tickets step")
+    return {"kind": "cloud", **holder["cloud"]}
 
 
-def disconnect(store) -> dict | None:
-    conn = get_connection(store)
-    _save_connection(store, None)
-    return conn
+def clear_cloud_connection(store) -> bool:
+    """The control plane disconnected this workspace and revoked the token: the sign-in goes from
+    the slot. A slot left with no credential is removed too, unless it is the default or a project
+    uses it (it then shows as not connected). True when there was a sign-in."""
+    had: dict = {}
+
+    def build(stored: dict) -> dict | None:
+        if not isinstance(stored.get("cloud"), dict):
+            return None
+        had["yes"] = True
+        return {"cloud": None, "write_refused_at": None}
+
+    store.patch_connection(SLOT, NAME, build)
+    if had and not str(_settings(store).get("api_key") or "").strip():
+        try:
+            store.delete_connection(SLOT, NAME)
+        except ValueError:
+            pass        # the default, or a project picks it: it stays, not connected
+    return bool(had)
 
 
 def _auth_header(conn: dict) -> str:
@@ -205,7 +275,7 @@ async def query(store, gql: str, variables: dict | None = None, conn: dict | Non
     saved = await asyncio.to_thread(get_connection, store) if conn is None and store is not None else None
     conn = conn or saved
     if not conn:
-        raise LinearError("Linear is not connected; connect it in Settings")
+        raise LinearError("Linear is not connected; connect it on the Tickets step of Integrations")
     if not _usable(conn):
         raise LinearError(conn.get("error") or f"the Linear connection stopped working; {RECONNECT}")
     if conn.get("kind") == "cloud" and int(conn.get("expires_at") or 0) < time.time():
@@ -226,7 +296,7 @@ async def query(store, gql: str, variables: dict | None = None, conn: dict | Non
         await _sleep(_wait_of(r.headers))
     if r.status_code in (400, 401, 403) and "authentication" in r.text.lower():
         raise LinearError("Linear did not accept the credential; check the key or connect "
-                          "again in Settings")
+                          "again on the Tickets step")
     if r.status_code >= 400:
         # Linear answers a write its scope does not allow with HTTP 400 and the error in the body
         if _is_write(gql) and conn is saved and _scope_refused(r.text):
@@ -243,7 +313,7 @@ async def query(store, gql: str, variables: dict | None = None, conn: dict | Non
         msg = "; ".join(str(e.get("message") if isinstance(e, dict) else e) for e in errors)
         if "authentication" in msg.lower():
             raise LinearError("Linear did not accept the credential; check the key or connect "
-                              "again in Settings")
+                              "again on the Tickets step")
         if _is_write(gql) and conn is saved and _scope_refused(msg):
             await asyncio.to_thread(_note_write_refused, store, conn["token"])
         raise LinearError(f"Linear: {msg}")
@@ -287,16 +357,13 @@ async def _account(store, conn: dict) -> dict:
             "url_key": org.get("urlKey")}
 
 
-async def connect_api_key(store, key: str) -> dict:
+async def account_of_key(key: str) -> dict:
+    """Who a personal API key belongs to; raises LinearError when Linear does not accept it."""
     key = (key or "").strip()
     if not key:
         raise LinearError("paste a Linear API key (Linear: Settings, Security and access, "
                           "Personal API keys)")
-    conn = {"kind": "api_key", "token": key}
-    conn["account"] = await _account(store, conn)
-    conn["connected_at"] = now_utc().isoformat()
-    await asyncio.to_thread(_save_connection, store, conn)
-    return conn
+    return await _account(None, {"kind": "api_key", "token": key})
 
 
 # ── Linear projects ───────────────────────────────────────────────────────────
@@ -567,6 +634,7 @@ def iso(dt) -> str:
     return dt.isoformat() if isinstance(dt, datetime) else str(dt or "")
 
 
-__all__ = ["LinearError", "get_connection", "public_connection", "connect_api_key",
+__all__ = ["LinearError", "get_connection", "public_connection", "account_of_key",
+           "clear_cloud_connection", "NotConnected",
            "set_cloud_connection", "find_project", "list_projects", "sync_project",
            "status_of", "timezone"]

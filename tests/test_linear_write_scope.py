@@ -1,4 +1,4 @@
-"""A Linear connection that can only read says so in Settings (TR-1243).
+"""A Linear connection that can only read says so on the tickets slot (TR-1243, TR-1878).
 
 Runs against a fake Linear (httpx.MockTransport), never the live API. Tares writes to Linear
 (status moves, new issues), so a connection Linear refuses a write on for its scope ("Invalid
@@ -98,75 +98,95 @@ async def main():
         cx = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                headers={"Authorization": f"Bearer {TOKEN}"})
         acct = {"name": "Ada", "email": "ada@acme.dev", "org": "Acme", "url_key": "acme"}
+        CLOUD = "/api/factory/integrations/tickets/linear/cloud"
+        pub = lambda: linear.public_connection(store)
+
+        async def save_key(key=GOOD_KEY):
+            # the key goes in the tickets slot's form; a cloud sign-in must go first
+            await cx.delete(CLOUD)
+            return await cx.put("/api/factory/integrations/tickets",
+                                json={"name": "linear", "settings": {"api_key": key}, "default": False})
+
+        async def forget():
+            await cx.delete(CLOUD)
+            await cx.delete("/api/factory/integrations/tickets/connections/linear")
 
         print("== a key that can only read ==")
-        r = await cx.post("/api/linear", json={"api_key": GOOD_KEY})
-        ck("connects", r.status_code == 200 and r.json()["connected"], r.text)
-        ck("nothing to say while no write was refused", "write_error" not in r.json(), r.text)
+        r = await save_key()
+        ck("connects", r.status_code == 200 and pub()["connected"], r.text)
+        ck("nothing to say while no write was refused", "write_error" not in pub(), pub())
         err = await write(store)
         ck("the refused write still raises Linear's words", err is not None and "Invalid scope" in err, err)
-        r = await cx.get("/api/linear")
-        ck("Settings now says it can only read, and what to do for a key",
-           r.json()["connected"] and "only read" in r.json().get("write_error", "")
-           and "key that has write access" in r.json()["write_error"], r.text)
-        ck("no token in it", GOOD_KEY not in r.text)
+        ck("the slot now says it can only read, and what to do for a key",
+           pub()["connected"] and "only read" in pub().get("write_error", "")
+           and "key that has write access" in pub()["write_error"], pub())
+        ck("no token in it", GOOD_KEY not in json.dumps(pub()))
         first = linear.get_connection(store)["write_refused_at"]
         await write(store)
         ck("a second refusal keeps the first time", linear.get_connection(store)["write_refused_at"] == first)
 
         print("== a new connection clears it ==")
-        r = await cx.post("/api/linear", json={"api_key": GOOD_KEY})
-        ck("saving the key again clears the reason", "write_error" not in r.json()
+        r = await save_key()
+        ck("saving the key again clears the reason", "write_error" not in pub()
            and "write_refused_at" not in linear.get_connection(store), r.text)
 
         print("== the Tares Cloud connection ==")
-        r = await cx.put("/api/settings/linear-connection",
-                         json={"token": "cloud-access-1", "expires_at": 4102444800, "account": acct})
+        r = await cx.put(CLOUD, json={"token": "cloud-access-1", "expires_at": 4102444800,
+                                      "account": acct, "sign_in": True})
         ck("connected as cloud", r.json()["kind"] == "cloud" and "write_error" not in r.json(), r.text)
         await write(store)
-        r = await cx.get("/api/linear")
         ck("a refused write says to connect Linear again",
+           "Connect Linear again" in pub().get("write_error", ""), pub())
+        r = await cx.put(CLOUD, json={"token": "cloud-access-1", "expires_at": 4102444800,
+                                      "account": acct})
+        ck("a renewal does not clear it: the token's scopes did not change",
            "Connect Linear again" in r.json().get("write_error", ""), r.text)
-        r = await cx.put("/api/settings/linear-connection",
-                         json={"token": "cloud-access-1", "expires_at": 4102444800, "account": acct})
-        ck("handing the connection over again clears it", "write_error" not in r.json(), r.text)
+        r = await cx.put(CLOUD, json={"token": "cloud-access-2", "expires_at": 4102444800,
+                                      "account": acct, "sign_in": True, "scopes": "read,write"})
+        ck("signing in again (Connect again) clears it", "write_error" not in r.json(), r.text)
+        r = await cx.put(CLOUD, json={"token": "cloud-access-3", "expires_at": 4102444800,
+                                      "account": acct, "sign_in": True, "scopes": ["read"]})
+        ck("a sign-in granted without write says so at once",
+           "Connect Linear again" in r.json().get("write_error", ""), r.text)
+        r = await cx.put(CLOUD, json={"token": "cloud-access-1", "expires_at": 4102444800,
+                                      "account": acct, "sign_in": True})
+        ck("a sign-in that names no scopes is not marked", "write_error" not in r.json(), r.text)
 
         print("== what does not mark the connection ==")
         STATE["write_error"] = "Entity not found: Issue"
         err = await write(store)
         ck("another refusal raises", err is not None and "Entity not found" in err, err)
-        ck("and leaves the connection alone", "write_error" not in (await cx.get("/api/linear")).json())
+        ck("and leaves the connection alone", "write_error" not in pub())
         STATE["write_error"] = SCOPE
         other = {"kind": "api_key", "token": GOOD_KEY}
         err = await write(store, conn=other)
         ck("a write made with a credential that is not the saved one raises",
            err is not None and "Invalid scope" in err, err)
-        ck("and does not mark the saved connection", "write_error" not in (await cx.get("/api/linear")).json())
+        ck("and does not mark the saved connection", "write_error" not in pub())
         err = await read(store)
         ck("a refused read raises but is not a refused write", err is not None and "Invalid scope" in err, err)
-        ck("and does not mark the connection", "write_error" not in (await cx.get("/api/linear")).json())
-        r = await cx.post("/api/linear", json={"api_key": GOOD_KEY})
-        STATE["swap"] = lambda: linear._save_connection(STORE, {**linear.get_connection(STORE), "token": "lin_api_newer"})
+        ck("and does not mark the connection", "write_error" not in pub())
+        r = await save_key()
+        STATE["swap"] = lambda: STORE.patch_connection("tickets", "linear", {"api_key": "lin_api_newer"})
         err = await write(store)
         STATE["swap"] = None
         ck("a write refused with a key that was replaced meanwhile raises", err is not None and "Invalid scope" in err, err)
         ck("and does not mark the new key", "write_refused_at" not in linear.get_connection(store))
 
         print("== a write that goes through clears it ==")
-        r = await cx.post("/api/linear", json={"api_key": GOOD_KEY})
+        r = await save_key()
         await write(store)
-        ck("marked again by a refusal", "only read" in (await cx.get("/api/linear")).json().get("write_error", ""))
+        ck("marked again by a refusal", "only read" in pub().get("write_error", ""))
         STATE["write_error"] = None
         ck("a write that goes through returns no error", await write(store) is None)
-        ck("and clears the reason", "write_error" not in (await cx.get("/api/linear")).json()
+        ck("and clears the reason", "write_error" not in pub()
            and "write_refused_at" not in linear.get_connection(store))
         STATE["write_error"] = SCOPE
 
-        await cx.delete("/api/linear")
+        await forget()
         err = await write(store)
         ck("with no connection there is nothing to mark", err is not None and "not connected" in err, err)
-        r = await cx.get("/api/linear")
-        ck("and Settings shows none", r.json()["connected"] is False and "write_error" not in r.json(), r.text)
+        ck("and the slot shows none", pub()["connected"] is False and "write_error" not in pub(), pub())
 
         print("== old console words are gone ==")
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

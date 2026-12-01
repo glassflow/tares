@@ -170,8 +170,8 @@ async def main():
         r = await m.link_tickets("linear", {"project": "https://linear.app/acme/project/billing-aa11"},
                                  project="Billing")
         ck("link before Linear is connected says how", "connect" in r.lower(), r)
-        linear._save_connection(app.state.store, {"kind": "api_key", "token": "k",
-                                                  "account": {"org": "Acme"}})
+        app.state.store.set_choice("tickets", "linear", {"api_key": "k"}, "test", default=False,
+                                   kept={"account": {"org": "Acme"}})
         r = json.loads(await m.link_tickets(
             "linear", {"project": "https://linear.app/acme/project/billing-aa11"}, project="Billing"))
         ck("link_tickets (linear) -> the tickets found", [t["identifier"] for t in r["tickets"]]

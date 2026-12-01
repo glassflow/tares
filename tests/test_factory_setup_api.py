@@ -515,7 +515,8 @@ async def main():
             # Linear connected through the app
             linear.set_cloud_connection(store, {"token": SECRETS["app"], "expires_at": 4102444800,
                                                 "account": {"name": "Dana Whitfield", "org": "Northwind",
-                                                            "email": "dana@northwind.example"}})
+                                                            "email": "dana@northwind.example"},
+                                                "sign_in": True})
             store.set_choice("tickets", "linear", {"api_key": None}, "Dana Whitfield")   # null clears the key
             r = await get()
             tix = step(r.json(), "tickets")
@@ -535,6 +536,15 @@ async def main():
                    "1 project picks Linear: orders-api. They move to the default, Tares. Tares takes the access "
                    "away in Linear and deletes the settings of Linear.")
                and lin["confirm"]["title"] == "Disconnect Linear", lin["confirm"])
+            ck("cloud: the app row is disconnected on Tares Cloud, which revokes it (TR-1878)",
+               lin["disconnect_url"] == os.environ["TARES_LINEAR_CONNECT_URL"] and lin["problem"] is None, lin)
+            store.patch_connection("tickets", "linear", {"write_refused_at": "2026-12-01T00:00:00+00:00"})
+            lin = conn(step((await get()).json(), "tickets"), "linear")
+            ck("cloud: a sign-in that can only read says so, with Connect again (a new sign-in)",
+               lin["problem"] == {"text": "Linear lets Tares only read. Connect Linear again to give it write access.",
+                                  "action": {"key": "reconnect", "label": "Connect again",
+                                             "url": os.environ["TARES_LINEAR_CONNECT_URL"]}}, lin["problem"])
+            store.patch_connection("tickets", "linear", {"write_refused_at": None})
             # GitHub through the app
             store.upsert_github_credential("glassflow-github-app", SECRETS["gh"], kind="app_broker", account="northwind",
                                            config={"installation_id": 4242, "account_type": "Organization"})

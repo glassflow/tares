@@ -5,7 +5,7 @@ cell that has been partly set up shows it. Invented names only.
   monitoring: an OTLP endpoint connected as the default (its address and API key saved);
   every other step keeps the built-in choice, so the screen shows both "set" and "not set yet" steps.
 A daemon without a token starts on the data directory, the seed goes through its API (the routes the
-screen saves through), then the daemon is stopped. The e2e then starts its own on the same data.
+screen saves through), then the daemon is stopped; the Linear key is written to the store after it. The e2e then starts its own on the same data.
 Prints a JSON map of names to ids on the last line.
 usage: python seed-factory-setup.py <data-dir> <port> <mcp-port> <ui-dist> <tares-bin>"""
 import json, os, subprocess, sys, time, urllib.error, urllib.request
@@ -42,7 +42,6 @@ try:
     for name in ("project-p", "project-q"):
         out[name] = call("/api/projects", {"template": "custom", "name": name, "objects": [], "goal": "A project.",
                                            "kind": "software_factory"})["id"]
-    call("/api/factory/integrations/tickets", {"name": "linear", "settings": {"api_key": "lin_api_invented_key"}, "default": True}, "PUT")
     call("/api/factory/integrations/tickets", {"name": "github", "settings": {"repo": "example-org/orders-api"}, "default": False}, "PUT")
     call(f"/api/projects/{out['project-p']}/integrations/tickets", {"name": "github", "settings": {}}, "PUT")
     call("/api/factory/integrations/monitoring", {"name": "otlp", "settings": {
@@ -50,4 +49,11 @@ try:
 finally:
     daemon.terminate()
     daemon.wait()
+# Linear's form asks Linear who a key belongs to when it is saved (TR-1878); the invented key is written
+# straight into the store instead, with the account a save would have recorded.
+sys.path.insert(0, os.getcwd())
+from tares.store import Store  # noqa: E402
+store = Store(home)
+store.set_choice("tickets", "linear", {"api_key": "lin_api_invented_key"}, "seed", default=True,
+                 kept={"account": {"name": "Ada Example", "org": "Example Org"}})
 print(json.dumps(out))

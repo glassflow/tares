@@ -97,7 +97,8 @@ async def main():
     async with app.router.lifespan_context(app):
         cx = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                headers={"Authorization": f"Bearer {TOKEN}"})
-        r = await cx.post("/api/linear", json={"api_key": GOOD_KEY})
+        r = await cx.put("/api/factory/integrations/tickets",
+                         json={"name": "linear", "settings": {"api_key": GOOD_KEY}, "default": False})
         assert r.status_code == 200, r.text
 
         async def new_project(name):
