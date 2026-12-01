@@ -59,10 +59,13 @@ def ts(minutes_ago: float) -> str:
     return t.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
-def st_line(sid, station, role, machine, parent="", ago=30):
-    return {"type": "session_station", "sessionId": sid, "cwd": "/w/crew", "timestamp": ts(ago),
-            "station": station, "role": role, "parent": parent, "factory_station": station,
-            "factory_crew": "crew", "crew": "crew", "factory_machine": machine, "machine": machine}
+def st_line(sid, station, role, machine, parent="", ago=30, project=""):
+    o = {"type": "session_station", "sessionId": sid, "cwd": "/w/crew", "timestamp": ts(ago),
+         "station": station, "role": role, "parent": parent, "factory_station": station,
+         "factory_crew": "crew", "crew": "crew", "factory_machine": machine, "machine": machine}
+    if project:
+        o["tares_project"] = project
+    return o
 
 
 def say(sid, station, text, ago):
@@ -107,7 +110,7 @@ async def main():
                 assert r.status_code < 300, r.text
 
         async def push(who, lines):
-            async with mk(keys[who]) as cx:
+            async with mk(keys[who] if who else root) as cx:
                 r = await cx.post("/ingest/claude_code", content=nd(lines), headers=nd_h)
                 ck(f"{who}'s lines are taken in", r.status_code < 300, r.text)
 
@@ -136,6 +139,14 @@ async def main():
                               say("a-b", "proj-build-m1", "building", 2), state("a-b", "working", 2)])
         await push("adam", [st_line("d-b", "proj-build-m1", "builder", "adam-mbp", "crew-orchestrator", ago=200),
                             say("d-b", "proj-build-m1", "building", 180), state("d-b", "working", 180)])
+        # a builder of Adam's on a private project only Adam is on, quiet too: hidden from Ashish
+        store.create_project("uc_vault", "Vault", goal="Keep it")
+        store.set_project_kind("uc_vault", "software_factory")
+        store.set_project_lead("uc_vault", pid["adam"])
+        store.set_project_scope("uc_vault", "private")
+        await push("adam", [st_line("d-v", "vault-build-m1", "builder", "adam-mbp", "crew-orchestrator", ago=200,
+                                    project="uc_vault"),
+                            say("d-v", "vault-build-m1", "building", 180), state("d-v", "working", 180)])
         for ref, sh in (("T1", "proj-build-m1"), ("T2", "proj-build-m1")):
             async with mk() as cx:
                 r = await cx.post(f"/api/projects/{uid}/tickets/{ref}/stage", json={"stage": "doing"},
@@ -182,21 +193,36 @@ async def main():
                "Builds the tickets of its project."] and tb[0]["state"] == "not heard", (mb, tb))
         ck("a quiet member says what it was last doing", tb[0]["state_text"].endswith(", last seen working"), tb)
         ck("an admin may mark another person's quiet member ended, and its crew, whose members are all quiet",
-           tb[0]["can_end"] is True and theirs["all_quiet"] is True and theirs["can_end"] is True
-           and theirs["to_end"] == ["proj-build-m1"], theirs)
+           tb[0]["can_end"] is True and theirs["all_quiet"] is True and theirs["can_end"] is True, theirs)
+        ck("a station of a private project Ashish is not on is not shown to him", "vault-build-m1" not in json.dumps(theirs)
+           and "Vault" not in json.dumps(theirs), theirs["builders"])
         as_adam = await get("adam", f"/api/factory/crew/{theirs_id}")
         as_bo = await get("bo", f"/api/factory/crew/{theirs_id}")
         ck("the crew's own person may too, and anyone else sees the quiet state with no button",
-           [b["can_end"] for g in as_adam["builders"] for b in g["members"]] == [True] and as_adam["can_end"]
+           all(b["can_end"] for g in as_adam["builders"] for b in g["members"]) and as_adam["can_end"]
            and [b["can_end"] for g in as_bo["builders"] for b in g["members"]] == [False]
-           and as_bo["can_end"] is False and as_bo["to_end"] == []
+           and as_bo["can_end"] is False
            and [b["state"] for g in as_bo["builders"] for b in g["members"]] == ["not heard"], as_bo)
         async with mk(keys["bo"]) as cx:
             r = await cx.post("/api/crew/proj-build-m1/end", params={"crew": theirs_id})
         ck("and the route refuses them", r.status_code == 403, r.text)
+        async with mk(keys["bo"]) as cx:
+            r = await cx.post(f"/api/factory/crew/{theirs_id}/end")
+        ck("nor may they mark the crew ended", r.status_code == 403, r.text)
         async with mk(keys["adam"]) as cx:
             r = await cx.post("/api/crew/proj-build-m1/end", params={"crew": theirs_id}, json={"reason": "marked ended"})
-        ck("Adam marks his quiet builder ended", r.status_code == 200, r.text)
+        ck("Adam marks his quiet builder ended, and the answer is that station's row",
+           r.status_code == 200 and r.json()["name"] == "proj-build-m1" and r.json()["state"] == "ended"
+           and r.json()["crew_id"] == theirs_id, r.text[:300])
+        every = await get("ashish", "/api/factory/crew", person="all")
+        ck("his private builder still runs, quiet, so the crew is not ended",
+           sorted((c["person"]["name"], c["ended"]) for c in every["crews"]) == [("Adam", False), ("Ashish", False)],
+           every["crews"])
+        async with mk(keys["ashish"]) as cx:
+            r = await cx.post(f"/api/factory/crew/{theirs_id}/end")
+        ck("Ashish, an admin, marks the crew ended: the station he does not see is ended too (review of TR-1856)",
+           r.status_code == 200 and (store.session_state("d-v") or {}).get("state") == "ended"
+           and "vault-build-m1" not in r.text, r.text[:300])
         every = await get("ashish", "/api/factory/crew", person="all")
         ck("his crew is ended at once, and goes after the running ones",
            [(c["person"]["name"], c["ended"]) for c in every["crews"]] == [("Ashish", False), ("Adam", True)],
@@ -205,6 +231,20 @@ async def main():
         ck("Adam's page opens on his own crews, and lists Ashish as another person",
            page["person"] == pid["adam"] and [c["person"]["name"] for c in page["crews"]] == ["Adam"]
            and [x["name"] for x in page["people"]] == [None, "Ashish"], page["people"])
+
+        # the cell's own crew (the system credential's lines are filed under `local`), and a key that is
+        # bound to nobody: on a cell of several people it is nobody, not `local` (review of TR-1856)
+        await push(None, [st_line("l-o", "crew-orchestrator", "orchestrator", "", ago=150), state("l-o", "working", 140)])
+        local_crew = next(c["id"] for c in store.list_crews() if c["person_id"] == "local")
+        async with mk() as cx:
+            r = await cx.post("/api/keys", json={"name": "unbound", "scopes": ["ingest", "read"]})
+            unbound = {"Authorization": f"Bearer {r.json()['secret']}"}
+        async with mk(unbound) as cx:
+            codes = [(await cx.post("/api/crew/crew-orchestrator/end", params=p)).status_code
+                     for p in ({"crew": local_crew}, {})]
+            codes.append((await cx.post(f"/api/factory/crew/{local_crew}/end")).status_code)
+        ck("an ingest key with no person ends nothing of local's crew: 403 on each end route",
+           codes == [403, 403, 403] and (store.session_state("l-o") or {}).get("state") == "working", codes)
 
         d = await get("ashish", "/api/crew/crew-orchestrator", crew=theirs_id)
         ck("the detail call with a member's crew opens that crew's station",
@@ -215,10 +255,8 @@ async def main():
         page = await get("ashish", "/api/factory/crew", person="all")
         rows = [(c["person"]["name"], c["machine"], c["machine_shown"]) for c in page["crews"]]
         ck("a second machine is a second crew of the same person, and then the machine is shown",
-           sorted(rows[:2]) == [("Ashish", "ashish-mbp", True), ("Ashish", "ashish-studio", True)]
-           and rows[2] == ("Adam", "adam-mbp", False), rows)
-        page = await get("ashish", "/api/factory/crew")
-        ck("and the dropdown counts both", page["people"][0]["crews"] == 2 and len(page["crews"]) == 2, page["people"])
+           sorted(r for r in rows if r[0] == "Ashish") == [("Ashish", "ashish-mbp", True), ("Ashish", "ashish-studio", True)]
+           and ("Adam", "adam-mbp", False) in rows, rows)
 
     print(f"{P} passed, {F} failed")
     return F

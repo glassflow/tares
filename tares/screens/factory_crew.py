@@ -10,8 +10,9 @@ worded for people. A station's own name (what `tares factory crew attach` takes)
 
 What a member did lately, and the command that opens it in a terminal, come from the routes that
 already exist (GET /api/crew/{station}, POST /api/crew/{station}/context, and POST
-/api/crew/{station}/end for "Mark as ended"); this screen adds no write route. Settings for pace and
-grants live on the Settings page, not here.
+/api/crew/{station}/end for "Mark as ended"). The one write route of its own is "Mark crew as ended"
+(POST /api/factory/crew/{crew_id}/end), which ends every station's newest session, those the caller
+does not see included. Settings for pace and grants live on the Settings page, not here.
 """
 from __future__ import annotations
 
@@ -20,11 +21,12 @@ from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException, Request
 
 from .. import claude_usage
+from .. import factory_home
 from .. import factory as factory_mod
 from .. import read_sets as reads
 from .. import standup as standup_mod
 from ..envelope import now_utc
-from ..factory_api import blank_session, own_crew_ids, project_progress, readable_offers
+from ..factory_api import own_crew_ids, project_progress, readable_offers
 from ..factory_home import (_STALE_MINUTES, _count, _dt, _how_far, _minutes, _plan,
                             _resets, crew_member, for_caller, heard_ago, plain_wait)
 from .factory_docs import ago
@@ -171,6 +173,14 @@ def register(app, h: Deps):
                 "last_active": f"Last active {heard_ago(seen, now)}" if seen is not None else "Not active yet",
                 "last_seen": seen.isoformat() if isinstance(seen, datetime) else None}
 
+    def rules_open(hidden: set) -> int:
+        """How many rule proposals the Rules tab lists for the caller (TR-1856): a count by the index on
+        (state, created_at) when the caller sees every project, else the tab's own rule over the open
+        proposals (readable_offers, TR-1724), which reads their tickets, so the count is that of the list."""
+        if not hidden:
+            return store.open_rule_count()
+        return len(readable_offers(h, store.list_rule_proposals("open"), hidden, store.list_projects()))
+
     def build(request, person: str = "") -> dict:
         """The Crew tab (TR-1856): the people with crews, the chosen person's crew lines, and the crew's
         settings, plan and standup. It reads `crews` and `people`, never a session of a crew line."""
@@ -209,70 +219,16 @@ def register(app, h: Deps):
             lim["text"] = f"{lim['pct']}% used" + (f", resets {lim['resets']}" if lim["resets"] else "")
         plan["by_project"] = by_project(names, week)
         return {"person": chosen, "people": people, "crews_total": len(crews), "crews": lines,
-                "rules_open": store.open_rule_count(hidden), "how_far": _how(settings),
+                "rules_open": rules_open(hidden), "how_far": _how(settings),
                 "pacing": _pacing(fx_.pace(), now), "plan": plan, "standup": standup(now, hidden),
                 "now": now.isoformat()}
 
-    def stations_of(crew: dict, hidden: set, now) -> list[dict]:
-        """The stations of one crew, each with its newest session only (store.crew_heads, TR-1856), as
-        `fx.stations()` words a row. A station whose newest session worked only in projects the caller
-        cannot see is left out (TR-629, TR-1708 on that session), and that session is blanked for a caller
-        who must not read it and is not the crew's own person (TR-1704)."""
-        heads = store.crew_heads(h.cc_source(), crew["id"])
-        if hidden:
-            heads = [x for x in heads if (x["own_project"] or x["named_any"]) not in hidden]
-        own = bool(own_crew_ids(h, [crew])) if hidden else True
-        codex = {x["session"] for x in heads if x.get("runtime") == "codex"}
-        # which project each reply of the current sessions counts for, from their own rows: what the
-        # caller may read of a session and of its cost (TR-1696, TR-1704), and a Codex station's tokens
-        used = store.heads_usage([x["session"] for x in heads if hidden or x["session"] in codex])
-        unread, no_cost, tokens = set(), set(), {}
-        for x in heads:
-            u = used.get(x["session"])
-            if u is None:
-                continue
-            counts = {}
-            for stamped, (n, total) in u["replies"].items():
-                p = store.reply_project(stamped, x["own_project"], x["role"], u["linked"])
-                counts.setdefault(p, [0, 0])
-                counts[p][0] += n
-                counts[p][1] += total
-            seen_hidden = any(p in hidden for p in counts)
-            if seen_hidden:
-                no_cost.add(x["session"])
-            if not own and (seen_hidden or x["own_project"] in hidden or set(u["linked"]) & hidden):
-                unread.add(x["session"])
-            if x["session"] in codex:
-                kept = [v for p, v in counts.items() if p not in hidden]
-                tokens[x["session"]] = {"replies": sum(v[0] for v in kept), "tokens": sum(v[1] for v in kept)}
-        names = {p["id"]: p["name"] for p in store.list_projects()}
-        out = []
-        for x in heads:
-            state = factory_mod.shown_state(x["state"] or "working", x["last_at"], now)
-            state = "ended" if state == "replaced" else state
-            row = {"name": x["station"], "role": x["role"], "parent": x["parent"], "project": x["project"],
-                   "project_name": names.get(x["project"]), "state": state, "stored_state": x["stored_state"],
-                   "state_reason": x["state_reason"], "state_at": x["state_at"],
-                   "session": x["session"], "started_at": x["started_at"], "last_at": x["last_at"],
-                   "lines": x["lines"], "crew_id": crew["id"], "crew": crew.get("name"),
-                   "machine": crew.get("machine") or "", "person": crew.get("person"),
-                   "runtime": x.get("runtime") or "claude_code", "model": x.get("model") or None,
-                   "usage": tokens.get(x["session"])}
-            if row["project"] in hidden:
-                row["project"], row["project_name"] = None, None
-                no_cost.add(x["session"])
-            row["context"] = claude_usage.context_now(x["meters"])
-            if row["context"] and x["session"] in no_cost:
-                row["context"]["cost_usd"] = None
-            row["claude_version"] = claude_usage.code_version(x["meters"])
-            if row["runtime"] != "codex":
-                row["model"] = (row["context"] or {}).get("model") or None
-            out.append(row)
-        for row in out:
-            row["children"] = sorted(c["name"] for c in out if c["parent"] == row["name"])
-            if row["session"] in unread:
-                blank_session(row)
-        return out
+    def all_quiet(every: list[dict]) -> bool:
+        """Every station of the crew that has not ended is quiet, and one is (TR-1856): read from all of
+        its stations, those hidden from the caller and the helpers included, as "Mark crew as ended"
+        ends them all."""
+        live = [x for x in every if x["state"] != "ended"]
+        return bool(live) and all(x["state"] == "quiet" for x in live)
 
     def quiet_words(text: str, s: dict) -> str:
         """A quiet member says what it was last doing (TR-1856): "Not heard from in 1 week, last seen
@@ -287,7 +243,8 @@ def register(app, h: Deps):
         now = now_utc()
         fx_ = for_caller(fx, request)
         hidden = h.hidden_ids()
-        stations = stations_of(crew, hidden, now)
+        read = fx.crew_stations(crew)
+        stations = read["rows"]
         settings = fx_.settings()
         projects = {p["id"]: p for p in store.list_projects(kind="software_factory", exclude_ids=hidden)}
         by_name = {s["name"]: s for s in stations}
@@ -306,7 +263,8 @@ def register(app, h: Deps):
         me = viewer(request)
         team = not store.only_local_person() and not h.is_system(request)
         owner = (crew.get("person") or {}).get("id") or crew.get("person_id")
-        may_end = h.is_system(request) or (bool(me) and owner == me) or h.is_admin(request)
+        person = h.current_person(request) if request is not None else None
+        may_end = h.is_system(request) or (bool(person) and (owner == person["id"] or h.is_admin(request)))
 
         def member(s: dict) -> dict:
             m = crew_member(s, by_holder, desk_open, now, by_name)
@@ -367,13 +325,10 @@ def register(app, h: Deps):
         releaser = None if settings.get("releaser") is False else first("releaser")
         members = [m for m in (first("orchestrator"), first("reviewer"), releaser) if m] + [
             m for g in groups_list for m in g["members"]]
-        live = [m for m in members if m["state"] != "ended"]
-        quiet = bool(live) and all(m["state"] == "not heard" for m in live)
+        quiet = all_quiet(read["all"])
         return {"id": crew["id"], "ended": crew.get("ended_at") is not None, "summary": summary,
                 "talk_to": first("orchestrator"), "reviewer": first("reviewer"), "releaser": releaser,
                 "builders": groups_list, "all_quiet": quiet, "can_end": quiet and may_end,
-                # "Mark crew as ended" ends the newest session of each station still open, helpers too
-                "to_end": sorted(s["name"] for s in stations if s["state"] != "ended") if quiet and may_end else [],
                 "now": now.isoformat()}
 
     def build_rules(request) -> dict:
@@ -440,6 +395,30 @@ def register(app, h: Deps):
         crew = next((c for c in store.list_crews() if c["id"] == crew_id), None)
         if crew is None:
             raise HTTPException(404, "no such crew")
+        return build_crew(request, crew)
+
+    @app.post("/api/factory/crew/{crew_id}/end")
+    def end_crew(request: Request, crew_id: str):
+        """"Mark crew as ended" (TR-1856): every station of the crew whose newest session has not ended
+        has it marked ended, the stations hidden from the caller and the helpers included, so the crew
+        moves under the ended crews at once. Only while every one of them is quiet (409 otherwise: a
+        station still runs), and only for the crew's own person or an admin (the system credential too);
+        a key with no person is refused. A session that is still alive turns its row back with its next
+        line. Answers the opened crew, as GET /api/factory/crew/{crew_id} does."""
+        crew = next((c for c in store.list_crews() if c["id"] == crew_id), None)
+        if crew is None:
+            raise HTTPException(404, "no such crew")
+        fx.may_end(request, crew)
+        every = fx.crew_stations(crew, whole=True)["all"]
+        if not all_quiet(every):
+            raise HTTPException(409, "a station of this crew is still running: only a crew whose stations "
+                                     "are all quiet is marked ended")
+        at = now_utc()
+        for x in every:
+            if x["state"] != "ended" and x["session"]:
+                store.set_session_state(x["session"], "ended", "marked ended", at, force=True)
+        factory_home.clear_cache()   # Home shows it ended on the next read
+        crew = next((c for c in store.list_crews() if c["id"] == crew_id), crew)
         return build_crew(request, crew)
 
     @app.get("/api/factory/crew/{crew_id}/{station}/sessions")
