@@ -296,14 +296,27 @@ def _keep_seen(seen: list, current: list) -> list:
     return [k for k in seen if not (isinstance(k, str) and k.startswith(("dk:", "rl:"))) or k in current]
 
 
-def _first_look(answers: list, project_rows: list, ready_items: list, ready_since: dict, since) -> tuple:
+def _console(answer) -> bool:
+    """Was this desk answer given in the console, or any way but a station recording its person's words from
+    their session? Tares says so (`answered_in`, TR-1896); an older Tares does not, and its answers are read as
+    before. Only an answer a station recorded is one the orchestrator may have recorded itself: a console answer
+    is news to it whatever it did after the answer closed (a turn that started for something else may well have
+    missed it: `desk_list` shows open items unless asked for answered ones)."""
+    return _get(answer, "answered_in") == "console"
+
+
+def _first_look(answers: list, project_rows: list, ready_items: list, ready_since: dict, since,
+                start=None) -> tuple:
     """(pending, desk mark, project ids, ready keys) of the orchestrator's first look (TR-1861). `since` is when
     it last knew the state: the later of its start and its last activity. A desk answer closed after it, a
     project handed over after it and a ticket made ready after it are pending, though they came before this
     look; nothing older is (a crew started now is not woken for old answers). The baseline the look writes
     leaves them out, so a wake that does not happen is tried again at the next look: the desk mark is the newest
-    answer closed before the first pending one, the project ids and ready keys are those not pending."""
-    news = [a for a in answers if (_secs(a["closed_at"]) or 0) > since]
+    answer closed before the first pending one, the project ids and ready keys are those not pending. An answer
+    given in the console counts from `start` (its start) instead: its last activity does not show it saw it
+    (TR-1896)."""
+    news = [a for a in answers
+            if (_secs(a["closed_at"]) or 0) > (start if start is not None and _console(a) else since)]
     new_projects = [p for p in project_rows if (_secs(_get(p, "handed_over_at")) or 0) > since]
     new_ready = [i for i in ready_items if (ready_since.get(i["key"]) or 0) > since]
     pending = [{"key": f"dk:{_text(_get(a, 'id'))}",
@@ -354,7 +367,7 @@ def scan_orchestrator(client: TaresClient, paths: CrewPaths, s: str) -> dict:
                 when = {} if work is None else {
                     f"rd:{_text(_get(t, 'project'))}/{_text(_get(t, 'ticket'))}": _secs(_get(t, "ready_since"))
                     for t in _list(_get(work, "ready"))}
-                pending, mark, keep_ids, new_keys = _first_look(answers, project_rows, ready, when, since)
+                pending, mark, keep_ids, new_keys = _first_look(answers, project_rows, ready, when, since, start)
             first = {"desk": mark, "projects": keep_ids}
             if items is not None:
                 first["work"] = sorted(set(work_keys) - new_keys)
@@ -367,7 +380,7 @@ def scan_orchestrator(client: TaresClient, paths: CrewPaths, s: str) -> dict:
         for a in answers:
             if not a["closed_at"] > base_desk:
                 continue
-            if act is not None:
+            if act is not None and not _console(a):   # one it may have recorded itself (TR-1896: not a console one)
                 when = _secs(a["closed_at"])
                 if (act + 1 if when is None else when) <= act:
                     continue
