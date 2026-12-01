@@ -82,6 +82,8 @@ async function waitFor(url, tries = 100) {
     const heads = (page) => page.locator("[data-testid=factory-crew] h2").evaluateAll((a) => a
       .filter((e) => !e.parentElement.matches("[data-testid=crew-of-person]")).map((e) => e.textContent.trim()));
     const api = (p, init) => fetch(BASE + p, { headers: { "content-type": "application/json" }, ...init });
+    // a tab of the page, by the start of its name (the Rules tab's name ends with its count)
+    const tabOf = (page, name) => page.getByRole("tab", { name: new RegExp(`^${name}\\b`) }).first();
 
     const { ctx, page } = await newPage(1440);
 
@@ -103,8 +105,8 @@ async function waitFor(url, tries = 100) {
     ck("the Crew tab never reads the rules", !pageCalls.includes("/api/factory/crew/rules"), pageCalls.join(", "));
     ck("the page has its heading", await page.getByRole("heading", { name: "Crew", exact: true }).isVisible());
     ck("two tabs, Crew the current one, and the Rules tab counts the open ones",
-       (await page.getByTestId("crew-tab-crew").getAttribute("aria-current")) === "page"
-       && /^Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tab-rules").innerText()).trim()),
+       (await tabOf(page, "Crew").getAttribute("aria-selected")) === "true"
+       && /^Rules the crew proposes\s*2$/.test((await tabOf(page, "Rules the crew proposes").innerText()).trim()),
        await page.getByTestId("crew-tabs").innerText());
     ck("the sections, in order", JSON.stringify(await heads(page)) === JSON.stringify(["Orchestrator", "Reviewer", "Releaser", "Builders",
        "Standup", "Autonomy", "Claude plan"]), JSON.stringify(await heads(page)));
@@ -169,7 +171,7 @@ async function waitFor(url, tries = 100) {
 
     // 4. the Rules tab: its own read only; where accepted rules go; markup is text; reject one, accept the other
     pageCalls.length = 0;
-    await page.getByTestId("crew-tab-rules").click();
+    await tabOf(page, "Rules the crew proposes").click();
     await page.getByTestId("crew-rules").waitFor();
     await settle(page);
     ck("the Rules tab is in the address and reads only the rules",
@@ -177,7 +179,7 @@ async function waitFor(url, tries = 100) {
        `${page.url()} ${pageCalls.join(", ")}`);
     const rules = page.getByTestId("crew-rule");
     ck("two rules the reviewer proposes, counted on the tab", (await rules.count()) === 2
-       && /^Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tab-rules").innerText()).trim()), `${await rules.count()}`);
+       && /^Rules the crew proposes\s*2$/.test((await tabOf(page, "Rules the crew proposes").innerText()).trim()), `${await rules.count()}`);
     const where = page.getByTestId("crew-rules-where");
     ck("a line says where accepted rules go, and links the crew's rules in Docs and memory",
        /^Accepted rules are added to the crew's rules in Docs and memory\. A rule for one project goes to that project's AGENTS\.md, under the project's Docs and memory\.$/.test((await where.innerText()).trim())
@@ -200,7 +202,7 @@ async function waitFor(url, tries = 100) {
     ck("Accept is one POST that answers 200", (await accepted).status() === 200);
     await settle(page);
     ck("no rules are left, and it says so", /No rules are proposed\./.test(await page.getByTestId("crew-rules").innerText()) && (await rules.count()) === 0);
-    await page.getByTestId("crew-tab-crew").click();
+    await tabOf(page, "Crew").click();
     await page.getByTestId("crew-builders").waitFor();
     await settle(page);
     await checkWords(page, ck, "live");

@@ -75,9 +75,9 @@ export interface CrewOpened {
   builders: CrewBuilders[];
   /** Every member not ended is quiet. */
   all_quiet: boolean;
-  /** The viewer may mark the whole crew ended: then `to_end` names the stations that ends. */
+  /** Every station not ended is quiet, those the viewer does not see and the helpers included, and the
+   *  viewer may mark the whole crew ended (POST /api/factory/crew/{id}/end). */
   can_end: boolean;
-  to_end: string[];
   now: string;
 }
 
@@ -174,6 +174,10 @@ export const factoryCrew = (person?: string) =>
 export const factoryCrewOpened = (id: string) => request<CrewOpened>(`/api/factory/crew/${encodeURIComponent(id)}`);
 
 export const factoryCrewRules = () => request<CrewRules>("/api/factory/crew/rules");
+
+/** Marks every station of a quiet crew ended, the ones the viewer does not see included. */
+export const endCrew = (crew: string) =>
+  request<CrewOpened>(`/api/factory/crew/${encodeURIComponent(crew)}/end`, { method: "POST", body: "{}" });
 
 /** Marks a quiet member's session ended (POST /api/crew/{station}/end); its next line turns it back. */
 export const markEnded = (station: string, crew: string) =>

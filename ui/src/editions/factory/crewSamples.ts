@@ -83,7 +83,7 @@ const page = (p: Partial<CrewPage>): CrewPage => ({
 
 const opened = (o: Partial<CrewOpened>): CrewOpened => ({
   id: "c1", ended: false, summary: "Working, last heard 12 seconds ago", talk_to: LEAD(), reviewer: REVIEWER(), releaser: null,
-  builders: [group("project-x", X()), group("project-y", Y())], all_quiet: false, can_end: false, to_end: [], now: NOW, ...o,
+  builders: [group("project-x", X()), group("project-y", Y())], all_quiet: false, can_end: false, now: NOW, ...o,
 });
 
 const LONG_DO = "Moving every answer article off the old docs template, checking each against the fact sheet and rewriting the ones that fail so a reader finds the same answer in the docs, in search and in an assistant";
@@ -155,7 +155,6 @@ export function sampleOpened(id: string): Promise<CrewOpened> {
       return Promise.resolve(opened({
         summary: "Not heard from in 2 hours, last seen working", talk_to: quiet(LEAD()), reviewer: quiet(REVIEWER()),
         builders: [group("project-x", X().slice(0, 2).map(quiet))], all_quiet: true, can_end: true,
-        to_end: ["crew-orchestrator", "crew-reviewer", "project-x-build-m1", "project-x-build-m2"],
       }));
     case "many": return Promise.resolve(opened({ builders: MANY() }));
     case "team":
