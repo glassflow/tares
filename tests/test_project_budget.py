@@ -696,7 +696,7 @@ def failures():
     s.close_desk_item(d["id"], "answered", None, NOW + timedelta(minutes=21))
     answered = items(s, e)[0]
     s.set_project_budget(e, 500)
-    with mock.patch.object(s, "list_desk", lambda *a, **k: stale):
+    with mock.patch.object(s, "open_desk_asked_by", lambda *a, **k: stale):
         budget.run_pass(s, NOW + timedelta(minutes=25))
     ck("an item answered since the desk was read stays answered", items(s, e) == [answered], items(s, e))
 
@@ -741,7 +741,7 @@ def failures():
     no = AssertionError("not wanted")
     with mock.patch.object(s, "usage_by_project", side_effect=no) as u, \
             mock.patch.object(s, "set_setting", side_effect=no) as w, \
-            mock.patch.object(s, "list_desk", side_effect=no) as desk:
+            mock.patch.object(s, "open_desk_asked_by", side_effect=no) as desk:
         out, err = printed(lambda: budget.run_pass(s, NOW))
     ck("a pass reads no replies and no desk, and writes nothing",
        err is None and not out and (u.call_count, w.call_count, desk.call_count) == (0, 0, 0),
@@ -756,7 +756,7 @@ def desk_reads():
     t = [NOW + timedelta(minutes=5 * i) for i in range(20)]
 
     def reads(at):
-        with mock.patch.object(s, "list_desk", mock.Mock(wraps=s.list_desk)) as desk:
+        with mock.patch.object(s, "open_desk_asked_by", mock.Mock(wraps=s.open_desk_asked_by)) as desk:
             budget.run_pass(s, at)
         return desk.call_count
 
@@ -784,6 +784,36 @@ def desk_reads():
     spend(s, uid, 2000.0, at=jan - timedelta(days=2))
     n = reads(jan)
     ck("over in a new month: read once", n == 1 and states_of(s, uid)[-1] == "open", (n, states_of(s, uid)))
+
+
+def rows_cut_in_sql():
+    print("== the desk and the project rows are cut in SQL, not in Python ==")
+    s = new_store()
+    uid = factory(s, "uc_a", 100)
+    other = factory(s, "uc_b", 100)
+    noise = [factory(s, f"uc_n{i}", 100) for i in range(6)]
+    for i, n in enumerate(noise):   # open items of other projects, some by the budget's name
+        s.add_desk_item(n, f"Q{i}", "", [], "a", "b", "", [], False, budget.ASKER if i % 2 else "someone", [], NOW)
+    s.add_desk_item(uid, "Which colour?", "", [], "a", "b", "", [], False, "crew-orchestrator", [], NOW)
+    ours = s.add_desk_item(uid, "Budget", "", [], "a", "b", "", [], False, budget.ASKER, [], NOW)
+    marked = s.add_desk_item(uid, "Marked", "", [], "a", "b", "", [], False, "crew-orchestrator", [], NOW)
+    s.add_desk_item(other, "Budget too", "", [], "a", "b", "", [], False, budget.ASKER, [], NOW)
+    with statements() as seen:
+        got = s.open_desk_asked_by([uid], budget.ASKER, [marked["id"]])
+    desk = [x for x in seen if "desk_items" in x]
+    ck("it returns this project's budget items and its marked one, no others",
+       sorted(d["id"] for d in got) == sorted([ours["id"], marked["id"]]), [d["question"] for d in got])
+    ck("in one statement that cuts by state, project and asker in SQL",
+       len(desk) == 1 and "desk_items.project IN" in desk[0] and "desk_items.asked_by =" in desk[0]
+       and "desk_items.state =" in desk[0], desk)
+    ck("with no project it reads nothing", s.open_desk_asked_by([], budget.ASKER, []) == [])
+    with statements() as seen:
+        row = s.budget_projects(uid)
+    proj = [x for x in seen if "FROM projects" in x]
+    ck("one project's budget row is cut by its id in SQL",
+       [r["id"] for r in row] == [uid] and len(proj) == 1 and "projects.id =" in proj[0], proj)
+    ck("and a project that is not there has no row, one that is has its own", s.budget_projects(noise[0]) != [] and
+       s.budget_projects("uc_missing") == [])
 
 
 def with_the_report():
@@ -1520,6 +1550,7 @@ if __name__ == "__main__":
     new_month()
     failures()
     desk_reads()
+    rows_cut_in_sql()
     with_the_report()
     kept_spend()
     screens()

@@ -622,9 +622,18 @@ class Store(FactoryStore, ClaudeUsageStore):
         """The rows of the projects that have a budget or a budget question still marked
         (budget.py), each with `budget_asked_month` and `budget_desk_item`; `uid` gives that
         project's alone."""
+        if uid is not None:
+            # one project: its own row, cut in SQL, not the whole set of budgeted projects
+            t = projects_table
+            with self.sessions_db.read() as conn:
+                found = conn.execute(select(*self._project_cols(), t.c.budget_asked_month, t.c.budget_desk_item).where(
+                    t.c.id == uid, or_(t.c.budget_usd.is_not(None), t.c.budget_asked_month.is_not(None),
+                                       t.c.budget_desk_item.is_not(None)))).fetchall()
+            rows = [r._mapping for r in found]
+        else:
+            rows = self._rows("budget_projects").all
         return [{**self._project_row(r), "budget_asked_month": r["budget_asked_month"],
-                 "budget_desk_item": r["budget_desk_item"]}
-                for r in self._rows("budget_projects").all if uid is None or r["id"] == uid]
+                 "budget_desk_item": r["budget_desk_item"]} for r in rows]
 
     def set_project_budget_mark(self, uid: str, month: str | None, desk_item: str | None) -> None:
         """The month ("YYYY-MM") the budget question was last asked in and its desk item; both

@@ -272,7 +272,8 @@ def run_pass(store, now: datetime | None = None) -> None:
         status = month_status(store, rows, now)
         asking = [p for p in rows if _needs_desk(p, status.get(p["id"]))]
         if asking:
-            open_items = store.list_desk("open", None)
+            open_items = store.open_desk_asked_by(
+                [p["id"] for p in asking], ASKER, [p["budget_desk_item"] for p in asking if p["budget_desk_item"]])
             for p in asking:
                 try:
                     _sync_desk(store, p, status.get(p["id"]), open_items, now)
@@ -297,7 +298,8 @@ def set_budget(store, uid: str, budget_usd: float | None, now: datetime | None =
             if not _needs_desk(p, status):
                 continue   # no question to add or close: the desk is not read
             try:
-                _sync_desk(store, p, status, store.list_desk("open", uid), now)
+                _sync_desk(store, p, status, store.open_desk_asked_by(
+                    [uid], ASKER, [p["budget_desk_item"]] if p["budget_desk_item"] else []), now)
             except Exception as e:  # noqa: BLE001 - the budget is set; the next pass tries again
                 _failed(f"the question of project {uid}", e)
         try:
