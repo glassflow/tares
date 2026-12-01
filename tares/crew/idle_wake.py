@@ -306,8 +306,12 @@ def scan_orchestrator(client: TaresClient, paths: CrewPaths, s: str) -> dict:
     orch = state.crew_orchestrator(paths)
     base = state.wake_read(orch, paths)["baseline"]
     act = proc.station_updated(orch, paths)   # an answer the orchestrator itself recorded is not news to it
+    # A permission request (an item with a command) wakes the station it names through its grant: the watch's
+    # regrant step restarts that station. One that names the orchestrator itself is also taken here, since an
+    # answer that makes no grant (a "no", or an answer given as a reply) restarts nobody (TR-1879); one that was
+    # granted restarted the orchestrator after it closed, so `act` below leaves it out.
     answers = [a for a in _list(_get(desk, "desk"))
-               if _get(a, "command") is None and _get(a, "closed_at") is not None]
+               if _get(a, "closed_at") is not None and (_get(a, "command") is None or _get(a, "station") == orch)]
     dmax = max((a["closed_at"] for a in answers), default="")
     project_rows = _list(_get(projs, "projects"))
     ids = [_get(p, "id") for p in project_rows]

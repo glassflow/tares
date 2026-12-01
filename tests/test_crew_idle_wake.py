@@ -358,6 +358,28 @@ with FakeTares(routes):
     s = IW.scan_orchestrator(c, paths, "crew-orchestrator")
     c.close()
 ck("an answer closed after its last activity is", [p["key"] for p in s["pending"]] == ["dk:d2", "ph:p2"], str(s))
+# A permission request the orchestrator filed for itself, answered without a grant, wakes it (TR-1879); one for
+# another station still waits for that station's grant, as D3 above does.
+DESK_OWN = {"desk": [
+    {"id": "d5", "label": "D5", "command": "tares factory outcome exec-1 not-done", "station": "crew-orchestrator",
+     "closed_at": "2026-05-01T12:30:00Z"},
+    {"id": "d6", "label": "D6", "command": "git push origin factory/T1", "station": "crew-builder-s1",
+     "closed_at": "2026-05-01T12:40:00Z"}]}
+routes_own = {"GET /api/desk?state=answered&mine=1": (200, DESK_OWN), "GET /api/crew/projects": (200, OP)}
+with FakeTares(routes_own):
+    c = client()
+    s = IW.scan_orchestrator(c, paths, "crew-orchestrator")
+    c.close()
+ck("its own permission request answered after its last activity is pending; another station's is not",
+   [p["key"] for p in s["pending"]] == ["dk:d5", "ph:p2"] and s["baseline"]["desk"] == "2026-05-01T12:30:00Z", str(s))
+claude.station_updated = lambda *a, **k: 1777629600 + 3 * 3600   # 13:00: restarted with the grant after it closed
+with FakeTares(routes_own):
+    c = client()
+    s = IW.scan_orchestrator(c, paths, "crew-orchestrator")
+    c.close()
+ck("...and is not news once the orchestrator was active after it closed (its grant restarted it)",
+   [p["key"] for p in s["pending"]] == ["ph:p2"], str(s))
+claude.station_updated = lambda *a, **k: 1777629600 + 3600   # back to 11:00 for what follows
 with FakeTares({"GET /api/desk?state=answered&mine=1": (200, DESK)}):
     c = client()
     try:
