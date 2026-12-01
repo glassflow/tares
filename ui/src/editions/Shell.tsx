@@ -372,7 +372,7 @@ export default function EditionShell() {
   return (
     <div className="flex min-h-screen w-full min-w-0 flex-col">
       {(!embed || narrow) && (
-      <header data-testid={embed ? "embed-bar" : "edition-header"}
+      <header data-testid={embed ? "embed-bar" : "edition-header"} data-print="hide"
               className="sticky top-0 z-30 flex items-center justify-between gap-3 border-b border-border bg-card px-3 py-2.5 md:px-6 md:py-3.5">
         <div className="flex min-w-0 items-center gap-2.5">
           {narrow && !noMenu && (
@@ -424,7 +424,7 @@ export default function EditionShell() {
 
       <div className="flex min-h-0 flex-1">
         {!narrow && !noMenu && (
-          <nav aria-label="Main" data-testid="edition-menu"
+          <nav aria-label="Main" data-testid="edition-menu" data-print="hide"
                className={(embed ? "top-0 h-screen" : "top-[65px] h-[calc(100vh-65px)]")
                  + " sticky flex w-[232px] shrink-0 flex-col gap-0.5 self-start overflow-y-auto border-r border-border px-3 py-5"}>
             {embed && brain && (
@@ -439,7 +439,7 @@ export default function EditionShell() {
         <main className="main min-w-0 flex-1">
           {/* embedded and wide there is no header: a page's header actions sit here, and the row
               takes no room while no page fills it */}
-          {embed && !narrow && <div ref={setActionsEl} data-testid="embed-actions" className="flex justify-end gap-2.5 px-6 pt-3 empty:hidden" />}
+          {embed && !narrow && <div ref={setActionsEl} data-testid="embed-actions" data-print="hide" className="flex justify-end gap-2.5 px-6 pt-3 empty:hidden" />}
           <LicenceBanner />
           <OwnMenu.Provider value={setFrame}>
             <HeaderSlotsContext.Provider value={slots}>
@@ -455,7 +455,7 @@ export default function EditionShell() {
       {/* the phone menu slides in over a fading scrim, and back out (TR-1432); while it leaves it no
           longer counts as the menu, so a check or a screen reader sees it gone at once */}
       {drawerShown.mounted && (
-        <div ref={drawerShown.ref} data-state={drawerShown.state} className="contents">
+        <div ref={drawerShown.ref} data-state={drawerShown.state} data-print="hide" className="contents">
           <div data-testid={drawer ? "edition-scrim" : undefined} data-state={drawerShown.state}
                className="motion-scrim fixed inset-x-0 bottom-0 top-[57px] z-40 bg-scrim" onClick={() => setDrawer(false)} />
           <nav id="edition-drawer" aria-label="Main" data-testid={drawer ? "edition-menu" : undefined} data-state={drawerShown.state}
