@@ -44,14 +44,15 @@ SEED = 1124
 # log, Ask, triggers and agents are left out: Tares 2.0 makes none of them (TR-1810, TR-1811), and the
 # rows of the project parts table that named a source, a trigger or an agent with them. The tables
 # go by their 2.0 names (TR-1816): `projects`, `project_log`, and `project_docs` for the doc rows of
-# the project parts table.
+# the project parts table. The cell's 12 grants docs are not seeded (TR-1860): 0005_grants_rows turns their
+# lines into grants rows and removes them, so a cell holds none (899 docs then, 887 now).
 SHAPE = {
     "date": "2026-11-24",
     "tables": {
         "answers": 20, "api_keys": 37, "assumptions": 323, "brain_calls": 19,
         "brain_repo_updates": 39, "brain_repos": 3,
         "challenges": 2, "crews": 9, "decisions": 360, "desk_items": 415,
-        "docs": 899, "github_credentials": 2,
+        "docs": 887, "github_credentials": 2,
         "grants": 22, "handovers": 21, "integration_choices": 1, "integration_connections": 2,
         "merge_queue": 271, "milestone_check_results": 191, "milestones": 121, "model_usage": 20,
         "people": 5, "project_members": 4, "project_required_checks": 3, "project_sessions": 2270,
@@ -92,7 +93,7 @@ SHAPE = {
         "decisions_scope_all": 2,
         "assumption_states": {"kept": 310, "overturned": 8, "open": 5},
         "doc_kinds": {"working": 719, "note": 48, "agents": 26, "start": 25, "plan": 25,
-                      "spec": 25, "memory": 16, "grants": 12, "personal_agents": 2,
+                      "spec": 25, "memory": 16, "personal_agents": 2,
                       "personal_memory": 1},
         "doc_links_beyond_first": 73,
         "api_keys_with_person": 25,
@@ -174,7 +175,7 @@ PARA = ["The page loads the list once and keeps it for the whole visit.",
         "The list is sorted by the last change, the newest first."]
 # real sizes in characters of the doc kinds, rounded
 DOC_SIZE = {"working": 4100, "note": 11000, "agents": 7900, "start": 1700, "plan": 3600,
-            "spec": 8200, "memory": 1500, "grants": 700, "personal_agents": 3200,
+            "spec": 8200, "memory": 1500, "personal_agents": 3200,
             "personal_memory": 700}
 
 
@@ -855,7 +856,7 @@ class _Gen:
         for kind in ("spec", "plan", "start", "agents"):
             for i in range(kinds.pop(kind)):
                 doc(kind, projects[i % len(projects)], f"{kind.title()} of {projects[i % len(projects)]['name']}")
-        for kind in ("note", "memory", "grants"):
+        for kind in ("note", "memory"):
             for i in range(kinds.pop(kind)):
                 doc(kind, projects[(i * 5) % len(projects)], f"{kind.title()} {i + 1}")
         for kind in ("personal_agents", "personal_memory"):

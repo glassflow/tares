@@ -244,7 +244,7 @@ async def check_brief(app, world, offers):
 # ── 1. what an offer lists, counts and writes ──────────────────────────────────
 LISTS = (("the open offers", "/api/rule-proposals", {}, "proposals"),
          ("the offers of every state", "/api/rule-proposals", {"state": ""}, "proposals"),
-         ("the Crew page", "/api/factory/crew", {}, "rule_proposals"))
+         ("the Crew page's Rules tab", "/api/factory/crew/rules", {}, "rule_proposals"))
 
 
 def counts(text, n):

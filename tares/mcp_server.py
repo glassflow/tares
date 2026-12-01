@@ -58,18 +58,21 @@ _CALLER_PARENT = contextvars.ContextVar("tares_caller_parent", default="")
 _CALLER_PROJECT = contextvars.ContextVar("tares_caller_project", default="")
 _CALLER_CREW = contextvars.ContextVar("tares_caller_crew", default="")
 _CALLER_RUNTIME = contextvars.ContextVar("tares_caller_runtime", default="")
+_CALLER_MACHINE = contextvars.ContextVar("tares_caller_machine", default="")
 # Set by main() for the HTTP transports. Never inferred from the environment at call time: tests
 # import this module in-process and must stay on the stdio path.
 _HTTP = False
 
 _CALLER_VARS = {"token": _CALLER_TOKEN, "station": _CALLER_STATION, "role": _CALLER_ROLE,
                 "parent": _CALLER_PARENT, "project": _CALLER_PROJECT, "crew": _CALLER_CREW,
-                "runtime": _CALLER_RUNTIME}
+                "runtime": _CALLER_RUNTIME, "machine": _CALLER_MACHINE}
 _CALLER_HEADERS = {"station": "x-tares-station", "role": "x-tares-role",
                    "parent": "x-tares-parent", "project": "x-tares-project",
-                   "crew": "x-tares-crew", "runtime": "x-tares-runtime"}
+                   "crew": "x-tares-crew", "runtime": "x-tares-runtime",
+                   "machine": "x-tares-machine"}
 _CALLER_ENV = {"station": "FACTORY_STATION", "role": "FACTORY_ROLE", "parent": "FACTORY_PARENT",
-               "project": "TARES_PROJECT", "crew": "FACTORY_CREW", "runtime": "FACTORY_RUNTIME"}
+               "project": "TARES_PROJECT", "crew": "FACTORY_CREW", "runtime": "FACTORY_RUNTIME",
+               "machine": "FACTORY_MACHINE"}
 
 
 def _bearer(headers) -> str:
@@ -106,11 +109,13 @@ def _default_project() -> str:
 
 
 def _station_headers() -> dict:
-    """Which tares-factory station the caller is, and the crew it belongs to (TR-633), sent with
-    every call so Tares applies who may write what. Empty for a session that is not a station."""
+    """Which tares-factory station the caller is, and the crew it belongs to (TR-633) with the
+    machine that crew runs on (TR-1856: two crews of one name on two machines), sent with every
+    call so Tares applies who may write what. Empty for a session that is not a station."""
     out = {}
     for name, header in (("station", "X-Tares-Station"), ("role", "X-Tares-Role"),
-                         ("parent", "X-Tares-Parent"), ("crew", "X-Tares-Crew")):
+                         ("parent", "X-Tares-Parent"), ("crew", "X-Tares-Crew"),
+                         ("machine", "X-Tares-Machine")):
         v = _caller(name)
         if v:
             out[header] = v

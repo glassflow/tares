@@ -444,7 +444,10 @@ def _stuck(read: dict, at: datetime) -> dict:
         pid = d["project"]
         row = {"number": d["number"], "label": d["label"], "at": _stamp(d["created_at"])}
         if not pid:
+            # how Home files it: a permission request (it has a command) or a question (TR-1856), so
+            # the Report's link names Home's row (`/?item=<kind>:<label>`)
             unfiled.append({**row, "text": d["question"], "project": None,
+                            "kind": "permission" if d.get("command") else "question",
                             "to_person_id": d.get("to_person_id")})
         elif pid in live and pid not in resting:
             questions[pid].append({**row, "text": clean[pid](d["question"])})

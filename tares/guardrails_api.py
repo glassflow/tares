@@ -120,9 +120,7 @@ def register(app, h: Deps):
         """The grants in effect that are allow rules: the team's, and the project's own with
         `project_uid`. Personal grants hold on their holder's machine and are not listed."""
         out = []
-        for g in store.all_grant_rows():
-            if g["state"] != "active":
-                continue
+        for g in store.grants_in_effect(project_uid, every_project=project_uid is None):
             if g["kind"] == "team":
                 scope, uid = "factory", None
             elif g["kind"] == "project" and project_uid and g["project"] == project_uid:
@@ -161,9 +159,7 @@ def register(app, h: Deps):
         own = [r for r in store.list_guardrail_rules()
                if r["kind"] == "deny" and (r["scope"] == "factory" or (uid and r["project"] == uid))]
         grants = []
-        for g in store.all_grant_rows():
-            if g["state"] != "active":
-                continue
+        for g in store.grants_in_effect(uid):   # by index, never every grant (TR-1860)
             if g["kind"] == "team":
                 grants.append({**g, "scope": "all projects"})
             elif g["kind"] == "project" and uid and g["project"] == uid:

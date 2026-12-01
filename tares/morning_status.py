@@ -8,6 +8,11 @@ one failing never stops the other. It leaves out private projects, because a cha
 The schedule is a pure function of the settings and a clock, so tests pass the clock in. The date
 is recorded before anything is sent, so a crash or a slow model can never send the report twice.
 
+Every send is kept (TR-1858), one row of `standup_sends` each: when, how it was started (the timer,
+or "Send one now" and by whom), the range, where it went, what failed and the markdown that went
+out. A report that could not be put together is kept too, with the reason. The "Last sent ..." line
+is the newest row's, and the Crew page's Standup tab lists the rows. No row is ever deleted.
+
 The email goes through the control plane, authenticated with this cell's own TARES_AUTH_TOKEN. The
 token is only ever put in the Authorization header; no failure text or log line carries it.
 """
@@ -18,6 +23,7 @@ import json
 import os
 import re
 import threading
+import uuid
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -34,8 +40,7 @@ EMAIL_TIMEOUT = 30
 MANUAL_SUMMARY_TIMEOUT = 45     # "Send one now" waits on it, behind the ingress's 60s
 
 DEFAULTS = {"enabled": False, "to_slack": False, "to_email": False, "channel": "",
-            "recipients": [], "time": "09:00", "timezone": "", "last_sent_date": "",
-            "last_result": ""}
+            "recipients": [], "time": "09:00", "timezone": "", "last_sent_date": ""}
 _TIME = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 _MD_LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _MD_HEAD = re.compile(r"^#{1,6}\s+")
@@ -78,6 +83,48 @@ def _write(store, cfg: dict) -> None:
 
 def _local(cfg: dict, now: datetime) -> datetime:
     return now.astimezone(ZoneInfo(cfg["timezone"]))
+
+
+NOT_PUT_TOGETHER = "The report could not be put together."
+
+
+def _when(sent_at: datetime, zone: str) -> str:
+    """"Monday 09:00" in the cell's time zone as saved now; UTC when none is saved or it is unknown."""
+    try:
+        return sent_at.astimezone(ZoneInfo(zone)).strftime("%A %H:%M") if zone else sent_at.strftime("%A %H:%M")
+    except Exception:  # noqa: BLE001 — a zone that no longer resolves reads as UTC
+        return sent_at.strftime("%A %H:%M")
+
+
+def sent_to(row: dict) -> list[str]:
+    """Where a kept send went and arrived: "Slack", and "2 people" for the email."""
+    failed = {f.get("to") for f in row.get("failures") or []}
+    out = []
+    if row.get("slack_channel") and "slack" not in failed:
+        out.append("Slack")
+    emails = row.get("email_to") or []
+    if emails and "email" not in failed:
+        out.append(_count(len(emails), "person", "people"))
+    return out
+
+
+def failed_text(row: dict) -> str:
+    """"Slack failed: channel_not_found. Email failed: ..." of a kept send, or ""."""
+    words = {"slack": "Slack", "email": "Email"}
+    return " ".join(f"{words.get(f.get('to'), str(f.get('to')))} failed: {f.get('error') or 'unknown'}."
+                    for f in row.get("failures") or [])
+
+
+def result_line(row: dict, zone: str) -> str:
+    """The one sentence a kept send says: "Last sent Monday 09:00 to Slack and 2 people." or "Not sent
+    Monday 09:00. Slack failed: ...", the day and time in the zone saved now."""
+    when = _when(row["sent_at"], zone)
+    if row.get("reason"):
+        return f"Not sent {when}. {row['reason']}"
+    sent, fails = sent_to(row), failed_text(row)
+    if sent:
+        return f"Last sent {when} to {' and '.join(sent)}." + (f" {fails}" if fails else "")
+    return f"Not sent {when}. {fails or 'Nowhere to send it.'}"
 
 
 def due(cfg: dict, now: datetime) -> bool:
@@ -188,16 +235,21 @@ def _clean(body: dict, stored: dict, people_emails: dict[str, str]) -> dict:
     out = {**DEFAULTS, **stored, "enabled": merged["enabled"], "to_slack": merged["to_slack"],
            "to_email": merged["to_email"], "channel": channel, "time": time_, "timezone": zone,
            "recipients": list(recipients.values())}
-    out["last_sent_date"], out["last_result"] = stored["last_sent_date"], stored["last_result"]
+    out["last_sent_date"] = stored["last_sent_date"]
     return out
 
 
 def _person_emails(store) -> dict[str, str]:
+    return {k: e for k, (_pid, e) in _people_by_email(store).items()}
+
+
+def _people_by_email(store) -> dict[str, tuple[str, str]]:
+    """{lower-case address: (person id, the address as the people list holds it)}."""
     out = {}
     for p in store.list_people():
         e = (p.get("email") or "").strip()
         if e:
-            out[e.lower()] = e
+            out[e.lower()] = (p.get("id"), e)
     return out
 
 
@@ -228,10 +280,14 @@ class MorningStatus:
 
     # ── the page ─────────────────────────────────────────────────────────────
     def page(self) -> dict:
+        """The saved settings, whether email is available, and `last_result`: the newest kept send's
+        sentence ("Last sent Monday 09:00 to Slack and 2 people."), or "" before the first."""
         cfg = load(self.store)
+        newest = self.store.standup_sends(limit=1)
         return {k: cfg[k] for k in ("enabled", "to_slack", "to_email", "channel", "recipients",
-                                    "time", "timezone", "last_result")} | {
-            "email_available": email_available()}
+                                    "time", "timezone")} | {
+            "email_available": email_available(),
+            "last_result": result_line(newest[0], cfg["timezone"]) if newest else ""}
 
     def _check_destinations(self, cfg: dict) -> None:
         """At least one place the report can really go, or ValueError saying what is missing."""
@@ -262,17 +318,22 @@ class MorningStatus:
         return self.page()
 
     # ── sending ──────────────────────────────────────────────────────────────
-    def _note_result(self, line: str) -> None:
-        with _lock:
-            cfg = load(self.store)
-            cfg["last_result"] = line
-            _write(self.store, cfg)
+    def _keep(self, row: dict) -> None:
+        """The send, kept; a failure to keep it is logged and never undoes what went out."""
+        try:
+            self.store.add_standup_send(row)
+        except Exception as e:  # noqa: BLE001 — the report has gone out already
+            print(f"[tares] morning status: the send was not kept: {type(e).__name__}", flush=True)
 
-    async def _send(self, cfg: dict, now: datetime, summary_timeout: int | None) -> dict:
-        """Build one report and try every destination. Records and answers what happened."""
-        when = _local(cfg, now).strftime("%A %H:%M")
+    async def _send(self, cfg: dict, now: datetime, summary_timeout: int | None,
+                    trigger: str = "timer", person_id: str | None = None) -> dict:
+        """Build one report, try every destination and keep the send. Answers what happened."""
+        row = {"id": uuid.uuid4().hex, "sent_at": now, "trigger": trigger, "person_id": person_id,
+               "since": None, "until": None, "slack_channel": None, "email_to": [], "failures": [],
+               "text": None, "reason": None}
         try:
             since, until = report_range(cfg, now)
+            row["since"], row["until"] = since, until
             report = await asyncio.to_thread(self.report, since, until)
             summary = None
             try:
@@ -283,48 +344,44 @@ class MorningStatus:
             markdown = f"{top}\n\n{standup_mod.markdown(report, summary)}"
         except Exception as e:  # noqa: BLE001 — record it; the page says what happened
             print(f"[tares] morning status: report failed: {type(e).__name__}", flush=True)
-            line = f"Not sent {when}. The report could not be put together."
-            self._note_result(line)
-            return {"ok": False, "result": line}
-        sent, failed = [], []
+            row["reason"] = NOT_PUT_TOGETHER
+            await asyncio.to_thread(self._keep, row)
+            return {"ok": False, "result": result_line(row, cfg["timezone"])}
+        row["text"] = markdown
+        failures = row["failures"]
         if cfg["to_slack"] and cfg["channel"]:
+            row["slack_channel"] = cfg["channel"]
             try:
                 await self.post_slack(cfg["channel"], markdown, "Morning status")
-                sent.append("Slack")
             except Exception as e:  # noqa: BLE001 — email still goes
-                failed.append(f"Slack failed: {_safe(str(e))[:200]}")
+                failures.append({"to": "slack", "error": _safe(str(e))[:200]})
         if cfg["to_email"] and cfg["recipients"]:
             # someone removed from the workspace since the save is left out, not an error
-            people = _person_emails(self.store)
+            people = await asyncio.to_thread(_people_by_email, self.store)
             still = [people[r.lower()] for r in cfg["recipients"] if r.lower() in people]
+            row["email_to"] = [{"person_id": pid, "email": e} for pid, e in still]
             try:
                 if not still:
                     raise EmailFailed("nobody picked is on this workspace any more")
                 await self.post_email(f"Morning status: {top.rstrip('.')}",
-                                      plain_text(markdown), still)
-                sent.append(_count(len(still), "person", "people"))
+                                      plain_text(markdown), [e for _pid, e in still])
             except EmailFailed as e:
-                failed.append(f"Email failed: {_safe(str(e))}")
+                failures.append({"to": "email", "error": _safe(str(e))})
             except Exception as e:  # noqa: BLE001 — Slack's answer is already in
-                failed.append(f"Email failed: {type(e).__name__}")
-        for f in failed:
-            print(f"[tares] morning status: {f}", flush=True)
-        fails = " ".join(f"{f}." for f in failed)
-        if sent:
-            line = f"Last sent {when} to {' and '.join(sent)}." + (f" {fails}" if fails else "")
-        else:
-            line = f"Not sent {when}. {fails or 'Nowhere to send it.'}"
-        self._note_result(line)
-        return {"ok": bool(sent), "result": line}
+                failures.append({"to": "email", "error": type(e).__name__})
+        for f in failures:
+            print(f"[tares] morning status: {f['to']} failed: {f['error']}", flush=True)
+        await asyncio.to_thread(self._keep, row)
+        return {"ok": bool(sent_to(row)), "result": result_line(row, cfg["timezone"])}
 
-    async def send_now(self) -> dict:
-        """One report on the saved settings, whether or not it is switched on. It does not count as
-        today's: the scheduled one still goes."""
+    async def send_now(self, person_id: str | None = None) -> dict:
+        """One report on the saved settings, whether or not it is switched on, kept as sent with "Send
+        one now" by `person_id`. It does not count as today's: the scheduled one still goes."""
         cfg = await asyncio.to_thread(load, self.store)
         if not cfg["timezone"]:
             raise ValueError("save a time zone first")
         self._check_destinations(cfg)
-        return await self._send(cfg, self.clock(), MANUAL_SUMMARY_TIMEOUT)
+        return await self._send(cfg, self.clock(), MANUAL_SUMMARY_TIMEOUT, "now", person_id)
 
     async def tick(self, now: datetime | None = None) -> bool:
         """One pass of the timer: sends when due, and says whether it did."""

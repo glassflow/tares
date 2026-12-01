@@ -154,6 +154,37 @@ SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", 
                  "report", "report_plain", "tickets", "tickets_list", "project_tickets", "project_tickets_list",
                  "reviews", "reviews_project"}
 
+# The Crew page's reads of session_stations (TR-1856), measured with EXPLAIN ANALYZE (ee/tests/pg_rows.py):
+# the crew lines and the Rules tab read none of its rows ("none"); an opened crew reads one row per station
+# name the crew has had ("stations"), and at most ENTRIES_PER_STATION index entries per name (the walk from
+# name to name, and each name's newest), never the crew's sessions. Checked on both cells: the grown cell's
+# crews have had no fewer sessions. The Claude plan's share by project, which the Crew tab also shows, is
+# TR-1857's read and is left out of the check (TR-1857 replaces it); what it reads is printed.
+ROWS = {"crew": "none", "crew_person": "none", "crew_all": "none", "crew_rules": "none", "crew_open": "stations",
+        "crew_people": "none", "crew_autonomy": "none", "crew_autonomy_person": "none", "crew_autonomy_team": "none",
+        "crew_grants_tab": "none", "crew_grants_all": "none"}
+ENTRIES_PER_STATION = 3
+
+# The tables a Crew page read may name, and nothing else (TR-1859): the person dropdown reads the crews and
+# the people; the Autonomy tab reads the settings (the cell's default and the chosen person's own) and, for
+# another person, their name; the caller's key is every route's.
+ONLY_TABLES = {"crew_people": {"api_keys", "crews", "people"},
+               # TR-1853: the runtime choice, for the Second check row on a Codex factory
+               "crew_autonomy": {"api_keys", "people", "settings", "integration_choices", "integration_connections"},
+               "crew_autonomy_person": {"api_keys", "people", "settings", "integration_choices",
+                                        "integration_connections"},
+               "crew_autonomy_team": {"api_keys", "people", "settings", "integration_choices",
+                                      "integration_connections"},
+               # TR-1858: the Standup tab reads the setting and the newest standup sent; its list reads only the
+               # standups sent, with the name of who pressed Send one now
+               "crew_standup_tab": {"api_keys", "people", "settings", "standup_sends"},
+               "crew_standup_sends": {"api_keys", "people", "standup_sends"}}
+
+# The Crew tab makes none of the standup's reads since its standup line went (TR-1858): no ticket history (the
+# scan of the last day), no ticket, milestone or hand-over of the open projects, no desk, no standup sent.
+CREW_TAB = ("crew", "crew_person", "crew_all")
+NOT_ON_CREW_TAB = {"ticket_history", "tickets", "milestones", "handovers", "desk_items", "standup_sends"}
+
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
 _IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
 _BIND = re.compile(r"%\((\w+?)(?:_\d+)*\)s")
@@ -170,7 +201,6 @@ def statement_shape(sql: str) -> str:
 # request"): {route: {table: (statements, why)}}. A route reading a table more often than named here fails.
 REPEATS: dict = {
     "home": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
-    "crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "crew_crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "project": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
                 "tickets": (2, "the project's tickets (a set), and the Milestones box's current milestone's own tickets, by milestone (TR-1839)")},
@@ -183,7 +213,7 @@ REPEATS: dict = {
     "doc": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
     "crew_builder_brief": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
     "crew_project_docs": {"docs": (3, "the list holds each doc's size, not its body; each of the two bodies is read alone, by id")},
-    "settings": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys"), "docs": (2, "the list holds each doc's size; the skills' bodies are read by kind")},
+    "settings": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
     "people": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
     "settings_keys": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
     "report": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
@@ -237,7 +267,27 @@ BUDGET: dict = {
     "tickets_list": (10, 10),
     "reviews": (10, 10),
     "report": (12, 16),
-    "crew": (15, 15),
+    # TR-1856: the Crew tab reads the crews and people, never the stations; one crew opened reads its
+    # stations' newest sessions by index; the Rules tab reads the open proposals. TR-1858: no standup line,
+    # so no ticket history, tickets, milestones, hand-overs or desk (14 before)
+    "crew": (9, 9),
+    "crew_person": (9, 9),
+    "crew_all": (9, 9),
+    "crew_open": (9, 9),
+    "crew_rules": (4, 4),
+    # TR-1859: the person dropdown above the tabs reads the crews and people; the Autonomy tab only the
+    # settings, and another person's name. TR-1853: plus the factory's runtime choice (one statement), so the
+    # Second check row can say a Codex crew has none (2 before, 3 for another person)
+    "crew_people": (3, 3),
+    "crew_autonomy": (3, 3),
+    "crew_autonomy_person": (4, 4),
+    "crew_autonomy_team": (3, 3),
+    # TR-1860: the Grants tab reads one page of the grants, and the questions of only that page's desk labels
+    "crew_grants_tab": (5, 5),
+    "crew_grants_all": (5, 5),
+    # TR-1858: the Standup tab reads the setting and the newest standup sent; its list one page, in one statement
+    "crew_standup_tab": (3, 3),
+    "crew_standup_sends": (2, 2),
     "crew_member": (11, 13),
     "crew_tool": (10, 12),
     "docs": (5, 5),
@@ -248,7 +298,8 @@ BUDGET: dict = {
     "brain_folders": (5, 5),
     "brain_updates": (4, 4),
     "brain_decisions": (2, 2),
-    "settings": (13, 13),
+    # TR-1860: no grants docs read for What you allowed, which moved to the Crew page's Grants tab
+    "settings": (10, 10),
     "people_list": (2, 2),
     "settings_providers": (2, 2),
     "settings_usage": (1, 1),
@@ -275,7 +326,9 @@ BUDGET: dict = {
     "crew_context_asks": (4, 4),
     "crew_settings": (2, 2),
     "crew_desk": (5, 5),
-    "crew_grants": (4, 4),
+    # TR-1860: the grants that apply and the ones waiting for consent in one statement, by index (the
+    # whole grants table before)
+    "crew_grants": (3, 3),
     # TR-1846: no ticket, no review and no milestone without progress (9 before); progress adds one
     # count of the tickets and the milestones
     "crew_projects": (6, 6),
@@ -403,11 +456,17 @@ async def read_cell(which: str, out_path: str) -> None:
     store = pt.STORE = app.state.store
     counter: contextvars.ContextVar = contextvars.ContextVar("round_trip_statements", default=None)
     waiting: contextvars.ContextVar = contextvars.ContextVar("waiting_statements", default=None)
+    explained: contextvars.ContextVar = contextvars.ContextVar("explained_statements", default=None)
+    in_plan: contextvars.ContextVar = contextvars.ContextVar("plan_statements", default=None)
 
     def seen(conn, cursor, statement, parameters, context, executemany):
         got = counter.get()
         if got is not None:
             got.append(statement)
+        e = explained.get()
+        if e is not None:
+            p = in_plan.get()
+            (p if p is not None else e).append((statement, parameters))
         w = waiting.get()
         if w is not None:
             w.append((statement, repr(parameters)))
@@ -428,6 +487,22 @@ async def read_cell(which: str, out_path: str) -> None:
             if took is not None:
                 took.extend(spent)
     fh.project_waiting = counted_waiting
+
+    # the Claude plan's share by project on the Crew tab (TR-1857's read, which TR-1857 replaces): its
+    # statements are kept apart from the Crew page's own reads that ROWS checks
+    from tares import claude_usage
+    real_week = claude_usage.week_by_project
+
+    def plan_week(*a, **kw):
+        token = in_plan.set([]) if explained.get() is not None else None
+        try:
+            return real_week(*a, **kw)
+        finally:
+            if token is not None:
+                plan_seen.extend(in_plan.get())
+                in_plan.reset(token)
+    plan_seen: list = []
+    claude_usage.week_by_project = plan_week
 
     known = table_names()
     root = {"Authorization": f"Bearer {pt.TOKEN}"}
@@ -452,6 +527,11 @@ async def read_cell(which: str, out_path: str) -> None:
             result["rows"]["handovers_finished"] = c.execute(
                 select(func.count()).select_from(handovers).where(handovers.c.finished_at.is_not(None))).scalar()
         caches = pt.caches()
+        # the station table's rows are what the Crew page's reads are measured in (ROWS): its index-only
+        # scans read no heap once the table is vacuumed, as autovacuum leaves it on a cell
+        import pg_rows
+        with store.sessions_db.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+            c.exec_driver_sql("VACUUM (ANALYZE) session_stations")
 
         async def quiet_wire(still: float = 0.3, longest: float = 30.0) -> None:
             """Return once the proxy has carried no round trip for `still` seconds (at most `longest`)."""
@@ -528,6 +608,28 @@ async def read_cell(which: str, out_path: str) -> None:
                     seen.add((rec["round_trips"], rec["statements"]))
                     if best is None or (rec["round_trips"], rec["statements"]) < (best["round_trips"], best["statements"]):
                         best = rec
+                if name in ROWS:
+                    for _, clear in caches:
+                        clear()
+                    await quiet_wire()
+                    # the routes before this one wrote to the table: vacuumed again, an index-only scan
+                    # reads no heap, as on a cell autovacuum keeps
+                    with store.sessions_db.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+                        c.exec_driver_sql("VACUUM session_stations")
+                    stmts = []
+                    plan_seen.clear()
+                    token = explained.set(stmts)
+                    try:
+                        await cx.get(path)
+                    finally:
+                        explained.reset(token)
+                    with store.sessions_db.engine.connect() as c:
+                        best["session_stations"] = pg_rows.table_reads(c, stmts, "session_stations")
+                        best["plan_session_stations"] = pg_rows.table_reads(c, list(plan_seen), "session_stations")
+                        if ROWS[name] == "stations":
+                            best["station_names"] = c.exec_driver_sql(
+                                "SELECT count(DISTINCT station) FROM session_stations WHERE crew_id = %(c)s",
+                                {"c": ids["crew"]}).scalar()
                 result["routes"][name] = best
                 print(f"  [{which}] {name:<28} {best['statements']:>4} statements {best['round_trips']:>4} round trips",
                       flush=True)
@@ -646,6 +748,40 @@ def check(cells: dict) -> None:
         else:
             ck(f"{name}: {r['round_trips']} round trips within the {group} budget {GROUP_BUDGET[group]}",
                r["round_trips"] <= GROUP_BUDGET[group])
+    print("\n  the tables the person dropdown and the Autonomy tab read (TR-1859)")
+    for which, cell in cells.items():
+        for name, allowed in ONLY_TABLES.items():
+            got = set((cell["routes"].get(name) or {}).get("tables") or [])
+            ck(f"[{which}] {name} reads only {', '.join(sorted(allowed))}", got and got <= allowed, sorted(got))
+    print("\n  the Crew tab makes none of the standup's reads (TR-1858)")
+    for which, cell in cells.items():
+        for name in CREW_TAB:
+            got = set((cell["routes"].get(name) or {}).get("tables") or [])
+            ck(f"[{which}] {name} names none of {', '.join(sorted(NOT_ON_CREW_TAB))}", got and not got & NOT_ON_CREW_TAB,
+               sorted(got & NOT_ON_CREW_TAB))
+    print("\n  the Crew page's reads of session_stations (TR-1856)")
+    for which, cell in cells.items():
+        for name, kind in ROWS.items():
+            r = cell["routes"].get(name) or {}
+            got = r.get("session_stations")
+            if got is None:
+                ck(f"[{which}] {name}: its reads of session_stations were measured", False)
+                continue
+            print(f"  [{which}] {name:<14} {got['rows']:>5} rows {got['entries']:>5} index entries  "
+                  + "; ".join(got["scans"]))
+            plan = r.get("plan_session_stations") or {}
+            if plan.get("statements"):
+                print(f"  [{which}] {name:<14} and the plan's share by project (TR-1857's read, not checked): "
+                      f"{plan['rows']} rows")
+            if kind == "none":
+                ck(f"[{which}] {name} reads no row of session_stations", got["rows"] == 0 and got["entries"] == 0,
+                   got["scans"])
+            else:
+                n = r.get("station_names") or 0
+                ck(f"[{which}] {name} reads one session_stations row per station name of the crew ({n})",
+                   0 < got["rows"] <= n, got)
+                ck(f"[{which}] {name} reads at most {ENTRIES_PER_STATION} index entries per station name",
+                   got["entries"] <= ENTRIES_PER_STATION * n + 1, got)
     if base.get("on_loop_anywhere"):
         print("\n  statements on the event loop during the run (a route's or a background job's), by where:")
         for where, n in sorted(base["on_loop_anywhere"].items(), key=lambda x: -x[1]):

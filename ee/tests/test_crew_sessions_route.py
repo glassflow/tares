@@ -148,6 +148,12 @@ async def main():
                 r = await cx.get(path, params=params or None)
                 return r
 
+        async def crew_page(who):
+            """The Crew page with every crew opened (TR-1856): the tab, each crew's members, and their builders."""
+            tab = (await read(who, "/api/factory/crew", person="all")).json()
+            opened = [(await read(who, f"/api/factory/crew/{c['id']}")).json() for c in tab["crews"]]
+            return {"tab": tab, "opened": opened, "builders": [g for o in opened for g in o["builders"]]}
+
         def member(body, name):
             rows = [s for s in body["stations"] if s["name"] == name]
             return rows[0] if rows else None
@@ -170,7 +176,7 @@ async def main():
         await asyncio.sleep(0.5)
 
         before_crew = (await read("kim", "/api/crew")).json()
-        before_page = (await read("kim", "/api/factory/crew")).json()
+        before_page = await crew_page("kim")
         small_crew, small_page = sizes(before_crew, before_page)
         ck("a station of 6 sessions lists its 5 earlier ones and counts them",
            len(member(before_crew, BIG)["earlier"]) == 5 and member(before_crew, BIG)["earlier_count"] == 5,
@@ -180,7 +186,7 @@ async def main():
         await push([x for k in range(6, MANY) for x in session_lines(BIG, "builder", "crew-orchestrator", k, "big", atlas)])
         await asyncio.sleep(0.5)
         crew = (await read("kim", "/api/crew")).json()
-        page = (await read("kim", "/api/factory/crew")).json()
+        page = await crew_page("kim")
         big_crew, big_page = sizes(crew, page)
         print(f"  sizes: /api/crew {small_crew} B with 6 sessions, {big_crew} B with 600; "
               f"/api/factory/crew {small_page} B, {big_page} B")

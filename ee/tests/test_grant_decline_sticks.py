@@ -8,14 +8,14 @@ grant in effect. The store's consent and activation only write a grant that stil
 Covers: consent after a decline: 409 and the grant stays revoked with only the decline in its
 consents; a decline landing between the consent's read and its write (the write is refused: 409,
 the decline is kept); a decline landing between the consent's write and the grant taking effect
-(409, the grant stays revoked and its line is not left in the grants doc); the store's
+(409, the grant stays revoked and it is not left in effect); the store's
 consent_waiting_grant and activate_waiting_grant refuse a grant that is no longer waiting.
 
 TR-835 adds: a consent that does not finish the grant, arriving after a decline or meeting one between its
 read and its write (409, still revoked, only the decline in its consents); the lead's own add of words that wait, with a decline
-landing before it takes effect (409, still revoked, no line in the grants doc); two settles of
-one grant, the second losing the race to the first (the grant is in effect, no 409, its line stays
-in the grants doc); activate_waiting_grant writes areas and needs_lead only for a waiting grant.
+landing before it takes effect (409, still revoked, not in effect); two settles of
+one grant, the second losing the race to the first (the grant is in effect, no 409, it stays
+in effect); activate_waiting_grant writes areas and needs_lead only for a waiting grant.
 
 Run: .venv/bin/python ee/tests/test_grant_decline_sticks.py
 """
@@ -90,9 +90,8 @@ async def main():
             return g["id"]
 
         def doc_has(words):
-            d = next((x for x in store.list_docs(uid, "grants") if words in
-                      (store.get_doc(uid, x["id"]) or {}).get("body", "")), None)
-            return d is not None
+            """The grant of these words is in effect for the project (TR-1860: the table alone, no grants doc)."""
+            return any(g["words"] == words for g in store.grants_in_effect(uid) if g["kind"] == "project")
 
         decline = [{"person_id": pid["alex"], "at": "2026-11-03T10:00:00+00:00", "declined": True}]
 
@@ -142,7 +141,7 @@ async def main():
         row = store.get_grant_row(g3)
         ck("it is refused: 409", r.status_code == 409, r.text)
         ck("the grant stays revoked", row["state"] == "revoked", str(row))
-        ck("and its line is not left in the grants doc", not doc_has("Builders may rename web pages"))
+        ck("and it is not left in effect", not doc_has("Builders may rename web pages"))
 
         print("== the store ==")
         ck("consent_waiting_grant refuses a revoked grant and leaves its row",
@@ -204,7 +203,7 @@ async def main():
         row = store.get_grant_row(g6)
         ck("the add is refused: 409", r.status_code == 409, r.text)
         ck("the grant stays revoked", row["state"] == "revoked", str(row))
-        ck("and its line is not in the grants doc", not doc_has("Builders may fix web links"))
+        ck("and it is not in effect", not doc_has("Builders may fix web links"))
         g7 = await waiting("Builders may fix web links again")
         r = await call("alex", "POST", "/api/grants", {
             "kind": "project", "project": uid, "words": "Builders may fix web links again"})
@@ -228,7 +227,7 @@ async def main():
             store.activate_waiting_grant = real_act
         ck("the read does not fail", r.status_code == 200, r.text)
         ck("the grant is in effect", store.get_grant_row(g8)["state"] == "active")
-        ck("and its line stays in the grants doc", doc_has("Builders may tidy web assets"))
+        ck("and it stays in effect", doc_has("Builders may tidy web assets"))
 
         print("== activate_waiting_grant and what it writes (TR-835) ==")
         g9 = await waiting("Builders may open web issues")
