@@ -44,6 +44,7 @@ _NO_PROJECT = {"id": None, "name": "Not on a project yet"}
 _MAX_BY_PROJECT = 6
 _LIMITS = {"session": "Current 5 hours", "weekly_all": "This week"}   # the plan's limits the page shows
 NO_READING = "No Claude plan reading from this crew yet."
+NOTHING_YET = "Nothing to show from this crew's plan yet."   # a reading with no limit shown, and no week
 GRANTS_PAGE = 50   # the Grants tab's page (TR-1860)
 SENDS_PAGE = 20    # the Standup tab's page of standups sent (TR-1858)
 _DESK_ANSWER = re.compile(r"^(D\d+)(?:\s+\S{1,20})?$")   # a grant that only answers a desk question
@@ -165,10 +166,13 @@ def register(app, h: Deps):
             title = f"{name}'s Claude plan" if name else "Claude plan"
         plan = claude_usage.plan_for(store, person)
         week = claude_usage.crews_week(store, [c["id"] for c in crews], now, hidden) or []
+        limits, spent = plan_limits(plan, now), by_project(names, week)
         # "no reading" only when there is none at all: a reading with neither the window nor the week
-        # (a model's own week from /usage) is a reading, and shows no limit
-        return {"person": person, "title": title, "known": plan is not None, "limits": plan_limits(plan, now),
-                "empty_text": None if plan is not None else NO_READING, "by_project": by_project(names, week)}
+        # (a model's own week from /usage) is a reading, and shows no limit; with no week either, the
+        # section says there is nothing to show yet rather than draw an empty card
+        empty = NO_READING if plan is None else NOTHING_YET if not limits and not spent else None
+        return {"person": person, "title": title, "known": plan is not None, "limits": limits,
+                "empty_text": empty, "by_project": spent}
 
     def viewer(request) -> str | None:
         """Whose crews are "your crews": the caller's person, `local` with auth off and for the system
@@ -586,7 +590,8 @@ def register(app, h: Deps):
         /api/factory/crew/rules). `plan` is the Claude plan of the person whose crews are shown (TR-1857):
         {person, title ("Your Claude plan", "Kim's Claude plan"), known, limits (the 5-hour window and the
         week from that person's newest reading, each {kind, label, pct, resets, resets_at, text}),
-        empty_text ("No Claude plan reading from this crew yet." while there is none, else null),
+        empty_text ("No Claude plan reading from this crew yet." while there is none, "Nothing to show from
+        this crew's plan yet." for a reading with no limit shown and no week, else null),
         by_project (what that person's crews spent over 7 days, the largest first, each {name,
         share_text, cost_text})}; null under All crews when the crews belong to more than one person,
         and for a person with no crew. `pacing` is a sentence while that person's plan presses on

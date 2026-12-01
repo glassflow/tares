@@ -20,8 +20,9 @@ How it stays right:
   The mark is never unset.
 - Each bucket carries its session's crew and the project its replies count for (`labels`, TR-1857),
   written as it is built. When a session's station, crew or project links change after its replies were
-  counted, its buckets are labelled again (`restamp`), so the Crew page sums a person's crews' week
-  from the buckets alone, by (crew_id, hour).
+  counted, the write that changes them labels its buckets again in its own transaction (`relabel`), and
+  every start labels again any bucket whose labels still disagree (`heal_labels`), so the Crew page sums
+  a person's crews' week from the buckets alone, by (crew_id, hour).
 - On Postgres, `pg_advisory_xact_lock` only (transaction level, so PgBouncer's transaction mode
   is fine). SQLite's writers already take turns (`BEGIN IMMEDIATE`), so both locks do nothing there.
 
@@ -44,7 +45,7 @@ import json
 import zlib
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy import case, delete, func, insert, select, text, update
 
 from .session_store.tables import (project_sessions, session_rollup_state, session_stations, session_usage,
                                    session_usage_hourly, settings)
@@ -192,31 +193,67 @@ def _counts_for(stamped: str, session_default: str | None) -> str | None:
     return stamped or session_default or None
 
 
-def restamp(store, sessions) -> None:
-    """The station, the crew or the project links of `sessions` changed (committed already): their
-    buckets take the labels they give now, in a transaction of their own under the session locks, so a
-    rebuild running at the same time is either seen or sees the change. A session the fill has not
-    reached yet is left to it."""
-    sessions = sorted({s for s in sessions if s})
-    if not sessions:
+def relabel(conn, covered) -> None:
+    """The buckets of `covered` take the labels their sessions' station, crew and project links give now,
+    in the caller's transaction: the one that changed those, which took the fill's gate (`hold`) before
+    it read anything and the session locks (`lock_covered`) before it wrote, so a rebuild running at the
+    same time is either seen or sees the change, and a write that fails leaves the old labels with the
+    old links. A session the fill has not reached yet is not in `covered`: its buckets are labelled when
+    they are built."""
+    covered = sorted(set(covered))
+    if not covered:
         return
-    db, h = store.sessions_db, session_usage_hourly
+    h = session_usage_hourly
+    for i in range(0, len(covered), CHUNK * 10):
+        part = covered[i:i + CHUNK * 10]
+        have = conn.execute(select(h.c.session, h.c.project).where(h.c.session.in_(part)).distinct()).all()
+        if not have:   # nothing counted yet: its buckets take the labels when they are built
+            continue
+        got = labels(conn, {r[0] for r in have})
+        for session, stamped in have:
+            crew, default = got.get(session, (None, None))
+            conn.execute(update(h).where(h.c.session == session, h.c.project == stamped).values(
+                crew_id=crew, counts_for=_counts_for(stamped, default)))
+
+
+def restamp(store, sessions) -> None:
+    """`relabel` for `sessions` in a transaction of its own, under the gate and the session locks: the
+    start's healing (`heal_labels`), for buckets whose labels a write did not keep."""
+    sessions = sorted({s for s in sessions if s})
+    db = store.sessions_db
     for i in range(0, len(sessions), CHUNK * 10):
-        part = sessions[i:i + CHUNK * 10]
         with db.begin() as conn:
             hold(store, conn)
-            covered = lock_covered(store, conn, part)
-            if not covered:
-                continue
-            have = conn.execute(select(h.c.session, h.c.project).where(h.c.session.in_(covered))
-                                .distinct()).all()
-            if not have:   # nothing counted yet: its buckets take the labels when they are built
-                continue
-            got = labels(conn, {r[0] for r in have})
-            for session, stamped in have:
-                crew, default = got.get(session, (None, None))
-                conn.execute(update(h).where(h.c.session == session, h.c.project == stamped).values(
-                    crew_id=crew, counts_for=_counts_for(stamped, default)))
+            relabel(conn, lock_covered(store, conn, sessions[i:i + CHUNK * 10]))
+
+
+def _mislabelled(conn) -> list[str]:
+    """The sessions with a bucket whose crew or project label is not what its station and project links
+    give now (the rule of `labels`, in SQL)."""
+    h, ss, ps = session_usage_hourly, session_stations, project_sessions
+    deleted = _deleted_private(conn)
+    q = select(ps.c.session, func.min(ps.c.project).label("project")).group_by(ps.c.session)
+    if deleted:
+        q = q.where(ps.c.project.not_in(deleted))
+    linked = q.subquery("linked")
+    want = func.coalesce(func.nullif(h.c.project, ""), func.nullif(ss.c.project, ""),
+                         case((ss.c.role.in_(CREW_ROLES), None), else_=linked.c.project))
+    rows = conn.execute(select(h.c.session).distinct().select_from(
+        h.outerjoin(ss, ss.c.session == h.c.session).outerjoin(linked, linked.c.session == h.c.session))
+        .where(h.c.crew_id.is_distinct_from(ss.c.crew_id) | h.c.counts_for.is_distinct_from(want))).all()
+    return sorted(r[0] for r in rows)
+
+
+def heal_labels(store) -> int:
+    """At start, once the totals are built: label again every session whose buckets' crew or project
+    disagree with its station and project links (a write that changed them and did not finish its
+    relabel, an older version's), so a missed relabel heals on the next start. Returns how many."""
+    if not ready(store):
+        return 0
+    with store.sessions_db.read() as conn:
+        wrong = _mislabelled(conn)
+    restamp(store, wrong)
+    return len(wrong)
 
 
 def _buckets(rows, labelled: dict | None = None) -> list[dict]:

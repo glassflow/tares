@@ -744,14 +744,18 @@ class Store(FactoryStore, ClaudeUsageStore):
                 conn.execute(delete(projects_table).where(projects_table.c.id == uid))
         self._usage_forget_project(uid, private)   # before a team project's links go, below
         over = sorted({uid, *self.deleted_private_projects()})   # their links keep no state
-        unlinked: list[str] = []
         with self.sessions_db.begin() as conn:
+            hourly.hold(self, conn)
             # a private project's session links stay (TR-1708): they mark what its sessions
             # recorded as not to be read, by the same tests as while it was there
             if not private:
+                # the sessions that counted for it through a link count by their other links now: their
+                # hourly totals are labelled again in this transaction (TR-1857)
                 unlinked = conn.execute(select(project_sessions.c.session).where(
                     project_sessions.c.project == uid)).scalars().all()
+                covered = hourly.lock_covered(self, conn, unlinked)
                 conn.execute(delete(project_sessions).where(project_sessions.c.project == uid))
+                hourly.relabel(conn, covered)
             # its weekly figures (report.py); a pass running now sees the project gone, above
             conn.execute(delete(report_weeks).where(report_weeks.c.project == uid))
             conn.execute(delete(merge_records).where(merge_records.c.project == uid))
@@ -762,8 +766,6 @@ class Store(FactoryStore, ClaudeUsageStore):
                 session_states.c.session.not_in(select(session_stations.c.session))))
             conn.execute(delete(report_texts).where(report_texts.c.kind == "milestone",
                                                     report_texts.c.key.in_(milestones)))
-        # the sessions that counted for it through a link count by their other links now (TR-1857)
-        hourly.restamp(self, unlinked)
 
     # ── texts Tares writes from its figures (TR-1645, report_words.py) ──
     def get_report_text(self, kind: str, key: str) -> dict | None:
@@ -1428,10 +1430,13 @@ class Store(FactoryStore, ClaudeUsageStore):
             project=project, session=session, repo=repo, linked_at=now_utc()
         ).on_conflict_do_nothing(index_elements=["project", "session"])
         with self.sessions_db.begin() as conn:
+            # its replies may count for this project now (TR-1857): its hourly totals are labelled again
+            # in this transaction, whether the link is new or not (a driver's rowcount for an insert
+            # that does nothing on conflict is not one to trust on every database)
+            hourly.hold(self, conn)
+            covered = hourly.lock_covered(self, conn, [session])
             new = conn.execute(stmt).rowcount == 1
-        # its replies may count for this project now (TR-1857); asked whether new or not, as a driver's
-        # rowcount for an insert that does nothing on conflict is not one to trust on every database
-        hourly.restamp(self, [session])
+            hourly.relabel(conn, covered)
         return new
 
     def sessions_of_projects(self, projects: list[str]) -> list[str]:

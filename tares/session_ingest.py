@@ -801,11 +801,25 @@ def _usage_hourly_pass(store) -> None:
               "tried again at the next pass", flush=True)
 
 
+def _start_pass(store) -> None:
+    """The start's pass: the hourly totals (`_usage_hourly_pass`), then, once they are built, their crew
+    and project labels healed where a write left them wrong (`claude_usage_hourly.heal_labels`, TR-1857)."""
+    _usage_hourly_pass(store)
+    from . import claude_usage_hourly
+    try:
+        n = claude_usage_hourly.heal_labels(store)
+        if n:
+            print(f"taresd: hourly usage labels healed for {n} session(s)", flush=True)
+    except Exception as e:
+        print(f"taresd: hourly usage labels not healed ({type(e).__name__}: {e}); tried again at the "
+              "next start", flush=True)
+
+
 def start_reconcile(store) -> threading.Thread:
     """Build the hourly usage totals in a background thread, once (the thread returned), and run
     the ten minute cycle (`_cycle`) in another. Nothing here reads `session_lines` at start. A
     failure prints one line: the next pass tries again."""
-    th = threading.Thread(target=_usage_hourly_pass, args=(store,), name="sessions-reconcile",
+    th = threading.Thread(target=_start_pass, args=(store,), name="sessions-reconcile",
                           daemon=True)
     th.start()
     store._reconcile_thread = th    # `Store.close` waits for it before the connections go

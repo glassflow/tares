@@ -418,30 +418,34 @@ class FactoryStore:
         machine and the bare record goes. Only when the person has exactly one crew of that name with
         a machine; with several it can't be told which. One transaction."""
         t = crews_table
-        moved: list[str] = []
         with self.sessions_db.begin() as conn:
+            hourly.hold(self, conn)   # the hourly totals' gate first, then the crews' lock (TR-1857)
             self._lock_numbering(conn, "tares_crews")
             groups: dict = {}
             for r in conn.execute(select(t)).fetchall():
                 groups.setdefault((r.person_id, r.name), []).append(r)
+            merges = []
             for crews in groups.values():
                 bare = [c for c in crews if not c.machine]
                 named = [c for c in crews if c.machine]
-                if len(named) != 1 or not bare:
-                    continue
-                keep = named[0]
+                if len(named) == 1 and bare:
+                    merges.append((named[0], bare))
+            # the sessions that change crew, read and locked before anything is written, so their
+            # hourly totals are labelled with the crew they moved to in this same transaction
+            moved = conn.execute(select(session_stations.c.session).where(session_stations.c.crew_id.in_(
+                [b.id for _, bare in merges for b in bare]))).scalars().all() if merges else []
+            covered = hourly.lock_covered(self, conn, moved)
+            for keep, bare in merges:
                 firsts = [c.first_seen for c in [keep, *bare] if c.first_seen is not None]
                 lasts = [c.last_seen for c in [keep, *bare] if c.last_seen is not None]
                 for b in bare:
-                    moved += conn.execute(select(session_stations.c.session).where(
-                        session_stations.c.crew_id == b.id)).scalars().all()
                     conn.execute(update(session_stations).where(session_stations.c.crew_id == b.id)
                                  .values(crew_id=keep.id))
                     conn.execute(delete(t).where(t.c.id == b.id))
                 conn.execute(update(t).where(t.c.id == keep.id).values(
                     first_seen=min(firsts) if firsts else None,
                     last_seen=max(lasts) if lasts else None))
-        hourly.restamp(self, moved)   # their usage counts for the crew they moved to (TR-1857)
+            hourly.relabel(conn, covered)
 
     def _first_override_entries(self) -> None:
         """An override kept before the log existed is its first entry (TR-640). One with no time of
@@ -471,11 +475,15 @@ class FactoryStore:
         if bare:
             cid = self._crew_id("crew", "local", "", now_utc())
             with self.sessions_db.begin() as conn:
+                hourly.hold(self, conn)
                 joined = conn.execute(select(session_stations.c.session).where(
                     session_stations.c.crew_id.is_(None))).scalars().all()
-                conn.execute(update(session_stations).where(session_stations.c.crew_id.is_(None))
-                             .values(crew_id=cid))
-            hourly.restamp(self, joined)   # their usage counts for that crew (TR-1857)
+                covered = hourly.lock_covered(self, conn, joined)
+                for i in range(0, len(joined), 500):   # those read and locked, a chunk at a time
+                    conn.execute(update(session_stations).where(
+                        session_stations.c.session.in_(joined[i:i + 500]), session_stations.c.crew_id.is_(None))
+                        .values(crew_id=cid))
+                hourly.relabel(conn, covered)   # their usage counts for that crew (TR-1857)
         self._merge_split_crews()
         self._first_override_entries()
         t, n = tickets_table, numbers_table
@@ -929,13 +937,16 @@ class FactoryStore:
             "runtime": func.coalesce(x.runtime, t.c.runtime),
             "model": func.coalesce(x.model, t.c.model)})
         with self.sessions_db.begin() as conn:
+            # the session's usage counts for its crew, and the station's project, from here on and back to
+            # its first reply (TR-1857): its hourly totals are labelled again in this transaction, under
+            # the gate and its lock, taken before anything is read or written
+            hourly.hold(self, conn)
+            covered = hourly.lock_covered(self, conn, [session])
             new = conn.execute(select(t.c.session).where(t.c.session == session)).first() is None
             conn.execute(stmt)
             if crew_id:
                 self._station_reported(conn, session, station, crew_id, new)
-        # the session's usage counts for its crew, and the station's project, from here on and back to its
-        # first reply (TR-1857)
-        hourly.restamp(self, [session])
+            hourly.relabel(conn, covered)
 
     def _station_reported(self, conn, session: str, station: str, crew_id: str, new: bool) -> None:
         """A station's session reported in (TR-1856). Its crew runs again unless that session has ended,

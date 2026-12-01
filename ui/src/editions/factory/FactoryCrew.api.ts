@@ -100,7 +100,8 @@ export interface CrewPlan {
   title: string;
   known: boolean;
   limits: CrewLimit[];
-  /** "No Claude plan reading from this crew yet." while that person's crews have sent none, else null. */
+  /** "No Claude plan reading from this crew yet." while that person's crews have sent none, "Nothing to show from
+   *  this crew's plan yet." for a reading with no limit shown and no week, else null. */
   empty_text: string | null;
   /** What that person's crews spent over 7 days, the largest first. */
   by_project: { name: string; share_text: string; cost_text: string }[];

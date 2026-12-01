@@ -188,8 +188,10 @@ class ClaudeUsageStore:
             where=(m.c.status_at.is_(None)) | (x.status_at >= m.c.status_at))
         limits = status.get("rate_limits") if isinstance(status, dict) else None
         reading = None
-        if isinstance(limits, dict) and limits and at is not None:
-            # the person's plan reading (TR-1857): the newest report that carried the limits wins
+        if isinstance(limits, dict) and limits and at is not None and self._plan_reading_older(person_id, at):
+            # the person's plan reading (TR-1857): the newest report that carried the limits wins. It is
+            # written only when it is newer than the one kept, read first without a lock: every station of
+            # a person reports, and a write each time would line them up on the person's one row
             p = plan_readings
             reading = self.sessions_db.upsert(p).values(
                 person_id=person_id or "local", at=at, rate_limits=json.dumps(limits))
@@ -201,6 +203,13 @@ class ClaudeUsageStore:
             conn.execute(stmt)
             if reading is not None:
                 conn.execute(reading)
+
+    def _plan_reading_older(self, person_id: str | None, at) -> bool:
+        """Whether `at` is newer than the status line reading kept for the person (or none is kept)."""
+        p = plan_readings
+        with self.sessions_db.read() as conn:
+            kept = conn.execute(select(p.c.at).where(p.c.person_id == (person_id or "local"))).scalar()
+        return kept is None or at > kept
 
     def set_plan_usage(self, person_id: str | None, at, plan: dict) -> None:
         """The plan's limits as the factory watch read /usage (claude_usage.compact_plan), kept as the

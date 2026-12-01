@@ -415,7 +415,7 @@ function Plan({ plan }: { plan: CrewPlan }) {
       <SectionHead title={plan.title} />
       <div className={CARD}>
         {plan.empty_text && (
-          <div className="border-b border-border px-4 py-3 text-[13px] text-muted-foreground" data-testid="crew-plan-empty">{plan.empty_text}</div>
+          <div className="border-b border-border px-4 py-3 text-[13px] text-muted-foreground last:border-b-0" data-testid="crew-plan-empty">{plan.empty_text}</div>
         )}
         {plan.limits.map((l) => (
           <div key={l.kind} className="border-b border-border px-4 py-3">

@@ -188,10 +188,21 @@ async def main():
         ck("Max's crew has no reading of its own: not known, never another person's",
            mp["known"] is False and mp["session_pct"] is None, mp)
 
-        print("== an older report does not replace a newer one ==")
-        await push("kim", [status("k-o", 60, 1, 1)])
+        print("== an older report does not replace a newer one, and is not written at all ==")
+        written: list = []
+
+        def on_write(conn, cursor, statement, parameters, context, executemany):
+            if "plan_readings" in statement and not statement.lstrip().upper().startswith("SELECT"):
+                written.append(statement)
+        event.listen(store.sessions_db.engine, "before_cursor_execute", on_write)
+        try:
+            await push("kim", [status("k-o", 60, 1, 1)])
+        finally:
+            event.remove(store.sessions_db.engine, "before_cursor_execute", on_write)
         ck("Kim's plan keeps the newer reading",
            limits((await get("kim", "/api/factory/crew"))["plan"]) == [("Current 5 hours", 86), ("This week", 40)])
+        ck("the older report wrote nothing to the person's reading: it was read and skipped", written == [],
+           [x[:80] for x in written])
 
         print("== each person's /usage report is their own ==")
         from tares import claude_usage
@@ -217,6 +228,12 @@ async def main():
         mx = (await get("kim", "/api/factory/crew", person=pid["max"]))["plan"]
         ck("a reading with neither the window nor the week is a reading: known, no limit shown, no no-reading line",
            mx["known"] is True and mx["limits"] == [] and mx["empty_text"] is None, mx)
+        # Bo's crew: a reading with neither, and nothing spent: the section says so, rather than an empty card
+        await push("bo", [st_line("b-o", "crew-orchestrator", "orchestrator", "bo-mbp", ago=5), usage_line(1, 10)])
+        bp = (await get("kim", "/api/factory/crew", person=pid["bo"]))["plan"]
+        ck("a reading with no limit shown and no week: nothing to show yet, in a line",
+           bp["known"] is True and bp["limits"] == [] and bp["by_project"] == []
+           and bp["empty_text"] == "Nothing to show from this crew's plan yet.", bp)
 
         print("== labels written later ==")
         # a session whose replies came before its station line, and a builder with no project linked later
