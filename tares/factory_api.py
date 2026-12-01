@@ -284,6 +284,16 @@ def crew_settings(store, person: dict | None = None, system: bool = False) -> di
     return factory_mod.crew_effective(out)
 
 
+def team_requires(store, person: dict | None, system: bool = False) -> list:
+    """The settings the team's value holds `person` to (TR-1853): the ones the cell's own crew settings turn on,
+    which a person's own can only follow (stricter_than_team). Today that is the challenger. [] for no person,
+    the person `local` and the system credential: their settings are the cell's own, the team's value itself.
+    No challenger runs on a Codex crew, so `crew up` refuses to start one for a person this names it for."""
+    if not person or not person.get("id") or person.get("id") == "local" or system:
+        return []
+    return ["challenger"] if stored_crew_setting(store, CREW_SETTING).get("challenger") else []
+
+
 async def mark_merged(store, uid: str, t: dict, reason: str, by: str = "github",
                       role: str = "github", pr: dict | None = None) -> dict:
     """The ticket's stage becomes merged, in the history too, and its status follows in the
@@ -880,6 +890,12 @@ def register(app, h: Deps) -> SimpleNamespace:
         mine = bool(person and person.get("id") and person.get("id") != "local")
         return crew_settings(store, person, system=mine and h.is_system(request))
 
+    def held(request: Request) -> list:
+        """team_requires for the caller, decided as settings() decides whose settings they are."""
+        person = h.current_person(request)
+        mine = bool(person and person.get("id") and person.get("id") != "local")
+        return team_requires(store, person, system=mine and h.is_system(request))
+
     @app.get("/api/crew/settings")
     def get_crew_settings(request: Request):
         """The crew's settings for every project: autonomy (L3-review, L4-ship), whether it runs
@@ -891,8 +907,9 @@ def register(app, h: Deps) -> SimpleNamespace:
         when it has work, and hold the station's liveness tick, instead of each station ticking
         on its own. `pace` (true or false; null counts as false) makes the crew slow down before
         the plan's limits: see GET /api/crew/pace. The caller's own come over the cell's
-        default."""
-        return {**settings(request), "autonomy_levels": factory_mod.AUTONOMY}
+        default. `team_requires` lists the settings the team's value holds the caller to, which
+        their own cannot turn off (TR-1853): ["challenger"] or []."""
+        return {**settings(request), "autonomy_levels": factory_mod.AUTONOMY, "team_requires": held(request)}
 
     @app.put("/api/crew/settings")
     def put_crew_settings(request: Request, body: dict = Body(...)):
@@ -922,7 +939,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             h.err(e)
         store.set_setting(key, json.dumps(out))
         factory_home.clear_cache()   # the home card shows the change on the next read
-        return {**settings(request), "autonomy_levels": factory_mod.AUTONOMY}
+        return {**settings(request), "autonomy_levels": factory_mod.AUTONOMY, "team_requires": held(request)}
 
     # ── the first run (TR-1312): the machine the crew runs on ──
     def machine_key(request: Request | None) -> str | None:
