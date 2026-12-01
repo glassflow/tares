@@ -105,7 +105,7 @@ async def main():
             keys["adam-crew"] = {"Authorization": f"Bearer {r.json()['secret']}"}
             uid = (await cx.post("/api/projects", json={"name": "proj", "goal": "Build it",
                                                         "kind": "software_factory"})).json()["id"]
-            for title in ("Ashish's ticket", "Adam's ticket"):
+            for title in ("Ashish's ticket", "Adam's ticket", "Console ticket", "Remote ticket"):
                 r = await cx.post(f"/api/projects/{uid}/tickets", json={"title": title})
                 assert r.status_code < 300, r.text
 
@@ -162,6 +162,22 @@ async def main():
             r = await cx.post(f"/api/projects/{uid}/tickets/T1/assign", json={"holder": "proj-build-m1"})
         ck("a console reassign to the same builder keeps the crew and session the ticket names (review of TR-1856)",
            r.status_code == 200 and store.ticket_holder(t1) == before and before[1] == "a-b", (r.text[:200], before))
+        adams_crew = next(c["id"] for c in store.list_crews() if c["machine"] == "adam-mbp")
+        ashish_crew = next(c["id"] for c in store.list_crews() if c["machine"] == "ashish-mbp")
+        tid = lambda ref: next(t["id"] for t in store.list_tickets(uid) if f"T{t['number']}" == ref)
+        async with mk(keys["ashish"]) as cx:   # Ashish, from the console, gives a ticket to Adam's builder
+            r = await cx.post(f"/api/projects/{uid}/tickets/T3/assign", json={"holder": "vault-build-m1"})
+        ck("a console assign to another person's builder files it under that builder's crew, never the caller's",
+           r.status_code == 200 and store.ticket_holder(tid("T3")) == (adams_crew, "d-v"), store.ticket_holder(tid("T3")))
+        hdr = {**keys["ashish"], "X-Tares-Station": "crew-orchestrator", "X-Tares-Role": "orchestrator",
+               "X-Tares-Crew": "crew"}
+        async with mk(hdr) as cx:   # Ashish's orchestrator on a cell elsewhere: its plugin sends no machine
+            r = await cx.post(f"/api/projects/{uid}/tickets/T4/assign", json={"holder": "proj-build-m1"})
+        ck("an orchestrator's assign with no machine finds the person's only crew of that name",
+           r.status_code == 200 and store.ticket_holder(tid("T4")) == (ashish_crew, "a-b"), store.ticket_holder(tid("T4")))
+        d = await get("ashish", "/api/crew/proj-build-m1", crew=adams_crew)
+        ck("a member's detail of Adam's builder lists Adam's ticket alone, not the same-named builder's of Ashish",
+           [t["title"] for t in d["tickets"]] == ["Adam's ticket"], d["tickets"])
 
         page = await get("ashish", "/api/factory/crew")
         ck("the page opens on the caller's crews", page["person"] == pid["ashish"]
@@ -238,6 +254,13 @@ async def main():
            r.status_code == 200 and (store.session_state("d-v") or {}).get("state") == "ended"
            and "vault-build-m1" not in r.text, r.text[:300])
         every = await get("ashish", "/api/factory/crew", person="all")
+        from sqlalchemy import text as sql_text
+        with store.sessions_db.begin() as c:   # as if it ended before the mark existed
+            c.execute(sql_text("UPDATE crews SET ended_at = NULL WHERE id = :c"), {"c": theirs_id})
+        async with mk(keys["adam"]) as cx:
+            r = await cx.post(f"/api/factory/crew/{theirs_id}/end")
+        ck("Mark crew as ended on a crew with nothing running but no mark gives it the mark, not 409",
+           r.status_code == 200 and r.json()["ended"] is True, r.text[:200])
         ck("his crew is ended at once, and goes after the running ones",
            [(c["person"]["name"], c["ended"]) for c in every["crews"]] == [("Ashish", False), ("Adam", True)],
            every["crews"])

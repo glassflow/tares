@@ -41,8 +41,10 @@ P = F = 0
 MEMBER_KEYS = {"station", "role_label", "state", "state_text", "doing", "heard", "memory_pct",
                "memory_text", "helpers", "crew", "runtime", "runtime_text", "usage_text", "stopped", "can_end"}
 LINE_KEYS = {"id", "person", "machine", "name", "mine", "machine_shown", "ended", "last_active", "last_seen"}
-# what the machine header says: a cell with no licence keeps no machine, so any name finds the crew
-MACHINE = {"X-Tares-Machine": "mac"}
+# the orchestrator's assign: its station, and what the machine header says (a cell with no licence keeps no
+# machine, so any name finds the crew)
+ORCH = {"X-Tares-Station": "crew-orchestrator", "X-Tares-Role": "orchestrator"}
+MACHINE = {**ORCH, "X-Tares-Machine": "mac"}
 
 
 async def opened(cx, headers=None) -> dict:
@@ -224,9 +226,10 @@ async def main():
                           headers=MACHINE)
             assert (await cx.post(f"/api/projects/{px}/tickets/T2/stage", json={"stage": "doing"},
                                   headers=sh)).status_code == 200
-            # an assign that names no machine (an older plugin, the console) is taken to come from this
-            # machine; a cell with no licence keeps no machine anyway, so it finds the crew (review of TR-1856)
-            await cx.post(f"/api/projects/{px}/tickets/T3/assign", json={"holder": "project-x-build-m2"})
+            # an orchestrator's assign that names no machine (an older plugin, a remote cell) finds the
+            # person's only crew of that name (review of TR-1856)
+            await cx.post(f"/api/projects/{px}/tickets/T3/assign", json={"holder": "project-x-build-m2"},
+                          headers=ORCH)
             assert (await cx.post(f"/api/projects/{px}/tickets/T3/stage", json={"stage": "doing"},
                                   headers={"X-Tares-Station": "project-x-build-m2",
                                            "X-Tares-Role": "builder"})).status_code == 200
@@ -707,8 +710,62 @@ def ended_mark():
     st.close()
 
 
+def late_first_line():
+    """A station's session that reports for the first time takes over the tickets its station holds only
+    when it is the station's newest: a late first line of an older session moves nothing (review of
+    TR-1856)."""
+    from tares.store import Store
+    print("== a late first line of an older session ==")
+    st = Store(tempfile.mkdtemp(prefix="tares-late-first-"))
+    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    cid = st.resolve_crew("k", "local", "mac", t0)
+    st.create_project("uc_late", "late", goal="Build it")
+    tid = st.create_ticket("uc_late", "tares", "A ticket")
+    st.set_session_station("b-new", "k-build-m1", "builder", "", "uc_late", t0 + timedelta(hours=2), cid)
+    st.update_ticket(tid, holder="k-build-m1", holder_crew_id=cid, holder_session="b-new", stage="doing")
+    st.set_session_station("b-old", "k-build-m1", "builder", "", "uc_late", t0 + timedelta(hours=1), cid)
+    ck("the older session's late first line leaves the ticket on the newest session",
+       st.ticket_holder(tid) == (cid, "b-new"), st.ticket_holder(tid))
+    st.set_session_station("b-next", "k-build-m1", "builder", "", "uc_late", t0 + timedelta(hours=3), cid)
+    ck("a newer session's first line takes it over", st.ticket_holder(tid) == (cid, "b-next"), st.ticket_holder(tid))
+    st.close()
+
+
+def concurrent_ends():
+    """Two stations of a crew ending at once (review of TR-1856): each end sees the other still running
+    unless they take turns; the crew's row is locked first, so the crew is marked ended every time. Run
+    on Postgres with tests/pg_harness, where the two writes do run at once."""
+    import threading
+    from tares.store import Store
+    print("== two stations of a crew ending at once ==")
+    st = Store(tempfile.mkdtemp(prefix="tares-concurrent-ends-"))
+    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    missed = []
+    for trial in range(12):
+        cid = st.resolve_crew(f"k{trial}", "local", "mac", t0)
+        for name in ("o", "r"):
+            st.set_session_station(f"{name}{trial}", f"k{trial}-{name}", "orchestrator", "", None, t0, cid)
+            st.set_session_state(f"{name}{trial}", "working", None, t0 + timedelta(minutes=1))
+        go = threading.Barrier(2)
+
+        def end(sid):
+            go.wait()
+            st.set_session_state(sid, "ended", None, t0 + timedelta(minutes=5))
+        threads = [threading.Thread(target=end, args=(f"{n}{trial}",)) for n in ("o", "r")]
+        for x in threads:
+            x.start()
+        for x in threads:
+            x.join()
+        if next(c["ended_at"] for c in st.list_crews() if c["id"] == cid) is None:
+            missed.append(trial)
+    ck("every crew whose two stations ended at once is marked ended", missed == [], missed)
+    st.close()
+
+
 units()
 ended_mark()
+late_first_line()
+concurrent_ends()
 asyncio.run(main())
 asyncio.run(codex_members())
 asyncio.run(holes())
