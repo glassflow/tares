@@ -41,7 +41,7 @@ TABLES = [
     "milestones", "model_usage", "pending_memory", "pending_writeback", "people",
     "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
     "project_merge_method", "project_required_checks", "project_secrets", "project_sessions", "project_skills",
-    "projects", "pull_requests", "repo_map_history", "repo_maps", "report_texts", "report_weeks",
+    "projects", "pull_request_files", "pull_requests", "repo_map_history", "repo_maps", "report_texts", "report_weeks",
     "review_findings", "reviews", "rule_proposals", "session_archive_parts", "session_commands",
     "session_files", "session_lines", "session_messages", "session_meters", "session_rollup_state",
     "session_said", "session_states", "session_stations", "session_turns", "session_usage",
@@ -52,7 +52,7 @@ TABLES = [
 VERSION_TABLE = "session_store_version"
 # Every revision, oldest first. 0001_baseline is frozen since 2.0.0-rc.1 shipped; a schema change is a
 # new revision appended here (tests/test_revisions_frozen.py fails on an edit of a shipped one).
-REVISIONS = ["0001_baseline", "0002_rc1_stores"]
+REVISIONS = ["0001_baseline", "0002_rc1_stores", "0004_pr_facts"]
 HEAD = REVISIONS[-1]
 
 # The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,
