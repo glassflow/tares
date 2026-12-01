@@ -68,6 +68,8 @@ export function AutonomyTabView({ data, error, reload, onChange, problem }: {
     ) : <LoadingBlocks data-testid="crew-autonomy-loading" count={3} widths={["50%", "70%", "40%"]} />;
   }
   const dim = !data.can_change;
+  const team = data.whose === "team";
+  // null on the team's view while the team set no autonomy: neither is picked, and either click saves it
   const level = data.how_far.value;
   // what the team's ceiling forbids the reader: that choice is off, and says why
   const lockedMerge = data.locked?.merge_on_its_own ?? null;
@@ -139,11 +141,13 @@ export function AutonomyTabView({ data, error, reload, onChange, problem }: {
         </SwitchRow>
       </Card>
       <Dialog open={confirm} onOpenChange={setConfirm} data-testid="confirm-ship"
-              title="Let the crew merge on its own?"
-              description="It will merge a pull request once the reviewer passed it and CI is green, without waiting for you."
+              title={team ? "Let every crew merge on its own?" : "Let the crew merge on its own?"}
+              description={team
+                ? "Every crew without a setting of its own will merge a pull request once the reviewer passed it and CI is green, without waiting for a person."
+                : "It will merge a pull request once the reviewer passed it and CI is green, without waiting for you."}
               footer={<>
                 <Button variant="secondary" onClick={() => setConfirm(false)}>Keep approving</Button>
-                <Button data-testid="confirm-ship-yes" onClick={() => { setConfirm(false); onChange({ autonomy: "L4-ship" }); }}>Let it merge</Button>
+                <Button data-testid="confirm-ship-yes" onClick={() => { setConfirm(false); onChange({ autonomy: "L4-ship" }); }}>{team ? "Let them merge" : "Let it merge"}</Button>
               </>} />
     </section>
   );

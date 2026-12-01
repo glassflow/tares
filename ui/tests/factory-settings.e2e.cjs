@@ -628,7 +628,9 @@ const until = async (fn, tries = 40) => {
     await page.getByTestId("how-L4-ship").click();
     const ship = page.getByTestId("confirm-ship");
     await ship.waitFor();
-    ck("L4-ship asks for confirmation, in words", /Let the crew merge on its own\?/.test(await ship.innerText()) && /without waiting for you/.test(await ship.innerText()));
+    // the cell's own credential on a cell with people sees the team's ceiling: the question speaks of every crew
+    ck("L4-ship asks for confirmation, in words, for every crew", /Let every crew merge on its own\?/.test(await ship.innerText())
+       && /without waiting for a person/.test(await ship.innerText()), await ship.innerText());
     ck("and has not changed anything yet", (await crew()).autonomy === "L3-review");
     await checkWords(page, ck, "confirm ship");
     await shot(page, "live-confirm-ship-1440.png");
@@ -638,7 +640,7 @@ const until = async (fn, tries = 40) => {
     ck("Keep approving leaves it as it was", (await crew()).autonomy === "L3-review" && (await page.getByTestId("how-L3-review").getAttribute("aria-checked")) === "true");
     await page.getByTestId("how-L4-ship").click();
     await ship.waitFor();
-    await ship.getByRole("button", { name: "Let it merge" }).click();
+    await ship.getByRole("button", { name: "Let them merge" }).click();
     ck("Let it merge persists L4-ship", await until(async () => (await crew()).autonomy === "L4-ship"));
     await settle(page);
     ck("and the page chooses it", (await page.getByTestId("how-L4-ship").getAttribute("aria-checked")) === "true");

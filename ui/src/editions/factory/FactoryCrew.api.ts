@@ -160,7 +160,8 @@ export interface CrewAutonomy {
   can_change: boolean;
   /** What the team's ceiling forbids the reader's own settings, each a sentence, or null. */
   locked?: { merge_on_its_own: string | null; second_check_off: string | null };
-  how_far: { value: Autonomy; releases: boolean };
+  /** `value` is null on the team's view while the team set no autonomy: neither choice is picked. */
+  how_far: { value: Autonomy | null; releases: boolean };
   release_profile: boolean;
   releases_text: string;
   builders_max: number;
