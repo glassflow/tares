@@ -14,7 +14,6 @@ import asyncio
 import os
 import json
 import re
-import socket
 import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -1703,7 +1702,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         st = next((r for r in crew_stations(c, whole=whole, meters=meters)["rows"] if r["name"] == name), None)
         if st is None:
             h.err(KeyError(f"no station {name!r} has reported to Tares in crew {crew!r}"), 404)
-        return st
+        return {**st, "_via_crew": True}
 
     @app.get("/api/crew")
     @reads.route(reads.OPEN)
@@ -2042,7 +2041,13 @@ def register(app, h: Deps) -> SimpleNamespace:
         st = station_of(name, request, crew, meters=True)
         held = []
         hidden = h.hidden_ids()
-        mine = store.tickets_held_by(name)       # one read at the station's scope (TR-1828)
+        by_crew = st.pop("_via_crew", False) and st.get("session")
+        if by_crew:   # the tickets this crew's station holds in its session (TR-1856), never a same-named one's
+            mine: dict = {}
+            for t in store.tickets_held_in(crew, [st["session"]]):
+                mine.setdefault(t["project"], []).append(t)
+        else:
+            mine = store.tickets_held_by(name)       # one read at the station's scope (TR-1828)
         for p in store.list_projects():
             if p["id"] in hidden:
                 continue
@@ -2230,42 +2235,53 @@ def register(app, h: Deps) -> SimpleNamespace:
         holder = str(body.get("holder") or "").strip()[:factory_mod.MAX_NAME]
         if not holder:
             h.err(ValueError("name the station that holds it (holder)"))
-        crew_id = holder_crew(request)
-        # the station's session when it already runs in that crew (its next ticket); a station not
-        # started yet gets it when its session first reports in (store.set_session_station)
-        session = store.station_live_session(crew_id, holder) if crew_id else None
+        crew_id = holder_crew(request, holder)
         if crew_id is None and holder == t["holder"]:
-            # the same holder again, from a call that names no crew (the console): what the ticket says
-            # of its crew and session stays
+            # the same holder again, and nothing says which crew's station it is: what the ticket says of
+            # its crew and session stays
             crew_id, session = store.ticket_holder(t["id"])
             fields = {}
         else:
+            # the station's session when it already runs in that crew (its next ticket); a station not
+            # started yet gets it when its session first reports in (store.set_session_station)
+            session = store.station_live_session(crew_id, holder) if crew_id else None
             fields = {"holder": holder, "holder_crew_id": crew_id, "holder_session": session}
         if not t["stage"]:
             fields["stage"] = "todo"
         if fields:
             store.update_ticket(t["id"], **fields)
+        if crew_id and session is None and "holder" in fields:
+            # the station's first report may have landed between the read above and the write: read
+            # its newest session again, so the ticket does not wait for a report that came already
+            session = store.station_live_session(crew_id, holder)
+            if session:
+                store.update_ticket(t["id"], touch=False, holder_session=session)
         by, role = who(request, body)
         store.add_ticket_history(t["id"], uid, "holder", holder, None, by, role, now_utc(),
                                  person_of(request), holder_crew_id=crew_id, holder_session=session)
         return h.ticket_out(uid, ticket_or_404(uid, t["id"]), with_doc=False)
 
-    def holder_crew(request: Request) -> str | None:
-        """The crew an assign comes from, so the ticket names whose station holds it (TR-1856): the
-        caller's person, the crew's name (X-Tares-Crew) and its machine (X-Tares-Machine), as a station
-        line files them. A call that names no machine (a plugin from before TR-1856) is taken to come
-        from this machine, by the recorder's own rule (the host name up to its first dot, as
-        claude-plugin/scripts/ship.py and tares/crew/codex_record.py name it); a team that keeps no
-        machine resolves the crew without one. None when no crew has those three."""
-        machine = ((request.headers.get("x-tares-machine") or "").strip()
-                   or socket.gethostname().split(".")[0].strip())
-        try:
-            name = crew_name_of(request)
-        except ValueError:
-            return None
-        person = caller_person_id(request)
-        name, machine = team_mod.get().resolve_crew(name, person, machine)
-        return store.crew_named(person, (name or "").strip() or "crew", (machine or "").strip())
+    def holder_crew(request: Request, holder: str) -> str | None:
+        """The crew whose station `holder` is, for an assign (TR-1856), never the caller's own default crew.
+        A call that carries a station's identity (X-Tares-Station or X-Tares-Crew: an orchestrator) names
+        its crew: the caller's person, the crew's name and its machine (X-Tares-Machine), as a station line
+        files them; with no machine (a plugin from before TR-1856), the person's only crew of that name.
+        Any other call (the console) gives the crew of the station that holds the ticket: the one crew
+        that has a station of that name. None when that is not one crew."""
+        if (request.headers.get("x-tares-station") or "").strip() or (request.headers.get("x-tares-crew") or "").strip():
+            try:
+                name = crew_name_of(request)
+            except ValueError:
+                return None
+            person = caller_person_id(request)
+            machine = (request.headers.get("x-tares-machine") or "").strip()
+            if machine:
+                name, machine = team_mod.get().resolve_crew(name, person, machine)
+                return store.crew_named(person, (name or "").strip() or "crew", (machine or "").strip())
+            ids = store.crews_named(person, name)
+            return ids[0] if len(ids) == 1 else None
+        ids = store.crews_with_station(holder)
+        return ids[0] if len(ids) == 1 else None
 
     @app.post("/api/projects/{uid}/tickets/{ref}/stage")
     async def set_stage(uid: str, ref: str, request: Request, body: dict = Body(...)):

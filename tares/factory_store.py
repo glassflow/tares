@@ -930,8 +930,9 @@ class FactoryStore:
 
     def _station_reported(self, conn, session: str, station: str, crew_id: str, new: bool) -> None:
         """A station's session reported in (TR-1856). Its crew runs again when that session is the
-        station's newest and has not ended, and a session reporting for the first time takes over the
-        open tickets its station holds in that crew, so the Crew page finds them by crew and session."""
+        station's newest and has not ended, and a session reporting for the first time, when it is the
+        station's newest, takes over the open tickets its station holds in that crew, so the Crew page
+        finds them by crew and session."""
         cr, st, tk = crews_table, session_states, tickets_table
         nw = session_stations.alias("newest")
         newest = (select(nw.c.session).where(nw.c.crew_id == crew_id, nw.c.station == station,
@@ -941,9 +942,9 @@ class FactoryStore:
             cr.c.id == crew_id, cr.c.ended_at.is_not(None), newest == session,
             ~select(st.c.session).where(st.c.session == session, st.c.state.in_(ENDED_STATES)).exists())
             .values(ended_at=None))
-        if new:
+        if new:   # a late first line of an older session takes nothing over: only the station's newest
             conn.execute(update(tk).where(
-                tk.c.holder_crew_id == crew_id, tk.c.holder == station,
+                newest == session, tk.c.holder_crew_id == crew_id, tk.c.holder == station,
                 or_(tk.c.status.is_(None), tk.c.status.not_in(("done", "canceled"))),
                 or_(tk.c.stage.is_(None), tk.c.stage.not_in(("merged", "shipped"))))
                 .values(holder_session=session))
@@ -1403,6 +1404,15 @@ class FactoryStore:
             conn.execute(update(cr).where(cr.c.id == crew, cr.c.ended_at.is_not(None), newest == session)
                          .values(ended_at=None))
             return
+        self._mark_crew_ended(conn, crew, at)
+
+    def _mark_crew_ended(self, conn, crew, at) -> None:
+        """Mark the crew `crew` (its id, or an expression of it) ended at `at` when no station's newest
+        session still runs (TR-1856). The crew's row is locked first, so two stations ending at once
+        take turns: the second sees the first's end and marks the crew (on SQLite the write lock does
+        this already)."""
+        cr, st = crews_table, session_states
+        conn.execute(select(cr.c.id).where(cr.c.id == crew).with_for_update())
         names = self._crew_station_names(crew)
         nw = session_stations.alias("newest")
         newest = (select(nw.c.session).where(nw.c.crew_id == crew, nw.c.station == names.c.station,
@@ -1415,6 +1425,12 @@ class FactoryStore:
         conn.execute(update(cr).where(cr.c.id == crew, cr.c.ended_at.is_(None), ~running.exists())
                      .values(ended_at=at or now_utc()))
 
+    def settle_crew(self, crew_id: str, at) -> None:
+        """Run the ended rule for the crew `crew_id` now (TR-1856): a crew whose stations all ended
+        without its mark (ended before the mark existed, or a race lost) gets it."""
+        with self.sessions_db.begin() as conn:
+            self._mark_crew_ended(conn, crew_id, at)
+
     def crew_named(self, person_id: str, name: str, machine: str) -> str | None:
         """The id of the crew (person, name, machine), as resolve_crew files a station line under it, or
         None when there is none. Never makes one."""
@@ -1422,6 +1438,20 @@ class FactoryStore:
         with self.sessions_db.read() as conn:
             return conn.execute(select(t.c.id).where(
                 t.c.person_id == person_id, t.c.name == name, t.c.machine == machine)).scalar()
+
+    def crews_named(self, person_id: str, name: str) -> list[str]:
+        """The ids of the person's crews of that name, on any machine (TR-1856)."""
+        t = crews_table
+        with self.sessions_db.read() as conn:
+            return list(conn.execute(select(t.c.id).where(t.c.person_id == person_id, t.c.name == name)
+                                     .order_by(t.c.id)).scalars())
+
+    def crews_with_station(self, station: str) -> list[str]:
+        """The ids of the crews that have had a station of that name (TR-1856)."""
+        ss = session_stations
+        with self.sessions_db.read() as conn:
+            return list(conn.execute(select(ss.c.crew_id).distinct().where(
+                ss.c.station == station, ss.c.crew_id.is_not(None)).order_by(ss.c.crew_id)).scalars())
 
     def station_live_session(self, crew_id: str, station: str) -> str | None:
         """The newest session of the crew's station when it has not ended, else None: one index lookup
@@ -1436,18 +1466,18 @@ class FactoryStore:
 
     def tickets_held_in(self, crew_id: str, sessions: list[str]) -> list[dict]:
         """The open tickets the crew's stations hold in `sessions` (TR-1856), from the index on
-        (holder_crew_id, holder_session): {id, project, title, stage, holder, holder_session}, in
-        the order the tickets were last changed, newest first."""
+        (holder_crew_id, holder_session): each as list_tickets gives a ticket, in the order the tickets
+        were last changed, newest first."""
         if not sessions:
             return []
         t = tickets_table
-        q = (select(t.c.id, t.c.project, t.c.title, t.c.stage, t.c.holder, t.c.holder_session)
+        q = (select(t)
              .where(t.c.holder_crew_id == crew_id, t.c.holder_session.in_(sorted(set(sessions))),
                     or_(t.c.status.is_(None), t.c.status.not_in(("done", "canceled"))),
                     or_(t.c.stage.is_(None), t.c.stage.not_in(("merged", "shipped"))))
              .order_by(t.c.updated_at.desc().nulls_last(), t.c.id))
         with self.sessions_db.read() as conn:
-            return [dict(r._mapping) for r in conn.execute(q)]
+            return [self._ticket_row(r) for r in conn.execute(q)]
 
     def heads_usage(self, sessions: list[str]) -> dict[str, dict]:
         """For a crew's current sessions (TR-1856): {session: {"replies": {project or None: [replies,
