@@ -21,9 +21,9 @@ for k in ("TARES_AUTH_TOKEN", "TARES_CATALOG", "TARESD_URL"):
 base = f"http://127.0.0.1:{port}"
 
 
-def call(path, body=None, method=None, raw=None, ctype="application/json"):
+def call(path, body=None, method=None, raw=None, ctype="application/json", headers=None):
     data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
-    r = urllib.request.Request(base + path, data, {"content-type": ctype}, method=method)
+    r = urllib.request.Request(base + path, data, {"content-type": ctype, **(headers or {})}, method=method)
     try:
         return json.load(urllib.request.urlopen(r))
     except urllib.error.HTTPError as e:
@@ -107,11 +107,16 @@ try:
     call(f"/api/projects/{pd}/tickets/T1/stage", {"stage": "merged"})
     call(f"/api/projects/{pd}/finish", {"words": "done"})
     call(f"/api/projects/{px}/tickets/T1/stage", {"stage": "merged"})
-    call(f"/api/projects/{px}/tickets/T2/assign", {"holder": "project-x-build-m1"})
+    # the orchestrator reports in before it assigns, and its assign names its crew's machine (TR-1856): a
+    # cell with no licence keeps no machine, so any name finds the crew
+    ingest([st_line("o1", "crew-orchestrator", "orchestrator")])
+    orch = {"X-Tares-Station": "crew-orchestrator", "X-Tares-Role": "orchestrator", "X-Tares-Machine": "mac"}
+    call(f"/api/projects/{px}/tickets/T2/assign", {"holder": "project-x-build-m1"}, headers=orch)
     call(f"/api/projects/{px}/tickets/T2/stage", {"stage": "doing"})
-    call(f"/api/projects/{px}/tickets/T3/assign", {"holder": "project-x-build-m2"})
+    call(f"/api/projects/{px}/tickets/T3/assign", {"holder": "project-x-build-m2"}, headers=orch)
     call(f"/api/projects/{px}/tickets/T3/stage", {"stage": "doing"})
-    call(f"/api/projects/{px}/tickets/T3/stage", {"stage": "review"})
+    call(f"/api/projects/{px}/tickets/T3/stage", {"stage": "review",
+                                                   "pr": "https://github.com/example-org/docs-site/pull/41"})
     ingest([
         st_line("o1", "crew-orchestrator", "orchestrator"), state("o1", "working", 12), context("o1", 82), reply("o1", "o-1", 30),
         st_line("r1", "crew-reviewer", "reviewer"), state("r1", "idle", 70), context("r1", 41),
@@ -142,5 +147,17 @@ store.upsert_rule_proposal("example-org/docs-site", "missing tests", py, "projec
                            ["T1", "T2"], now - timedelta(days=2))
 store.upsert_rule_proposal("example-org/service-a", "markup", None, "all", "Never merge <i>on a red check</i>.",
                            ["T9"], now - timedelta(hours=6))
+# the standups sent (TR-1858): 22 by the timer, one that failed on Slack with markup in its text, one that
+# could not be put together, so the Standup tab has a second page
+for k in range(22):
+    store.add_standup_send({"id": f"e2e-standup-{k:02d}", "sent_at": now - timedelta(days=k + 1), "trigger": "timer",
+                            "since": now - timedelta(days=k + 2), "until": now - timedelta(days=k + 1),
+                            "slack_channel": "C0E2E", "text": f"Nothing is waiting on anyone.\n\n# Crew standup {k}\n\n**Done**\n- project-x T{k}\n"})
+store.add_standup_send({"id": "e2e-standup-failed", "sent_at": now - timedelta(hours=3), "trigger": "now",
+                        "person_id": "local", "slack_channel": "C0E2E", "email_to": [],
+                        "failures": [{"to": "slack", "error": "channel_not_found"}],
+                        "text": "1 thing is waiting on a person.\n\n<b>not markup</b>\n"})
+store.add_standup_send({"id": "e2e-standup-unbuilt", "sent_at": now - timedelta(hours=2), "trigger": "timer",
+                        "reason": "The report could not be put together."})
 store.close()
 print(json.dumps(ids))

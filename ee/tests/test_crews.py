@@ -253,7 +253,7 @@ async def main():
             out = await crew()
             return next((x["state"] for x in out["stations"] if x["session"] == session), None)
 
-        admin = {}   # ending a station takes the admin scope; the same two people, with it
+        admin = {}   # asking a reading takes the admin scope; the same two people, with it
         async with mk() as cx:
             for who, mail in (("P", "pat@example.com"), ("Q", "quinn@example.com")):
                 r = await cx.post("/api/keys", json={"name": f"{who}-admin", "scopes": ["admin"],
@@ -261,10 +261,11 @@ async def main():
                 admin[who] = {"Authorization": f"Bearer {r.json()['secret']}"}
                 ck(f"{who}'s admin key is the same person", r.json()["person"]["id"] == pid[who], r.text)
 
-        async def end(who, name, **params):
+        async def end(who, name, as_admin=False, **params):
+            # "Mark as ended" (TR-1856): the crew's own person with any key that may write, or an admin
             async with mk() as cx:
                 return await cx.post(f"/api/crew/{name}/end", params=params, json={"reason": "retired"},
-                                     headers=admin[who] if who else root)
+                                     headers=(admin if as_admin else keys)[who] if who else root)
 
         async def ask_context(who, name, **params):
             async with mk() as cx:
@@ -297,6 +298,9 @@ async def main():
         ck("P ends their own a-reviewer", r.status_code == 200 and r.json()["session"] == "p-r9", r.text)
         r = await end(None, "a-orchestrator", crew="a")
         ck("the system credential may end any", r.status_code == 200, r.text)
+        r = await end("Q", "a-reviewer", as_admin=True, crew=next(c["id"] for c in (await crew())["crews"]
+                                                                    if c["person"]["id"] == pid["P"] and c["machine"] == "m1"))
+        ck("an admin may end another person's station (TR-1856)", r.status_code == 200 and r.json()["session"] == "p-r9", r.text)
 
         print("== sessions from before crews ==")
         from tares.store import Store

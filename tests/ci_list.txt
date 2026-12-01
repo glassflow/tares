@@ -26,6 +26,7 @@ test_codex_record
 test_codex_reviews
 test_codex_round_marks
 test_codex_usage
+test_commit_as
 test_core_single_person
 test_crew_adopt
 test_crew_capabilities
@@ -33,6 +34,7 @@ test_crew_cc_update
 test_crew_claude
 test_crew_client
 test_crew_codex_challenger
+test_crew_codex_login
 test_crew_codex_mail
 test_crew_codex_pace
 test_crew_codex_planning
@@ -51,6 +53,7 @@ test_crew_doctor_lsp
 test_crew_exe_launcher
 test_crew_fake_claude
 test_crew_git_credential
+test_crew_grants_tab
 test_crew_guard_hook
 test_crew_heavy
 test_crew_hooks
@@ -118,7 +121,6 @@ test_factory_builder
 test_factory_close
 test_factory_crew
 test_factory_crew_page
-test_factory_crew_standup
 test_factory_desk
 test_factory_docs_page
 test_factory_home

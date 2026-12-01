@@ -1497,7 +1497,7 @@ def down_and_up():
     with sdb.begin() as conn:
         cfg = sdb._config()
         cfg.attributes["connection"] = conn
-        before = ScriptDirectory.from_config(cfg).get_revision("0004_project_budget").down_revision
+        before = ScriptDirectory.from_config(cfg).get_revision("0007_project_budget").down_revision
         command.downgrade(cfg, before)
     left = columns()
     with sdb.begin() as conn:

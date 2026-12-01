@@ -64,6 +64,7 @@ exit: 0
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "crew-orchestrator",
     "FACTORY_PROJECT": "emoji-app",
@@ -968,6 +969,7 @@ stub-token
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "",
     "FACTORY_ROLE": "orchestrator",
@@ -1042,6 +1044,7 @@ stub-token
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "",
     "FACTORY_ROLE": "reviewer",
@@ -1075,6 +1078,7 @@ stub-token
 }
 == file crew/stations/emoji-app-build-m1.grants ==
 - "the reviewer may comment on draft PRs" (<DATE>)
+
 @project 
 == file crew/stations/emoji-app-build-m1.settings.json ==
 {
@@ -1107,6 +1111,7 @@ stub-token
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "crew-orchestrator",
     "FACTORY_PROJECT": "emoji-app",
@@ -1144,7 +1149,9 @@ stub-token
 }
 == file crew/stations/links-app-build-m1.grants ==
 - "the reviewer may comment on draft PRs" (<DATE>)
+
 @project - "builders may bump patch versions of dependencies" (<DATE>)
+@project 
 == file crew/stations/links-app-build-m1.settings.json ==
 {
   "autoMemoryEnabled": false,
@@ -1177,6 +1184,7 @@ stub-token
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "crew-orchestrator",
     "FACTORY_PROJECT": "links-app",
@@ -1214,7 +1222,9 @@ stub-token
 }
 == file crew/stations/links-app-build-m3.grants ==
 - "the reviewer may comment on draft PRs" (<DATE>)
+
 @project - "builders may bump patch versions of dependencies" (<DATE>)
+@project 
 == file crew/stations/links-app-build-m3.settings.json ==
 {
   "autoMemoryEnabled": false,
@@ -1247,6 +1257,7 @@ stub-token
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "crew-orchestrator",
     "FACTORY_PROJECT": "links-app",
@@ -1284,7 +1295,9 @@ stub-token
 }
 == file crew/stations/links-app-build-m5.grants ==
 - "the reviewer may comment on draft PRs" (<DATE>)
+
 @project - "builders may bump patch versions of dependencies" (<DATE>)
+@project 
 == file crew/stations/links-app-build-m5.settings.json ==
 {
   "autoMemoryEnabled": false,
@@ -1317,6 +1330,7 @@ stub-token
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "crew-orchestrator",
     "FACTORY_PROJECT": "links-app",
@@ -1354,7 +1368,9 @@ stub-token
 }
 == file crew/stations/links-app-build-m6.grants ==
 - "the reviewer may comment on draft PRs" (<DATE>)
+
 @project - "builders may bump patch versions of dependencies" (<DATE>)
+@project 
 == file crew/stations/links-app-build-m6.settings.json ==
 {
   "autoMemoryEnabled": false,
@@ -1387,6 +1403,7 @@ stub-token
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "crew-orchestrator",
     "FACTORY_PROJECT": "links-app",

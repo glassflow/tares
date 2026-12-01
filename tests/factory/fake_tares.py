@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_launch import launch_answer  # noqa: E402
-from fake_rules import RULES_PATH, rules_answer  # noqa: E402
+from fake_rules import RULES_PATH, grants_answer, rules_answer  # noqa: E402
 
 SETTINGS = {"autonomy": "L4-ship", "releaser": False, "challenger": False, "builders_max": 2,
             "idle_wake": False, "pace": False, "claude_update": True, "kit": {"frozen": None}}
@@ -78,7 +78,8 @@ def _handler(world: World):
             if path == "/api/crew/projects":
                 return self._json(200, {"projects": world.projects})
             if self.command == "GET" and path in world.routes:
-                return self._json(200, world.routes[path])
+                doc = world.routes[path]
+                return self._json(200, grants_answer(doc) if path == "/api/grants" else doc)
             if self.command == "GET" and "/launch" in path:
                 grants = (world.routes.get("/api/grants") or {}).get("all", "")
                 hit = launch_answer(self.path, self.headers, world.projects,

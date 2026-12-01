@@ -264,6 +264,7 @@ crew-releaser	releaser		done	1.0.0
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "",
     "FACTORY_ROLE": "reviewer",

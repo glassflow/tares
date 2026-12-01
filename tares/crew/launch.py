@@ -856,7 +856,8 @@ def launch_plan(client: TaresClient, station: str, role: str, parent: str, proje
     file's env; the rest never touch a file and are never printed. `model` and `effort` default to the
     crew's (see model_effort).
     client: the crew's view of Tares. parent, project and repo may be "". The spec is the cell's (see _spec);
-    this fills the placeholders of this machine and adds FACTORY_TARES, the `tares` that started the crew.
+    this fills the placeholders of this machine and adds FACTORY_TARES, the `tares` that started the crew, and
+    FACTORY_MACHINE, the machine it runs on (the crew's FACTORY_MACHINE, else the host name up to its first dot).
     On a cell that gives GitHub tokens, env also holds what makes git and gh use them (see
     github_access.launch_env).
     Dies (CrewError) for a model that cannot run auto mode, a name that is not a station name, a helper whose
@@ -864,7 +865,7 @@ def launch_plan(client: TaresClient, station: str, role: str, parent: str, proje
     runtime than the crew's.
 
     For a spec of the Codex runtime the answer is tares.crew.codex.plan's: the same keys and `runtime`, the
-    spec filled, FACTORY_TARES added, and none of the additions above, which are Claude Code's."""
+    spec filled, FACTORY_TARES and FACTORY_MACHINE added, and none of the additions above, which are Claude Code's."""
     from ..integrations.runtime import fill_placeholders   # here: the runtime imports this module
     paths = client.paths
     if model is None or effort is None:
@@ -879,6 +880,10 @@ def launch_plan(client: TaresClient, station: str, role: str, parent: str, proje
                         f"from its parent ('{parent}'). Name the parent as one of this crew's stations, then run this again.")
     spec = _spec(client, station, role, parent, project, repo, model, effort)
     values = machine_values(client, station, project, repo)
+    # the machine the crew runs on, as the recorder stamps it on the station's lines: the plugin sends it with
+    # each call to Tares (X-Tares-Machine), so the cell can tell two crews of one name on two machines apart
+    from .codex_record import machine as machine_of   # here: codex_record reaches this module through codex_station
+    machine = machine_of(client.env)
     # the `tares` that started the crew (TR-1069): what the station's gh shim runs (github_access)
     try:
         tares_bin = shutil.which("tares")
@@ -890,10 +895,14 @@ def launch_plan(client: TaresClient, station: str, role: str, parent: str, proje
                   "ROLE_MANUAL": role_manual(client, parent_role(parent, paths) if role == "helper" else role)}
         plan = cx.plan(spec, values, _forward(tares_bin) if tares_bin else "")
         plan["env"].update(_github_env(client, station, repo, tares_bin, claude=False))
+        if machine:
+            plan["env"]["FACTORY_MACHINE"] = machine
         return plan
     env = fill_placeholders(spec["env"], values)
     if tares_bin:
         env["FACTORY_TARES"] = _forward(tares_bin)
+    if machine:
+        env["FACTORY_MACHINE"] = machine
     env.update(_github_env(client, station, repo, tares_bin, claude=True))
     person = person_settings(client.env)
     otel = telemetry_env(person, env)
@@ -935,7 +944,9 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
 
     A launch for the Codex runtime starts the station's own app-server instead (tares.crew.codex.start) and
     hands it the prompt as a turn, on the conversation `resume` names or on a new one. No `claude` is looked
-    for. On Windows it is refused before the station's launch copy, settings or grants are written."""
+    for. On Windows it is refused before the station's launch copy, settings or grants are written. A person's
+    Codex login that is not a ChatGPT sign-in stops it before any file of the station is written
+    (codex.check_login)."""
     paths = client.paths
     check_model(model, station)
     refuse_codex_on_windows(client, platform)
@@ -948,6 +959,8 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
     except CrewError:  # bash: the die runs in a subshell, so it only leaves no fingerprint
         grants = gsum = ""
     plan = launch_plan(client, station, role, parent, project, repo, model, effort)
+    if plan.get("runtime") == cx.RUNTIME:
+        cx.check_login(client.env)   # a login no station runs on stops here, before any file of the station is written
     settings = write_settings(client, station, role, parent, project, repo, plan)
     if plan.get("runtime") == cx.RUNTIME:
         kd = kit_dir(client)

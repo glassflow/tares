@@ -437,8 +437,8 @@ def desk_items(store, fx, now, only: str | None = None) -> list[dict]:
     """The open desk: a question for the person, a batch of the crew's answers to confirm (it
     names assumptions), or a permission request (it has a command). `only` (a project's page)
     reads that project's items alone."""
-    # a batch of crew answers of no project that holds nothing up waits on no page: the Crew page
-    # leaves it out (it lists only what holds something up), so Home sends nobody there for it
+    # a batch of crew answers of no project that holds nothing up is left out: it has no project's
+    # Crew questions page to change it on, and it holds nothing up
     rows = [d for d in store.open_desk(only) if d.get("blocking") or not d.get("assumptions") or d["project"]]
     if not rows:
         return []
@@ -453,9 +453,12 @@ def desk_items(store, fx, now, only: str | None = None) -> list[dict]:
         # addressed to nobody who is here: it fell to the project's owner, who should know why
         fell = projects.get(pid) if pid and o.here(d.get("to_person_id")) is None else None
         project = {"id": pid, "name": names[pid]} if pid else None
-        # a question about a project opens on its page; one for every project, on the crew page
-        href = f"/projects/{pid}#desk-{d['label']}" if pid else f"/crew#desk-{d['label']}"
-        answer = {"label": "Answer", "primary": not d.get("command"), "href": href}
+        # a question about a project opens on its page; one for every project is answered here,
+        # in place, since no other page answers it (TR-1856)
+        answer = ({"label": "Answer", "primary": not d.get("command"),
+                   "href": f"/projects/{pid}#desk-{d['label']}"} if pid else
+                  {"label": "Answer", "primary": not d.get("command"), "do": "answer", "desk": d["label"],
+                   "options": list(d.get("options") or [])})
         if d.get("command"):
             who = _role_of_station(d.get("station"))
             # the grant may hold in its project alone unless a crew station asked: the crew serves
@@ -517,7 +520,7 @@ def crew_has(store, project: dict, handovers: dict | None = None) -> bool:
 
 def rules_to_decide(store, fx, now, only: str | None = None) -> list[dict]:
     """Each open rule proposal (TR-443): a finding that kept coming back in review, offered as a
-    rule. Accept and Reject live on the Crew page; Home says one waits (TR-1275). A proposal about
+    rule. Accept and Reject live on the Crew page's Rules tab; Home says one waits (TR-1275). A proposal about
     one project carries it, so a private project's proposal stays with that project's people, and
     one about a private project that was deleted is left out (TR-1713). The tickets it came from
     are not named here: the Crew page leaves out the ones a caller may not see."""
@@ -537,7 +540,7 @@ def rules_to_decide(store, fx, now, only: str | None = None) -> list[dict]:
             since=rp["created_at"], now=now, project={"id": pid, "name": names[pid]} if pid else None,
             repo=rp.get("repo"), id=f"rule:{rp['id']}",
             ask="Decide on a rule: " + _trim(rp["text"], 100),
-            actions=[{"label": "Accept or reject", "primary": True, "href": "/crew#rules"}]))
+            actions=[{"label": "Accept or reject", "primary": True, "href": "/crew?tab=rules"}]))
     return out
 
 

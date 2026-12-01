@@ -3,7 +3,8 @@ import { useSearchParams } from "react-router-dom";
 
 import { Banner, Button, EmptyState, Input, ListSection, LoadingBlocks, Select } from "../../components/edition";
 import { formatCount } from "../../lib/number";
-import { DAY, formatDayUTC } from "../../lib/time";
+import { useLightPrint, usePrintedAt } from "../../lib/print";
+import { DAY, formatDayUTC, formatStampUTC } from "../../lib/time";
 import { usePagePolling } from "../usePagePolling";
 import { factoryReport, isRefused, type ReportData, type SectionKey, type TimeData } from "./FactoryReport.api";
 import { Architecture } from "./report/Architecture";
@@ -18,6 +19,8 @@ import { TimeSpent } from "./report/TimeSpent";
 // the address (`?range=4w|8w|quarter|dates&from=&to=&scope=`), so a copied address opens the same view.
 // One read (GET /api/factory/report) fills the page; a section draws from it and fetches nothing.
 // Project and team names are the person's own text and marked data-user-text.
+// Printed, or saved as a PDF from the same print, it is the report alone with a head on every page
+// (TR-1677): lib/print.ts and the print block of styles.css; `data-print` marks what that block reads.
 
 const RANGES = [
   { value: "4w", label: "Last 4 weeks" },
@@ -27,6 +30,13 @@ const RANGES = [
 ];
 const DEFAULT_RANGE = "8w";
 const DEFAULT_SCOPE = "factory";
+
+/** A scope in the picker's words; `name` is its team lead's or its project's. */
+function scopeLabel(value: string, name: string | null) {
+  if (value === "mine") return "My projects";
+  if (value === "factory") return "The whole factory";
+  return value.startsWith("team:") ? `Team led by ${name}` : `Project: ${name}`;
+}
 
 /** The sections in reading order. A section's entry has a `body`, drawn from the page's one read, and
  *  its ticket keeps to that entry: one per line with a blank line between them. Sections are drawn also
@@ -79,9 +89,29 @@ function DayInput({ value, onDay, ...props }: { label: string; value: string; on
   );
 }
 
+/** At the head of every printed page: whose report, which dates and when this copy was made. */
+function PrintHead({ data, at }: { data: ReportData; at: number }) {
+  const { range, scope } = data;
+  return (
+    <div data-print="head" data-testid="report-print-head">
+      <div className="pb-4 pt-2">
+        <div className="flex flex-wrap justify-between gap-x-4 border-b border-rule-strong pb-1.5 text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          <span>
+            <b className="text-foreground">Report</b>{" · "}
+            <span data-user-text>{scopeLabel(scope.value, scope.name)}</span>{" · "}
+            {formatDayUTC(range.from)} to {formatDayUTC(range.to)}
+          </span>
+          <span>Made {formatStampUTC(at)}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** What one read has to show, under the pickers. */
 export function ReportView({ data }: { data: ReportData }) {
   const { from, to, merged, running_week: running } = data.range;
+  const printedAt = usePrintedAt();
   const waiting = (data.sections.time as TimeData | undefined)?.waiting_percent;
   const summary = [
     merged > 0 && `${formatCount(merged)} ${merged === 1 ? "ticket" : "tickets"} merged.`,
@@ -90,12 +120,16 @@ export function ReportView({ data }: { data: ReportData }) {
     running && "This week is not over yet.",
   ].filter(Boolean).join(" ");
   return (
-    <div className="grid grid-cols-1 gap-5 md:gap-6" data-testid="report-read">
-      <div className="grid gap-1.5">
-        <p className="m-0 text-[15px]" data-testid="report-summary">{summary}</p>
-        <p className="m-0 text-[13px] text-muted-foreground" data-testid="report-cannot-see">
-          <b className="text-foreground">What this report cannot see:</b> {data.cannot_see.join(" ")}
-        </p>
+    <div className="grid grid-cols-1 gap-5 md:gap-6" data-testid="report-read" data-print="report">
+      {printedAt !== null && <PrintHead data={data} at={printedAt} />}
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="grid min-w-0 flex-1 basis-80 gap-1.5">
+          <p className="m-0 text-[15px]" data-testid="report-summary">{summary}</p>
+          <p className="m-0 text-[13px] text-muted-foreground" data-testid="report-cannot-see">
+            <b className="text-foreground">What this report cannot see:</b> {data.cannot_see.join(" ")}
+          </p>
+        </div>
+        <Button variant="secondary" data-testid="report-save-pdf" data-print="hide" onClick={() => window.print()}>Save as PDF</Button>
       </div>
       {data.scope.value === "mine" && data.scope.count === 0 ? (
         <EmptyState title="No project here is yours" data-testid="report-none-mine">
@@ -149,6 +183,7 @@ export default function FactoryReport() {
   // The last read that answered: its teams and projects fill the scope list, also while the next one
   // is on its way or after the cell refused it.
   const [last, setLast] = React.useState<ReportData>();
+  useLightPrint();
 
   const { from, to } = dates(range, params, Date.now());
   const query = new URLSearchParams({ scope, ...(from ? { from } : {}), ...(to ? { to } : {}) }).toString();
@@ -167,19 +202,20 @@ export default function FactoryReport() {
   };
 
   const scopes = [
-    { value: "mine", label: "My projects" },
-    { value: "factory", label: "The whole factory" },
-    ...(last?.scope.teams ?? []).map((t) => ({ value: `team:${t.id}`, label: `Team led by ${t.name}` })),
-    ...(last?.scope.projects ?? []).map((p) => ({ value: `project:${p.id}`, label: `Project: ${p.name}` })),
-  ];
+    { value: "mine", name: null },
+    { value: "factory", name: null },
+    ...(last?.scope.teams ?? []).map((t) => ({ value: `team:${t.id}`, name: t.name })),
+    ...(last?.scope.projects ?? []).map((p) => ({ value: `project:${p.id}`, name: p.name })),
+  ].map(({ value, name }) => ({ value, label: scopeLabel(value, name) }));
 
   return (
-    <div className="grid grid-cols-1 gap-5 md:gap-6" data-testid="factory-report">
-      <div>
+    <div className="grid grid-cols-1 gap-5 md:gap-6" data-testid="factory-report" data-print="flow">
+      {/* printed, the head of each page is the title */}
+      <div data-print="hide">
         <h1 className="m-0 mb-1.5 text-[22px] md:text-[28px]">Report</h1>
         <p className="m-0 max-w-[640px] text-[15px] text-muted-foreground">What the factory delivered, week by week.</p>
       </div>
-      <div className="flex flex-wrap items-end gap-3" data-testid="report-pickers">
+      <div className="flex flex-wrap items-end gap-3" data-testid="report-pickers" data-print="hide">
         <div className="w-full sm:w-44">
           <Select label="Range" options={RANGES} value={range} onValueChange={pickRange} data-testid="report-range" />
         </div>

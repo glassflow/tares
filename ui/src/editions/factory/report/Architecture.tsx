@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 
 import { EmptyState } from "../../../components/edition";
 import { formatCount } from "../../../lib/number";
+import { PRINT_WEEKS, useWeekBlocks } from "../../../lib/print";
 import { formatDayUTC } from "../../../lib/time";
 import type { ArchitectureData, ArchitectureRepo, DecisionList, ReportData, ReportDecision } from "../FactoryReport.api";
 import { CAPTION, CELL, Figure, HEAD, LINK, NOTE, NoValue, SUB, TABLE } from "./shared";
@@ -24,38 +25,53 @@ const COUNTED = [
 
 const TITLE = "Architecture findings per week by repo";
 
+/** One row per repo, one column per week. Printed, more weeks than a page holds go in blocks, one
+ *  under another, and the last one holds the totals. */
 function Weeks({ repos, running }: { repos: ArchitectureRepo[]; running: string | null }) {
-  return (
-    <Figure title={TITLE} data-testid="architecture-weeks">
-      <table aria-label={TITLE} className={TABLE}>
-        <thead>
-          <tr>
-            <th scope="col" className={HEAD}>Repo</th>
-            {repos[0].weeks.map((w) => (
-              <th key={w.week} scope="col" className={HEAD} data-week={w.week}>
-                <span className="whitespace-nowrap">{formatDayUTC(w.week)}</span>
-                {w.week === running && <span className={SUB}>so far</span>}
-              </th>
-            ))}
-            <th scope="col" className={HEAD}>Total</th>
-            <th scope="col" className={HEAD}>Decisions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {repos.map((r) => (
-            <tr key={r.repo ?? ""} data-repo={r.repo ?? ""}>
-              <th scope="row" className={CELL}>
-                {r.repo === null ? "Repo not recorded" : <span data-user-text>{r.repo}</span>}
-                {r.rising && <span className="block text-xs font-semibold" data-rising>Rising</span>}
-              </th>
-              {r.weeks.map((w) => <td key={w.week} className={CELL} data-count={w.week}>{formatCount(w.count)}</td>)}
-              <td className={CELL} data-total>{formatCount(r.total)}</td>
-              {/* the decisions of no repo are listed apart, so this row has no count of them */}
-              <td className={CELL} data-decided>{r.repo === null ? <NoValue /> : formatCount(r.decisions_total)}</td>
-            </tr>
+  const count = repos[0].weeks.length;
+  const blocks = useWeekBlocks(count);
+  const table = (from: number, to: number) => (
+    <table key={from} aria-label={TITLE} className={TABLE} data-print-block={blocks ? "" : undefined}>
+      <thead>
+        <tr>
+          <th scope="col" className={HEAD}>Repo</th>
+          {repos[0].weeks.slice(from, to).map((w) => (
+            <th key={w.week} scope="col" className={HEAD} data-week={w.week}>
+              <span className="whitespace-nowrap">{formatDayUTC(w.week)}</span>
+              {w.week === running && <span className={SUB}>so far</span>}
+            </th>
           ))}
-        </tbody>
-      </table>
+          {to >= count && (
+            <>
+              <th scope="col" className={HEAD}>Total</th>
+              <th scope="col" className={HEAD}>Decisions</th>
+            </>
+          )}
+        </tr>
+      </thead>
+      <tbody>
+        {repos.map((r) => (
+          <tr key={r.repo ?? ""} data-repo={r.repo ?? ""}>
+            <th scope="row" className={CELL}>
+              {r.repo === null ? "Repo not recorded" : <span data-user-text>{r.repo}</span>}
+              {r.rising && <span className="block text-xs font-semibold" data-rising>Rising</span>}
+            </th>
+            {r.weeks.slice(from, to).map((w) => <td key={w.week} className={CELL} data-count={w.week}>{formatCount(w.count)}</td>)}
+            {to >= count && (
+              <>
+                <td className={CELL} data-total>{formatCount(r.total)}</td>
+                {/* the decisions of no repo are listed apart, so this row has no count of them */}
+                <td className={CELL} data-decided>{r.repo === null ? <NoValue /> : formatCount(r.decisions_total)}</td>
+              </>
+            )}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+  return (
+    <Figure title={TITLE} data-testid="architecture-weeks" data-print-split={blocks ? "" : undefined}>
+      {blocks ? blocks.map((from) => table(from, from + PRINT_WEEKS)) : table(0, count)}
     </Figure>
   );
 }

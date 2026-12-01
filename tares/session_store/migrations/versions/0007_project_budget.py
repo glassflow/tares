@@ -10,14 +10,14 @@ spend of a budgeted project is read from its own rows of the month, not from eve
 
 Downgrade drops the index and the three columns, and the budgets in them are gone.
 
-Revision ID: 0004_project_budget
-Revises: 0003_milestone_target
+Revision ID: 0007_project_budget
+Revises: 0006_standup_sends
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0004_project_budget"
-down_revision = "0003_milestone_target"
+revision = "0007_project_budget"
+down_revision = "0006_standup_sends"
 branch_labels = None
 depends_on = None
 

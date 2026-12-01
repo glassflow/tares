@@ -1002,13 +1002,6 @@ class Store(FactoryStore, ClaudeUsageStore):
                 .limit(1)).first()
         return self._doc_row(r, r[8]) if r else None
 
-    def grant_doc_bodies(self) -> dict[str, str]:
-        """{doc id: body} of every grants doc, in one statement: the Settings page reads them all."""
-        d = docs_table
-        with self.sessions_db.read() as conn:
-            return {r[0]: r[1] or "" for r in conn.execute(
-                select(d.c.id, d.c.body).where(d.c.kind == "grants"))}
-
     def doc_titles(self, project: str, doc_ids: list[str]) -> dict[str, str]:
         """The titles of those docs the project includes, in one query (TR-657); a doc the
         project does not include is absent, as get_doc gives None for it."""
@@ -1183,9 +1176,13 @@ class Store(FactoryStore, ClaudeUsageStore):
         when the ticket was written."""
         allowed = {"title", "status", "position", "working_doc", "identifier", "url",
                    "external_id", "milestone", "depends_on", "holder", "stage", "stage_reason",
-                   "pr", "repo", "assignee_person_id", "assignee_raw"}
+                   "pr", "repo", "assignee_person_id", "assignee_raw", "holder_crew_id", "holder_session"}
         t = tickets_table
         values = {"updated_at": now_utc()} if touch else {}
+        if "holder" in fields:
+            # a new holder names its own crew and session, or none (TR-1856): the old ones were the
+            # last holder's
+            fields = {"holder_crew_id": None, "holder_session": None, **fields}
         for col, v in fields.items():
             if col == "depends_on":
                 v = v or None
@@ -1540,7 +1537,10 @@ class Store(FactoryStore, ClaudeUsageStore):
                   "state_at": stmt.excluded.state_at},
             where=None if force else stmt.excluded.state_at >= session_states.c.state_at)
         with self.sessions_db.begin() as conn:
-            conn.execute(stmt)
+            # RETURNING, not rowcount: Postgres reports -1 for an upsert its condition skipped
+            if conn.execute(stmt.returning(session_states.c.session)).first() is not None:
+                # whether its crew ended, or runs again (TR-1856), in the same transaction
+                self._crew_after_state(conn, session, state, at)
 
     def session_state(self, session: str) -> dict | None:
         """The session's stored state {state, reason, state_at}, as reported (not as shown), or

@@ -1,5 +1,6 @@
 // The body of GET /api/factory/settings on a factory cell (tares/screens/factory_settings.py).
-// Every string is worded for people and shown as it is. The words of a grant are the person's own.
+// Every string is worded for people and shown as it is. The grants are the Crew page's Grants tab (TR-1860),
+// the morning status its Standup tab (TR-1858, CrewStandup.api.ts).
 // A change goes through the routes that already exist, one field at a time.
 
 import { request } from "../../api";
@@ -12,17 +13,6 @@ export interface SettingsTool {
   /** What it is used for here: "The open projects build in glassflow/tares and glassflow/docs"; null when not connected. */
   covers: string | null;
   href: string;
-}
-
-/** One thing the crew was allowed. `question` is set when the words only answer a desk question. */
-export interface SettingsGrant {
-  id: string;
-  text: string;
-  project: string | null;
-  scope_text: string;
-  given: string;
-  state_text: string;
-  question?: string;
 }
 
 export type Autonomy = "L3-review" | "L4-ship";
@@ -42,32 +32,10 @@ export interface SettingsCrew {
   challenger_note: string | null;
   pace: boolean;
   pace_text: string;
-  grants: SettingsGrant[];
-  grants_total: number;
 }
-
-export interface MorningStatus {
-  enabled: boolean;
-  to_slack: boolean;
-  to_email: boolean;
-  /** The Slack channel it is posted to; empty until one is picked. */
-  channel: string;
-  /** Workspace members, by email. */
-  recipients: string[];
-  /** "09:00", in `timezone`. */
-  time: string;
-  timezone: string;
-  /** Tares Cloud only. */
-  email_available: boolean;
-  /** "Last sent Tuesday 09:00 to Slack and 2 people." or what failed; empty until it has run. */
-  last_result: string;
-}
-
-export interface MorningResult { ok: boolean; result: string }
 
 export interface SettingsPage {
   can_change: boolean;
-  morning?: MorningStatus;
   tools: SettingsTool[];
   crew: SettingsCrew;
   models: { default_provider: string; chosen: boolean };
@@ -81,12 +49,3 @@ export type CrewChange = Partial<{ autonomy: Autonomy; releaser: boolean; challe
 
 export const changeCrew = (change: CrewChange) =>
   request<unknown>("/api/crew/settings", { method: "PUT", body: JSON.stringify(change) });
-
-export const addGrant = (words: string) =>
-  request<unknown>("/api/grants", { method: "POST", body: JSON.stringify({ words, scope: "all" }) });
-
-export const saveMorning = (m: MorningStatus) =>
-  request<MorningStatus>("/api/factory/settings/morning", { method: "PUT", body: JSON.stringify(m) });
-
-export const sendMorningNow = () =>
-  request<MorningResult>("/api/factory/settings/morning/send", { method: "POST" });
