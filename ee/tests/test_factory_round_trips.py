@@ -181,6 +181,8 @@ def statement_shape(sql: str) -> str:
 REPEATS: dict = {
     "home": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters"),
              "projects": (2, "the private projects the caller cannot see, and the budgeted projects, each by its own filter (TR-1684)")},
+    "budget_put": {"projects": (2, "the project's row to check who may change it, and its budget row again once the new budget is written (TR-1684)"),
+                   "settings": (2, "the deleted private projects the replies leave out, and the kept spend (report.budgets) it adds this project's month to")},
     "crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "crew_crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "project": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),

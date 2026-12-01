@@ -1476,6 +1476,12 @@ async def same_statements():
            len(pass_ten) == len(pass_big), (len(pass_ten), len(pass_big)))
         ck(f"and so does the PUT of one ({len(put_big)})", len(put_ten) == len(put_big),
            (len(put_ten), len(put_big)))
+        ck("a PUT that leaves the project under its budget does not read the desk",
+           not any("desk_items" in x for x in put_big), [x[:120] for x in put_big if "desk_items" in x])
+        with statements(("MainThread", "AnyIO", "asyncio")) as seen:   # over at once: a question to add
+            r = await cx.put(f"/api/projects/{uid}/budget", json={"budget_usd": 0.000001})
+        ck("and one that makes it over reads the desk", r.status_code == 200
+           and any("desk_items" in x for x in seen), (r.status_code, len(seen)))
 
 
 def down_and_up():

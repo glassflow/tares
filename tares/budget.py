@@ -294,6 +294,8 @@ def set_budget(store, uid: str, budget_usd: float | None, now: datetime | None =
         rows = store.budget_projects(uid)
         status = month_status(store, rows, now).get(uid)
         for p in rows:
+            if not _needs_desk(p, status):
+                continue   # no question to add or close: the desk is not read
             try:
                 _sync_desk(store, p, status, store.list_desk("open", uid), now)
             except Exception as e:  # noqa: BLE001 - the budget is set; the next pass tries again
