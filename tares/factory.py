@@ -794,14 +794,14 @@ RECUR_DAYS = 30
 
 def recurring_refs(findings: list[dict], ticket) -> dict[str, dict]:
     """One repo's findings (store.repo_findings) by kind: `refs`, the (project id, ticket label)
-    pairs the kind was found on, and `examples`, up to three of its texts. `ticket(project, id)`
-    reads a ticket."""
+    pairs the kind was found on, and `examples`, up to three of its texts (none for a finding read
+    without its text, as the Report's pass reads them). `ticket(project, id)` reads a ticket."""
     by: dict[str, dict] = {}
     for f in findings:
         k = by.setdefault(f["kind"], {"refs": set(), "examples": []})
         t = ticket(f["project"], f["ticket"])
         k["refs"].add((f["project"], label(t) if t else "?"))
-        if len(k["examples"]) < 3:
+        if "text" in f and len(k["examples"]) < 3:
             k["examples"].append(f["text"][:200])
     return by
 

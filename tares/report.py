@@ -368,12 +368,13 @@ def _live(store) -> set[str]:
 
 
 def _read(store) -> dict:
-    """The records a pass works from that both the weekly rows and "stuck now" need."""
+    """The records a pass works from that more than one of its figures needs: those of the
+    projects that exist, and of a ticket and a desk item only the columns a figure uses."""
     projects = store.list_projects()
     ids = sorted(p["id"] for p in projects)
-    return {"projects": projects, "desk": store.list_desk(None),
-            "tickets": store.tickets_by_project(ids), "changes": store.all_stage_changes(),
-            "handovers": store.handovers_by_project(ids)}
+    return {"projects": projects, "desk": store.report_desk(ids),
+            "tickets": store.report_tickets(ids), "changes": store.all_stage_changes(ids),
+            "reviews": store.all_reviews(ids), "handovers": store.handovers_by_project(ids)}
 
 
 def _compute(store, week: date | None = None,
@@ -388,7 +389,7 @@ def _compute(store, week: date | None = None,
     _add_stages(cells, read["changes"], waits, live)
     _add_waited(cells, waits)
     _add_desk(cells, items, live)
-    _add_reviews(cells, store.all_reviews(), store.all_review_findings(), live,
+    _add_reviews(cells, read["reviews"], store.all_review_findings(sorted(live)), live,
                  _pr_repos(read["tickets"]))
     _add_milestones(cells, store, live)
     since = until = None
@@ -509,10 +510,14 @@ def _recurring(store, read: dict, at: datetime) -> dict:
     (project id, ticket label) pairs it was found on, so a read can count its own projects."""
     tickets = {(pid, t["id"]): t for pid, rows in read["tickets"].items() for t in rows}
     since = at - timedelta(days=factory_mod.RECUR_DAYS)
+    repo_of = {t["id"]: (t["pr"] or {}).get("repo") for t in tickets.values()}
+    by_repo: dict = defaultdict(list)       # repo -> the findings on its tickets, oldest first
+    for finding in store.findings_since([p["id"] for p in read["projects"]], since):
+        if repo_of.get(finding["ticket"]):
+            by_repo[repo_of[finding["ticket"]]].append(finding)
     out = []
-    for repo in sorted({(t["pr"] or {}).get("repo") or "" for t in tickets.values()} - {""}):
-        found = factory_mod.recurring_refs(store.repo_findings(repo, since),
-                                           lambda *key: tickets.get(key))
+    for repo in sorted(by_repo):
+        found = factory_mod.recurring_refs(by_repo[repo], lambda *key: tickets.get(key))
         out += [{"repo": repo, "kind": kind, "refs": sorted(k["refs"])}
                 for kind, k in found.items() if len(k["refs"]) >= factory_mod.RECUR_MIN]
     return {"at": _stamp(at), "rows": out}
@@ -556,7 +561,7 @@ def _costs(store, read: dict, weekly: dict[tuple[str, date], dict], at: datetime
     clean = {pid: cleaner(read["handovers"].get(pid)) for pid in live}
     tickets = {t["id"]: (pid, t) for pid, rows in read["tickets"].items() for t in rows}
     changes = [{**c, "at": _utc(c["at"])} for c in read["changes"]]
-    holders = [{**h, "at": _utc(h["at"])} for h in store.all_holder_changes()]
+    holders = [{**h, "at": _utc(h["at"])} for h in store.all_holder_changes(sorted(live))]
     replies, builders = store.ticket_replies()
     ties = report_cost.Ties(
         {ticket: pid for ticket, (pid, _) in tickets.items()},
@@ -589,7 +594,7 @@ def _costs(store, read: dict, weekly: dict[tuple[str, date], dict], at: datetime
     for c in changes:
         first.setdefault((c["ticket"], c["value"]), c["at"])
     rounds = {ticket: len(counted_rounds(list(rows)))
-              for ticket, rows in groupby(store.all_reviews(), key=lambda r: r["ticket"])}
+              for ticket, rows in groupby(read["reviews"], key=lambda r: r["ticket"])}
 
     def hours(start: datetime | None, end: datetime) -> float | None:
         return _hours(end - start) if start and start < end else None
@@ -1013,11 +1018,12 @@ def merges(store, visible: dict[str, dict], ids: list[str], weeks: list[date]) -
     until = datetime.combine(weeks[-1] + timedelta(days=7), time(), timezone.utc)
     handovers = store.handovers_by_project(ids)
     records = merge_ledger.merged_between(store, ids, since, until)
-    queued = [q for q in store.merge_queue_merged(ids) if since <= _utc(q["updated_at"]) < until]
+    queued = store.merge_queue_merged(ids, since, until)
     known = merge_ledger.recorded(store, [q["id"] for q in queued])
     merged_in = sorted({r["project"] for r in records} | {q["project_uid"] for q in queued})
-    tickets = {t["id"]: t for its in store.tickets_by_project(merged_in).values() for t in its} \
-        if merged_in else {}
+    # only the tickets of the merges shown or exported, never a whole project's
+    shown = {r["ticket"] for r in records} | {q["ticket"] for q in queued if q["id"] not in known}
+    tickets = store.merge_tickets(merged_in, sorted(shown - {None}))
     approvers = store.merge_approvers(sorted({r["approver_id"] for r in records
                                               if r["approver_id"]}))
 
