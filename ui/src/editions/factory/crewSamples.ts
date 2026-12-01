@@ -103,7 +103,7 @@ const NONE = page({
 
 let current = "busy";
 
-export function sampleLoad(name: string): Promise<CrewPage> {
+export function sampleLoad(name: string, crew = ""): Promise<CrewPage> {
   n = 0;
   current = name;
   switch (name) {
@@ -126,7 +126,7 @@ export function sampleLoad(name: string): Promise<CrewPage> {
     case "team":
       // two people's crews with the same station names (TR-1223): the caller's runs, Adam's ended
       return Promise.resolve(page({
-        person: "all", crews_total: 3,
+        person: "all", crews_total: 3, open_crew: ["c1", "c2", "c3"].includes(crew) ? crew : null,
         people: [{ id: "p1", name: null, crews: 2, you: true }, { id: "p2", name: "Adam", crews: 1, you: false }],
         crews: [
           line({ id: "c1", person: { id: "p1", name: "Ashish" }, machine: "ashish-mbp", machine_shown: true, name: "ashish-mbp" }),

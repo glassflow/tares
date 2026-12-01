@@ -120,6 +120,8 @@ export interface CrewPage {
   people: CrewPerson[];
   crews_total: number;
   crews: CrewLine[];
+  /** The crew a link named (`?crew=<id>`), for the page to open; null without one. */
+  open_crew?: string | null;
   /** How many rule proposals are open, for the Rules tab's name. */
   rules_open: number;
   how_far: { text: string; detail: string; settings_href: string };
@@ -167,8 +169,13 @@ export interface MemberDetail {
   conversation_from?: number;
 }
 
-export const factoryCrew = (person?: string) =>
-  request<CrewPage>(`/api/factory/crew${person ? `?person=${encodeURIComponent(person)}` : ""}`);
+export const factoryCrew = (person?: string, crew?: string) => {
+  const q = new URLSearchParams();
+  if (person) q.set("person", person);
+  if (crew) q.set("crew", crew);
+  const qs = q.toString();
+  return request<CrewPage>(`/api/factory/crew${qs ? `?${qs}` : ""}`);
+};
 
 /** One crew's members, read when its line is opened. */
 export const factoryCrewOpened = (id: string) => request<CrewOpened>(`/api/factory/crew/${encodeURIComponent(id)}`);
