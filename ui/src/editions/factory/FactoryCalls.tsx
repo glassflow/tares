@@ -2,10 +2,10 @@ import * as React from "react";
 
 import { EmptyState, useToast } from "../../components/edition";
 import { cn } from "../../lib/utils";
-import { decideCall, type FactoryProjectData, type PastCall, type ProjectCall } from "./FactoryProject.api";
+import { decideCall, type PastCall, type ProjectCall } from "./FactoryProject.api";
 import { CallRow } from "./FactoryProject";
-import { DecisionTabs } from "./FactoryDecisions";
-import { PageHead, ProjectShell } from "./ProjectShell";
+import { CallsWait, DecisionTabs, useCalls } from "./FactoryDecisions";
+import { PageHead, ProjectShell, type ProjectCtx } from "./ProjectShell";
 
 // /projects/:id/calls, the Answered by the crew tab of Crew questions (TR-1245, named in TR-1444): the calls the crew made without the person. The open
 // ones first, each kept or changed here; then the ones already kept or changed, newest first.
@@ -38,24 +38,34 @@ function PastRow({ c }: { c: PastCall }) {
   );
 }
 
-function Calls({ d, reload }: { d: FactoryProjectData; reload: () => void }) {
+function Calls({ ctx }: { ctx: ProjectCtx }) {
+  const { d, reload } = ctx;
   const { toast } = useToast();
   const [gone, setGone] = React.useState<string[]>([]);
+  const own = useCalls(ctx);
   const decide = async (c: ProjectCall, state: "kept" | "overturned", words?: string) => {
     await decideCall(d.id, c.ref, state, words);
     setGone((g) => [...g, c.ref]);
     toast(state === "kept" ? `Kept ${c.ref}. The crew carries on.` : `Sent. The crew changes ${c.ref}.`);
-    reload();
+    reload();       // the project's answer, for the sidebar's count
+    own.reload();   // and this tab's own read
   };
-  const open = d.calls.filter((c) => !gone.includes(c.ref));
-  const past = d.calls_past ?? [];
+  const head = (
+    <div className="grid gap-4">
+      <PageHead title="Crew questions" />
+      <DecisionTabs d={d} calls={own.data} on="calls" />
+      <p className="m-0 text-xs text-muted-foreground">What the crew decided on <span data-user-text>{d.name}</span> without you, so the work did not stop.</p>
+    </div>
+  );
+  if (!own.data) {
+    // the page's test id comes with its own read, so a check never reads it half there
+    return <div className="grid min-w-0 gap-6" data-testid="calls-page-wait">{head}<CallsWait error={own.error} reload={own.reload} /></div>;
+  }
+  const open = own.data.calls.filter((c) => !gone.includes(c.ref));
+  const past: PastCall[] = own.data.calls_past;
   return (
     <div className="grid min-w-0 gap-6" data-testid="calls-page">
-      <div className="grid gap-4">
-        <PageHead title="Crew questions" />
-        <DecisionTabs d={d} on="calls" />
-        <p className="m-0 text-xs text-muted-foreground">What the crew decided on <span data-user-text>{d.name}</span> without you, so the work did not stop.</p>
-      </div>
+      {head}
       <section className="min-w-0" aria-label="To confirm" data-testid="calls-open">
         <div className={HEAD}><h2 className="m-0 text-base font-semibold">To confirm</h2></div>
         {open.length === 0 ? (
@@ -73,5 +83,5 @@ function Calls({ d, reload }: { d: FactoryProjectData; reload: () => void }) {
 }
 
 export default function FactoryCalls() {
-  return <ProjectShell page="decisions">{({ d, reload }) => <Calls d={d} reload={reload} />}</ProjectShell>;
+  return <ProjectShell page="decisions">{(ctx) => <Calls ctx={ctx} />}</ProjectShell>;
 }

@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
 TMP = tempfile.mkdtemp(prefix="tares-pace-daemon-")
-os.environ["TARES_DB"] = os.path.join(TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-pace"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -68,9 +68,6 @@ async def main() -> int:
 
     async with app.router.lifespan_context(app):
         async with mk() as cx:
-            r = await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                    "poll": "10s", "config": {"push": True}})
-            assert r.status_code < 300, r.text
             show(settings=(await cx.get("/api/crew/settings")).json().get("pace", "missing"),
                  pace=(await cx.get("/api/crew/pace")).json())
             await cx.put("/api/crew/settings", json={"pace": True})

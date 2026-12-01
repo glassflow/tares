@@ -55,6 +55,8 @@ factory pair (403), and a pair of another project is 404 there.
 """
 from __future__ import annotations
 
+from . import read_sets as reads
+
 import re
 
 from fastapi import Body, HTTPException, Request, Response
@@ -65,6 +67,7 @@ from .factory_api import caller, crew_settings
 from .integrations import hooks, registry, resolve
 from .integrations.builtin import guardrails_tares as rules_mod
 from .integrations_api import may_write_project_of
+from .deps import Deps
 
 MAX_TEXT = 500
 _GRANT_ID = re.compile(r"^G\d+$", re.I)
@@ -79,7 +82,8 @@ def infer_role(station: str) -> str:
     return "builder" if "-build-" in n else ""
 
 
-def register(app, store, h):
+def register(app, h: Deps):
+    store = h.store
     def refuse(code: int, message: str):
         raise HTTPException(status_code=code, detail=message)
 
@@ -247,6 +251,7 @@ def register(app, store, h):
         return {}
 
     @app.get("/api/factory/stations/{station}/launch")
+    @reads.route(reads.STATION, "station")
     def get_launch(station: str, request: Request, role: str = "", parent: str = "", parent_role: str = "",
                    project: str = "", repo: str = "", crew: str = "", orchestrator: str = "", human: str = "",
                    authorized_at: str = "", autonomy: str = "", cluster: str = "", model: str = "",

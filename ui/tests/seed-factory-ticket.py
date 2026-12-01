@@ -10,7 +10,7 @@ history shows it. Invented names only. Writes straight to the cell's database, s
     T5 in Linear: in progress, a link out, no pull request;
     T6 a long title and a long unbroken word, for narrow screens;
   project-w (not a factory project): its tickets answer 404;
-  project-z (a factory project still at its setup, a draft): its tickets answer 404 too.
+  project-z (a factory project still being specced, a draft): its pages open like any other (TR-1832).
 Prints a JSON map of names to ids on the last line.
 usage: python seed-factory-ticket.py <data-dir>"""
 import json, os, sys
@@ -21,7 +21,7 @@ from tares import factory as factory_mod  # noqa: E402
 from tares.store import Store, now_utc  # noqa: E402
 
 home = sys.argv[1]
-store = Store(os.path.join(home, "tares.duckdb"))
+store = Store(home)
 ids = {}
 REPO = "example-org/docs-site"
 BUILDER, LEAD, REVIEWER = "project-y-build-m1", "crew-orchestrator", "crew-reviewer"
@@ -33,7 +33,7 @@ def ago(**kw):
 
 def project(name, factory=True):
     uid = f"uc_{name.replace('-', '')}"
-    store.create_project(uid, "custom", name, {}, goal="Publish 1,000 answers to common questions on the docs site.")
+    store.create_project(uid, name, goal="Publish 1,000 answers to common questions on the docs site.")
     if factory:
         store.set_project_kind(uid, "software_factory")
     ids[name] = uid
@@ -131,7 +131,7 @@ store.add_check(y, t6, "python " + "a" * 150 + ".py", "b" * 180, "aaaaaaa1111", 
 pw = project("project-w", factory=False)
 ticket(pw, "Not a factory ticket")
 
-# a factory project that is still a draft
+# a factory project that is still a draft: its pages open like any other
 pz = project("project-z")
 store.update_project(pz, status="draft")
 ticket(pz, "A ticket in a draft")

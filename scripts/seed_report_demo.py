@@ -281,9 +281,9 @@ class Seeder:
     # ── projects ──────────────────────────────────────────────────────────────
     def project(self, p: dict) -> list[str]:
         s, uid, begin = self.store, p["uid"], self.starts[0]
-        s.create_project(uid, "custom", p["name"], {}, goal=p["goal"], lead_person_id=ME)
+        s.create_project(uid, p["name"], goal=p["goal"], lead_person_id=ME)
         s.set_project_kind(uid, "software_factory")
-        self.stamp("usecases", uid, created_at=begin, updated_at=self.now)
+        self.stamp("projects", uid, created_at=begin, updated_at=self.now)
         # named as the tickets name it, or the project page lists a second, empty repository
         s.set_handover(uid, [{"path": f"/home/demo/{p['slug']}",
                               "name": f"example-org/{p['slug']}"}],
@@ -312,10 +312,8 @@ class Seeder:
                 s.record_milestone_check(uid, mid, 1, "fail", "the totals did not add up", "person",
                                          self.name, ME, at - 2 * step)
             s.record_milestone_check(uid, mid, 1, "pass", None, "person", self.name, ME, at - step)
+            # accepting records no Home answer: "Milestone to check" left the waiting list (TR-1835)
             s.accept_milestone(uid, mid, self.name, ME, at)
-            s.add_answer(f"milestone_to_check:{uid}:{mid}", "milestone_to_check", uid,
-                         factory_waiting.milestone_ask(p["name"], n + 1), "yes", "Accepted",
-                         "console", ME, at)
             self.stamp("milestones", mid, updated_at=at)
 
     # ── tickets ───────────────────────────────────────────────────────────────
@@ -668,7 +666,7 @@ def open_store(data_dir: str) -> Store | None:
     """The data dir's store, or None, with the reason printed, when it cannot be opened."""
     try:
         os.makedirs(data_dir, exist_ok=True)
-        return Store(os.path.join(data_dir, "tares.duckdb"))
+        return Store(data_dir)
     except (OSError, StoreUnavailable) as e:
         lines = str(e).splitlines()
         print(f"Could not open the data dir {data_dir}. If a Tares daemon is running on it, stop "
@@ -711,7 +709,6 @@ def refresh_crew(data_dir: str) -> int:
         return 0
     finally:
         store.close()
-        store.con.close()
 
 
 def seed(data_dir: str, into_existing: bool = False) -> int:
@@ -753,7 +750,6 @@ def seed(data_dir: str, into_existing: bool = False) -> int:
         return 0
     finally:
         store.close()
-        store.con.close()
 
 
 def main(argv: list[str] | None = None) -> int:

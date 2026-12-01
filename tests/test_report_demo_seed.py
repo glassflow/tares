@@ -9,7 +9,9 @@ What a viewer sees (TR-1691): for the hour the start hint promises, Home and the
 crew is running; after it, the command the seed printed makes them say so again; and a sample pull
 request shows what the seed wrote, with no GitHub error and no GitHub call, credential or not.
 
-Run: .venv/bin/python tests/test_report_demo_seed.py
+The seed's time is printed, not a gate (TR-1840); --enforce-timing makes "under a minute" a check.
+
+Run: .venv/bin/python tests/test_report_demo_seed.py [--enforce-timing]
 """
 import asyncio
 import contextlib
@@ -38,6 +40,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 sys.path.insert(0, ROOT)
 from _env import clean_env, scrub_os_environ  # noqa: E402
+from _timing import timing  # noqa: E402
 
 scrub_os_environ()          # the stores and the seed below also run in this process
 
@@ -83,18 +86,16 @@ def seed_here(mod, data_dir):
 
 @contextlib.contextmanager
 def opened(data_dir):
-    store = Store(os.path.join(data_dir, "tares.duckdb"))
+    store = Store(data_dir)
     try:
         yield store
     finally:
         store.close()
-        store.con.close()
 
 
 def every_row(s):
     """{table: rows} for every state and session table."""
-    out = {t: [tuple(r) for r in s.sc.execute(f"SELECT * FROM {t}").fetchall()]
-           for t in s._state_tables() if t not in session_tables.metadata.tables}
+    out = {}
     with s.sessions_db.begin() as conn:
         for t in session_tables.metadata.sorted_tables:
             out[t.name] = [tuple(r) for r in conn.execute(select(t)).fetchall()]
@@ -135,7 +136,7 @@ def monday(t):
 
 
 TABLES = {
-    "usecases": "id name created_at",
+    "projects": "id name created_at",
     "tickets": "id project number stage status repo pr created_at updated_at",
     "ticket_history": "ticket project changed_at field value",
     "ticket_checks": "project checked_at",
@@ -195,7 +196,7 @@ def stage_times(db):
 def week_checks(db, label):
     """What the Report reads, in each of the last eight ISO weeks."""
     weeks = [week(s) for s in db["starts"]]
-    projects = [u["id"] for u in db["usecases"] if u["id"].startswith("uc_demo_")]
+    projects = [u["id"] for u in db["projects"] if u["id"].startswith("uc_demo_")]
     levels = {uid: ("L3" if uid in (BILLING, "uc_demo_office") else "L4") for uid in projects}
     stages = stage_times(db)
     ticket = {t["id"]: t for t in db["tickets"]}
@@ -451,7 +452,7 @@ def daemon(data_dir):
     """A daemon on the data dir, started as the seed's start hint says, and stopped afterwards.
     Yields its URL, or None when it did not come up."""
     port = free_port()
-    env = clean_env(TARES_DB=os.path.join(data_dir, "tares.duckdb"), TARES_PORT=port,
+    env = clean_env(TARES_HOME=data_dir, TARES_PORT=port,
                     TARES_PR_SYNC_SECONDS="off", TARES_OTLP_GRPC_PORT="off",
                     ANTHROPIC_API_KEY=None, ANTHROPIC_AUTH_TOKEN=None, OPENAI_API_KEY=None,
                     TARES_STATE_DSN=None, TARES_EDITION=None)
@@ -489,10 +490,13 @@ def daemon_checks(data_dir):
         if not base:
             return
         home = httpx.get(f"{base}/api/home", timeout=30).json()
-        shown = {p["name"] for p in home.get("projects") or []}
-        ck("Home is the factory's and lists the five projects",
-           home.get("edition") == "factory" and shown == set(NAMES),
-           f"{home.get('edition')} {shown}")
+        # Home sends a count, not project rows, since TR-1831: the rows are the Projects list's
+        rows = httpx.get(f"{base}/api/factory/projects", timeout=30).json().get("projects") or []
+        shown = {p["name"] for p in rows}
+        live = sum(p.get("state") not in ("done", "later") for p in rows)
+        ck("Home is the factory's, the Projects list lists the five projects, and Home counts the live ones",
+           home.get("edition") == "factory" and shown == set(NAMES) and home.get("project_count") == live,
+           f"{home.get('edition')} {shown} {home.get('project_count')} {live}")
         waiting = {w["kind"] for w in home.get("waiting_for_you") or []}
         ck("Home has things waiting for the person", "question" in waiting, str(waiting))
         crew = home.get("crew") or {}
@@ -513,13 +517,6 @@ def daemon_checks(data_dir):
         answered = httpx.get(f"{base}/api/desk/answered", timeout=30).json()
         ck("the console counts the answered questions", answered.get("count", 0) > 20,
            str(answered))
-
-        for what, args in (("seeding", ()), ("refreshing", ("--refresh-crew",))):
-            again = run_seed(data_dir, *args)
-            ck(f"{what} while the daemon runs fails with a plain message",
-               again.returncode == 2 and "stop it and run the seed again" in again.stderr
-               and "Traceback" not in again.stdout + again.stderr,
-               f"{again.returncode} {again.stderr[:600]}")
 
         sources = "".join(open(f, encoding="utf-8").read() for f in glob.glob(
             os.path.join(ROOT, "tares", "**", "*.py"), recursive=True))
@@ -718,7 +715,7 @@ def refresh_checks(root):
     unseeded = os.path.join(root, "unseeded")
     os.makedirs(unseeded)
     with opened(unseeded) as s:
-        s.create_project("uc_other", "custom", "Somebody Else", {})
+        s.create_project("uc_other", "Somebody Else")
     before = snapshot(unseeded)
     no = run_seed(unseeded, "--refresh-crew")
     after = snapshot(unseeded)
@@ -737,7 +734,7 @@ def twice_checks(data_dir):
     ck("the seed runs", one.returncode == 0, one.stdout[-800:] + one.stderr[-1500:])
     if one.returncode != 0:
         return None
-    ck("it takes under a minute", took < 60, f"{took:.1f}s")
+    timing(ck, "it takes under a minute", took < 60, f"{took:.1f}s")   # printed, not a gate (TR-1840)
     ck("it prints the five projects", all(n in one.stdout for n in NAMES), one.stdout)
     after = datetime.now(timezone.utc)
     db = load(data_dir)
@@ -802,7 +799,7 @@ def half_checks(root, wanted):
     again = counts(snapshot(half))
     ck("the next run writes it again from the start", code == 0 and "Wrote 8 weeks" in said,
        said[-800:])
-    exact = ("usecases", "milestones", "milestone_acceptances", "milestone_check_results",
+    exact = ("projects", "milestones", "milestone_acceptances", "milestone_check_results",
              "people", "crews", "session_stations", "project_sessions", "handovers",
              "ticket_numbers")
     ck("with no row twice", all(again.get(t) == wanted.get(t) for t in exact),
@@ -827,7 +824,7 @@ def other_projects_checks(root):
     theirs = os.path.join(root, "theirs")
     os.makedirs(theirs)
     with opened(theirs) as s:
-        s.create_project("uc_other", "custom", "Somebody Else", {})
+        s.create_project("uc_other", "Somebody Else")
     before = snapshot(theirs)
     refused = run_seed(theirs)
     ck("it is refused, with the project named",

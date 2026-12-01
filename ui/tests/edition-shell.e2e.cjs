@@ -1,15 +1,14 @@
 /*
- * Browser e2e for TR-728: the shell of the factory and sre editions. Header (mark, Tares, edition
- * name, workspace switcher, search, account button), the left menu with only the entries that have a
- * page and Settings last, the account menu, the narrow layout (a Menu button and a drawer) and the
- * platform edition keeping its old sidebar.
+ * Browser e2e for TR-728: the console's shell. Header (mark, Tares, the factory's name, workspace
+ * switcher, the ask field when the cell has a brain, account button), the left menu with only the entries that have a page and Settings
+ * last, the account menu and the narrow layout (a Menu button and a drawer).
  *
- * Every edition is checked closed and with the account menu open at 1440 and 390 wide, and at 390
- * with the drawer open; each state runs the words check, the header overlap check and, where the
- * page has one read call, the one-call check. Platform is shot at both widths.
+ * It is checked closed and with the account menu open at 1440 and 390 wide, and at 390 with the drawer
+ * open; each state runs the words check, the header overlap check and, where the page has one read
+ * call, the one-call check. The AI SRE and platform shells went with the edition (TR-1813).
  *
- * Starts three scratch daemons with an empty cell each (TARES_EDITION factory, sre, platform) on
- * TARES_E2E_PORT (default 8835), +1 and +2, each with a fresh data directory, and stops only those.
+ * Starts a scratch daemon with an empty cell on TARES_E2E_PORT (default 8835), with a fresh data
+ * directory, and stops only that one.
  * Run:  npm run test:edition-shell     (builds first: the daemon serves ui/dist; tares installed in ../.venv or on PATH)
  * Set SHOTS_DIR to keep screenshots. TARES_E2E_CHROME points Playwright at another Chrome binary.
  */
@@ -26,7 +25,7 @@ const { checkWords, offendersIn } = require("./words.cjs");
 
 const PORT = Number(process.env.TARES_E2E_PORT || 8835);
 const SHOTS = process.env.SHOTS_DIR;
-const EDITIONS = ["factory", "sre", "platform"];
+const EDITIONS = ["factory"];   // one kind of cell (TR-1813)
 const base = (e) => `http://127.0.0.1:${PORT + EDITIONS.indexOf(e)}`;
 
 let pass = 0, fail = 0;
@@ -56,11 +55,11 @@ async function waitFor(url, tries = 150) {
   try {
     EDITIONS.forEach((e, i) => {
       homes[e] = fs.mkdtempSync(path.join(os.tmpdir(), `tares-edition-shell-${e}-`));
-      const env = { ...process.env, TARES_EDITION: e, TARES_HOME: homes[e], TARES_PORT: String(PORT + i),
+      const env = { ...process.env, TARES_HOME: homes[e], TARES_PORT: String(PORT + i),
                     TARES_MCP_PORT: String(PORT + 20 + i), TARES_UI_DIST: dist,
                     PYTHONPATH: REPO };   // the venv installs the main checkout; this runs the code under test
       for (const k of ["TARES_SLACK_BOT_TOKEN", "TARES_SLACK_SIGNING_SECRET", "TARES_SLACK_CONNECT_URL", "TARES_AUTH_TOKEN",
-                       "TARES_DB", "TARES_CATALOG", "TARESD_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) delete env[k];
+                       "TARES_CATALOG", "TARESD_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) delete env[k];
       daemons[e] = spawn(tares, ["up", "--port", String(PORT + i), "--data-dir", homes[e]], { cwd: REPO, stdio: "ignore", env, detached: true });
       console.log(`  daemon ${e}: pid ${daemons[e].pid}, port ${PORT + i}`);
     });
@@ -76,13 +75,12 @@ async function waitFor(url, tries = 150) {
       const res = await r.fetch();
       await r.fulfill({ response: res, json: fn(await res.json()) });
     });
-    // opts.key: the console holds a key; opts.who: whoami names a person's key; opts.askKey: Ask has a model key
+    // opts.key: the console holds a key; opts.who: whoami names a person's key
     const open = async (e, width, opts = {}) => {
       const ctx = await browser.newContext({ viewport: { width, height: 900 } });
       if (opts.key) await ctx.addInitScript(() => localStorage.setItem("tares_token", "scratch-key-not-real"));
       const page = await ctx.newPage();
       if (opts.who) await patch(page, e, "/api/whoami", (j) => ({ ...j, id: "key-1", name: opts.who }));
-      if (opts.askKey) await patch(page, e, "/api/capabilities", (j) => ({ ...j, agent_key_configured: true }));
       return { page, ctx };
     };
     const visit = async (page, e, to) => {
@@ -98,13 +96,13 @@ async function waitFor(url, tries = 150) {
         return { bad: [...l.children].filter((c) => c.getBoundingClientRect().right > edge + 0.5).map((c) => c.textContent.trim().slice(0, 24) || c.tagName),
                  sideways: document.documentElement.scrollWidth > window.innerWidth };
       });
-      ck(`${label}: nothing in the header runs into the search or account button`, r.bad.length === 0, r.bad.join(", "));
+      ck(`${label}: nothing in the header runs into the ask field or account button`, r.bad.length === 0, r.bad.join(", "));
       ck(`${label}: the page does not scroll sideways`, !r.sideways);
     };
 
 
     // The shell's own words: the page between the header and menu belongs to its own ticket, so main is
-    // left out. The Ask dialog and the account menu are part of the shell and stay in.
+    // left out. The account menu is part of the shell and stays in.
     const shellWords = async (page, label) => {
       const text = await page.evaluate(() => {
         const style = document.createElement("style");
@@ -126,25 +124,13 @@ async function waitFor(url, tries = 150) {
 
     const expect = {
       factory: { name: "Software Factory", menu: ["Home", "Integrations", "Projects", "Tickets", "Reviews", "Report", "Crew", "People", "Docs and memory", "Settings"], page: "/crew", call: "/api/crew" },
-      // The AI SRE menu grows as each screen merges (Services, Incidents, Timeline, Settings): the menu must
-      // keep the full order, start with Home, end with Settings and hold the entries that exist today.
-      // The exact list is pinned per screen ticket in edition-routes.e2e.cjs.
-      sre: { name: "AI SRE", order: ["Home", "Services", "Incidents", "Timeline", "Runbooks and memory", "Settings"],
-             must: ["Home", "Timeline", "Runbooks and memory", "Settings"], page: "/explore", call: null },
     };
-    // True when the menu is the edition's: the exact list for factory; for AI SRE a run of its full order
-    // with the entries that exist today and Home first, Settings last.
-    const menuIs = (e, items) => {
-      const x = expect[e];
-      if (x.menu) return items.join(",") === x.menu.join(",");
-      let at = -1;
-      const inOrder = items.every((t) => (at = x.order.indexOf(t, at + 1)) >= 0);
-      return inOrder && x.must.every((t) => items.includes(t)) && items[0] === "Home" && items[items.length - 1] === "Settings";
-    };
-    const menuText = (e) => expect[e].menu ? expect[e].menu.join(", ") : expect[e].must.join(", ") + " (in this order: " + expect[e].order.join(", ") + ")";
+    // True when the menu is the exact list.
+    const menuIs = (e, items) => items.join(",") === expect[e].menu.join(",");
+    const menuText = (e) => expect[e].menu.join(", ");
 
-    // 1. each edition at 1440: header, menu, the pages the menu leads to
-    for (const e of ["factory", "sre"]) {
+    // 1. at 1440: header, menu, the pages the menu leads to
+    for (const e of EDITIONS) {
       const { page, ctx } = await open(e, 1440);
       await visit(page, e, "/projects");
       const htext = await page.getByTestId("edition-header").innerText();
@@ -157,8 +143,8 @@ async function waitFor(url, tries = 150) {
       ck(`${e}: the old sidebar is not there`, (await page.locator(".sidebar").count()) === 0);
       const box = await page.locator('nav[aria-label="Main"]').boundingBox();
       ck(`${e}: the menu is 232 wide`, Math.abs(box.width - 232) < 1, String(box.width));
-      const sbox = await page.getByTestId("edition-search").boundingBox();
-      ck(`${e}: the search field is 280 by 36`, Math.abs(sbox.width - 280) < 1 && Math.abs(sbox.height - 36) < 1, `${sbox.width}x${sbox.height}`);
+      ck(`${e}: a cell with no brain has no ask field`, (await page.getByTestId("edition-search").count()) === 0
+         && (await page.getByTestId("edition-search-button").count()) === 0);
       const active = await page.locator('nav[aria-label="Main"] a[aria-current="page"]').allInnerTexts();
       ck(`${e}: on /projects the active row is ${e === "factory" ? "Projects" : "none"}`,
          active.join(",") === (e === "factory" ? "Projects" : ""), active.join(","));
@@ -168,10 +154,6 @@ async function waitFor(url, tries = 150) {
         await page.locator('nav[aria-label="Main"]').getByRole("link", { name: label, exact: true }).click();
         await page.waitForLoadState("networkidle");
         ck(`${e}: ${label} lands on a page`, (await page.locator("main").innerText()).includes("does not exist") === false);
-        if (label === "Timeline") {
-          await page.getByRole("heading", { level: 1, name: "Timeline", exact: true }).waitFor({ timeout: 5000 }).catch(() => {});
-          ck("sre: the Timeline row opens the Timeline page, not Explore", new URL(page.url()).pathname === "/timeline" && (await page.getByRole("heading", { level: 1, name: "Timeline", exact: true }).count()) === 1, `${page.url()} ${await page.locator("main h1").allInnerTexts()}`);
-        }
         await shellWords(page, `${e} ${label}`);
       }
       await ctx.close();
@@ -183,6 +165,8 @@ async function waitFor(url, tries = 150) {
     const FACTORY_ROWS = ["Home", "Integrations", "Projects", "Tickets", "Reviews", "Report", "Crew", "People", "Docs and memory"];
     const GROUPS = "Work|Team|Knowledge";
     const BRAIN_ROWS = ["Repos", "Decisions", "Ask"];
+    const ASK = "Ask the Second Brain";
+    const eq = (label, got, want) => ck(label, JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)}`);
     const brainReply = (page, status, json) => page.route(`${base("factory")}/api/brain`, (r) => r.fulfill({ status, json }));
     const groupNames = (page) => page.locator('nav[aria-label="Main"] [data-testid^="menu-group-"]').allInnerTexts();
     {
@@ -220,6 +204,14 @@ async function waitFor(url, tries = 150) {
       if (w === 390) await page.getByTestId("menu-button").click();
       const nav = page.locator('nav[aria-label="Main"]');
       await nav.waitFor();
+      if (w === 1440) {
+        const sbox = await page.getByTestId("edition-search").boundingBox();
+        ck(`${tag}: the ask field is 280 by 36`, Math.abs(sbox.width - 280) < 1 && Math.abs(sbox.height - 36) < 1, `${sbox.width}x${sbox.height}`);
+        eq(`${tag}: the ask field says ${ASK}`, [await page.getByTestId("edition-search").getAttribute("placeholder"), await page.getByTestId("edition-search").getAttribute("aria-label")], [ASK, ASK]);
+      } else {
+        ck(`${tag}: the ask field is an icon button`, (await page.getByTestId("edition-search").count()) === 0
+           && (await page.getByTestId("edition-search-button").getAttribute("aria-label")) === ASK);
+      }
       ck(`${tag}: the groups are still Work, Team and Knowledge`, (await groupNames(page)).join("|") === GROUPS, (await groupNames(page)).join("|"));
       const items = (await labels(page)).map((t) => t.trim());
       ck(`${tag}: rows are the factory rows, then Repos, Decisions, Ask under Knowledge, then Settings`,
@@ -260,17 +252,8 @@ async function waitFor(url, tries = 150) {
          (await page.getByTestId("brand-mark").getAttribute("src")) === "/tares-mark.svg" && (await page.getByTestId("brand-word").innerText()).trim() === "tares");
       await ctx.close();
     }
-    {
-      // the AI SRE cell never reads the brain
-      const { page, ctx } = await open("sre", 1440);
-      const reads = trackReads(page);
-      await visit(page, "sre", expect.sre.page);
-      ck("sre: no read of /api/brain and no group names", !reads.includes("/api/brain") && (await page.locator('[data-testid^="menu-group-"]').count()) === 0, reads.join(","));
-      await ctx.close();
-    }
-
     // 2. closed and account menu open, at 1440 and 390; the drawer at 390
-    for (const e of ["factory", "sre"]) {
+    for (const e of EDITIONS) {
       for (const w of [1440, 390]) {
         const { page, ctx } = await open(e, w);
         const tag = `${e} ${w}`;
@@ -318,8 +301,8 @@ async function waitFor(url, tries = 150) {
 
         if (w === 390) {
           ck(`${tag}: the menu is hidden`, (await page.locator('nav[aria-label="Main"]').count()) === 0);
-          ck(`${tag}: the search field is an icon button`, (await page.getByTestId("edition-search").count()) === 0
-             && await page.getByTestId("edition-search-button").isVisible());
+          ck(`${tag}: no brain, so no ask field and no ask button`, (await page.getByTestId("edition-search").count()) === 0
+             && (await page.getByTestId("edition-search-button").count()) === 0);
           await page.getByTestId("menu-button").click();
           const nav = page.locator('nav[aria-label="Main"]');
           await nav.waitFor();
@@ -348,8 +331,8 @@ async function waitFor(url, tries = 150) {
       }
     }
 
-    // 3. narrower still: 360 wide, both editions
-    for (const e of ["factory", "sre"]) {
+    // 3. narrower still: 360 wide
+    for (const e of EDITIONS) {
       const { page, ctx } = await open(e, 360);
       await visit(page, e, expect[e].page);
       await fits(page, `${e} 360`);
@@ -357,7 +340,7 @@ async function waitFor(url, tries = 150) {
     }
 
     // 4. a person's key names the person; a key shows Sign out
-    for (const e of ["factory", "sre"]) {
+    for (const e of EDITIONS) {
       const { page, ctx } = await open(e, 1440, { key: true, who: "Alex Kim" });
       await visit(page, e, "/projects");
       ck(`${e}: the initials button shows the name's initials`, (await page.getByTestId("account-button").innerText()).trim() === "AK",
@@ -370,26 +353,35 @@ async function waitFor(url, tries = 150) {
       await ctx.close();
     }
 
-    // 5. search and Enter prefill the Ask dialog; the question is not sent
-    for (const e of ["factory", "sre"]) {
-      const { page, ctx } = await open(e, 1440, { askKey: true });
+    // 5. with a brain, the ask field sends its question to the Second Brain's Ask page (/brain/ask?q=), and
+    // the narrow ask button opens that page. No repo is ready here, so the page keeps q and asks nothing.
+    for (const e of EDITIONS) {
+      let { page, ctx } = await open(e, 1440);
+      await brainReply(page, 200, { configured: true, repos: [] });
       await visit(page, e, expect[e].page);
       const posts = [];
-      page.on("request", (r) => { if (r.method() === "POST" && r.url().includes("/api/agent/chat")) posts.push(r.url()); });
+      page.on("request", (r) => { if (r.method() === "POST" && new URL(r.url()).pathname === "/api/brain/ask") posts.push(r.url()); });
       const search = page.getByTestId("edition-search");
+      await search.press("Enter");
+      await page.waitForTimeout(200);
+      ck(`${e}: Enter on an empty ask field goes nowhere`, new URL(page.url()).pathname === expect[e].page, page.url());
       await search.fill("what changed today");
       await search.press("Enter");
-      const dialog = page.getByRole("dialog", { name: "Ask your data" });
-      ck(`${e}: search and Enter open the Ask dialog`, await dialog.isVisible());
-      ck(`${e}: and clear the field`, (await search.inputValue()) === "");
-      await dialog.locator("textarea").waitFor();
-      ck(`${e}: the question waits in the dialog's field`, (await dialog.locator("textarea").inputValue()) === "what changed today");
-      await page.waitForTimeout(300);
-      ck(`${e}: and is not sent`, posts.length === 0, posts.join(", "));
-      await page.keyboard.press("Escape");
-      ck(`${e}: Escape closes it`, await gone(dialog));
-      await search.press("Enter");
-      ck(`${e}: Enter on an empty field opens nothing`, (await dialog.count()) === 0);
+      await page.waitForURL(/\/brain\/ask/);
+      const u = new URL(page.url());
+      ck(`${e}: Enter in the ask field lands on /brain/ask with the question`,
+         u.pathname === "/brain/ask" && u.searchParams.get("q") === "what changed today", page.url());
+      ck(`${e}: and clears the field`, (await search.inputValue()) === "");
+      await page.waitForLoadState("networkidle");
+      ck(`${e}: with no repo ready, nothing is asked`, posts.length === 0, posts.join(", "));
+      await ctx.close();
+
+      ({ page, ctx } = await open(e, 390));
+      await brainReply(page, 200, { configured: true, repos: [] });
+      await visit(page, e, expect[e].page);
+      await page.getByTestId("edition-search-button").click();
+      await page.waitForURL(/\/brain\/ask/);
+      ck(`${e} 390: the ask button opens /brain/ask`, new URL(page.url()).pathname === "/brain/ask" && !new URL(page.url()).searchParams.has("q"), page.url());
       await ctx.close();
     }
 
@@ -408,7 +400,7 @@ async function waitFor(url, tries = 150) {
       }));
       return { page, ctx };
     };
-    for (const e of ["factory", "sre"]) {
+    for (const e of EDITIONS) {
       const plain = await open(e, 1440);
       await visit(plain.page, e, expect[e].page);
       const plainHeight = await plain.page.getByTestId("edition-header").evaluate((el) => el.getBoundingClientRect().height);
@@ -431,32 +423,11 @@ async function waitFor(url, tries = 150) {
       ({ page, ctx } = await cloudPage(e, 390));
       await visit(page, e, expect[e].page);
       ck(`${e}: narrow, the header has no switcher`, (await page.locator('[data-testid="edition-header"] [data-testid="workspace-switcher"]').count()) === 0);
-      if (e === "sre") {
-        const cell = page.getByTestId("cell-name");
-        await cell.waitFor();
-        ck("sre: the cell name carries a title with the full name", (await cell.getAttribute("title")) === long);
-        ck("sre: it is cut short at 390 wide", await cell.evaluate((el) => el.scrollWidth > el.clientWidth));
-        ck("sre: the edition name is whole", await page.getByTestId("edition-name").evaluate((el) => el.scrollWidth <= el.clientWidth && el.clientWidth > 40));
-      }
       await fits(page, `${e} cloud 390`);
       await page.getByTestId("menu-button").click();
       ck(`${e}: narrow, the switcher is at the top of the menu`, await page.locator('nav[aria-label="Main"] [data-testid="workspace-switcher"]').isVisible());
       ck(`${e}: and keeps no margin of its own`, await page.locator('nav[aria-label="Main"] .ws-wrap').evaluate((el) => getComputedStyle(el).marginBottom === "0px"));
       await shellWords(page, `${e} cloud drawer`);
-      if (e === "sre") await shot(page, "sre-390-long-name.png");
-      await ctx.close();
-    }
-
-    // 7. the platform edition keeps its sidebar
-    for (const w of [1440, 390]) {
-      const { page, ctx } = await open("platform", w);
-      await page.goto(`${base("platform")}/projects`, { waitUntil: "networkidle" });
-      if (w === 1440) {
-        await page.locator(".sidebar").waitFor();
-        ck("platform: the old sidebar is there with Sources", await page.getByRole("link", { name: "Sources", exact: true }).isVisible());
-      }
-      ck(`platform ${w}: no edition header`, (await page.getByTestId("edition-header").count()) === 0);
-      await shot(page, `platform-${w}.png`);
       await ctx.close();
     }
   } finally {

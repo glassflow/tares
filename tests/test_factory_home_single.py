@@ -25,7 +25,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-home-single-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-home-single"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -78,7 +78,7 @@ async def one_person():
     root = {"Authorization": f"Bearer {TOKEN}"}
     async with app.router.lifespan_context(app):
         ck("only local is on the cell", store.only_local_person())
-        fh._cache.clear()
+        fh.clear_cache()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                      headers=root) as cx:
             r = await cx.post("/api/projects", json={"template": "custom", "name": "Solo",
@@ -104,7 +104,7 @@ async def one_person():
 async def team_database():
     from tares import daemon
     # two people on the cell before it starts; no licence anywhere
-    ann_row, bob_row = _people.seed(daemon.DB_PATH, [("Ann", "ann@example.com"),
+    ann_row, bob_row = _people.seed(daemon.DATA_DIR, [("Ann", "ann@example.com"),
                                                       ("Bob", "bob@example.com")])
     app = daemon.make_app()
     store = app.state.store
@@ -116,13 +116,13 @@ async def team_database():
             return await cx.request(method, path, json=body, content=content, params=params or None)
 
     async def home(hdr, **params):
-        fh._cache.clear()
+        fh.clear_cache()
         r = await call(hdr, "GET", "/api/home", **params)
         assert r.status_code == 200, r.text
         return r.json()
 
     async with app.router.lifespan_context(app):
-        ck("no licence on this cell", app.state.host.licence_state()["valid"] is False)
+        ck("no licence on this cell", app.state.deps.licence_state()["valid"] is False)
         ck("the team interface is the single-person one", type(team_mod.get()) is team_mod.SingleTeam)
         ck("two people besides local: this is a team database", not store.only_local_person())
 
@@ -140,10 +140,6 @@ async def team_database():
                                                        "objects": [], "kind": "software_factory"})
         assert r.status_code in (200, 201), r.text
         shop = r.json()["id"]
-        r = await call(root, "POST", "/api/sources", {"name": "claude_code", "connector": "claude_code",
-                                                      "poll": "10s", "config": {"push": True},
-                                                      "project": shop})
-        ck("the claude_code source is made", r.status_code < 300, r.text)
         for who in ("ann", "bob"):
             lines = station_lines(f"s-{who}", f"{who}-build-m1", "Shop")
             r = await call(keys[who], "POST", "/ingest/claude_code",
@@ -200,7 +196,7 @@ async def main():
     await one_person()
     # the daemon reads its database path once, at import: point it at a second file for the team cell
     from tares import daemon
-    daemon.DB_PATH = os.path.join(_TMP, "team.duckdb")
+    daemon.DATA_DIR = os.path.join(_TMP, "team")
     await team_database()
 
 

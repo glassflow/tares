@@ -1,10 +1,13 @@
 """The factory home in one call (TR-729): GET /api/home on a factory cell.
 
-A headline, the open projects, the crew and the Claude plan, worded for
-people, and the one shape of a "waiting for you" item. The helpers the screens import
-(plain_wait, plain_ago, home_item, project_state, project_row, crew_member) are checked here too.
+A headline, how many projects are open (Home lists none, TR-1831), the crew and the Claude plan,
+worded for people, and the one shape of a "waiting for you" item. The helpers the screens import
+(plain_wait, plain_ago, home_item, crew_member) are checked here too.
 
-Run: .venv/bin/python tests/test_factory_home.py
+The cost of a read is counted: home() runs the same statements after 50 more projects. Its time is
+printed, not a gate (TR-1840); --enforce-timing makes the 300 ms p95 a check, on a quiet machine by hand.
+
+Run: .venv/bin/python tests/test_factory_home.py [--enforce-timing]
 """
 import asyncio
 import hashlib
@@ -20,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-home-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-home"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -31,8 +34,9 @@ from fastapi import FastAPI
 
 import tares.mcp_factory as mf
 import tares.mcp_server as m
-from session_helpers import seed_usage
-from tares import claude_usage, factory_api
+from _timing import statements_of, timing
+from session_helpers import seed_usage, wait_usage_ready
+from tares import factory_api
 from tares import factory_home as fh
 from tares import words
 
@@ -139,29 +143,6 @@ def units():
             ok = True
         ck(f"{label} is refused", ok)
 
-    print("== project_state ==")
-    px = {"id": "p1", "status": "active"}
-    ho = None
-    wq = [{"kind": "question", "project": {"id": "p1", "name": "project-x"}}]
-    wp = [{"kind": "prs_to_review", "project": {"id": "p1", "name": "project-x"}}]
-    other = [{"kind": "question", "project": {"id": "p2", "name": "project-y"}}]
-    merged = [tk(1, "done", "merged"), tk(2, "todo", "merged")]
-    mix = [tk(1, "done", "merged"), tk(2, "todo")]
-    busy = [tk(1, "done", "merged"), tk(2, "in_progress", "doing")]
-    st = fh.project_state
-    ck("all merged: ready_to_close, even with something waiting", st(px, merged, ho, wq) == "ready_to_close")
-    ck("no ticket started: not_started, even with something waiting",
-       st(px, [tk(1), tk(2)], ho, wq) == "not_started" and st(px, [], ho, []) == "not_started")
-    ck("merged some, none in progress, a thing waits: waiting_on_you", st(px, mix, ho, wp) == "waiting_on_you")
-    ck("merged some, none in progress, nothing waits: building", st(px, mix, ho, []) == "building")
-    ck("work in progress and a pull request waits: building", st(px, busy, ho, wp) == "building")
-    ck("work in progress and a question waits: waiting_on_you", st(px, busy, ho, wq) == "waiting_on_you")
-    ck("work in progress and a permission waits: waiting_on_you",
-       st(px, busy, ho, [{"kind": "permission", "project": {"id": "p1", "name": "x"}}]) == "waiting_on_you")
-    ck("what waits for another project does not count", st(px, mix, ho, other) == "building"
-       and st(px, busy, ho, other) == "building")
-    ck("a done project is never ready_to_close", st({"id": "p1", "status": "done"}, merged, ho, []) != "ready_to_close")
-
     print("== waiting_items ==")
     saved = list(fh.WAITING_BUILDERS)
     ck("no builders, no items", fh.waiting_items(None, None, now) == [])
@@ -223,7 +204,7 @@ async def main():
                                               headers={"Authorization": f"Bearer {TOKEN}"})
     m._cx = mf._cx = mk
     store = app.state.store
-    fx = factory_api.register(FastAPI(), store, SimpleNamespace(cc_source=lambda: "claude_code", hidden_ids=lambda: set(),
+    fx = factory_api.register(FastAPI(), SimpleNamespace(store=store, cc_source=lambda: "claude_code", hidden_ids=lambda: set(),
                                                                current_person=lambda r: None,
                                                                is_system=lambda r: False))
 
@@ -243,18 +224,15 @@ async def main():
             print("== an empty cell ==")
             h = await get_home(cx)
             ck("no projects, nothing waiting, and a headline that says what to do",
-               h["projects"] == [] and h["waiting_for_you"] == [] and h["waiting_total"] == 0
+               h["project_count"] == 0 and h["waiting_for_you"] == [] and h["waiting_total"] == 0
                and h["headline"] == "No projects yet. Start one and hand it to the crew.", h)
             ck("the crew is not running, the plan unknown",
                h["crew"]["running"] is False and h["crew"]["summary"] == "Not running"
                and h["crew"]["members"] == [] and h["plan"] == {"known": False, "limits": [], "share_text": None, "title": "Your Claude plan"}, h)
             ck("every key of the shape", set(h) == {"edition", "headline", "waiting_for_you", "waiting_total",
-               "projects", "finished_count", "later_count", "crew", "plan", "plan_command", "start", "onboarding",
+               "project_count", "finished_count", "later_count", "crew", "plan", "plan_command", "start", "onboarding",
                "joiner", "now"}, sorted(h))
 
-            r = await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                    "poll": "10s", "config": {"push": True}})
-            ck("the claude_code source is made", r.status_code < 300, r.text)
             h = await get_home(cx)
             ck("a claude_code source with nothing reported yet shows no crew member", h["crew"]["members"] == [], h["crew"])
 
@@ -318,35 +296,11 @@ async def main():
                               headers={"X-Tares-Station": "crew-orchestrator", "X-Tares-Role": "orchestrator"})
             ck("a question on the desk", r.status_code < 300, r.text)
             store.upsert_github_credential("cred-a", "tok-a")
-            claude_usage.clear_week_by_project()   # an empty cell was read above; the week is kept 60 s (TR-1627)
 
             print("== a seeded cell ==")
             h = await get_home(cx)
-            by = {p["name"]: p for p in h["projects"]}
-            ck("only the open projects are listed, the closed one is counted",
-               sorted(by) == ["project-x", "project-y", "project-z"] and h["finished_count"] == 1, sorted(by))
-            ck("ordered by state: building, not started, ready to close",
-               [p["name"] for p in h["projects"]] == ["project-x", "project-y", "project-z"],
-               [p["name"] for p in h["projects"]])
-            x = by["project-x"]
-            ck("project-x is building, with its counts, repo and builder",
-               x["state"] == "building" and x["state_label"] == "Building" and x["goal"] == "Ship the docs site"
-               and x["tickets"] == {"merged": 2, "closed": 0, "queued": 0, "stuck": 0, "total": 4,
-                                  "label": "2 merged of 4"} and x["repos"] == ["docs-site"]
-               and x["builders"] == 1 and x["can_close"] is False, x)
-            ck("its milestone line and its meta line", x["milestone"] == "Now on M2: search"
-               and x["meta"].startswith("1 builder \u00b7 docs-site \u00b7 active ")
-               and x["last_activity"] and x["last_activity_at"], (x["milestone"], x["meta"]))
-            y = by["project-y"]
-            ck("project-y has a spec and tickets but no hand-over: not started",
-               y["state"] == "not_started" and y["state_label"] == "Not started" and y["builders"] == 0
-               and y["milestone"] is None and y["tickets"] == {"merged": 0, "closed": 0, "queued": 0, "stuck": 0, "total": 2,
-                                                         "label": "0 merged of 2"}
-               and y["can_close"] is False, y)
-            z = by["project-z"]
-            ck("project-z is all merged: ready to close and can be closed",
-               z["state"] == "ready_to_close" and z["can_close"] is True and z["milestone"] == "Ready to close"
-               and z["tickets"]["merged"] == 1, z)
+            ck("the open projects are counted, the closed one apart; no project row is built",
+               h["project_count"] == 3 and h["finished_count"] == 1 and "projects" not in h, sorted(h))
 
             c = h["crew"]
             ck("the crew runs, last heard a minute ago", c["running"] is True and c["heard"] == "1 minute ago"
@@ -381,9 +335,6 @@ async def main():
                h["plan"]["share_text"] == "This week: project-x 75%, project-y 25%", h["plan"]["share_text"])
             ck("no forbidden word or dash anywhere in the body", words.offenders_in(h) == [],
                words.offenders_in(h))
-            ck("the page shape is the same on every key", all(set(p) == {"icon", 
-                "id", "name", "goal", "state", "state_label", "milestone", "tickets", "repos", "builders",
-                "last_activity_at", "last_activity", "meta", "can_close"} for p in h["projects"]))
 
             print("== things that wait ==")
             def make(s, f, n):
@@ -404,11 +355,6 @@ async def main():
             ck("the headline says how many and for how long",
                h["headline"] == "The crew is working on 1 ticket. 2 things wait for you, the oldest for 2 days.",
                h["headline"])
-            by = {p["name"]: p for p in h["projects"]}
-            ck("a question for project-x puts it first: waiting on you",
-               by["project-x"]["state"] == "waiting_on_you" and h["projects"][0]["name"] == "project-x", by["project-x"])
-            ck("a waiting pull request does not move a project that was not started",
-               by["project-y"]["state"] == "not_started")
             ck("still clean words", words.offenders_in(h) == [], words.offenders_in(h))
             one = lambda s, f, n: make(s, f, n)[:1]
             fh.WAITING_BUILDERS.append(one)
@@ -459,7 +405,7 @@ async def main():
             fh._cache.clear()
             r = await cx.get("/api/home")
             ck("GET /api/home on a factory cell returns this body", r.status_code == 200
-               and r.json()["edition"] == "factory" and r.json()["projects"][0]["name"] == "project-x"
+               and r.json()["edition"] == "factory" and r.json()["project_count"] == 3
                and set(r.json()) == set(h), r.text[:200])
             a1 = fh.build(store, fx, SimpleNamespace(state=SimpleNamespace(credential={"name": "key-a"})))
             a2 = fh.build(store, fx, SimpleNamespace(state=SimpleNamespace(credential={"name": "key-a"})))
@@ -469,29 +415,36 @@ async def main():
                and o1 is o2 and o1 is not a1)
             await m.create_project("project-late", "Made after the answer was kept")
             ck("a change shows after 5 seconds, not before",
-               len(fh.build(store, fx, None)["projects"]) == 3 and len(fh.home(store, fx, now)["projects"]) == 4)
+               fh.build(store, fx, None)["project_count"] == 3 and fh.home(store, fx, now)["project_count"] == 4)
             for k, (t, v) in list(fh._cache.items()):
                 fh._cache[k] = (t - 6, v)
-            ck("and then it shows", len(fh.build(store, fx, None)["projects"]) == 4)
+            ck("and then it shows", fh.build(store, fx, None)["project_count"] == 4)
 
             print("== the cost of a read ==")
             from tares.store import now_utc
+            before = len(store.list_projects())
+            small = statements_of(store.sessions_db.engine, lambda: fh.home(store, fx, now_utc()))
             for i in range(50):
                 uid = f"uc_load{i:02d}"
-                store.create_project(uid, "custom", f"load-{i:02d}", {}, goal="A project for the timing")
+                store.create_project(uid, f"load-{i:02d}", goal="A project for the timing")
                 store.set_project_kind(uid, "software_factory")
                 for j in range(4):
                     store.create_ticket(uid, "test", f"Task {j}", status="in_progress" if j == 1 else "todo")
             ts_all = [t for p in store.list_projects() for t in store.list_tickets(p["id"])]
             ck("50 more projects and 200 more tickets are seeded", len(ts_all) >= 200, len(ts_all))
+            # the count is the gate (TR-1840): a read that asks once per project grows with the cell
+            big = statements_of(store.sessions_db.engine, lambda: fh.home(store, fx, now_utc()))
+            ck(f"home() runs the same {len(small)} statements over {len(store.list_projects())} projects as over {before}, "
+               "not one more per project", len(big) == len(small) and len(small) > 0,
+               f"{len(small)} then {len(big)}: " + " | ".join(" ".join(x.split())[:120] for x in big[len(small):][:3]))
             took = []
             for _ in range(20):
                 t0 = time.perf_counter()
                 fh.home(store, fx, now_utc())
                 took.append((time.perf_counter() - t0) * 1000)
             p95 = sorted(took)[18]
-            print(f"       home() over 54 projects: p95 {p95:.0f} ms, slowest {max(took):.0f} ms")
-            ck("p95 under 300 ms", p95 < 300, f"{p95:.0f} ms")
+            print(f"       home() over {len(store.list_projects())} projects: p95 {p95:.0f} ms, slowest {max(took):.0f} ms")
+            timing(ck, "p95 under 300 ms", p95 < 300, f"{p95:.0f} ms")
 
 
 async def private_shares():
@@ -500,7 +453,7 @@ async def private_shares():
     import tares.daemon as daemon_mod
     own = os.path.join(_TMP, "private")
     os.makedirs(own, exist_ok=True)
-    daemon_mod.DB_PATH = os.path.join(own, "private.duckdb")
+    daemon_mod.DATA_DIR = os.path.join(own, "private")
     from tares.daemon import make_app
     app = make_app()
     mk = lambda timeout=10: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
@@ -511,8 +464,9 @@ async def private_shares():
         an_hour_ago = datetime.now(timezone.utc) - timedelta(hours=1)
         # 1000 spent this week: 800 on the private project, 200 on what everybody sees
         spent = {"secret": 800, "a": 60, "b": 34, "c": 26, "d": 22, "e": 18, "f": 14, "g": 12, "h": 8}
+        wait_usage_ready(store)   # a seed written while the start-up fill runs is missed by it
         for n, cost in spent.items():
-            store.create_project(f"uc_{n}", "custom", f"project-{n}", {}, goal="A project with a cost")
+            store.create_project(f"uc_{n}", f"project-{n}", goal="A project with a cost")
             store.set_project_kind(f"uc_{n}", "software_factory")
             seed_usage(store, f"s-{n}", f"m-{n}", project=f"uc_{n}", replied_at=an_hour_ago, cost_usd=cost)
         seed_usage(store, "s-own", "m-own", replied_at=an_hour_ago, cost_usd=6)   # "Other sessions"

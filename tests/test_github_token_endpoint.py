@@ -39,7 +39,7 @@ from _env import scrub_os_environ
 scrub_os_environ()
 
 _TMP = tempfile.mkdtemp(prefix="tares-github-token-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "on.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "on")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = ROOT_KEY = "root-secret"
 os.environ["TARES_PUBLIC_URL"] = "https://cell.example.com"
@@ -304,7 +304,7 @@ async def add_pat(cx, token, name="pat"):
 
 
 def projects(store):
-    store.create_project("uc_team", "custom", "Team", {})
+    store.create_project("uc_team", "Team")
     store.set_handover("uc_team", [{"path": "/src/app", "name": "acme/app"}], None, "test",
                        datetime.now(timezone.utc))
     for repo in ("Acme/Lib", "acme/unfollowed", "acme/patonly", "other/site"):
@@ -804,7 +804,7 @@ async def auth_on():
             ann = store.create_person("Ann", "ann@example.com")["id"]
             bob = store.create_person("Bob", "bob@example.com")["id"]
             projects(store)
-            store.create_project("uc_priv", "custom", "Private", {})
+            store.create_project("uc_priv", "Private")
             store.create_ticket("uc_priv", "builder", "private work", repo="acme/secret")
             store.set_project_scope("uc_priv", "private")
             store.add_project_member("uc_priv", ann)
@@ -828,13 +828,13 @@ async def auth_off():
     daemon.AUTH_TOKEN = ""
     # a folder of its own: the session store is a file beside the database, so the first daemon's
     # projects would still be there
-    daemon.DB_PATH = os.path.join(tempfile.mkdtemp(prefix="off-", dir=_TMP), "off.duckdb")
+    daemon.DATA_DIR = os.path.join(tempfile.mkdtemp(prefix="off-", dir=_TMP), "off")
     app = daemon.make_app()
     async with app.router.lifespan_context(app):
         store = app.state.store
         async with client(app, "http://127.0.0.1:8787") as cx:
             projects(store)
-            store.create_project("uc_priv", "custom", "Private", {})
+            store.create_project("uc_priv", "Private")
             store.create_ticket("uc_priv", "builder", "private work", repo="acme/secret")
             store.set_project_scope("uc_priv", "private")
             drop_credentials(store)

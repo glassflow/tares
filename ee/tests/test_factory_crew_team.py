@@ -21,7 +21,7 @@ import licensed   # scrubs the machine's TARES_* settings and puts the repo and 
 licensed.install_test_root()
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-crew-team-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_LICENSE"] = licensed.test_licence()
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-crew-team"
@@ -68,9 +68,6 @@ async def main():
     async with app.router.lifespan_context(app):
         shop = json.loads(await m.create_project("Shop", "Sell things"))["id"]
         async with mk() as cx:
-            await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                "poll": "10s", "config": {"push": True},
-                                                "project": shop})
             # the cell's own credential has a crew-reviewer too (the person local's)
             await cx.post("/ingest/claude_code", content=json.dumps(st_line("rv1", "crew-reviewer", "reviewer")) + "\n",
                           headers={"Content-Type": "application/x-ndjson"})

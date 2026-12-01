@@ -20,7 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-crew-page-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-crew-page"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -30,8 +30,8 @@ import httpx
 
 import tares.mcp_factory as mf
 import tares.mcp_server as m
-from session_helpers import seed_usage
-from tares import claude_usage, factory_home, words
+from session_helpers import seed_usage, wait_usage_ready
+from tares import factory_home, words
 from tares.screens import factory_crew as fc
 
 P = F = 0
@@ -140,8 +140,7 @@ async def main():
         r = await cx.post("/ingest/claude_code", content="\n".join(json.dumps(x) for x in lines) + "\n",
                           headers={"Content-Type": "application/x-ndjson"})
         assert r.status_code < 300, r.text
-        claude_usage.clear_week_by_project()   # the week is kept 60 s (TR-1627): a read after an ingest sees it
-        factory_home.clear_cache()   # and the page 5 s (TR-1630)
+        factory_home.clear_cache()   # the page is kept 5 s (TR-1630)
 
     async def page(cx):
         r = await cx.get("/api/factory/crew")
@@ -380,7 +379,7 @@ async def holes():
     # shared one would carry the first cell's sessions and their times over (TR-1499)
     holes_dir = os.path.join(_TMP, "holes")
     os.makedirs(holes_dir, exist_ok=True)
-    daemon_mod.DB_PATH = os.path.join(holes_dir, "holes.duckdb")
+    daemon_mod.DATA_DIR = os.path.join(holes_dir, "holes")
     from tares.daemon import make_app
     from tares.factory_home import crew_member
     app = make_app()
@@ -430,7 +429,7 @@ async def private_shares():
     import tares.daemon as daemon_mod
     own = os.path.join(_TMP, "private")
     os.makedirs(own, exist_ok=True)
-    daemon_mod.DB_PATH = os.path.join(own, "private.duckdb")
+    daemon_mod.DATA_DIR = os.path.join(own, "private")
     from tares.daemon import make_app
     app = make_app()
     mk = lambda timeout=10: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
@@ -442,8 +441,9 @@ async def private_shares():
         # 1000 spent this week: 800 on the private project, 200 on what everybody sees
         spent = {"secret": 800, "a": 60, "b": 34, "c": 26, "d": 22, "e": 18, "f": 14, "g": 12,
                  "h": 8, "i": 0.6}
+        wait_usage_ready(store)   # a seed written while the start-up fill runs is missed by it
         for n, cost in spent.items():
-            store.create_project(f"uc_{n}", "custom", f"project-{n}", {}, goal="A project with a cost")
+            store.create_project(f"uc_{n}", f"project-{n}", goal="A project with a cost")
             store.set_project_kind(f"uc_{n}", "software_factory")
             seed_usage(store, f"s-{n}", f"m-{n}", project=f"uc_{n}", replied_at=an_hour_ago, cost_usd=cost)
         seed_usage(store, "s-own", "m-own", replied_at=an_hour_ago, cost_usd=5.4)   # "Other sessions"
@@ -496,10 +496,17 @@ async def private_shares():
             # and the list has room for six, so only the 1% line keeps them off
             seed_usage(store, "s-a2", "m-a2", project="uc_a", replied_at=an_hour_ago, cost_usd=10000)
             factory_home.clear_cache()   # written to the store directly, past the page's 5 s (TR-1630)
-            claude_usage.clear_week_by_project()   # and the week's 60 s (TR-1627)
             plan = (await read(key("kbo2", bo))).json()["plan"]
             got = [(x["name"], x["share_text"]) for x in plan["by_project"]]
             ck("a project in view under 1% is left out", got == [("project-a", "99%")], got)
+            # who may not read the page at all (these were in test_factory_crew_cache, TR-1828)
+            token = "nvf_kproj_kproj-secret-for-the-test"
+            store.insert_api_key("kproj", "kproj", "nvf_kproj", hashlib.sha256(token.encode()).hexdigest(),
+                                 ["read"], project="uc_a")
+            r = await cx.get("/api/factory/crew", headers={"Authorization": f"Bearer {token}"})
+            ck("a project key may not read the page", r.status_code == 403, r.status_code)
+            r = await cx.get("/api/factory/crew", headers={"Authorization": "Bearer nope"})
+            ck("nor may an unknown token", r.status_code == 401, r.status_code)
 
 
 def desk(store, text, hours_ago, to=None, project=None, blocking=False, assumptions=(), **more) -> str:
@@ -515,7 +522,7 @@ async def questions_alone(name: str, auth: bool):
     import tares.daemon as daemon_mod
     own = os.path.join(_TMP, name)
     os.makedirs(own, exist_ok=True)
-    daemon_mod.DB_PATH = os.path.join(own, f"{name}.duckdb")
+    daemon_mod.DATA_DIR = os.path.join(own, f"{name}")
     was = daemon_mod.AUTH_TOKEN
     if not auth:
         daemon_mod.AUTH_TOKEN = ""
@@ -553,14 +560,14 @@ async def questions_in_a_team():
     from tares import report
     own = os.path.join(_TMP, "questions")
     os.makedirs(own, exist_ok=True)
-    daemon_mod.DB_PATH = os.path.join(own, "questions.duckdb")
+    daemon_mod.DATA_DIR = os.path.join(own, "questions")
     app = daemon_mod.make_app()
     print("== questions about no project: several people ==")
     async with app.router.lifespan_context(app):
         store = app.state.store
         mia = store.create_person("Mia", "mia@example.com")["id"]
         bo = store.create_person("Bo", "bo@example.com")["id"]
-        store.create_project("uc_x", "software_factory", "project-x", {}, goal="Build X")
+        store.create_project("uc_x", "project-x", goal="Build X")
         store.set_project_kind("uc_x", "software_factory")
         store.set_project_lead("uc_x", mia)
 
@@ -618,7 +625,7 @@ async def questions_in_a_team():
                     ck(f"{who}: no command", "gh pr comment" not in r.text, r.text)
 
                     # what Home and the Report link to on this page is on it
-                    fh._cache.clear()
+                    fh.clear_cache()
                     h = (await cx.get("/api/home", headers=keys[who])).json()
                     homes = {x["href"].split("#desk-")[1] for i in h["waiting_for_you"]
                              for x in i["actions"] if x.get("href", "").startswith("/crew#desk-")}
@@ -651,7 +658,7 @@ async def codex_members():
     import tares.daemon as daemon_mod
     d = os.path.join(_TMP, "codex")
     os.makedirs(d, exist_ok=True)
-    daemon_mod.DB_PATH = os.path.join(d, "codex.duckdb")
+    daemon_mod.DATA_DIR = os.path.join(d, "codex")
     from tares.daemon import make_app
     app = make_app()
     stamps = {"cwd": "/w/crew", "factory_crew": "crew"}

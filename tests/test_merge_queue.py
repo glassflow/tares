@@ -55,7 +55,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-merge-queue-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-merge-queue"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -296,7 +296,7 @@ async def main():
 
     def project(name, autonomy=None, handed=True, review="fakerev", ci="fakeci"):
         uid = "uc_" + name.replace("-", "")
-        store.create_project(uid, "custom", name, {}, goal="A project for the test")
+        store.create_project(uid, name, goal="A project for the test")
         store.set_project_kind(uid, "software_factory")
         if handed:
             store.set_handover(uid, [{"path": "/w/a", "name": name}], autonomy, None, now_utc(),
@@ -1613,25 +1613,36 @@ async def main():
            len([x for x in out.getvalue().splitlines() if x.strip()]) == 1
            and "merge queue does not run" in out.getvalue(), out.getvalue())
 
-        print("== TR-1092: the bounce ladder ==")
+        print("== TR-1092, TR-1847: the bounce ladder, kept on the ticket ==")
         MQ = "merge-queue"
+        NONE = {"count": 0, "reason": "", "step": 0}
 
-        def bounce_review(uid, tid, repo, n, verdict="changes", text="Fix the parser", v=0):
-            """A review round that sends the ticket back (or, with `pass`, one that does not)."""
+        def bounce_review(uid, tid, repo, n, verdict="changes", text="Fix the parser", v=0, by="crew-reviewer"):
+            """A review round, recorded as the review route records it: the round, then what its
+            bounce or pass does (merge_queue.climb)."""
             fs = [{"severity": "high", "file": "a.py", "line": 1, "blocking": True, "text": text}] \
                 if text else []
-            store.add_review(uid, tid, f"https://github.com/{repo}/pull/{n}", sha(n, 50 + v), verdict,
-                             "Ran the tests", "", "crew-reviewer", fs, {}, factory_mod.finding_kind,
-                             now_utc())
+            rv = store.add_review(uid, tid, f"https://github.com/{repo}/pull/{n}", sha(n, 50 + v), verdict,
+                                  "Ran the tests", "", by, fs, {}, factory_mod.finding_kind, now_utc())
+            merge_queue.climb(store, uid, tid, rv["bounce"])
+            return rv
 
-        def back(uid, tid, value="conflict:abc", reason="Conflicts with main"):
-            store.add_ticket_history(tid, uid, "send_back", value, reason, MQ, MQ, now_utc())
+        async def back(uid, tid, kind="conflict", reason="Conflicts with main", v=0):
+            """The queue sends the ticket back (merge_queue.send_back), from review."""
+            store.update_ticket(tid, stage="review")
+            await merge_queue.send_back(store, {"project_uid": uid, "ticket": tid, "head": sha(1, v)}, kind, reason)
+
+        def state(tid):
+            return store.bounce_of(tid)
 
         def ladder_rows(tid):
             return history(tid, "ladder")
 
         def mine(uid):
             return [d for d in store.list_desk("open", uid) if d["asked_by"] == MQ and "come back" in d["question"]]
+
+        def withdrawn(uid):
+            return [d for d in store.list_desk("withdrawn", uid) if d["asked_by"] == MQ and "come back" in d["question"]]
 
         # a ticket that no PR enters: in review and not approved, so the queue never touches it
         def stuck(name, n=1, stage_="review", autonomy="L4-ship"):
@@ -1642,106 +1653,96 @@ async def main():
             return up, tid, repo
 
         up, t, repo = stuck("lad-units")
-        ck("a ticket with no reviews and no history has 0 bounces",
-           merge_queue.bounces(store, t) == 0 and merge_queue.last_bounce_reason(store, t) == ""
-           and merge_queue.ladder_step(store, t) == 0)
-        ck("no ticket, an empty id and an unknown id are 0",
-           merge_queue.bounces(store, None) == 0 and merge_queue.bounces(store, "") == 0
-           and merge_queue.bounces(store, "no-such") == 0 and merge_queue.last_bounce_reason(store, None) == ""
-           and merge_queue.ladder_step(store, "") == 0)
+        ck("a ticket with no reviews and no send-back has no bounce state", state(t) == NONE, state(t))
+        ck("an unknown ticket reads as none", store.bounce_of("no-such") == NONE)
         bounce_review(up, t, repo, 1, "pass", "")
-        ck("a pass is not a bounce", merge_queue.bounces(store, t) == 0)
+        ck("a pass on a ticket with none leaves none", state(t) == NONE, state(t))
         bounce_review(up, t, repo, 1, "changes", "Fix the parser", 1)
         bounce_review(up, t, repo, 1, "block", "Do not touch payments", 2)
-        ck("a changes review and a block each count once", merge_queue.bounces(store, t) == 2)
-        back(up, t, "conflict:", "Conflicts with main")
-        ck("a send_back whose value has no head counts, the first line of the last reason is kept",
-           merge_queue.bounces(store, t) == 3 and merge_queue.last_bounce_reason(store, t) == "Conflicts with main")
-        store.add_ticket_history(t, up, "send_back", None, None, MQ, MQ, now_utc())
-        ck("a send_back with no value and no reason counts too, and the reason is then empty",
-           merge_queue.bounces(store, t) == 4 and merge_queue.last_bounce_reason(store, t) == "")
+        ck("a review asking for changes and a block each bounce once, the blocking finding is the reason",
+           state(t) == {"count": 2, "reason": "Do not touch payments", "step": 0}, state(t))
+        ck("two bounces write no ladder row and no desk item", ladder_rows(t) == [] and mine(up) == [])
+        await back(up, t, "conflict", "Conflicts with main")
+        ck("the queue sending it back is the third: step 3 at once, with its reason",
+           state(t) == {"count": 3, "reason": "Conflicts with main", "step": 3}, state(t))
+        r3 = ladder_rows(t)
+        ck("one ladder row, value 3, by merge-queue, with the last reason, written with the bounce",
+           len(r3) == 1 and r3[0]["value"] == "3" and r3[0]["by"] == MQ and r3[0]["role"] == MQ
+           and r3[0]["reason"] == "Conflicts with main" and mine(up) == [], r3)
+        store.add_ticket_history(t, up, "send_back", "conflict:x", "a row written by hand", MQ, MQ, now_utc())
         store.add_ticket_history(t, up, "merge_queue", "needs_review", "the update changed it", MQ, MQ, now_utc())
         store.add_ticket_history(t, up, "stage", "changes", "x", MQ, MQ, now_utc())
-        ck("the queue's needs_review row and stage rows are not bounces", merge_queue.bounces(store, t) == 4)
-        bounce_review(up, t, repo, 1, "changes", "  Fix the\n   parser \u2014 now  ", 3)
-        ck("the latest bounce's reason is one plain line with no em dash",
-           merge_queue.last_bounce_reason(store, t) == "Fix the parser, now", merge_queue.last_bounce_reason(store, t))
-        bounce_review(up, t, repo, 1, "changes", "x" * 400, 4)
-        ck("a long reason is cut", len(merge_queue.last_bounce_reason(store, t)) == merge_queue.REASON_SHOWN
-           and merge_queue.last_bounce_reason(store, t).endswith("..."))
-        bounce_review(up, t, repo, 1, "block", "", 5)
-        ck("a bounce with no findings has no reason", merge_queue.last_bounce_reason(store, t) == "")
-        store.add_ticket_history(t, up, "ladder", "3", None, MQ, MQ, now_utc())
-        store.add_ticket_history(t, up, "ladder", "x", None, MQ, MQ, now_utc())
-        ck("ladder_step is the highest numeric ladder row", merge_queue.ladder_step(store, t) == 3)
-        store.add_ticket_history(t, up, "ladder", "5", None, MQ, MQ, now_utc())
-        ck("and 5 after the second", merge_queue.ladder_step(store, t) == 5)
+        await tick()
+        await tick()
+        ck("history rows and ticks count nothing: only the writes that bounce it do",
+           state(t)["count"] == 3 and len(ladder_rows(t)) == 1, (state(t), ladder_rows(t)))
+        bounce_review(up, t, repo, 1, "changes", "  Fix the\n   parser — now  ", 3)
+        ck("a fourth bounce adds no row and no item", state(t)["count"] == 4 and len(ladder_rows(t)) == 1
+           and mine(up) == [], (state(t), ladder_rows(t)))
+        ck("its reason, as my_work says it, is one plain line with no em dash",
+           merge_queue._first_line(state(t)["reason"]) == "Fix the parser, now", state(t))
 
-        print("== TR-1092: three send backs of any kind reach the orchestrator ==")
-        up, t, repo = stuck("lad3")
-        bounce_review(up, t, repo, 1, "changes", "Rename the flag")
-        back(up, t, f"conflict:{sha(1)}", "Conflicts with main in a.py")
-        await tick()
-        ck("two bounces write nothing", ladder_rows(t) == [] and mine(up) == [], ladder_rows(t))
-        back(up, t, f"ci_failure:{sha(1)}", "CI is failing on abc1234: test")
-        await tick()
-        r3 = ladder_rows(t)
-        ck("the third writes one ladder row, value 3, by merge-queue, with the last reason",
-           len(r3) == 1 and r3[0]["value"] == "3" and r3[0]["by"] == MQ and r3[0]["role"] == MQ
-           and r3[0]["reason"] == "CI is failing on abc1234: test", r3)
-        await tick()
-        await tick()
-        ck("ticks later add no second row, and no desk item yet", len(ladder_rows(t)) == 1 and mine(up) == [])
-        back(up, t, f"guardrail:{sha(1)}", "Blocked by policy: payments")
-        await tick()
-        ck("a fourth bounce adds nothing", len(ladder_rows(t)) == 1 and mine(up) == [], ladder_rows(t))
-
-        print("== TR-1092: at five, one desk item for the hand-over's person ==")
-        back(up, t, f"ci_failure:{sha(1, 9)}", "CI is failing on abc1239: lint")
-        await tick()
-        rows5 = [x["value"] for x in ladder_rows(t)]
-        d5 = mine(up)
+        print("== TR-1092, TR-1847: at five, one desk item for the hand-over's person ==")
+        await back(up, t, "ci_failure", "CI is failing on abc1239: lint", 9)
         label = factory_mod.label(store.get_ticket(up, t))
-        ck("the fifth writes the 5 row", rows5 == ["3", "5"], rows5)
+        d5 = mine(up)
+        ck("the fifth bounce writes the 5 row", [x["value"] for x in ladder_rows(t)] == ["3", "5"]
+           and state(t) == {"count": 5, "reason": "CI is failing on abc1239: lint", "step": 5}, (ladder_rows(t), state(t)))
         ck("one desk item, the agreed words, not blocking, the ticket on it, to the hand-over's person",
            len(d5) == 1 and d5[0]["question"] == f"{label} has come back 5 times: CI is failing on abc1239: lint. What should happen?"
            and d5[0]["blocking"] is False and d5[0]["tickets"] == [label]
            and d5[0]["to_person_id"] == person["id"] and d5[0]["asked_by"] == MQ, d5)
+        await back(up, t, "conflict", "Conflicts again", 8)
         await tick()
-        await tick()
-        ck("more ticks add no row and no second item", len(ladder_rows(t)) == 2 and len(mine(up)) == 1)
-        back(up, t, f"conflict:{sha(1, 8)}", "Conflicts again")
-        await tick()
-        ck("a sixth bounce adds nothing", len(ladder_rows(t)) == 2 and len(mine(up)) == 1)
+        ck("a sixth bounce adds no row and no second item", state(t)["count"] == 6
+           and len(ladder_rows(t)) == 2 and len(mine(up)) == 1, (state(t), ladder_rows(t)))
+        bounce_review(up, t, repo, 1, "pass", "", 6, by=MQ)
+        ck("the merge queue's own pass (the reviewed changes on a moved base) clears nothing",
+           state(t)["count"] == 6 and state(t)["step"] == 5 and len(mine(up)) == 1, state(t))
+
+        print("== TR-1847: a pass clears it ==")
+        bounce_review(up, t, repo, 1, "pass", "", 7)
+        ck("the reviewer's pass: no count, no reason, step 0", state(t) == NONE, state(t))
+        ck("the step-5 question, still open, is withdrawn: the ticket passed",
+           mine(up) == [] and len(withdrawn(up)) == 1 and withdrawn(up)[0]["reason"] == merge_queue.PASSED,
+           withdrawn(up))
+        ck("the ladder rows stay in the ticket's history", [x["value"] for x in ladder_rows(t)] == ["3", "5"])
+        bounce_review(up, t, repo, 1, "changes", "Broke it again", 8)
+        ck("a later bounce counts from 1", state(t) == {"count": 1, "reason": "Broke it again", "step": 0}, state(t))
+        for i in range(4):
+            await back(up, t, "conflict", f"Conflict {i}", 20 + i)
+        ck("climbing to 5 again writes both rows again and asks again",
+           [x["value"] for x in ladder_rows(t)] == ["3", "5", "3", "5"] and len(mine(up)) == 1
+           and state(t)["step"] == 5, (ladder_rows(t), mine(up)))
         store.close_desk_item(mine(up)[0]["id"], "answered", None, now_utc())
-        await tick()
-        ck("an answered item is not asked again", len(ladder_rows(t)) == 2 and mine(up) == []
-           and len(store.list_desk("answered", up)) == 1)
+        bounce_review(up, t, repo, 1, "pass", "", 9)
+        ck("an answered question is left as it is by the pass", len(store.list_desk("answered", up)) == 1
+           and len(withdrawn(up)) == 1 and state(t) == NONE, (store.list_desk("answered", up), withdrawn(up)))
 
         print("== TR-1092: five at once writes both rows and one item ==")
         up, t, repo = stuck("lad05", stage_="changes")
         for i in range(5):
-            back(up, t, f"conflict:{sha(1, i)}", f"Conflict {i}")
-        await tick()
-        ck("both rows, one item, in a ticket in changes",
-           [x["value"] for x in ladder_rows(t)] == ["3", "5"] and len(mine(up)) == 1)
+            await back(up, t, "conflict", f"Conflict {i}", i)
+        ck("both rows, one item, in a ticket that ends in changes",
+           [x["value"] for x in ladder_rows(t)] == ["3", "5"] and len(mine(up)) == 1
+           and stage(up, t) == "changes", (ladder_rows(t), mine(up)))
+        up6, t6, repo6 = stuck("lad6")
+        for i in range(6):
+            await back(up6, t6, "conflict", f"Again {i}", i)
 
-        print("== TR-1092: an item written before its row is not written twice ==")
+        print("== TR-1092: an item already there is not written twice ==")
         up, t, repo = stuck("ladretry")
-        for i in range(5):
-            back(up, t, f"conflict:{sha(1, i)}", f"Conflict {i}")
         merge_queue._desk_five(store, up, store.get_ticket(up, t), 5, "Conflict 4")
-        ck("the item is there and the 5 row is not", len(mine(up)) == 1 and ladder_rows(t) == [])
-        await tick()
-        ck("the next tick writes the rows and no second item",
-           [x["value"] for x in ladder_rows(t)] == ["3", "5"] and len(mine(up)) == 1, mine(up))
+        for i in range(5):
+            await back(up, t, "conflict", f"Conflict {i}", i)
+        ck("the open item with the same question stands, no second one",
+           len(mine(up)) == 1 and [x["value"] for x in ladder_rows(t)] == ["3", "5"], mine(up))
 
         print("== TR-1092: a hand-over with no person, and bounces with no reason ==")
         up, t, repo = stuck("ladnoone")
         store.set_handover(up, [{"path": "/w/a", "name": "ladnoone"}], "L4-ship", None, now_utc())
         for i in range(5):
             bounce_review(up, t, repo, 1, "changes", "", i)
-        await tick()
         d = mine(up)
         label = factory_mod.label(store.get_ticket(up, t))
         ck("no person: the item has no addressee and the ladder still climbs",
@@ -1751,27 +1752,19 @@ async def main():
            and ladder_rows(t)[0]["reason"] is None, (d, ladder_rows(t)))
 
         print("== TR-1092: who is looked at ==")
-        up, t, repo = stuck("ladstage", stage_="doing")
-        for i in range(5):
-            back(up, t, f"conflict:{sha(1, i)}", "x")
-        await tick()
-        ck("a ticket in doing is left alone", ladder_rows(t) == [] and mine(up) == [])
         up2 = project("ladnocrew", handed=False)
         t2 = ticket(up2, "acme/ladnocrew", "No crew", 1)
         for i in range(5):
-            back(up2, t2, f"conflict:{sha(1, i)}", "x")
-        await tick()
-        ck("a project no crew has is left alone", ladder_rows(t2) == [] and mine(up2) == [])
-
-        repo = "acme/ladmerge"
-        up = project("ladmerge", "L4-ship")
-        t = ticket(up, repo, "Came back three times, then merged", 1, stage="review")
-        for i in range(3):
-            back(up, t, f"conflict:{sha(1, i)}", f"Conflict {i}")
-        reviewed(up, t, repo, 1)
-        await tick()
-        ck("a ticket the queue merges in the tick gets no ladder row, though it had three bounces",
-           stage(up, t) == "merged" and ladder_rows(t) == [] and mine(up) == [], (stage(up, t), ladder_rows(t)))
+            await back(up2, t2, "conflict", "x", i)
+        ck("a project no crew has keeps its count, with no ladder row and no desk item",
+           state(t2)["count"] == 5 and ladder_rows(t2) == [] and mine(up2) == [], (state(t2), ladder_rows(t2)))
+        up2s = project("ladsession", handed=False)
+        store.set_handover(up2s, [], None, None, now_utc(), person_id=person["id"], to="session")
+        t2s = ticket(up2s, "acme/ladsession", "Built in a session", 1)
+        for i in range(5):
+            await back(up2s, t2s, "conflict", "x", i)
+        ck("nor a project one person builds in their own session (TR-1847)",
+           ladder_rows(t2s) == [] and mine(up2s) == [], ladder_rows(t2s))
 
         print("== TR-1092: a return that is the queue's own does not count ==")
         repo = "acme/ladsame"
@@ -1780,17 +1773,18 @@ async def main():
         bounce_review(up, t, repo, 1, "changes", "First round")
         bounce_review(up, t, repo, 1, "changes", "Second round", 1)
         reviewed(up, t, repo, 1)
+        ck("the reviewer's pass after two bounces clears them", state(t) == NONE, state(t))
         h0 = PRS[(repo, 1)]["head"]
         behind(repo, 1, [fl("a.py", BEFORE)], [fl("a.py", HUNK_MOVED)], "later")
         await tick()
         ck("a row waiting on CI after the branch update adds nothing",
-           row(repo, 1)["state"] == "waiting_ci" and merge_queue.bounces(store, t) == 2, merge_queue.bounces(store, t))
+           row(repo, 1)["state"] == "waiting_ci" and state(t) == NONE, state(t))
         new = land(repo, 1)
         CHECKED.add(new)
         await tick()
         mq = [x for x in store.ticket_reviews(t) if x["by"] == MQ]
         ck("Tares's same-changes review of the new head is a pass and is not counted",
-           len(mq) == 1 and mq[0]["verdict"] == "pass" and merge_queue.bounces(store, t) == 2, (mq, merge_queue.bounces(store, t)))
+           len(mq) == 1 and mq[0]["verdict"] == "pass" and state(t) == NONE, (mq, state(t)))
         await tick()
         ck("the pull request merges, and no ladder row was written", stage(up, t) == "merged"
            and ladder_rows(t) == [] and mine(up) == [])
@@ -1805,8 +1799,8 @@ async def main():
         CHECKED.add(land(repo, 1))
         await tick()
         ck("a branch update that needs a new review is not a bounce either",
-           history(t, "merge_queue")[-1]["value"] == "needs_review" and merge_queue.bounces(store, t) == 2
-           and ladder_rows(t) == [], (history(t, "merge_queue"), merge_queue.bounces(store, t)))
+           history(t, "merge_queue")[-1]["value"] == "needs_review" and state(t) == NONE
+           and ladder_rows(t) == [], (history(t, "merge_queue"), state(t)))
         repo = "acme/ladwait"
         up = project("ladwait", "L3-review")
         t = ticket(up, repo, "Waits for a person", 1)
@@ -1815,13 +1809,12 @@ async def main():
         reviewed(up, t, repo, 1)
         await tick()
         ck("a row waiting for approval is not a bounce", row(repo, 1)["state"] == "waiting_approval"
-           and merge_queue.bounces(store, t) == 2 and ladder_rows(t) == [])
+           and state(t) == NONE and ladder_rows(t) == [])
 
-        print("== TR-1092: my_work lists the ones that climbed ==")
+        print("== TR-1092, TR-1847: my_work lists the ones that climbed, from the ticket rows ==")
         up3, t3, repo3 = stuck("lad3only")
         for i in range(3):
-            back(up3, t3, f"conflict:{sha(1, i)}", f"Conflict {i}")
-        await tick()
+            await back(up3, t3, "conflict", f"Conflict {i}", i)
         up0, t0, repo0 = stuck("ladnone")
         async with mk() as cx:
             wk = (await cx.get("/api/crew/my-work")).json()
@@ -1831,16 +1824,18 @@ async def main():
            and all(set(b) == {"project", "ticket", "title", "holder", "stage", "count", "ladder", "reason"}
                    for b in wk["bouncing"]), wk["bouncing"][:1])
         ck("the ticket at six bounces is there at step 5 with its count and last reason",
-           by_proj["lad3"]["count"] == 6 and by_proj["lad3"]["ladder"] == 5
-           and by_proj["lad3"]["reason"] == "Conflicts again" and by_proj["lad3"]["stage"] == "review",
-           by_proj.get("lad3"))
+           by_proj["lad6"]["count"] == 6 and by_proj["lad6"]["ladder"] == 5
+           and by_proj["lad6"]["reason"] == "Again 5" and by_proj["lad6"]["stage"] == "changes",
+           by_proj.get("lad6"))
         ck("the ticket at three bounces is there at step 3",
            by_proj["lad3only"]["count"] == 3 and by_proj["lad3only"]["ladder"] == 3
            and by_proj["lad3only"]["reason"] == "Conflict 2", by_proj.get("lad3only"))
         ck("a ticket in changes with five bounces is there too", by_proj["lad05"]["count"] == 5
            and by_proj["lad05"]["ladder"] == 5 and by_proj["lad05"]["stage"] == "changes", by_proj.get("lad05"))
-        ck("a ticket with no bounces, and tickets with bounces but no ladder row, are not listed",
-           not ({"ladnone", "ladsame", "ladneeds", "ladwait", "ladstage"} & set(by_proj)), sorted(by_proj))
+        ck("a ticket that passed review is not, nor one with no bounces or bounces under 3, "
+           "nor one of a project no crew has",
+           not ({"lad-units", "ladnone", "ladsame", "ladneeds", "ladwait", "ladnocrew", "ladsession"} & set(by_proj)),
+           sorted(by_proj))
         nobody = store.create_person("Nobody", email="nobody@example.com")
         async with mk() as cx:
             nkey = (await cx.post("/api/keys", json={"name": "user:nobody", "scopes": ["admin"],
@@ -1849,10 +1844,15 @@ async def main():
             theirs = (await cx.get("/api/crew/my-work")).json()
         ck("a person with no ticket that bounced gets an empty list, not a missing one",
            theirs.get("bouncing") == [], theirs)
-        store.update_ticket(t3, stage="merged")
+        bounce_review(up3, t3, repo3, 1, "pass", "", 9)
         async with mk() as cx:
             wk = (await cx.get("/api/crew/my-work")).json()
-        ck("a ticket that has merged leaves the list", "lad3only" not in {b["project"] for b in wk["bouncing"]},
+        ck("a ticket that passes review leaves the list at once", "lad3only" not in {b["project"] for b in wk["bouncing"]},
+           [b["project"] for b in wk["bouncing"]])
+        store.update_ticket(t6, stage="merged")
+        async with mk() as cx:
+            wk = (await cx.get("/api/crew/my-work")).json()
+        ck("a ticket that has merged leaves the list", "lad6" not in {b["project"] for b in wk["bouncing"]},
            [b["project"] for b in wk["bouncing"]])
 
         print("== one branch is brought up to date at a time per (repo, base) ==")

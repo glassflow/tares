@@ -26,7 +26,7 @@ import licensed   # scrubs the machine's TARES_* settings and puts the repo and 
 licensed.install_test_root()
 
 _TMP = tempfile.mkdtemp(prefix="tares-route-phase-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_LICENSE"] = licensed.test_licence()
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-route-phase"
@@ -91,7 +91,7 @@ async def main():
                            headers={"Authorization": f"Bearer {TOKEN}"}, timeout=60)
 
     uid = "uc_routephase"
-    store.create_project(uid, "custom", "route-phase", {}, goal="A goal")
+    store.create_project(uid, "route-phase", goal="A goal")
     store.set_project_kind(uid, "software_factory")
     m1 = store.create_milestone(uid, "M1: first", "Done.", [{"check": "open it", "expect": "it loads"}])
     tid = store.create_ticket(uid, "tares", "The ticket", milestone=m1, repo=REPO)

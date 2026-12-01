@@ -320,7 +320,7 @@ class MorningStatus:
     async def send_now(self) -> dict:
         """One report on the saved settings, whether or not it is switched on. It does not count as
         today's: the scheduled one still goes."""
-        cfg = load(self.store)
+        cfg = await asyncio.to_thread(load, self.store)
         if not cfg["timezone"]:
             raise ValueError("save a time zone first")
         self._check_destinations(cfg)
@@ -329,12 +329,18 @@ class MorningStatus:
     async def tick(self, now: datetime | None = None) -> bool:
         """One pass of the timer: sends when due, and says whether it did."""
         now = now or self.clock()
-        with _lock:
-            cfg = load(self.store)
-            if not due(cfg, now):
-                return False
-            cfg["last_sent_date"] = _local(cfg, now).date().isoformat()   # before anything is sent
-            _write(self.store, cfg)
+
+        def claim():
+            with _lock:
+                cfg = load(self.store)
+                if not due(cfg, now):
+                    return None
+                cfg["last_sent_date"] = _local(cfg, now).date().isoformat()   # before anything is sent
+                _write(self.store, cfg)
+                return cfg
+        cfg = await asyncio.to_thread(claim)       # the settings off the event loop (TR-1829)
+        if cfg is None:
+            return False
         await self._send(cfg, now, None)
         return True
 

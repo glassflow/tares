@@ -15,9 +15,9 @@ export interface AllowedGrant {
 
 const enc = encodeURIComponent;
 
-/** The whole home page in one read. A team cell lists `projects` for the view asked (`mine` unless told). */
-export function getHome(projects?: "mine" | "team"): Promise<HomeData> {
-  return request<HomeData>(projects ? `/api/home?projects=${projects}` : "/api/home");
+/** The whole home page in one read. */
+export function getHome(): Promise<HomeData> {
+  return request<HomeData>("/api/home");
 }
 
 /** One row of GET /api/answers (factory_api.answers_list); only what Home reads. */
@@ -89,14 +89,6 @@ export function deskReply(ref: string, words: string, standing: boolean, choice?
 /** Approve the merge the merge queue asks the person for (TR-1450). */
 export function approveMerge(queue: string): Promise<unknown> {
   return request(`/api/factory/merge-queue/${enc(queue)}/approve`, { method: "POST" });
-}
-
-/** Accept a milestone as it is, every ticket merged (TR-1450). */
-export function acceptMilestone(project: string, milestone: string): Promise<unknown> {
-  return request(`/api/projects/${enc(project)}/milestones/${enc(milestone)}/accept`, {
-    method: "POST",
-    body: JSON.stringify({}),
-  });
 }
 
 export function keepForLater(project: string, later = true): Promise<unknown> {

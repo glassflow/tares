@@ -1,25 +1,25 @@
-"""The session store's tables, as SQLAlchemy Core declares them (P-TR-295).
+"""The session store's tables, as SQLAlchemy Core declares them (P-TR-295, Tares 2.0).
 
-These are the five session tables, `settings`, the accounts (`people`, `api_keys`, `project_members`),
-the project tables (`usecases`, `usecase_objects`, `usecase_log`, `docs`, `skills`,
-`shared_skills`, `catalog_sources`, `github_credentials`, `model_usage`), the tickets (`tickets`,
+Every table of the cell: the session tables, `settings`, the accounts (`people`, `api_keys`,
+`project_members`), the projects (`projects`, `project_docs`, `project_skills`, `project_log`,
+`docs`, `shared_skills`, `github_credentials`, `model_usage`), the tickets (`tickets`,
 `ticket_history`, `ticket_numbers`), the milestones, checks and reviews (`milestones`,
 `milestone_check_results`, `milestone_acceptances`, `ticket_checks`, `challenges`, `reviews`,
 `review_findings`, `rule_proposals`) and the decisions, questions and crew tables (`assumptions`,
 `desk_items`, `decisions`, `handovers`, `grants`, `pending_memory`, `crews`, `spec_questions`,
 `signoffs`, `handover_overrides`, `answers`, `waiting_told`) and the merge queue, integration,
 secret and guardrail tables (`merge_queue`, `project_merge_method`, `project_required_checks`,
-`integration_choices`, `integration_connections`, `project_integrations`, `pending_writeback`,
-`project_secrets`, `guardrail_rules`, `guardrail_pairs`) and the repo map and brain tables
-(`repo_maps`, `repo_map_history`, `brain_repos`, `brain_repo_folders`, `brain_repo_updates`,
-`brain_calls`), exactly as they are today in DuckDB and in the state Postgres:
-same names, same columns, same primary keys, and the column types `state_db.state_ddl` gives them on
-Postgres (TEXT, BIGINT, DOUBLE PRECISION, TIMESTAMPTZ). JSON that callers read as text is `Text`.
-A table made by the old DDL and a table made from these declarations are the same table, which is
-how revision 0002 can take over a Postgres database that already has them.
+`integration_choices`, `integration_connections`, `integration_keys`, `project_integrations`,
+`pending_writeback`, `pr_events`, `pull_requests`, `project_secrets`, `guardrail_rules`, `guardrail_pairs`) and the
+repo map and brain tables (`repo_maps`, `repo_map_history`, `brain_repos`, `brain_repo_folders`,
+`brain_repo_updates`, `brain_calls`). The column types are TEXT, BIGINT, DOUBLE PRECISION and
+TIMESTAMPTZ on Postgres; JSON that callers read as text is `Text`.
+
+The revision 0001_baseline makes these tables, column for column and index for index;
+tests/test_baseline.py fails when the two differ.
 
 The Store's session methods (store.py, factory_store.py, claude_usage_store.py) read and write
-these tables, and nothing else does outside `copy.py`, the tests' own seeding, report.py, which
+these tables, and nothing else does outside the tests' own seeding, report.py, which
 owns `report_weeks`, and merge_ledger.py, which owns `merge_records`.
 """
 from __future__ import annotations
@@ -44,6 +44,8 @@ session_stations = Table(
     Column("runtime", Text),   # `codex` for a Codex station's session; empty for Claude Code (TR-1600)
     Column("model", Text),     # the model a Codex station was started on; empty for its account's default
 )
+Index("session_stations_station_seen_at", session_stations.c.station, session_stations.c.seen_at)
+Index("session_stations_project", session_stations.c.project)
 
 # What a session is doing now (store.py)
 session_states = Table(
@@ -131,12 +133,10 @@ session_meters = Table(
 )
 
 # What a session's lines add up to (session_ingest.py): written as each claude_code line is
-# stored, and caught up from DuckDB at start. Station, role, project and state stay in their own
-# tables and are joined by the readers. `lines_complete` says whether `session_lines` holds every
-# line DuckDB holds for the session (TR-1478): false for a new row, set by the reconcile.
-# `lines_origin` (TR-1606) says how that is judged: null (a row counted from the events) compares
-# with DuckDB's count; 'table' (a session born in `session_lines`) is complete when the table and
-# the archive hold `line_count` lines, with no DuckDB read.
+# stored. Station, role, project and state stay in their own tables and are joined by the readers.
+# `lines_complete` says whether `session_lines` and the archive hold the session's `line_count`
+# lines (TR-1478). `lines_origin` (TR-1606) is 'table' for a session born in `session_lines`, and
+# null for a row an older version counted from its event store.
 sessions = Table(
     "sessions", metadata,
     Column("session", Text, primary_key=True),
@@ -152,9 +152,9 @@ sessions = Table(
 )
 Index("sessions_last_line_at", sessions.c.last_line_at)
 
-# The facts the factory reads from a session's lines, written as each line is stored and filled
-# from DuckDB at start (session_ingest.py, TR-1477). One row per tool call, by its tool_use id, so
-# a resumed session that copies old lines, or a fill that runs twice, adds nothing.
+# The facts the factory reads from a session's lines, written as each line is stored
+# (session_ingest.py, TR-1477). One row per tool call, by its tool_use id, so a resumed session
+# that copies old lines, or a batch written twice, adds nothing.
 # A protocol message the crew sent (a SendMessage call whose text starts `[TF:<TYPE>]`).
 session_messages = Table(
     "session_messages", metadata,
@@ -190,11 +190,10 @@ session_commands = Table(
 Index("session_commands_session_at", session_commands.c.session, session_commands.c.at)
 
 # What a person typed, what a session said last, and the files it touched (session_ingest.py,
-# TR-1505): written as each line is stored and filled from DuckDB at start, so the factory's
-# readers do not scan events.
+# TR-1505): written as each line is stored, so the factory's readers do not scan the lines.
 # A turn the person typed: a `user` line that passes `turn_fact`'s filters. The key is (session,
-# line_key) on purpose: a resumed session copies its old lines under a new session id, and the
-# events table keeps both copies, so a read that asks for both sessions lists both. `person` is
+# line_key) on purpose: a resumed session copies its old lines under a new session id, and
+# `session_lines` keeps both copies, so a read that asks for both sessions lists both. `person` is
 # the recording's `tares_person` label (null when it carries none).
 session_turns = Table(
     "session_turns", metadata,
@@ -234,11 +233,9 @@ Index("session_files_session_last_at", session_files.c.session, session_files.c.
 # A claude_code line as it was stored, one row per line, numbered within its session (TR-1478).
 # `seq` comes from `sessions.line_count` in the transaction that adds the line, so it is dense and
 # unique per session: the lines of a batch get `line_count - n + 1 .. line_count` in order. It is
-# the primary key because DuckDB does not deduplicate (a line sent twice is stored twice) and this
-# table mirrors it, so the two counts can be compared. `line_key` names the line (its uuid, else
+# the primary key because a line sent twice is stored twice. `line_key` names the line (its uuid, else
 # a hash of its payload) and is not unique. `render` holds the flags the line's text was built with
-# (`{"include_thinking": ..., "redact": ...}`), and `payload` the JSON text exactly as DuckDB keeps
-# it. The text is not kept: it is rebuilt from the payload with those flags.
+# (`{"include_thinking": ..., "redact": ...}`), and `payload` the line's JSON text. The text is not kept: it is rebuilt from the payload with those flags.
 session_lines = Table(
     "session_lines", metadata,
     Column("session", Text, primary_key=True),
@@ -268,24 +265,6 @@ session_archive_parts = Table(
     Column("key", Text),
     Column("written_at", UTCDateTime),
 )
-
-# The one-time move of recent sessions' lines into the session store (session_move.py, TR-1609): one
-# row per claude_code session DuckDB holds lines for. `state` is pending, verified or failed;
-# `target` is table or archive; `lines_events` is DuckDB's line count, `lines_after` the rows the
-# move wrote, `error` why a move failed. Not in MOVED_TABLES: nothing is copied from DuckDB into it.
-session_moves = Table(
-    "session_moves", metadata,
-    Column("session", Text, primary_key=True),
-    Column("state", Text, nullable=False),
-    Column("target", Text),
-    Column("lines_events", Integer),
-    Column("lines_after", Integer),
-    Column("started_at", UTCDateTime),
-    Column("verified_at", UTCDateTime),
-    Column("error", Text),
-    Column("attempts", Integer),
-)
-Index("session_moves_state", session_moves.c.state)
 
 # The factory's figures of one project in one ISO week (report.py, TR-1666): worked out from the
 # factory's records and `session_usage`, so a report page reads no raw rows. `week` is the week's
@@ -348,23 +327,97 @@ merge_records = Table(
 )
 Index("merge_records_project_merged_at", merge_records.c.project, merge_records.c.merged_at)
 
-# How far a fill from DuckDB has read: one row per fill, by name (session_ingest.py)
-session_ingest_marks = Table(
-    "session_ingest_marks", metadata,
-    Column("name", Text, primary_key=True),
-    Column("at", UTCDateTime),
+# The keys GitHub App webhooks are delivered on (/ingest/<key>), one per App credential (TR-1805,
+# TR-1807): which integration and credential a key belongs to, and the name its events go under
+# (`source`, the 1.x catalog source's name until the catalog goes). The webhook secret stays on the
+# credential.
+integration_keys = Table(
+    "integration_keys", metadata,
+    Column("key", Text, primary_key=True),
+    Column("integration", Text, nullable=False),
+    Column("credential", Text),
+    Column("source", Text),
+    Column("created_at", UTCDateTime),
 )
+Index("integration_keys_credential", integration_keys.c.integration, integration_keys.c.credential)
 
-# One row per table copied from DuckDB by copy.py, so a second start copies nothing
-session_store_copies = Table(
-    "session_store_copies", metadata,
-    Column("table_name", Text, primary_key=True),
-    Column("rows", Integer),
-    Column("copied_at", UTCDateTime),
+# GitHub pull_request events of the last 30 days (TR-1807): what links a ticket in the work to its pull
+# request by its factory/<ref> branch. One row per delivery.
+pr_events = Table(
+    "pr_events", metadata,
+    Column("delivery_id", Text, primary_key=True),
+    Column("repo", Text, nullable=False),
+    Column("number", Integer, nullable=False),
+    Column("branch", Text, nullable=False),
+    Column("action", Text),
+    Column("at", UTCDateTime, nullable=False),
 )
+Index("pr_events_repo_branch", pr_events.c.repo, pr_events.c.branch)
+Index("pr_events_at", pr_events.c.at)
 
-# The instance's settings (store.py get_setting / set_setting), the first table of the move out of
-# DuckDB (TR-1480). `value` is the text the caller stored (often JSON it parses itself).
+# A pull request Tares knows of (TR-1833): one row per pull request, marked with the project and the
+# ticket it belongs to. `repo` is the repo in lower case (the key, as tickets.pr_repo holds it) and
+# `repo_name` as the ticket names it. `state` is open, merged or closed. `review` is the review
+# verdict on `review_head` (approved, changes, pending, none) and `ci` the CI state on `ci_head`
+# (success, failure, pending, none): each counts for the pull request only while its head is `head`.
+# `synced_at` is when the GitHub facts (branch, base, head, state, draft) were last taken, so an older
+# delivery or read never overwrites a newer one. The writers: a ticket's pull request written
+# (store.update_ticket), GitHub's pull_request deliveries, the reviews, the recorded checks of a
+# project on local CI and the merge queue's own reads.
+# What a card on the project page shows (TR-1838), kept by the same writers: the title, author, times,
+# who merged it and the size, taken with the facts (as new as `synced_at`); `state_seen` once GitHub
+# said the state (a link written by hand has none, and its ticket's stage says merged);
+# `review_round`, `review_round_verdict` and `review_round_head` the ticket's standing review round
+# (factory.standing_round: pass, changes or block, on that commit); `read_at` when Tares last read the
+# pull request from GitHub for its ticket and `read_error` why that read failed (NULL when it worked).
+# `in_review_since` is when its ticket last moved to review (TR-1849), what the Reviews page shows the
+# wait from: set by the move (store.add_ticket_history) and when a ticket already in review links the
+# pull request (store.update_ticket); NULL when the ticket never moved to review with a time.
+pull_requests = Table(
+    "pull_requests", metadata,
+    Column("repo", Text, primary_key=True),
+    Column("number", BigInteger, primary_key=True),
+    Column("repo_name", Text),
+    Column("project", Text),
+    Column("ticket", Text),
+    Column("url", Text),
+    Column("branch", Text),
+    Column("base", Text),
+    Column("head", Text),
+    Column("state", Text),
+    Column("draft", Boolean),
+    Column("review", Text),
+    Column("review_head", Text),
+    Column("review_at", UTCDateTime),
+    Column("ci", Text),
+    Column("ci_head", Text),
+    Column("ci_at", UTCDateTime),
+    Column("synced_at", UTCDateTime),
+    Column("linked_at", UTCDateTime),
+    Column("updated_at", UTCDateTime),
+    Column("title", Text),
+    Column("author", Text),
+    Column("created_at", UTCDateTime),
+    Column("merged_at", UTCDateTime),
+    Column("closed_at", UTCDateTime),
+    Column("merged_by", Text),
+    Column("additions", BigInteger),
+    Column("deletions", BigInteger),
+    Column("changed_files", BigInteger),
+    Column("commits", BigInteger),
+    Column("state_seen", Boolean),
+    Column("review_round", Integer),
+    Column("review_round_verdict", Text),
+    Column("review_round_head", Text),
+    Column("read_at", UTCDateTime),
+    Column("read_error", Text),
+    Column("in_review_since", UTCDateTime),
+)
+Index("pull_requests_project_state", pull_requests.c.project, pull_requests.c.state)
+Index("pull_requests_ticket", pull_requests.c.ticket)
+
+# The instance's settings (store.py get_setting / set_setting), the first table moved into the
+# session store (TR-1480). `value` is the text the caller stored (often JSON it parses itself).
 settings = Table(
     "settings", metadata,
     Column("key", Text, primary_key=True),
@@ -404,6 +457,7 @@ api_keys = Table(
     Column("project", Text),
     Column("person_id", Text),
 )
+Index("api_keys_hash", api_keys.c.hash, unique=True)
 
 # Who is on a project besides its lead (store.py add_project_member, TR-1608): reason `manual` (the
 # lead or the system added them), `ticket` (they hold one of its tickets) or `self` (they joined a
@@ -416,22 +470,18 @@ project_members = Table(
     Column("added_at", UTCDateTime),
     Column("reason", Text),
 )
+Index("project_members_person_id", project_members.c.person_id)
 
-# Projects (store.py create_project, TR-1610). The tables and columns predate the rename (use case,
-# recipe): a row here is a project, `recipe` its template. `params`, `setup`, `linear` and
-# `github_issues` are JSON the Store parses, so they are `JSONText`.
-usecases = Table(
-    "usecases", metadata,
+# Projects (store.py create_project, TR-1610). `linear` and `github_issues` are JSON the Store
+# parses, so they are `JSONText`. `kind` is `software_factory` for a project the factory works in.
+projects = Table(
+    "projects", metadata,
     Column("id", Text, primary_key=True),
-    Column("recipe", Text),
     Column("name", Text),
-    Column("params", JSONText),
     Column("status", Text),
     Column("created_at", UTCDateTime),
     Column("updated_at", UTCDateTime),
-    Column("last_error", Text),
     Column("goal", Text),
-    Column("setup", JSONText),
     Column("linear", JSONText),
     Column("github_issues", JSONText),
     Column("kind", Text),
@@ -440,28 +490,37 @@ usecases = Table(
     Column("icon", Text),
 )
 
-# The parts a project uses: kind source, trigger, agent, mcp_server, skill or doc, and the plan key
-# of a template project.
-usecase_objects = Table(
-    "usecase_objects", metadata,
-    Column("usecase_id", Text, primary_key=True),
-    Column("kind", Text, primary_key=True),
-    Column("key", Text, primary_key=True),
-    Column("name", Text),
-    Column("customized", Boolean),
+# The docs a project includes (store.py use_doc, remove_doc): a doc of the cell (`docs.id`) can be
+# in several projects.
+project_docs = Table(
+    "project_docs", metadata,
+    Column("project", Text, primary_key=True),
+    Column("doc", Text, primary_key=True),
     Column("created_at", UTCDateTime),
 )
+Index("project_docs_doc", project_docs.c.doc)
 
-# What happened to a project (create, update, repair), newest first when read
-usecase_log = Table(
-    "usecase_log", metadata,
-    Column("usecase_id", Text),
+# The skills a project uses (store.py use_skill, delete_skill): a skill of the cell
+# (`shared_skills.name`) can be used by several projects.
+project_skills = Table(
+    "project_skills", metadata,
+    Column("project", Text, primary_key=True),
+    Column("skill", Text, primary_key=True),
+    Column("created_at", UTCDateTime),
+)
+Index("project_skills_skill", project_skills.c.skill)
+
+# What happened to a project (created, updated, paused, resumed), newest first when read
+project_log = Table(
+    "project_log", metadata,
+    Column("project", Text),
     Column("logged_at", UTCDateTime),
     Column("action", Text),
     Column("detail", Text),
 )
+Index("project_log_project", project_log.c.project, project_log.c.logged_at)
 
-# Markdown that belongs to the cell, included by projects through usecase_objects (kind doc)
+# Markdown that belongs to the cell, included by projects through project_docs
 docs = Table(
     "docs", metadata,
     Column("id", Text, primary_key=True),
@@ -475,19 +534,7 @@ docs = Table(
     Column("owner", Text),
 )
 
-# The per-project skills from before skills were shared: nothing reads it any more, it moves with
-# the rest so no table is left behind
-skills = Table(
-    "skills", metadata,
-    Column("project", Text, primary_key=True),
-    Column("name", Text, primary_key=True),
-    Column("description", Text),
-    Column("body", Text),
-    Column("created_at", UTCDateTime),
-    Column("updated_at", UTCDateTime),
-)
-
-# Skills that belong to the cell, used by projects through usecase_objects (kind skill)
+# Skills that belong to the cell, used by projects through project_skills
 shared_skills = Table(
     "shared_skills", metadata,
     Column("name", Text, primary_key=True),
@@ -497,22 +544,6 @@ shared_skills = Table(
     Column("created_at", UTCDateTime),
     Column("updated_at", UTCDateTime),
     Column("updated_by", Text),
-)
-
-# The cell's sources. `config` is the connector's settings, JSON the Store parses.
-catalog_sources = Table(
-    "catalog_sources", metadata,
-    Column("name", Text, primary_key=True),
-    Column("type", Text),
-    Column("connector", Text),
-    Column("poll", Text),
-    Column("config", JSONText),
-    Column("paused", Boolean, server_default=false()),
-    Column("created_at", UTCDateTime),
-    Column("updated_at", UTCDateTime),
-    Column("ingest_key", Text),
-    Column("owned_by", Text),
-    Column("customized", Boolean),
 )
 
 # A GitHub token or App stored once and named by sources and MCP servers. `config` is JSON text the
@@ -578,9 +609,20 @@ tickets = Table(
     Column("assignee_raw", Text),
     Column("pr_repo", Text),
     Column("pr_number", BigInteger),
+    # the ticket's bounce state (TR-1847), kept by the writes that bounce it or pass it: how many
+    # times it came back since its last pass (a review asking for changes or blocking, the merge
+    # queue sending it back), the last one's reason, and the ladder step it reached (0, 3 or 5)
+    Column("bounce_count", Integer),
+    Column("bounce_reason", Text),
+    Column("ladder_step", Integer),
 )
-Index("tickets_project", tickets.c.project)
 Index("tickets_pr", tickets.c.pr_repo, tickets.c.pr_number)
+Index("tickets_assignee", tickets.c.assignee_person_id)
+Index("tickets_project_status_stage", tickets.c.project, tickets.c.status, tickets.c.stage)
+Index("tickets_milestone", tickets.c.milestone)
+Index("tickets_holder", tickets.c.holder)
+# the Tickets board sorts a project's tickets by their last change, and finds its newest (TR-1850)
+Index("tickets_project_updated_at", tickets.c.project, tickets.c.updated_at)
 
 # Every change to a ticket's holder or stage (factory_store.py). No key: two lines can be alike
 ticket_history = Table(
@@ -596,6 +638,7 @@ ticket_history = Table(
     Column("person_id", Text),
 )
 Index("ticket_history_ticket", ticket_history.c.ticket)
+Index("ticket_history_project_field_changed_at", ticket_history.c.project, ticket_history.c.field, ticket_history.c.changed_at)
 
 # The last ticket number a project gave out: numbers are never given twice
 ticket_numbers = Table(
@@ -618,7 +661,11 @@ milestones = Table(
     Column("position", Double),
     Column("created_at", UTCDateTime),
     Column("updated_at", UTCDateTime),
+    # when every ticket of the milestone that is not canceled was merged or closed; cleared when
+    # that stops being true. Kept by the ticket writes that can change it (TR-1839)
+    Column("done_at", UTCDateTime),
 )
+Index("milestones_project_position", milestones.c.project, milestones.c.position)
 
 # Every recorded try of a milestone's acceptance check; the latest of an index counts
 milestone_check_results = Table(
@@ -634,6 +681,7 @@ milestone_check_results = Table(
     Column("person_id", Text),
     Column("checked_at", UTCDateTime),
 )
+Index("milestone_check_results_project_milestone", milestone_check_results.c.project, milestone_check_results.c.milestone)
 
 # A person accepted a milestone as it is: one row per milestone
 milestone_acceptances = Table(
@@ -644,6 +692,7 @@ milestone_acceptances = Table(
     Column("person_id", Text),
     Column("accepted_at", UTCDateTime),
 )
+Index("milestone_acceptances_project", milestone_acceptances.c.project)
 
 # The checks a builder ran on a ticket
 ticket_checks = Table(
@@ -660,8 +709,9 @@ ticket_checks = Table(
     Column("checked_at", UTCDateTime),
     Column("person_id", Text),
 )
+Index("ticket_checks_ticket_checked_at", ticket_checks.c.ticket, ticket_checks.c.checked_at)
 
-# The challenger's lines, copied from the events as they arrive and looked up by branch
+# The challenger's lines, kept as they arrive and looked up by branch
 challenges = Table(
     "challenges", metadata,
     Column("source", Text, primary_key=True),
@@ -692,6 +742,7 @@ reviews = Table(
     Column("reviewed_at", UTCDateTime),
     Column("person_id", Text),
 )
+Index("reviews_project_ticket_round", reviews.c.project, reviews.c.ticket, reviews.c.round)
 
 review_findings = Table(
     "review_findings", metadata,
@@ -710,6 +761,8 @@ review_findings = Table(
     Column("fixed_in", Text),
     Column("found_at", UTCDateTime),
 )
+Index("review_findings_project_state", review_findings.c.project, review_findings.c.state)
+Index("review_findings_ticket", review_findings.c.ticket)
 
 # A rule offered because a mistake came back; `tickets` is [ticket label]
 rule_proposals = Table(
@@ -746,6 +799,7 @@ assumptions = Table(
     Column("decided_at", UTCDateTime),
     Column("person_id", Text),
 )
+Index("assumptions_state_project", assumptions.c.state, assumptions.c.project)
 
 # The desk: the questions waiting for a person
 desk_items = Table(
@@ -771,7 +825,12 @@ desk_items = Table(
     Column("command", Text),
     Column("person_id", Text),
     Column("to_person_id", Text),
+    # the crew whose station asked, and that crew's person, written when it is asked (TR-1835):
+    # the waiting list's "From ..." reads them, never the Crew page's roll-up
+    Column("crew_id", Text),
+    Column("crew_person_id", Text),
 )
+Index("desk_items_state_project", desk_items.c.state, desk_items.c.project)
 
 # The person's answers, in their words
 decisions = Table(
@@ -792,8 +851,9 @@ decisions = Table(
     Column("via", Text),
     Column("person_id", Text),
 )
+Index("decisions_project_decided_at", decisions.c.project, decisions.c.decided_at)
 
-# A project handed to the crew, and what became of it; `repos` is [{path, name}]
+# A project handed to the crew or to one session, and what became of it; `repos` is [{path, name}]
 handovers = Table(
     "handovers", metadata,
     Column("project", Text, primary_key=True),
@@ -817,6 +877,9 @@ handovers = Table(
     Column("override_reason", Text),
     Column("override_at", UTCDateTime),
     Column("override_person_id", Text),
+    # who got the project (TR-1847): `crew` (hand_over) or `session` (one person's own session,
+    # `tares factory session`); the crew's routes and the merge queue keep only the crew's
+    Column("handed_to", Text),
 )
 
 # Standing permissions; `areas` and `consents` are lists. `needs_lead` keeps the default the old DDL
@@ -835,6 +898,7 @@ grants = Table(
     Column("state", Text),
     Column("needs_lead", Boolean, server_default=false()),
 )
+Index("grants_project", grants.c.project)
 
 # Memory lines that could not be written yet; `scope` is a project or `global`
 pending_memory = Table(
@@ -876,6 +940,7 @@ spec_questions = Table(
     Column("state", Text),
     Column("via", Text),
 )
+Index("spec_questions_state", spec_questions.c.state)
 
 # Repo owners' sign-offs. Nothing reads or writes them any more; the rows are kept
 signoffs = Table(
@@ -1056,6 +1121,7 @@ merge_queue = Table(
     Column("unknown_ticks", Integer),
 )
 Index("idx_merge_queue_repo", merge_queue.c.repo, merge_queue.c.base)
+Index("merge_queue_project_uid_state", merge_queue.c.project_uid, merge_queue.c.state)
 
 # How a project's pull requests are merged: squash, merge or rebase. No row means squash.
 project_merge_method = Table(
@@ -1159,21 +1225,3 @@ brain_calls = Table(
     Column("via", Text),
 )
 
-# The tables that live in the session store and no longer in DuckDB, in the order copy_from_duckdb
-# moves them. A table here is created by its Alembic revision, taken over in place on Postgres,
-# copied from DuckDB and verified on SQLite, and left out of the old DDL, its ALTERs and
-# `state_db.move`. Moving a table means adding it here and a revision that takes it over.
-MOVED_TABLES = (session_stations, session_states, project_sessions, session_usage, session_meters,
-                settings, people, api_keys, project_members, usecases, usecase_objects, usecase_log,
-                docs, skills, shared_skills, catalog_sources, github_credentials, model_usage,
-                tickets, ticket_history, ticket_numbers,
-                milestones, milestone_check_results, milestone_acceptances, ticket_checks,
-                challenges, reviews, review_findings, rule_proposals,
-                assumptions, desk_items, decisions, handovers, grants, pending_memory, crews,
-                spec_questions, signoffs, handover_overrides, answers, waiting_told,
-                guardrail_rules, guardrail_pairs, integration_choices, integration_connections,
-                project_integrations, pending_writeback, project_secrets, project_required_checks,
-                merge_queue, project_merge_method,
-                repo_maps, repo_map_history, brain_repos, brain_repo_folders, brain_repo_updates,
-                brain_calls)
-MOVED_TABLE_NAMES = frozenset(t.name for t in MOVED_TABLES)
