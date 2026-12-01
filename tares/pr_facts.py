@@ -20,7 +20,7 @@ import httpx
 
 from . import factory_github as gh
 from .envelope import now_utc
-from .factory_store import PR_UNANSWERED
+from .factory_store import PR_UNANSWERED, PR_UNREADABLE
 
 BATCH = 40                                  # pull requests in one query
 PASS_MOST = 300                             # a pass asks for no more than this many
@@ -31,7 +31,7 @@ MERGE_COMMIT_LATE = timedelta(hours=1)      # how long a merged one is asked aga
 FILES_MOST = 1000                           # of one pull request
 WAKE_MOST = 300                             # seconds between passes, at most
 PATH_BYTES = 2600                           # repo and path together: Postgres indexes about 2700
-UNREADABLE = "the cell cannot read this repository"   # starts the error of such a repository
+UNREADABLE = PR_UNREADABLE                  # starts the error of a repository the cell cannot read
 
 _FIELDS = """url state isDraft title createdAt updatedAt mergedAt closedAt
   author { __typename login } mergedBy { __typename login }

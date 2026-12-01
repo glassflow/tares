@@ -33,6 +33,7 @@ from .session_store.tables import sessions as sessions_table
 from .session_store.tables import pr_events as pr_events_table
 from .session_store.tables import pull_requests as prs_table
 from .session_store.tables import pull_request_files as pr_files_table
+from .session_store.tables import pull_request_reads as pr_reads_table
 from .session_store.tables import projects as projects_table
 from .session_store.tables import integration_keys as integration_keys_table
 from .session_store.tables import ticket_history as history_table
@@ -166,6 +167,7 @@ BOUNCE_LADDER = (3, 5)
 BOUNCE_REASON_KEPT = 2000
 MERGE_QUEUE_BY = "merge-queue"
 PR_UNANSWERED = "GitHub did not answer for"     # starts the error of a pull request it did not answer
+PR_UNREADABLE = "the cell cannot read this repository"   # starts the error of a repository GitHub refused
 IN_CHUNK = 500      # most values in one IN list: a first pass names every pull request at once
 NAMED_PAGE = 1000   # most rows one read of the rounds or the queue returns: a first pass pages through
 
@@ -4394,7 +4396,30 @@ class FactoryStore:
             conn.execute(delete(f).where(f.c.repo == repo, f.c.number == number))
             if files:
                 conn.execute(insert(f), [{**x, "repo": repo, "number": number} for x in files])
+            self._pr_reads_note(conn, repo, [number], read_at=at or read_at)
         return True
+
+    @staticmethod
+    def _pr_reads_note(conn, repo: str, numbers: list[int], read_at=None, refused_at=None) -> None:
+        """Keep, for the project of each of these pull requests and their repository, the last time a
+        read worked and the last time GitHub refused the repository (pull_request_reads: what the
+        Report says of the reads, from a handful of rows). Only ever later."""
+        p, r = prs_table, pr_reads_table
+        for project, name in conn.execute(
+                select(p.c.project, func.max(p.c.repo_name)).where(
+                    p.c.repo == repo, p.c.number.in_(list(numbers)), p.c.project.is_not(None))
+                .group_by(p.c.project)).all():
+            have = conn.execute(select(r.c.read_at, r.c.refused_at).where(
+                r.c.project == project, r.c.repo == repo)).first()
+            values = {"repo_name": name}
+            for column, at in (("read_at", read_at), ("refused_at", refused_at)):
+                before = have[0 if column == "read_at" else 1] if have else None
+                if at is not None and (before is None or at > before):
+                    values[column] = at
+            if have:
+                conn.execute(update(r).where(r.c.project == project, r.c.repo == repo).values(values))
+            else:
+                conn.execute(insert(r).values(project=project, repo=repo, **values))
 
     def pr_facts_failed(self, repo: str, numbers: list[int], error: str, at) -> None:
         """These pull requests could not be read at `at`, and why. Their facts and files stay."""
@@ -4402,6 +4427,8 @@ class FactoryStore:
         with self._swrite, self.sessions_db.begin() as conn:
             conn.execute(update(p).where(p.c.repo == repo, p.c.number.in_(list(numbers))).values(
                 facts_at=at, facts_error=str(error)[:500]))
+            if str(error).startswith(PR_UNREADABLE):
+                self._pr_reads_note(conn, repo, numbers, refused_at=at)
 
     # ── the background pull request sync (TR-1848) ────────────────────────────
     # What the sync reads to choose its projects and, for each, the pull requests it refreshes and

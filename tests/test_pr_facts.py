@@ -41,7 +41,7 @@ import httpx
 from sqlalchemy import event, insert, select, update
 
 from tares import daemon, factory_github, factory_store, pr_facts, report
-from tares.session_store.tables import pull_request_files, pull_requests
+from tares.session_store.tables import pull_request_files, pull_request_reads, pull_requests
 
 P = F = 0
 
@@ -147,6 +147,13 @@ def add_rows(store, *rows):
              **{c: r.get(c) for c in COLUMNS},
              "state": r.get("state", "open"), "updated_at": r.get("updated_at", T0)}
             for r in rows])
+
+
+def add_reads(store, *rows):
+    """Rows of pull_request_reads, as the pass keeps them: (project, repo, repo_name, read_at, refused_at)."""
+    with store.sessions_db.begin() as conn:
+        conn.execute(insert(pull_request_reads), [
+            dict(zip(("project", "repo", "repo_name", "read_at", "refused_at"), r)) for r in rows])
 
 
 def row(store, number, repo=REPO):
@@ -1004,6 +1011,12 @@ async def figures():
                facts_error="GitHub has no pull request #11 in org/four"),
             pr(12, monday(0), project_=unread, repo="org/new", state_seen=None),
             pr(13, monday(3), monday(2), project_=only, repo="org/only", facts_at=read))
+        add_reads(store,
+                  (a, "org/one", "org/one", later, None),
+                  (a, "org/two", "Org/Two", None, latest),                  # refused, never read
+                  (a, "org/three", "org/three", later, read),               # refused, read since
+                  (b, "org/b", "org/b", read, None),
+                  (only, "org/only", "org/only", read, None))
         sent = []
 
         def refuse(request):
@@ -1050,6 +1063,67 @@ async def figures():
            (before.get("prs_merged"), before.get("merged")) == (1, 0) and d["prs_merged"] == 0,
            (d.get("prs_merged"), d.get("previous")))
         ck("a page load calls GitHub for nothing", sent == [], sent)
+
+        # the pass keeps, per project and repository, the last read and the last refusal (F5)
+        k = project(store, "uc_kept")
+        add_rows(store, pr(21, monday(0), project_=k, repo="org/kept", repo_name="Org/Kept"),
+                 pr(22, monday(0), project_=k, repo="org/kept", repo_name="Org/Kept"),
+                 pr(23, monday(0), repo="org/none", project_=None))
+
+        def kept():
+            q = pull_request_reads
+            with store.sessions_db.read() as conn:
+                return [tuple(x) for x in conn.execute(select(q.c.project, q.c.repo, q.c.repo_name, q.c.read_at,
+                                                              q.c.refused_at).order_by(q.c.project, q.c.repo))
+                        if x[0] == k or x[1] == "org/none"]
+
+        store.pr_facts_failed("org/kept", [21, 22], f"{pr_facts.UNREADABLE}: GitHub answered 404", T0)
+        ck("a refusal is kept for the project and repository, once, as GitHub names it",
+           kept() == [(k, "org/kept", "Org/Kept", None, T0)], kept())
+        store.pr_facts_failed("org/kept", [21], "GitHub has no pull request #21", T0 + HOUR)
+        ck("a failure that is no refusal keeps nothing", kept() == [(k, "org/kept", "Org/Kept", None, T0)], kept())
+        store.pr_facts_write("org/kept", 21, facts("open", at=T0), [], True, T0 + 2 * HOUR)
+        ck("a read that works is kept beside the refusal",
+           kept() == [(k, "org/kept", "Org/Kept", T0 + 2 * HOUR, T0)], kept())
+        store.pr_facts_write("org/kept", 22, facts("open", at=T0), [], True, T0 + HOUR)
+        store.pr_facts_failed("org/kept", [22], f"{pr_facts.UNREADABLE}: GitHub answered 404", T0 - HOUR)
+        ck("each only ever moves later",
+           kept() == [(k, "org/kept", "Org/Kept", T0 + 2 * HOUR, T0)], kept())
+        store.pr_facts_failed("org/none", [23], f"{pr_facts.UNREADABLE}: GitHub answered 404", T0)
+        ck("a pull request of no project keeps none", all(x[0] == k for x in kept()), kept())
+        got_k = await page(f"project:{k}")
+        ck("and the page says it: read, and the repository the cell cannot read until a read since",
+           got_k.get("pr_facts") == {"read_at": (T0 + 2 * HOUR).isoformat(), "unreadable": []}, got_k.get("pr_facts"))
+
+        # the page reads the rows of its range, not every pull request a project ever had (F5)
+        add_rows(store,
+                 pr(14, monday(30), monday(30), facts_at=read),
+                 pr(15, monday(31), monday(29), facts_at=read),
+                 pr(16, monday(33), state="closed", facts_at=read),
+                 pr(17, monday(0), project_=b, repo="org/b", facts_at=read))
+        with statements(store) as seen:
+            again = await page(f"project:{a}")
+        mine = [t for t, _ in seen if " FROM pull_requests" in t and " pull_requests.project IN" in t]
+        where = mine[0] if len(mine) == 1 else ""
+        ck("old pull requests change none of its figures",
+           again["sections"]["delivered"] == got["sections"]["delivered"]
+           and again.get("pr_facts") == got.get("pr_facts"),
+           (again["sections"]["delivered"], got["sections"]["delivered"]))
+        ck("one statement reads the pull request table, and its WHERE bounds the rows by what the page shows",
+           len(mine) == 1 and where.count("pull_requests.project IN") == 3
+           and all(x in where for x in ("pull_requests.merged_at >=", "pull_requests.merged_at <",
+                                        "pull_requests.created_at >=", "pull_requests.state =")),
+           mine)
+        ck("what it says of the reads comes from the table the pass keeps, and not from the pull requests",
+           not any("facts_at" in t or "facts_error" in t for t in mine)
+           and any(" FROM pull_request_reads " in t for t, _ in seen), mine)
+        if store.sessions_db.engine.dialect.name == "sqlite":
+            text_, params = next((t, p_) for t, p_ in seen if t in mine)
+            with store.sessions_db.read() as conn:
+                plan = " ".join(str(x[3]) for x in conn.exec_driver_sql("EXPLAIN QUERY PLAN " + text_, params))
+            ck("and every part of that filter uses an index, so the table is never scanned whole",
+               "SCAN pull_requests" not in plan and "pull_requests_project_merged" in plan
+               and "pull_requests_project_created" in plan and "pull_requests_project_state" in plan, plan)
     factory_github._transport = real
 
 

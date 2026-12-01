@@ -264,8 +264,10 @@ BUDGET: dict = {
     "tickets": (10, 10),
     "tickets_list": (10, 10),
     "reviews": (10, 10),
-    # TR-1679: one more statement, the pull request figures of the scope, grouped by repository
-    "report": (13, 17),
+    # TR-1679: two more statements, the pull request figures of the scope (the rows of the range, one
+    # statement, each part served by an index) and the per-repository reads the pass keeps (a row per
+    # project and repository)
+    "report": (14, 18),
     # TR-1856: the Crew tab reads the crews and people, never the stations; one crew opened reads its
     # stations' newest sessions by index; the Rules tab reads the open proposals. TR-1858: no standup line,
     # so no ticket history, tickets, milestones, hand-overs or desk (14 before)
@@ -317,10 +319,10 @@ BUDGET: dict = {
     "slack_signing_secret": (2, 2),
     "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
-    "report_plain": (13, 17),
+    "report_plain": (14, 18),
     # TR-1845: "mine" reads the project members instead of every ticket of the cell, and the
     # report then reads its own projects' tickets (12 before, served from that walk)
-    "report_mine": (14, 18),
+    "report_mine": (15, 19),
     "factory_integrations": (4, 4),
     "crew_context_asks": (4, 4),
     "crew_settings": (2, 2),

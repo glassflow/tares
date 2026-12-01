@@ -426,6 +426,11 @@ pull_requests = Table(
 )
 Index("pull_requests_project_state", pull_requests.c.project, pull_requests.c.state)
 Index("pull_requests_ticket", pull_requests.c.ticket)
+# the Report reads a project's pull requests by when they merged, were opened or are open now
+# (report.pr_figures), and the facts pass orders what is due by when it was last read (TR-1679)
+Index("pull_requests_project_merged", pull_requests.c.project, pull_requests.c.merged_at)
+Index("pull_requests_project_created", pull_requests.c.project, pull_requests.c.created_at)
+Index("pull_requests_facts_at", pull_requests.c.facts_at)
 
 # The files of a pull request as GitHub counted them (TR-1679): a path with the lines it added and
 # removed, and `change` (added, deleted, modified, renamed, copied, changed). Keyed like
@@ -438,6 +443,20 @@ pull_request_files = Table(
     Column("additions", BigInteger),
     Column("deletions", BigInteger),
     Column("change", Text),
+)
+
+# What the facts pass last did to each repository of a project (TR-1679), kept by the pass as it reads,
+# so the Report says when facts were last read and which repositories the cell cannot read from a
+# handful of rows, never from the pull request table: `read_at` the last read that worked,
+# `refused_at` the last time GitHub refused the repository (the cell cannot read it), `repo_name`
+# as GitHub names it.
+pull_request_reads = Table(
+    "pull_request_reads", metadata,
+    Column("project", Text, primary_key=True),
+    Column("repo", Text, primary_key=True),
+    Column("repo_name", Text),
+    Column("read_at", UTCDateTime),
+    Column("refused_at", UTCDateTime),
 )
 
 # The instance's settings (store.py get_setting / set_setting), the first table moved into the
