@@ -578,6 +578,13 @@ def planned_runtime(client: TaresClient) -> str:
     return ""
 
 
+def refuse_codex_on_windows(client: TaresClient, platform: str | None = None) -> None:
+    """Dies on Windows for a crew on Codex (planned_runtime), before anything of a station is written (TR-1852).
+    Asks Tares nothing off Windows. `platform` is for tests ("win32")."""
+    if cx.on_windows(platform) and planned_runtime(client) == cx.RUNTIME:
+        cx.refuse_windows(platform)
+
+
 def check_runtime(paths: CrewPaths, station: str, spec: dict) -> None:
     """A crew stays on the runtime it was started on: a conversation of one cannot be carried on by another,
     and its stations would be half one and half the other. Dies when the spec is for another runtime."""
@@ -928,9 +935,10 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
 
     A launch for the Codex runtime starts the station's own app-server instead (tares.crew.codex.start) and
     hands it the prompt as a turn, on the conversation `resume` names or on a new one. No `claude` is looked
-    for."""
+    for. On Windows it is refused before the station's launch copy, settings or grants are written."""
     paths = client.paths
     check_model(model, station)
+    refuse_codex_on_windows(client, platform)
     # The grants it starts with, read before its settings are written: one that lands in between costs
     # an extra restart from the watch, never a missed grant. Unreadable: no fingerprint, nothing to compare.
     grants = gsum = ""

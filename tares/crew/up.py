@@ -671,9 +671,12 @@ class Up:
             self.add_grant(words)
 
 
-def start_stations(client: TaresClient, env: dict, roles: list, claude: str | None = None) -> int:
+def start_stations(client: TaresClient, env: dict, roles: list, claude: str | None = None,
+                   platform: str | None = None) -> int:
     """Start the crew's stations, the orchestrator first so the others can check in with it. A station that
-    already runs is left alone. FACTORY_PAUSE seconds (default 5) pass after the orchestrator starts."""
+    already runs is left alone. FACTORY_PAUSE seconds (default 5) pass after the orchestrator starts.
+    `platform` is for tests ("win32"): a crew on Codex is refused on Windows before anything is written."""
+    from . import codex as cx
     from . import launch
     from .proc import is_alive
     from .locks import station_lock
@@ -686,6 +689,7 @@ def start_stations(client: TaresClient, env: dict, roles: list, claude: str | No
     # may write. A station on Claude Code runs in the crew home, as before.
     cwd = paths.raw
     if planned_runtime(client) == CODEX:
+        cx.refuse_windows(platform)   # before its folder and its first station's lock (TR-1852)
         paths.worktrees_dir.mkdir(parents=True, exist_ok=True)
         cwd = str(paths.worktrees_dir)
     ordered = [r for r in roles if r == "orchestrator"][:1] + [r for r in roles if r != "orchestrator"]
@@ -710,15 +714,15 @@ def start_stations(client: TaresClient, env: dict, roles: list, claude: str | No
     return 0
 
 
-def cmd_crew_up(argv: list, env: dict) -> int:
+def cmd_crew_up(argv: list, env: dict, platform: str | None = None) -> int:
     """With `--json` (TR-1283) the run is silent and ends with one result document on stdout. A program cannot
     answer the questions, so `--json` needs `--yes`, and settings that still need an answer are refused
-    (`setup_needed`) rather than taken at their recommended value."""
+    (`setup_needed`) rather than taken at their recommended value. `platform` is for tests ("win32")."""
     def body(args: list) -> int:
         if jsonrun.FLAG in argv:
             if not any(a in ("--yes", "-y") for a in args[2:]):
                 raise UsageError(f"usage: {ME} crew up --json --yes [--no-watch] [role...]  (a program cannot answer the setup questions)")
-        return _crew_up(args, env, json_mode=jsonrun.FLAG in argv)
+        return _crew_up(args, env, json_mode=jsonrun.FLAG in argv, platform=platform)
 
     def text_fail(e: CrewError) -> None:
         _err(e.line + "\n")
@@ -731,11 +735,13 @@ def entry_crew_up(argv: list, env: dict) -> int:
     return cmd_crew_up(argv, env)
 
 
-def codex_ready(env: dict) -> str:
+def codex_ready(env: dict, platform: str | None = None) -> str:
     """What a crew on Codex needs on this machine before a station is started, checked once at the start of
-    `crew up` so a missing piece stops here and not halfway: the `codex` program, a version stations start on,
-    and the person's login file. Returns the version. Dies (CrewError) with what is missing."""
+    `crew up` so a missing piece stops here and not halfway: a platform it runs on (not Windows, TR-1852), the
+    `codex` program, a version stations start on, and the person's login file. Returns the version. Dies
+    (CrewError) with what is missing. `platform` is for tests ("win32")."""
     from . import codex as cx
+    cx.refuse_windows(platform)
     version = cx.check_version(cx.codex_version(cx.codex_bin(env)), lambda text: _err(f"  note: {text}\n"))
     login = cx.person_login(env)
     if not login.is_file():
@@ -744,7 +750,7 @@ def codex_ready(env: dict) -> str:
     return version
 
 
-def _crew_up(argv: list, env: dict, json_mode: bool = False) -> int:
+def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | None = None) -> int:
     from . import proc
     from .codex import RUNTIME as CODEX
     # bash looks for claude before it does anything else. A machine without it may still start a crew on
@@ -754,12 +760,14 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False) -> int:
     except CrewError as e:
         claude, no_claude = "", e
     up = Up(env)
-    runtime = None
-    if no_claude is not None:
-        runtime = proc.planned_runtime(up.client)
-        if runtime != CODEX:
-            raise no_claude
+    on_codex = proc.planned_runtime(up.client) == CODEX
+    if no_claude is not None and not on_codex:
+        raise no_claude
     state.crew_name(up.paths)                      # a name that is not valid stops here, not halfway
+    # A crew on Codex is checked before anything is written or asked: on Windows, or with no codex or no login,
+    # no crew home, key, settings or station file is made and no setup question is put (TR-1852).
+    if on_codex:
+        codex_ready(env, platform)
     c = up.client
     c.prime()
     roles: list = []
@@ -774,7 +782,6 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False) -> int:
     c.need_capability("integrations")
     c.need_capability("merge_queue")
     c.require_mcp()
-    on_codex = (proc.planned_runtime(c) if runtime is None else runtime) == CODEX
     up.codex = on_codex
     # No challenger runs on a Codex crew (TR-1853): a team that requires one stops the crew here, before a
     # question is asked or a station started; a person's own setting is said once, before the stations start.
@@ -787,9 +794,7 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False) -> int:
                                    f"then run crew up --json --yes again")
     # What follows of Claude Code's (a plugin of the same name installed for it, its trust of the crew home,
     # its language servers) is not asked of a crew on Codex, which loads nothing of Claude Code's.
-    if on_codex:
-        codex_ready(env)
-    else:
+    if not on_codex:
         my_version = kit_version(up.kit)
         clash = installed_tares(env, my_version)
         if clash:
@@ -808,7 +813,7 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False) -> int:
         roles = c.crew_roles()
     if challenger_note:
         up.say(challenger_note)
-    code = start_stations(c, env, roles, claude or None)
+    code = start_stations(c, env, roles, claude or None, platform)
     if code:
         return code
     if watch:

@@ -39,6 +39,7 @@ test_crew_codex_planning
 test_crew_codex_prompts
 test_crew_codex_station
 test_crew_codex_up
+test_crew_codex_windows
 test_crew_context
 test_crew_contract
 test_crew_conversation

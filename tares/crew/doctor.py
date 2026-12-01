@@ -315,8 +315,9 @@ def owner_only_state(path, run=None) -> tuple:
 
 
 class Doctor:
-    def __init__(self, env: dict, paths: CrewPaths | None = None, root=None, run=None):
+    def __init__(self, env: dict, paths: CrewPaths | None = None, root=None, run=None, platform: str | None = None):
         self.env = env
+        self.platform = platform      # for tests: "win32" gives a crew on Codex the Windows FIX (TR-1852)
         self.paths = paths or CrewPaths(env.get("FACTORY_CREW_HOME") or CrewPaths.from_env().raw)
         self._root = root
         self.run = run or _run
@@ -388,7 +389,7 @@ class Doctor:
 
     def check_basics(self) -> None:
         if self.codex:   # a crew on Codex is never asked for claude (TR-1593)
-            rows, self.codex_version = doctor_codex.machine(self.env)
+            rows, self.codex_version = doctor_codex.machine(self.env, self.platform)
             self.add_rows(rows)
             self.ok("crew_home", f"crew home: {self.paths.raw}")
             self.check_tares_version()
