@@ -675,6 +675,8 @@ button:focus-visible, .btn:focus-visible, .tabs button:focus-visible { outline: 
   [data-print="report"] [data-testid="merges-ledger"] :is(th, td) { min-width: 0; padding-right: 8px; }
   [data-print="report"] [data-testid="merges-ledger"] [data-commits] .whitespace-nowrap { white-space: normal; }
   [data-print="report"] [data-testid="merges-ledger"] [data-merged-ticket] { width: 30%; overflow-wrap: anywhere; }
+  [data-print="report"] [data-testid="outside-commits"] :is(th, td) { min-width: 0; padding-right: 8px; overflow-wrap: anywhere; }
+  [data-print="report"] [data-testid="outside-commits"] .whitespace-nowrap { white-space: normal; }
   [data-print="report"] [data-testid="architecture-weeks"] :is(th, td) { padding-right: 6px; }
   [data-print="report"] [data-testid="architecture-weeks"] thead .whitespace-nowrap { white-space: normal; }
   [data-print="report"] [data-testid="architecture-weeks"] tbody th { overflow-wrap: anywhere; min-width: 6rem; }

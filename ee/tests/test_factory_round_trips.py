@@ -332,6 +332,9 @@ BUDGET: dict = {
     # report then reads its own projects' tickets (12 before, served from that walk)
     # TR-1681: the same three statements more
     "report_mine": (17, 21),
+    # TR-1681: the file of the commits outside the queue reads the repos' reads, the visible projects and
+    # every listed commit in one statement; it is asked for on its own, never with the page
+    "report_outside_csv": (6, 6),
     "factory_integrations": (4, 4),
     "crew_context_asks": (4, 4),
     "crew_settings": (2, 2),
