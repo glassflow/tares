@@ -562,7 +562,8 @@ def answers_with_content(resp, has) -> str | None:
     if resp.status_code != 200:
         return f"status {resp.status_code}: {resp.text[:200]}"
     try:
-        if has(resp.json()):
+        # a CSV answer is checked as its text, any other as its JSON
+        if has(resp.text if resp.headers.get("content-type", "").startswith("text/csv") else resp.json()):
             return None
     except Exception as e:
         return f"not the expected content ({type(e).__name__}: {e}): {resp.text[:200]}"

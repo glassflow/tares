@@ -115,6 +115,14 @@ def key(s, kid, scopes, person=None, uid=None) -> str:
     return secret
 
 
+async def csv_get(cx, who=None, headers=None, **params):
+    """The file of the commits outside the queue, asked for as `get` asks for the page."""
+    if "from_" in params:
+        params["from"] = params.pop("from_")
+    h = {**(bearer(who) if who else {}), **(headers or {})}
+    return await cx.get("/api/factory/report/outside-queue.csv", params=params, headers=h)
+
+
 async def get(cx, who=None, headers=None, **params):
     if "from_" in params:
         params["from"] = params.pop("from_")
@@ -221,10 +229,14 @@ async def scopes():
                "Merged at (UTC),Project,Ticket,Title,Repository,Pull request,Level,Gate,"
                "Reviewed commit,Merged commit,Review rounds,Approver"], merges)
         outside = built.get("outside_queue") or {}
-        ck("with no repository: none listed, no commit outside the queue and a file of the header alone",
-           {k: v for k, v in outside.items() if k != "csv"} == {"repos": [], "total": 0, "rows": []}
-           and outside.get("csv", "").splitlines() == [
-               "Committed at (UTC),Repository,Commit,Author,First line,Kind,Pull request"], outside)
+        ck("with no repository: none listed and no commit outside the queue, and no file in the page",
+           outside == {"repos": [], "total": 0, "rows": []}, outside)
+        r = await csv_get(root)
+        ck("whose file, asked for on its own, is the header alone",
+           r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+           and r.text.splitlines() == [
+               "Committed at (UTC),Repository,Commit,Author,First line,Kind,Pull request"],
+           f"{r.status_code} {r.headers.get('content-type')} {r.text[:200]}")
         none = {"cost_usd": 0.0, "unpriced": 0}
         ck("with no reply: nothing spent, a row for each role, no project, no ticket costs yet",
            built.get("cost") == {
@@ -466,6 +478,31 @@ async def scopes():
             plain, as_station = await get(bare, k_bo), await get(bare, k_bo, headers=station)
             ck("a station's headers change nothing", as_station.status_code == 200
                and as_station.json() == plain.json(), as_station.text[:200])
+
+            print("== the file of the commits outside the queue ==")
+            r = await csv_get(bare)
+            ck("the file: no credential refused", r.status_code == 401, r.status_code)
+            r = await csv_get(bare, key(s, "kingest2", ["ingest"], person=bo))
+            ck("a key that cannot read: refused", r.status_code == 403, f"{r.status_code} {r.text[:200]}")
+            k_csv = key(s, "kpcsv", ["read", "findings"], uid="uc_alpha")
+            got = [(await csv_get(bare, k_csv, headers=h, **p)).status_code
+                   for h in (None, station) for p in ({}, {"scope": "mine"})]
+            ck("a project key: refused in every scope, also as a station", got == [403] * 4, got)
+            r = await csv_get(bare, k_bo, scope="project:uc_priv")
+            ck("a project the caller cannot open is unknown, as on the page",
+               r.status_code == 404 and r.json() == {"detail": "unknown project 'uc_priv'"},
+               f"{r.status_code} {r.text[:200]}")
+            r = await csv_get(root, scope="everything")
+            ck("a scope that is no scope is refused in words, as on the page",
+               r.status_code == 400 and r.json() == {"detail": BAD_SCOPE}, f"{r.status_code} {r.text[:200]}")
+            r = await csv_get(root, from_="2026-13-01")
+            ck("and a bad date", r.status_code == 400 and r.json() == {"detail": BAD_DATE},
+               f"{r.status_code} {r.text[:200]}")
+            r = await csv_get(bare, k_bo, scope="mine", from_=week(3).isoformat())
+            ck("a read key is answered, in the scope and range it asks for",
+               r.status_code == 200 and r.text.splitlines()[:1] == [
+                   "Committed at (UTC),Repository,Commit,Author,First line,Kind,Pull request"],
+               f"{r.status_code} {r.text[:200]}")
 
             print("== no raw records on page load ==")
             # decisions that name tickets, by id and by label: placing them reads no ticket

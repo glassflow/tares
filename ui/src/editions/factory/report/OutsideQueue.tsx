@@ -1,12 +1,16 @@
+import * as React from "react";
+
 import { Button, EmptyState } from "../../../components/edition";
 import { formatCount } from "../../../lib/number";
 import { formatDayUTC, formatDistance, formatStampUTC } from "../../../lib/time";
+import { outsideQueueCsv } from "../FactoryReport.api";
 import type { CommitCounts, OutsideCommit, OutsideData, OutsideRepo, ReportData } from "../FactoryReport.api";
 import { CAPTION, CELL, download, Figure, HEAD, LINK, NOTE, SUB, TABLE, webUrl } from "./shared";
 
 // Outside the queue (TR-1681): the commits on each repo's default branch in these weeks by how they
-// got there, and each one that did not go through the merge queue. All of it comes with the page's one
-// read (tares/main_commits.py `report`).
+// got there, and the newest of those that did not go through the merge queue. They come with the page's
+// one read (tares/main_commits.py `report`); the CSV of all of them is a request of its own, made when
+// the person downloads it.
 
 const KINDS: { key: keyof CommitCounts; head: string }[] = [
   { key: "queue", head: "Merge queue" },
@@ -114,6 +118,17 @@ export function OutsideQueue({ data }: { data: ReportData }) {
   const { from, to, running_week: running } = data.range;
   const now = Date.now();
   const read = d.repos.some((r) => r.queue !== null);
+  const [saving, setSaving] = React.useState(false);
+  const [saveError, setSaveError] = React.useState<string | null>(null);
+  // the file is every commit, so it is asked for when the person wants it and not with the page
+  const save = () => {
+    setSaving(true);
+    setSaveError(null);
+    outsideQueueCsv(data.scope.value, from, to)
+      .then((csv) => download(csv, `outside-queue-${from}-to-${to}.csv`))
+      .catch((e: unknown) => setSaveError(e instanceof Error ? e.message : "the file could not be made"))
+      .finally(() => setSaving(false));
+  };
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6 pt-3 [overflow-wrap:anywhere]">
       {d.repos.length === 0 ? (
@@ -133,10 +148,15 @@ export function OutsideQueue({ data }: { data: ReportData }) {
                     ? `Showing the newest ${formatCount(d.rows.length)} of ${formatCount(d.total)} commits. The CSV holds all of them.`
                     : `${formatCount(d.total)} ${d.total === 1 ? "commit" : "commits"} outside the merge queue in these weeks, newest first.`}
                 </p>
-                <Button variant="secondary" data-testid="outside-csv" onClick={() => download(d.csv, `outside-queue-${from}-to-${to}.csv`)}>
+                <Button variant="secondary" data-testid="outside-csv" disabled={saving} onClick={save}>
                   Download CSV
                 </Button>
               </div>
+              {saveError && (
+                <p className="m-0 max-w-[640px] text-xs text-foreground" data-testid="outside-csv-error" data-error>
+                  <b>The file could not be made:</b> <span data-words-exempt>{saveError}</span>.
+                </p>
+              )}
               <Figure title={TITLE} data-testid="outside-commits">
                 <table aria-label={TITLE} className={TABLE}>
                   <thead>

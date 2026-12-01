@@ -1096,6 +1096,8 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
     // ---- the Outside the queue section
     {
       const { ctx, page } = await fresh(1440);
+      const csvAsked = [];       // each request for the file, which the page makes only on the button
+      page.on("request", (r) => { if (r.url().includes("/api/factory/report/outside-queue.csv")) csvAsked.push(r.url()); });
       const eq = (label, got, want) => ck(label, JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
       const flat = (s) => s.replace(/\s+/g, " ").trim();
       const said_ = async (id) => ((await count(page, id)) ? text(page, id) : "(not there)");
@@ -1157,9 +1159,14 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          ["first-parent line", "Merge queue means", "merged outside the queue means", "Direct push means", "commit date",
           "goes back 26 weeks", "The repos are those on the lists"].every((p) => counted.includes(p)), counted);
 
+      const askedBefore = csvAsked.length;
       const [file] = await Promise.all([page.waitForEvent("download", { timeout: 10000 }),
                                         page.getByTestId("outside-csv").click()]);
       const csv = fs.readFileSync(await file.path(), "utf8").trim().split(/\r?\n/);
+      eq("outside: the page's read carries no file: it is asked for once, on the button, for the scope and range shown",
+         [askedBefore, csvAsked.length, /[?&]scope=factory(&|$)/.test(csvAsked[0] || "")
+          && /[?&]from=\d{4}-\d{2}-\d{2}/.test(csvAsked[0] || "") && /[?&]to=\d{4}-\d{2}-\d{2}/.test(csvAsked[0] || "")],
+         [0, 1, true]);
       ck("outside: the CSV downloads with a header and every commit outside the queue, a formula held back",
          /^outside-queue-\d{4}-\d{2}-\d{2}-to-\d{4}-\d{2}-\d{2}\.csv$/.test(file.suggestedFilename()) && csv.length === 5
          && csv[0] === "Committed at (UTC),Repository,Commit,Author,First line,Kind,Pull request"
@@ -1167,6 +1174,20 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          && csv[3].includes(`,bo-example,'=SUM(1) is not a total (#41),Pull request merged outside the queue,41`)
          && csv[4].includes(`,${full("ccc0002")},not recorded,`),
          `${file.suggestedFilename()} ${JSON.stringify(csv)}`);
+      // the file cannot be made: no download, and the person is told why
+      const refusing = /\/api\/factory\/report\/outside-queue\.csv/;
+      await page.route(refusing, (r) => r.fulfill({ status: 400, contentType: "application/json",
+                                                    body: JSON.stringify({ detail: "A scope is mine, factory, team:<id> or project:<id>." }) }));
+      let downloaded = false;
+      const sawDownload = () => { downloaded = true; };
+      page.on("download", sawDownload);
+      await page.getByTestId("outside-csv").click();
+      await page.getByTestId("outside-csv-error").waitFor({ timeout: 10000 });
+      ck("outside: a file that cannot be made says why and saves nothing",
+         !downloaded && flat(await text(page, "outside-csv-error")).startsWith("The file could not be made: A scope is mine"),
+         `${downloaded} ${await text(page, "outside-csv-error")}`);
+      page.off("download", sawDownload);
+      await page.unroute(refusing);
       await checkWords(page, ck, "outside @1440");
       ck("outside @1440: no horizontal scroll", (await overflow(page)) <= 0 && await inside(page), `${await overflow(page)}px over`);
       if (SHOTS) await page.getByTestId("report-section-outside_queue").screenshot({ path: path.join(SHOTS, "report-outside-1440.png") });

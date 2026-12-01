@@ -2,7 +2,7 @@
 // whole page: every section's figures come under `sections`, and a section fetches nothing of its own.
 // Project and team names are a person's own text, and the page shows every string as text.
 
-import { ApiError, request } from "../../api";
+import { ApiError, request, requestText } from "../../api";
 
 export type SectionKey = "delivered" | "time" | "review" | "cost" | "merges" | "outside_queue" | "architecture";
 
@@ -162,8 +162,8 @@ export interface OutsideCommit {
 }
 
 /** `sections.outside_queue` (tares/main_commits.py `report`). `rows` are the newest of the `total`
- *  commits and `csv` holds them all. */
-export interface OutsideData { repos: OutsideRepo[]; total: number; rows: OutsideCommit[]; csv: string }
+ *  commits; the CSV of all of them is its own request, `outsideQueueCsv`. */
+export interface OutsideData { repos: OutsideRepo[]; total: number; rows: OutsideCommit[] }
 
 /** A decision a person made. `name` is its project's, `answer` the choice picked, else their words,
  *  `tickets` the labels it was recorded with. */
@@ -213,3 +213,8 @@ export const factoryReport = (query: string): Promise<ReportData | ReportRefused
     if (e instanceof ApiError && (e.status === 400 || e.status === 404)) return { refused: e.status, message: e.message };
     throw e;
   });
+
+/** Every commit outside the merge queue in a scope and range, as CSV. The page lists the newest 100
+ *  and asks for the file only when the person downloads it (TR-1681). */
+export const outsideQueueCsv = (scope: string, from: string, to: string): Promise<string> =>
+  requestText(`/api/factory/report/outside-queue.csv?${new URLSearchParams({ scope, from, to })}`);

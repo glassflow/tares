@@ -69,6 +69,8 @@ MORE_CONSOLE_ROUTES = [
     ("reviews_project", "/api/factory/reviews?project={p}", lambda d: isinstance(d, dict)),
     ("report_plain", "/api/factory/report", lambda d: isinstance(d, dict)),
     ("report_mine", "/api/factory/report?scope=mine", lambda d: isinstance(d, dict)),
+    ("report_outside_csv", "/api/factory/report/outside-queue.csv",
+     lambda d: isinstance(d, str) and d.startswith("Committed at (UTC),")),
     ("factory_integrations", "/api/factory/integrations", lambda d: isinstance(d, dict)),
 ]
 
@@ -152,7 +154,7 @@ GROWS: dict = {}
 # The Report, of every project, of one person's and with no scope given, reads each of its sections
 # in the same statements: the commits outside the queue are counted grouped (TR-1681).
 SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work",
-                 "report", "report_plain", "report_mine",
+                 "report", "report_plain", "report_mine", "report_outside_csv",
                  "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project"}
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"

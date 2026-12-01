@@ -1243,21 +1243,11 @@ def range_weeks(from_: str | None, to: str | None, today: date) -> list[date]:
     return [start + timedelta(weeks=i) for i in range((end - start).days // 7 + 1)]
 
 
-def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
-         scope: str = "factory", from_: str | None = None, to: str | None = None,
-         today: date | None = None, asks_me: Callable[[dict], bool] | None = None,
-         accepted_rules: Callable[[], set[tuple]] = set) -> dict:
-    """What GET /api/factory/report answers. `projects` are the ones the caller can read, and no
-    other is ever named or counted. `mine` gives the ids that are the caller's own (None: nothing
-    narrows them) and is asked for the "mine" scope only. `owners` (factory_owners.Owners) says
-    who is here to lead a team. `asks_me` says whether the caller reads a desk question that
-    belongs to no project (None: none). `accepted_rules` gives the (repo, kind) of each accepted
-    rule the caller sees (none by default), which marks the recurring findings.
-
-    A team is the projects one person leads, named by that person's id; a cell of one person has
-    none. The "" rows (cost no project claims) belong to the whole factory only."""
-    today = today or now_utc().date()
-    weeks = range_weeks(from_, to, today)
+def _resolve_scope(projects: list[dict], mine: Callable[[], set[str] | None], owners,
+                   scope: str) -> tuple:
+    """(visible, factory_projects, teams, ids, rest, name) for a scope: the projects the caller
+    reads by id, the software-factory ones, the teams the page offers, the project ids the scope
+    covers, whether it holds the "" rows too, and its name. UnknownScope or ValueError as `page`."""
     visible = {p["id"]: p for p in projects}
     factory_projects = sorted((p for p in projects if p["kind"] == "software_factory"),
                               key=lambda p: (p["name"].lower(), p["id"]))
@@ -1284,6 +1274,36 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         ids, rest, name = [key], False, visible[key]["name"]
     else:
         raise ValueError("A scope is mine, factory, team:<id> or project:<id>.")
+    return visible, factory_projects, teams, ids, rest, name
+
+
+def outside_queue_csv(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
+                      scope: str = "factory", from_: str | None = None, to: str | None = None,
+                      today: date | None = None) -> str:
+    """What GET /api/factory/report/outside-queue.csv answers: every commit outside the merge
+    queue in the scope and range the page shows, as CSV. It has its own request, so the page's
+    read carries only the newest LISTED (TR-1681). Same scope rules and errors as `page`."""
+    weeks = range_weeks(from_, to, today or now_utc().date())
+    visible, _, _, ids, _, _ = _resolve_scope(projects, mine, owners, scope)
+    return main_commits.csv_text(store, visible, ids, weeks, _csv_cell)
+
+
+def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
+         scope: str = "factory", from_: str | None = None, to: str | None = None,
+         today: date | None = None, asks_me: Callable[[dict], bool] | None = None,
+         accepted_rules: Callable[[], set[tuple]] = set) -> dict:
+    """What GET /api/factory/report answers. `projects` are the ones the caller can read, and no
+    other is ever named or counted. `mine` gives the ids that are the caller's own (None: nothing
+    narrows them) and is asked for the "mine" scope only. `owners` (factory_owners.Owners) says
+    who is here to lead a team. `asks_me` says whether the caller reads a desk question that
+    belongs to no project (None: none). `accepted_rules` gives the (repo, kind) of each accepted
+    rule the caller sees (none by default), which marks the recurring findings.
+
+    A team is the projects one person leads, named by that person's id; a cell of one person has
+    none. The "" rows (cost no project claims) belong to the whole factory only."""
+    today = today or now_utc().date()
+    weeks = range_weeks(from_, to, today)
+    visible, factory_projects, teams, ids, rest, name = _resolve_scope(projects, mine, owners, scope)
     running = week_of(today)
     compared = weeks[0] - timedelta(weeks=len(weeks))   # for the sections that compare
     finished = min(weeks[-1], running - timedelta(weeks=1))   # the newest week that is over
@@ -1305,7 +1325,7 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         for p in sections["cost"]["projects"]]
     sections["cost"]["by_ticket"] = _costs_now(store, visible, ids, weeks, rest)
     sections["merges"] = merges(store, visible, ids, weeks)
-    sections["outside_queue"] = main_commits.report(store, visible, ids, weeks, _csv_cell)
+    sections["outside_queue"] = main_commits.report(store, visible, ids, weeks)
     sections["architecture"] = architecture(store, visible, ids, weeks, read, finished)
     facts = pr_figures(store, ids, weeks, sections["delivered"])
     return {

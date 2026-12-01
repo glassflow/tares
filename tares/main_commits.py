@@ -40,7 +40,7 @@ HORIZON = timedelta(weeks=26)   # how far back a repository's first read goes
 PAGE_CAP = 50                   # the pages of 100 commits one read of a repository may take
 EVERY = 900                     # seconds between two passes
 FIRST_AFTER = 60                # and from the daemon's start to the first
-LISTED = 100                    # the Report lists this many commits, newest first; its CSV has all
+LISTED = 100                    # the Report lists this many, newest first; the CSV has all
 KINDS = ("queue", "pr", "push")
 SAMPLE_SETTING = "report_demo_seed"     # the demo seed's marker: how far it got, and its projects
 KIND_WORDS = {"pr": "Pull request merged outside the queue", "push": "Direct push"}
@@ -398,17 +398,39 @@ def _commit_url(pr_url: str | None, key: str, sha: str) -> str | None:
     return f"{m.group(1)}/commit/{sha}" if m and m.group(2).lower() == key else None
 
 
-def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
-           cell: Callable) -> dict:
+def _picked(visible: dict[str, dict], keys: list[str], weeks: list[date]):
+    """What both the page and its CSV read the commits through: the tables joined, the week of a
+    commit as an index into `weeks`, and the conditions. A commit counts when it is of a listed
+    repository, in the range, in a week its repository was read (a week that ends before the
+    repository's `read_from`, or starts after its last read that worked, `read_to`, was not read),
+    and its pull request belongs to none of the projects the caller cannot open. The read weeks
+    are part of the statement, so no row is fetched to be thrown away."""
+    c, r, p = main_commits, main_reads, pull_requests
+    starts = [datetime.combine(w, time(), timezone.utc) for w in weeks]
+    ends = [at + timedelta(days=7) for at in starts]
+    newest_first = list(reversed(list(enumerate(starts))))
+    index = case(*[(c.c.at >= at, i) for i, at in newest_first])
+    week_start = case(*[(c.c.at >= at, at) for i, at in newest_first])
+    week_end = case(*[(c.c.at >= at, ends[i]) for i, at in newest_first])
+    shown = c.join(r, r.c.repo == c.c.repo).outerjoin(
+        p, and_(p.c.repo == c.c.repo, p.c.number == c.c.pr))
+    wanted = (c.c.repo.in_(keys), c.c.at >= starts[0], c.c.at < ends[-1],
+              r.c.read_from < week_end, week_start <= r.c.read_to,
+              or_(p.c.project.is_(None), p.c.project == "", p.c.project.in_(list(visible))))
+    return shown, index, wanted
+
+
+def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date]) -> dict:
     """The Report's section of commits outside the merge queue, for the repositories the projects
     `ids` list, over the weeks of the Mondays `weeks`. A commit whose pull request belongs to a
     project outside `visible` is neither listed nor counted. A week that ends before the
     repository's `read_from`, or starts after its last read that worked (`read_to`), has null
     counts: it was not read, which is not the same as empty.
-    `rows` are the commits of kind pr or push, newest first, the newest LISTED of `total`; `csv`
-    holds them all, each value through `cell`. Three statements however many commits there are:
-    how each repository's reads stand, the counts grouped in SQL, and the commits listed (the
-    queue's are only counted)."""
+    `rows` are the newest LISTED commits of kind pr or push, cut in SQL, and `total` is how many
+    there are, summed from the counts. The page carries no CSV: `csv_text` answers it on a request
+    of its own. Three statements however many commits and repositories there are: how each
+    repository's reads stand, the counts grouped in SQL, and the commits listed (the queue's
+    are only counted)."""
     listed = _listed(store.handovers_by_project(ids))
     keys = sorted(listed)
     reads: dict = {}
@@ -418,12 +440,7 @@ def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
         c, r, p = main_commits, main_reads, pull_requests
         a_url = (select(p.c.url).where(p.c.repo == r.c.repo, p.c.url.like("https://%"))
                  .order_by(p.c.number.desc()).limit(1).correlate(r).scalar_subquery())
-        starts = [datetime.combine(w, time(), timezone.utc) for w in weeks]
-        shown = c.outerjoin(p, and_(p.c.repo == c.c.repo, p.c.number == c.c.pr))
-        wanted = (c.c.repo.in_(keys), c.c.at >= starts[0], c.c.at < starts[-1] + timedelta(days=7),
-                  or_(p.c.project.is_(None), p.c.project == "", p.c.project.in_(list(visible))))
-        # the week of a commit, as an index into `weeks`: the latest Monday it is not before
-        index = case(*[(c.c.at >= at, i) for i, at in reversed(list(enumerate(starts)))])
+        shown, index, wanted = _picked(visible, keys, weeks)
         each = select(c.c.repo, index.label("week"), c.c.kind).select_from(shown).where(
             *wanted).subquery()
         with store.sessions_db.read() as conn:
@@ -437,7 +454,7 @@ def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
             commits = conn.execute(
                 select(c.c.repo, c.c.sha, c.c.at, c.c.author, c.c.subject, c.c.pr, c.c.kind)
                 .select_from(shown).where(*wanted, c.c.kind != "queue")
-                .order_by(c.c.at.desc(), c.c.repo, c.c.sha)).mappings().all()
+                .order_by(c.c.at.desc(), c.c.repo, c.c.sha).limit(LISTED)).mappings().all()
     read_weeks = {}                     # repository -> the Mondays that were read
     for key, x in reads.items():
         start, end = x["read_from"], x["read_to"]
@@ -445,15 +462,11 @@ def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
                            and start < datetime.combine(w + timedelta(days=7), time(), timezone.utc)
                            and datetime.combine(w, time(), timezone.utc) <= end}
     counts = Counter({(key, weeks[i], kind): n for key, i, kind, n in grouped})
-    rows = []
-    for x in commits:
-        key, week = x["repo"], x["at"].date() - timedelta(days=x["at"].weekday())
-        if week not in read_weeks.get(key, ()):
-            continue
-        rows.append({"repo": listed[key][0], "sha": x["sha"], "at": x["at"].isoformat(),
-                     "author": x["author"], "subject": x["subject"], "kind": x["kind"],
-                     "kind_words": KIND_WORDS[x["kind"]], "pr": x["pr"],
-                     "url": _commit_url(reads[key]["pr_url"], key, x["sha"])})
+    rows = [{"repo": listed[x["repo"]][0], "sha": x["sha"], "at": x["at"].isoformat(),
+             "author": x["author"], "subject": x["subject"], "kind": x["kind"],
+             "kind_words": KIND_WORDS[x["kind"]], "pr": x["pr"],
+             "url": _commit_url(reads[x["repo"]]["pr_url"], x["repo"], x["sha"])}
+            for x in commits]
     repos = []
     for key in keys:
         x = reads.get(key)
@@ -468,11 +481,31 @@ def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
             "error": x["error"] if x else None,
             **{k: sum(counts[key, w, k] for w in seen) if seen else None for k in KINDS},
             "weeks": by_week})
+    total = sum(n for (_, _, kind), n in counts.items() if kind != "queue")
+    return {"repos": repos, "total": total, "rows": rows}
+
+
+def csv_text(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
+             cell: Callable) -> str:
+    """Every commit of kind pr or push that `report` counts for the same arguments, newest first,
+    as CSV, each value through `cell`. Two statements however many there are: the lists of the
+    projects, and the commits."""
+    listed = _listed(store.handovers_by_project(ids))
+    keys = sorted(listed)
     out = io.StringIO()
     write = csv.writer(out).writerow
     write(_COLUMNS)
-    for row in rows:
-        write([cell(v) for v in (
-            row["at"], row["repo"], row["sha"], row["author"] or "not recorded", row["subject"],
-            row["kind_words"], row["pr"] or "none")])
-    return {"repos": repos, "total": len(rows), "rows": rows[:LISTED], "csv": out.getvalue()}
+    if keys:
+        c = main_commits
+        shown, _, wanted = _picked(visible, keys, weeks)
+        with store.sessions_db.read() as conn:
+            commits = conn.execute(
+                select(c.c.repo, c.c.sha, c.c.at, c.c.author, c.c.subject, c.c.pr, c.c.kind)
+                .select_from(shown).where(*wanted, c.c.kind != "queue")
+                .order_by(c.c.at.desc(), c.c.repo, c.c.sha)).mappings()
+            for x in commits:
+                write([cell(v) for v in (
+                    x["at"].isoformat(), listed[x["repo"]][0], x["sha"],
+                    x["author"] or "not recorded", x["subject"], KIND_WORDS[x["kind"]],
+                    x["pr"] or "none")])
+    return out.getvalue()

@@ -306,10 +306,11 @@ async def kinds_and_walk():
     gh.set("o/app", [commit("n1", 1, "base", author=None)])
     await main_commits.tick(s, gh)
     ck("is kept, with none", rows(s)["n1"]["author"] is None, rows(s))
-    got = main_commits.report(s, {"uc_a": {}}, ["uc_a"], [MONDAY - timedelta(weeks=1), MONDAY],
-                              report._csv_cell)
+    weeks2 = [MONDAY - timedelta(weeks=1), MONDAY]
+    got = main_commits.report(s, {"uc_a": {}}, ["uc_a"], weeks2)
+    table = main_commits.csv_text(s, {"uc_a": {}}, ["uc_a"], weeks2, report._csv_cell)
     ck("and the CSV says it is not recorded",
-       got["rows"][0]["author"] is None and ",not recorded," in got["csv"], got["csv"])
+       got["rows"][0]["author"] is None and ",not recorded," in table, table)
 
 
 async def stops_and_caps():
@@ -441,10 +442,10 @@ async def which_repos():
     await main_commits.tick(s, gh)
     ck("none listed, none read",
        main_commits.repos_to_read(s) == [] and not gh.calls, gh.calls)
-    got = main_commits.report(s, {}, [], [MONDAY], report._csv_cell)
+    got = main_commits.report(s, {}, [], [MONDAY])
     ck("and the Report's section is empty",
        got["repos"] == [] and got["total"] == 0 and got["rows"] == []
-       and len(got["csv"].splitlines()) == 1, got)
+       and len(main_commits.csv_text(s, {}, [], [MONDAY], report._csv_cell).splitlines()) == 1, got)
 
     project(s, "uc_a", "o/App", "", "not a repo")
     project(s, "uc_b", "O/APP", "https://github.com/o/web.git")
@@ -553,7 +554,7 @@ def report_read():
 
     mine = {"uc_a": {}}
     with statements(s, "SELECT") as asked:
-        got = main_commits.report(s, mine, ["uc_a"], weeks, report._csv_cell)
+        got = main_commits.report(s, mine, ["uc_a"], weeks)
     own = [q for q in asked if "main_reads" in q or "main_commits" in q]
     ck("in three statements of its own", len(own) == 3, len(own))
     by = {r["repo"]: r for r in got["repos"]}
@@ -589,7 +590,12 @@ def report_read():
        [r["kind"] for r in got["rows"][:2]] == ["pr", "push"], got["rows"][:2])
     ck("nothing of a repository only a hidden project lists",
        "secret" not in json.dumps(got).lower(), "named")
-    table = list(csv.reader(io.StringIO(got["csv"])))
+    with statements(s, "SELECT") as asked:
+        text = main_commits.csv_text(s, mine, ["uc_a"], weeks, report._csv_cell)
+    own = [q for q in asked if "main_reads" in q or "main_commits" in q]
+    ck("the CSV is its own request, of one statement on the commits", len(own) == 1, len(own))
+    ck("and the page's read carries none of it", "csv" not in got, sorted(got))
+    table = list(csv.reader(io.StringIO(text)))
     ck("the CSV holds them all, under its header",
        table[0] == ["Committed at (UTC)", "Repository", "Commit", "Author", "First line", "Kind",
                     "Pull request"]
@@ -598,45 +604,56 @@ def report_read():
        table[3][4] == "'=SUM(1) is not a total" and table[2][3] == "'@mallory"
        and table[2][6] == "none" and table[3][6] == "5", table)
 
-    both = main_commits.report(s, {"uc_a": {}, "uc_hid": {}}, ["uc_a", "uc_hid"], weeks,
-                               report._csv_cell)
+    both = main_commits.report(s, {"uc_a": {}, "uc_hid": {}}, ["uc_a", "uc_hid"], weeks)
+    both_csv = main_commits.csv_text(s, {"uc_a": {}, "uc_hid": {}}, ["uc_a", "uc_hid"], weeks,
+                                     report._csv_cell)
     app = {r["repo"].lower(): r for r in both["repos"]}
     ck("who can open the project sees its commits and its repository",
        (app["o/app"]["queue"], app["o/app"]["pr"], app["o/app"]["push"]) == (3, 3, 1)
-       and app["o/secret"]["push"] == 1 and "Hidden work" in both["csv"], app.get("o/app"))
+       and app["o/secret"]["push"] == 1 and "Hidden work" in both_csv, app.get("o/app"))
 
     with s.sessions_db.begin() as conn:
         conn.execute(update(pull_requests).where(pull_requests.c.number == 5)
                      .values(url="https://ghe.example.com/O/App/pull/5"))
         conn.execute(update(pull_requests).where(pull_requests.c.number == 7).values(url=None))
-    got = main_commits.report(s, mine, ["uc_a"], weeks, report._csv_cell)
+    got = main_commits.report(s, mine, ["uc_a"], weeks)
     ck("a commit's page is on the host the repository's pull requests are on",
        got["rows"][0]["url"] == f"https://ghe.example.com/O/App/commit/{sha('a6')}",
        got["rows"][0]["url"])
     with s.sessions_db.begin() as conn:
         conn.execute(update(pull_requests).values(url=None))
-    got = main_commits.report(s, mine, ["uc_a"], weeks, report._csv_cell)
+    got = main_commits.report(s, mine, ["uc_a"], weeks)
     ck("and there is no link when none is known", got["rows"][0]["url"] is None, got["rows"][0])
 
     with s.sessions_db.begin() as conn:
         conn.execute(insert(commits_table),
                      [row(f"m{i:03d}x", at(2, hours=1) + timedelta(seconds=i), "push")
                       for i in range(150)])
-    got = main_commits.report(s, mine, ["uc_a"], weeks, report._csv_cell)
-    ck("the newest 100 are listed, and the CSV has every one",
-       got["total"] == 153 and len(got["rows"]) == 100
-       and len(list(csv.reader(io.StringIO(got["csv"])))) == 154, (got["total"], len(got["rows"])))
+    got = main_commits.report(s, mine, ["uc_a"], weeks)
+    with statements(s, "SELECT") as asked:
+        got = main_commits.report(s, mine, ["uc_a"], weeks)
+    listing = [q for q in asked if "main_commits" in q and "LIMIT" in q]
+    ck("the newest 100 are listed, cut in the statement, and the total is counted",
+       got["total"] == 153 and len(got["rows"]) == 100 and len(listing) == 1,
+       (got["total"], len(got["rows"]), len(listing)))
+    text = main_commits.csv_text(s, mine, ["uc_a"], weeks, report._csv_cell)
+    ck("and the CSV has every one",
+       len(list(csv.reader(io.StringIO(text)))) == 154, len(text.splitlines()))
 
     # the reads have failed since the second week: what came after is not known to be empty
     with s.sessions_db.begin() as conn:
         conn.execute(update(main_reads).where(main_reads.c.repo == "o/app")
                      .values(read_to=at(1, days=5), error="GitHub answered 502"))
-    got = main_commits.report(s, mine, ["uc_a"], weeks, report._csv_cell)
+    got = main_commits.report(s, mine, ["uc_a"], weeks)
     app = {r["repo"]: r for r in got["repos"]}["o/App"]
     ck("a week that starts after the last read that worked is not read",
        [w["push"] for w in app["weeks"]] == [None, 0, None, None]
        and (app["queue"], app["pr"], app["push"]) == (1, 1, 0)
        and [r["sha"] for r in got["rows"]] == [sha("a2")], (app["weeks"], got["total"]))
+    text = main_commits.csv_text(s, mine, ["uc_a"], weeks, report._csv_cell)
+    ck("the 150 pushes of the unread weeks crowd out nothing, in the page or in the CSV",
+       got["total"] == 1 and [x[2] for x in list(csv.reader(io.StringIO(text)))[1:]] == [sha("a2")],
+       (got["total"], len(text.splitlines())))
 
 
 _BOUND = re.compile(r"%\(\w+\)s(?:::(?:TIMESTAMP WITH TIME ZONE|[A-Z]+))?")
@@ -669,7 +686,7 @@ async def reads_do_not_grow():
         ck(f"the new commit is the queue's, by its pull request ({size} kept)",
            kinds(s)["new"] == ("queue", 1), kinds(s).get("new"))
         with statements(s, "") as asked:
-            got = main_commits.report(s, {"uc_a": {}}, ["uc_a"], weeks, report._csv_cell)
+            got = main_commits.report(s, {"uc_a": {}}, ["uc_a"], weeks)
         sections.append([shape(q) for q in asked])
         ck(f"and the Report counts every commit kept ({size} kept)",
            sum(got["repos"][0][k] for k in main_commits.KINDS) == size + 1
