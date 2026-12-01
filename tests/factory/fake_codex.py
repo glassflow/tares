@@ -720,7 +720,9 @@ def main(argv):
                 if k.startswith(("FACTORY_", "TARES", "CODEX_HOME", "NO_COLOR")) or k in ("PATH", "HOME")}
         with open(record, "w", encoding="utf-8") as f:
             json.dump({"argv": argv, "cwd": os.getcwd(), "env": keep, "pid": os.getpid(), "sid": os.getsid(0),
-                       "stdin_tty": sys.stdin.isatty()}, f)
+                       "stdin_tty": sys.stdin.isatty(),   # and which variables Codex signs in with it was given:
+                       "login_env": sorted(k for k in ("CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY")
+                                           if k in os.environ)}, f)   # names only
     if os.environ.get("FAKE_CODEX_DIE"):
         print("fake codex: told to end at once", file=sys.stderr)
         return 3

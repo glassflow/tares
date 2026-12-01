@@ -8,7 +8,7 @@ The input is the small 1.61.0 cell under fixtures/ (make_fixture.py made it with
 SQLite and, with TARES_TEST_PG, on Postgres. For each:
 - `--check` passes, prints the plan and leaves the input as it was;
 - `--apply` into a new data directory (or a new schema) passes its own verification, stamps
-  0001_baseline, and `--verify` passes again;
+  the 2.0 head revision, and `--verify` passes again;
 - the output holds what the cell held, renamed (projects, project_docs, project_skills, project_log,
   integration_keys, pr_events, the sessions under claude_code with the default render flags, the
   partial session completed from DuckDB, the challenger line and the model reply DuckDB alone held);
@@ -55,6 +55,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIX = os.path.join(HERE, "fixtures")
 REPO = os.path.dirname(os.path.dirname(HERE))
 SCRIPT = os.path.join(REPO, "scripts", "migrate_to_2.py")
+
+
+def _head_2() -> str:
+    """The newest 2.0 revision: what --apply stamps (0001_baseline was the first, not the last)."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    cfg = Config()
+    cfg.set_main_option("script_location", os.path.join(REPO, "tares", "session_store", "migrations").replace("%", "%%"))
+    return ScriptDirectory.from_config(cfg).get_current_head()
+
+
+HEAD_2 = _head_2()
 META = json.load(open(os.path.join(FIX, "cell-1.61.0.json")))
 PG = os.environ.get("TARES_TEST_PG")
 SINCE = META["pr_events_since"]
@@ -185,8 +197,8 @@ def load_script():
 def content_checks(label: str, out: str, pg: bool):
     e = engine_of(out)
     s = META["sessions"]
-    ck(f"{label}: stamped {'0001_baseline'}",
-       [r[0] for r in q(e, "SELECT version_num FROM session_store_version")] == ["0001_baseline"])
+    ck(f"{label}: stamped {HEAD_2}",
+       [r[0] for r in q(e, "SELECT version_num FROM session_store_version")] == [HEAD_2])
     ck(f"{label}: 4 projects, the non-factory one kept",
        sorted(r[0] for r in q(e, "SELECT id FROM projects")) ==
        sorted(META["projects"]["factory"] + [META["projects"]["default"]] + META["projects"]["non_factory"]))
@@ -248,6 +260,10 @@ def content_checks(label: str, out: str, pg: bool):
     ck(f"{label}: no 1.x table is left",
        not [t for t in sa.inspect(e).get_table_names() if t in ("usecases", "catalog_sources", "skills",
                                                                 "session_moves", "session_store_copies")])
+    cols = {c["name"] for c in sa.inspect(e).get_columns("milestones")}
+    held = q(e, "SELECT count(*), count(target) FROM milestones")[0] if "target" in cols else None
+    ck(f"{label}: milestones has the target column, empty, since 1.x holds no date (TR-1868)",
+       held is not None and held[0] > 0 and held[1] == 0, (sorted(cols), held))
     e.dispose()
 
 
@@ -347,7 +363,7 @@ def migrate(label: str, args_in: list[str], out: str, input_dir: str, pg: bool):
     if not pg:
         ck(f"{label}: --check writes nothing", not os.path.exists(out) and files_md5(input_dir) == before)
     rc, text = run("--apply", *args_in, "--to", out, "--pr-events-since", SINCE, expect=0)
-    ck(f"{label}: --apply passes its verification and stamps", rc == 0 and "stamped 0001_baseline" in text, text[-2500:])
+    ck(f"{label}: --apply passes its verification and stamps", rc == 0 and f"stamped {HEAD_2}" in text, text[-2500:])
     ck(f"{label}: the input is as it was", files_md5(input_dir) == before)
     rc, text = run("--verify", *args_in, "--to", out, "--pr-events-since", SINCE, expect=0)
     ck(f"{label}: --verify passes on the output", rc == 0 and "Verified" in text, text[-1500:])

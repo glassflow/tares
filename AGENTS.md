@@ -14,7 +14,10 @@ https://docs.glassflow.ai/tares; this file is about the repo itself.
   each table is a set read once per request at the scope a route declares with `read_sets.route(...)`,
   and nothing read outlives the request but Home, kept 5 seconds per caller in `factory_home.py`), `session_store/` (SQLite or Postgres:
   `tables.py` declares every table, the Alembic revisions make them, starting from `0001_baseline`;
-  a table change edits both and the list in `tests/test_baseline.py`), `providers.py` and `models.py` (the model provider layer the
+  a revision that has shipped is never edited: a table change edits `tables.py`, adds a new revision
+  (a store already stamped with the old one is only brought up by a new one), records the new file's
+  hash in `tests/revisions_frozen.json` and adds it to `REVISIONS` in `tests/test_baseline.py`;
+  `tests/test_revisions_frozen.py` fails on an edited or unrecorded revision, TR-1876), `providers.py` and `models.py` (the model provider layer the
   standup, milestone and report summaries call), `mcp*.py` (the MCP proxy),
   `factory_projects.py` (a project's row and its lifecycle).
 - `ui/` the console, a Vite + React app. The daemon serves `ui/dist` and the wheel bundles it.
