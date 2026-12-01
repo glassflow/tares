@@ -49,8 +49,6 @@ from .deps import Deps
 
 CREW_SETTING = "crew_settings"
 CLAUDE_RETRY_SETTING = "crew_claude_retry"   # stations the watch is retrying onto a new Claude Code
-GRANTS_SETTING = "global_grants"   # the id of the cell's "Grants (all projects)" doc
-GRANTS_MIGRATED_SETTING = "grants_migrated"   # set once the old grants docs became rows (TR-630)
 NO_PERSON = "This key has no person. An admin binds it in Settings, Keys."
 
 
@@ -948,42 +946,6 @@ def register(app, h: Deps) -> SimpleNamespace:
         factory_home.clear_cache()
         return {"machine": out["machine"], "version": out["version"]}
 
-    # ── grants (TR-419): the person's words, dated; shared, and per project ───
-    def shared_grants_id(create: bool = False) -> str | None:
-        """The cell's "Grants (all projects)" doc, made with the first grant."""
-        gid = store.get_setting(GRANTS_SETTING)
-        if gid and store.get_doc(None, gid) is not None:
-            return gid
-        if not create:
-            return None
-        title, body = docs_mod.GRANTS_DOC
-        gid = store.create_doc(None, "grants", title, body, by="tares")
-        store.set_setting(GRANTS_SETTING, gid)
-        for uid in store.handed_over_projects():   # the crew's projects show it from now on
-            store.use_doc(uid, gid)
-        return gid
-
-    def include_shared_grants(uid: str) -> None:
-        gid = shared_grants_id()
-        if gid:
-            store.use_doc(uid, gid)
-
-    def project_grants_doc(uid: str) -> dict | None:
-        gid = shared_grants_id()
-        return next((d for d in store.list_docs(uid, "grants") if d["id"] != gid), None)
-
-    def grants_out(uid: str | None) -> dict:
-        gid = shared_grants_id()
-        shared = store.get_doc(None, gid) if gid else None
-        own = None
-        if uid:
-            d = project_grants_doc(uid)
-            own = store.get_doc(uid, d["id"]) if d else None
-        return {"all": shared["body"] if shared else "",
-                "project": own["body"] if own else "",
-                "all_id": shared["id"] if shared else None,
-                "project_id": own["id"] if own else None}
-
     # ── grants by kind (TR-630) ───────────────────────────────────────────────
     # A grant is a row: team (what every project starts from), project (what the work may do) or
     # personal (what may run on the holder's machine). For one person all three take effect at once.
@@ -991,9 +953,8 @@ def register(app, h: Deps) -> SimpleNamespace:
     # waits until that owner consents, and one from someone who is neither the project's lead nor an
     # admin also waits for the lead (for an admin when the project has no lead): the waiting is
     # `team_mod.get().grant_waiting_for`, and agreeing is in ee (tares_ee/grants.py). A grant in
-    # effect is also written to the grants docs (as before), so what reads those docs keeps working.
-    # A grant that waits is never in effect and never in the docs: without ee it stays waiting and
-    # can only be revoked.
+    # effect is kept in the table alone (TR-1860): no grants document holds a copy. A grant that
+    # waits is never in effect: without ee it stays waiting and can only be revoked.
     def grant_out(g: dict, refs: dict) -> dict:
         def ref(pid):
             return refs.get(pid) or {"id": pid, "name": None}
@@ -1016,74 +977,6 @@ def register(app, h: Deps) -> SimpleNamespace:
         rows = sorted(rows, key=lambda g: (g["state"] != "active", order.get(g["kind"], 9),
                                            int(g["id"][1:])))
         return [grant_out(g, refs) for g in rows]
-
-    _LEGACY_LINE = re.compile(r'^- "(.*)" \((\d{4}-\d{2}-\d{2})\)(?: \(added by .+\))?$')
-
-    def legacy_lines(body: str):
-        """(words, day or None) of each line of an old grants doc."""
-        for raw in (body or "").splitlines():
-            if not raw.startswith("- "):
-                continue
-            m = _LEGACY_LINE.match(raw.strip())
-            if m:
-                yield m.group(1), m.group(2)
-            elif raw[2:].strip():
-                yield raw[2:].strip(), None
-
-    def migrate_grants() -> None:
-        """Once: each line of the old grants docs becomes an active team or project grant. The
-        docs stay as they are."""
-        if store.get_setting(GRANTS_MIGRATED_SETTING):
-            return
-        have = {(g["kind"], g["project"], g["words"]) for g in store.all_grant_rows()}
-
-        def take(kind: str, uid: str | None, body: str) -> None:
-            for words, day in legacy_lines(body):
-                if (kind, uid, words) in have:
-                    continue
-                have.add((kind, uid, words))
-                at = (datetime.fromisoformat(day).replace(tzinfo=timezone.utc) if day
-                      else now_utc())
-                store.add_grant_row(kind, words, project=uid, given_at=at)
-
-        gid = shared_grants_id()
-        if gid:
-            take("team", None, store.get_doc(None, gid)["body"])
-        for p in store.list_projects():
-            d = project_grants_doc(p["id"])
-            if d:
-                take("project", p["id"], store.get_doc(p["id"], d["id"])["body"])
-        store.set_setting(GRANTS_MIGRATED_SETTING, "1")
-
-    grants_doc_lock = threading.RLock()   # one writer at a time on a grants doc's text
-
-    def mirror_in(g: dict, by: str) -> None:
-        """A team or project grant in effect, into the grants doc that readers of the docs use."""
-        if g["kind"] == "personal":
-            return
-        day = g["given_at"].date().isoformat() if g["given_at"] else now_utc().date().isoformat()
-        append_grant(g["project"] if g["kind"] == "project" else None,
-                     factory_mod.grant_line(g["words"], day), by)
-
-    def mirror_out(g: dict, by: str) -> None:
-        """A grant revoked: its lines go from the grants doc (the doc is the old view of it)."""
-        if g["kind"] == "personal":
-            return
-        uid = g["project"] if g["kind"] == "project" else None
-        if uid is None:
-            doc_id = shared_grants_id()
-        else:
-            d = project_grants_doc(uid)
-            doc_id = d["id"] if d else None
-        if not doc_id:
-            return
-        with grants_doc_lock:   # read and write as one step: a line added meanwhile is kept
-            doc = store.get_doc(None, doc_id) if uid is None else store.get_doc(uid, doc_id)
-            keep = [ln for ln in doc["body"].splitlines()
-                    if not any(w == g["words"] for w, _ in legacy_lines(ln))]
-            text = "\n".join(keep) + "\n"
-            if text != doc["body"]:
-                store.update_doc(doc_id, body=text, by=by)
 
     def visible_grant(g: dict, request: Request) -> bool:
         """May this caller read this grant? Personal: its holder. Project: whoever can see the
@@ -1108,30 +1001,27 @@ def register(app, h: Deps) -> SimpleNamespace:
     @app.get("/api/grants")
     @reads.route(reads.OPEN)
     def get_grants(request: Request, project: str = ""):
-        """The grants for every project (`all`) and, with `project`, that project's own, as
-        markdown (what the docs hold), and `grants`: the team grants, that project's and the
-        caller's own personal ones, each {id, kind, words, state, given_by, consents,
-        waiting_for, in_effect}, those in effect first. Revoked ones are left out.
-        `waiting_for_me` holds the grants of any project that wait for the caller's consent (the
-        caller may not see that project), and `known_words` the words of every team and project
-        grant in any state, revoked ones too."""
+        """`grants`: the team grants, with `project` that project's own, and the caller's own
+        personal ones (for no project, or for that one), each {id, kind, words, state, given_by,
+        consents, waiting_for, in_effect}, those in effect first. Revoked ones are left out. The
+        crew's watch builds each station's grants from the team and project ones in effect
+        (TR-1860). `waiting_for_me` holds the grants of any project that wait for the caller's
+        consent (the caller may not see that project). Only the grants that apply are read, by
+        index, never every grant ever given."""
         uid = None
         if project.strip():
             uid = h.project_or_404(h.resolve_project(project.strip()))["id"]
         person = h.current_person(request)
         mine = person["id"] if person else None
         team = team_mod.get()
-        every = [team.settle_grant(team_reader(), g, request) for g in store.all_grant_rows()]
-        rows = [g for g in every if g["state"] != "revoked" and (
-            g["kind"] == "team"
-            or (g["kind"] == "project" and uid is not None and g["project"] == uid)
-            or (g["kind"] == "personal" and mine is not None and g["holder_person_id"] == mine
-                and g["project"] in (None, uid)))]
-        mine_to_consent = team.grants_waiting_for_me(team_reader(), every, request)
-        return {**grants_out(uid), "grants": grants_view(rows),
-                "waiting_for_me": grants_view(mine_to_consent),
-                "known_words": sorted({g["words"] for g in every if g["kind"] == "team" or (
-                    g["kind"] == "project" and g["project"] == uid)})}
+        c = team_reader()
+        applying, waiting = store.grants_applying(uid, mine)   # one statement, by index
+        rows = [team.settle_grant(c, g, request) for g in applying]
+        settled = {g["id"]: g for g in rows}
+        waiting = [settled.get(g["id"]) or team.settle_grant(c, g, request) for g in waiting]
+        rows = [g for g in rows if g["state"] != "revoked"]
+        mine_to_consent = team.grants_waiting_for_me(c, waiting, request)
+        return {"grants": grants_view(rows), "waiting_for_me": grants_view(mine_to_consent)}
 
     def put_grant(kind: str, words: str, uid: str | None, pid: str | None, areas: list[str],
                   needs_lead: bool, by: str) -> tuple[dict, bool]:
@@ -1140,9 +1030,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         the lead when `needs_lead`) or takes effect now. Returns (row, added). The caller has
         checked that `pid` may give it."""
         holder = pid if kind == "personal" else None
-        twins = [g for g in store.all_grant_rows()
-                 if g["state"] != "revoked" and (g["kind"], g["project"], g["words"],
-                                                 g["holder_person_id"]) == (kind, uid, words, holder)]
+        twins = store.grant_twins(kind, uid, words, holder)   # by index, never every grant (TR-1860)
         active = next((g for g in twins if g["state"] == "active"), None)
         waiting = next((g for g in twins if g["state"] == "waiting"), None)
         waits = bool(team_mod.get().grant_waiting_for(team_reader(), {
@@ -1163,14 +1051,10 @@ def register(app, h: Deps) -> SimpleNamespace:
                 if row is not None and row["state"] == "active":
                     return row, False   # another add took it into effect first
                 h.err(ValueError(f"{waiting['id']} is no longer waiting"), 409)
-            row = store.get_grant_row(waiting["id"])
-            mirror_in(row, by)
-            return row, True
+            return store.get_grant_row(waiting["id"]), True
         row = store.add_grant_row(kind, words, project=uid, holder=holder, given_by=pid,
                                   areas=areas, state="waiting" if waits else "active",
                                   needs_lead=needs_lead)
-        if row["state"] == "active":
-            mirror_in(row, by)
         return row, True
 
     @app.post("/api/grants", status_code=201)
@@ -1230,8 +1114,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         uid = p["id"] if p else None
         line = factory_mod.grant_line(words, now_utc().date().isoformat())
         row, added = put_grant(kind, words, uid, pid, areas, needs_lead, h.by(request, body))
-        return {**grants_out(uid if kind != "personal" else None), "added": added, "line": line,
-                "grant": grants_view([row])[0]}
+        return {"added": added, "line": line, "grant": grants_view([row])[0]}
 
     @app.post("/api/grants/{gid}/revoke")
     def revoke_grant(gid: str, request: Request):
@@ -1251,39 +1134,9 @@ def register(app, h: Deps) -> SimpleNamespace:
                                   "holder"), 403)
         if g["state"] == "revoked":
             h.err(ValueError(f"{g['id']} is already revoked"), 409)
-        was = g["state"]
         store.update_grant_row(g["id"], state="revoked")
         g = store.get_grant_row(g["id"])
-        if was == "active":
-            mirror_out(g, h.by(request, None))
         return {"grant": grants_view([g])[0]}
-
-    def append_grant(uid: str | None, line: str, by: str) -> bool:
-        """One grant line into the shared grants (uid None) or the project's own."""
-        if uid is None:
-            doc_id = shared_grants_id(create=True)
-        else:
-            d = project_grants_doc(uid)
-            if d is None:
-                p = store.get_project(uid)
-                doc_id = store.create_doc(uid, "grants", f"Grants: {p['name']}",
-                                          f"# Grants for {p['name']}\n\nWhat the person allows "
-                                          "the crew in this project, on top of the grants for "
-                                          "every project. Their words, dated.\n\n", by=by)
-            else:
-                doc_id = d["id"]
-            include_shared_grants(uid)
-        with grants_doc_lock:   # read and write as one step: a line removed meanwhile stays removed
-            text, added = docs_mod.append_line(store.get_doc(None, doc_id)["body"], line)
-            if added:
-                store.update_doc(doc_id, body=text, by=by)
-        return added
-
-    try:
-        migrate_grants()
-    except Exception as e:   # the grants docs still serve; the next start tries again
-        print(f"[tares] moving the grants into the grants table failed: {type(e).__name__}: {e}",
-              flush=True)
 
     # ── stations (TR-420): sessions grouped by the station they play ──────────
     def _ts(v) -> float:
@@ -1557,7 +1410,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         current session and state, `earlier_count` and the 5 most recent earlier sessions that
         played it as `earlier`, the stations it started; `usage`, `coordination_calls` and
         `projects` cover every session; the rest of the earlier ones are paged by GET
-        /api/factory/crew/{crew_id}/{station}/sessions), the crews' settings, and the shared grants.
+        /api/factory/crew/{crew_id}/{station}/sessions), and the crews' settings. The grants are GET /api/grants.
         In another person's crew, a session that worked in a private project the caller cannot see
         is not in `earlier`, `earlier_count` or `coordination_calls`, and when it is the current
         one its row has no session, `started_at`, `lines`, `claude_version` or `state_reason`, and
@@ -1571,7 +1424,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             me = caller_person_id(request)
             rows = [s for s in rows if (s["person"] or {}).get("id") == me]
         return {"crews": crews_of(rows), "stations": rows, "settings": settings(request),
-                "grants": grants_out(None)["all"], "pace": pace(request),
+                "pace": pace(request),
                 "claude_retry": claude_retry_of(caller_person_id(request)), "now": now_utc()}
 
     @app.put("/api/crew/claude-retry")
@@ -1768,8 +1621,7 @@ def register(app, h: Deps) -> SimpleNamespace:
                                work_person=work_person, my_projects=my_projects, queue=queue_all,
                                settings=settings,
                                desk_is_mine=desk_is_mine, is_mine=is_mine, leads=leads,
-                               stored=stored, crews_of=crews_of, mirror_in=mirror_in,
-                               mirror_out=mirror_out, visible_grant=visible_grant,
+                               stored=stored, crews_of=crews_of, visible_grant=visible_grant,
                                grants_view=grants_view)
 
     h.team_reader = team_reader
@@ -3703,7 +3555,6 @@ def register(app, h: Deps) -> SimpleNamespace:
             # so does a draft (TR-1832): it is being built
             if old.get("finished") or p.get("status") in ("later", "draft"):
                 store.update_project(uid, status="active")
-            include_shared_grants(uid)   # a crew-built project shows the grants it is built under
             return store.get_handover(uid)
         ho = await asyncio.to_thread(record)
         return {"handover": {**ho, "repos": factory_mod.own_paths(ho.get("repos") or [], key)},

@@ -10,11 +10,13 @@ worded for people. A station's own name (what `tares factory crew attach` takes)
 
 What a member did lately, and the command that opens it in a terminal, come from the routes that
 already exist (GET /api/crew/{station}, POST /api/crew/{station}/context, and POST
-/api/crew/{station}/end for "Mark as ended"); this screen adds no write route. Settings for pace and
-grants live on the Settings page, not here.
+/api/crew/{station}/end for "Mark as ended"); this screen adds no write route. Pace is set on the
+Settings page. Grants: what the crew was allowed (GET /api/factory/crew/grants, TR-1860), added and
+revoked through POST /api/grants and POST /api/grants/{gid}/revoke.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, Request
@@ -33,6 +35,8 @@ from ..deps import Deps
 _SHOWN_ROLES = ("orchestrator", "reviewer", "releaser", "builder")
 _NO_PROJECT = {"id": None, "name": "Not on a project yet"}
 _MAX_BY_PROJECT = 6
+GRANTS_PAGE = 50   # the Grants tab's page (TR-1860)
+_DESK_ANSWER = re.compile(r"^(D\d+)(?:\s+\S{1,20})?$")   # a grant that only answers a desk question
 
 
 def _cost(usd) -> str:
@@ -396,6 +400,91 @@ def register(app, h: Deps):
         return {"rule_proposals": proposals, "rules_href": f"/docs?doc={agents}" if agents else "/docs",
                 "now": now.isoformat()}
 
+    def grants_view_of(request, person: str) -> tuple[str, str | None, bool]:
+        """Whose grants the Grants tab shows (TR-1860), from the person dropdown: (`chosen`, the person
+        whose personal grants are listed or None, `editable`). `all` is the team's and the projects'
+        grants, read only but for an admin; another person's view adds their personal grants, read
+        only; the viewer's own (the default whenever they are a person, with a crew or not) adds
+        theirs, and they add and revoke as POST /api/grants and its revoke allow."""
+        me = viewer(request)
+        asked = (person or "").strip()
+        if asked == "all" or (not asked and not me):
+            return "all", None, h.is_admin(request)
+        if asked and asked != me and store._person_refs([asked]).get(asked):
+            return asked, asked, False
+        if me:
+            return me, me, True
+        return "all", None, h.is_admin(request)
+
+    def grant_line(g: dict, out: dict, names: dict, leads: dict, me_pid, admin: bool, editable: bool,
+                   whose: str, questions: dict, now) -> dict:
+        """One grant as the tab shows it: its words, where it holds, when it was given or who it waits
+        for, the question it answered, and whether the caller may revoke it here."""
+        if g["kind"] == "team":
+            where = "For every project"
+        elif g["kind"] == "project":
+            where = f"In {names.get(g['project']) or 'a project'}"
+        else:
+            where = f"Only on {whose} machine" + (f", in {names[g['project']]}" if g.get("project") in names else "")
+        if g["state"] == "waiting":
+            who = ", ".join(w.get("name") or w.get("id") or "" for w in out.get("waiting_for") or [])
+            state_text = f"waiting for {who}" if who else "waiting, not in effect"
+        else:
+            when = g.get("given_at")
+            state_text = ("given " + ("today" if when.date() >= now.date() else ago(when, now))) if when else ""
+        may = admin or bool(me_pid and me_pid in (g["given_by"], g["holder_person_id"])) or (
+            g["kind"] == "project" and bool(me_pid) and leads.get(g["project"]) == me_pid)
+        line = {"id": g["id"], "text": g["words"], "kind": g["kind"], "project": names.get(g["project"]),
+                "scope_text": where, "given": g["given_at"].date().isoformat() if g.get("given_at") else None,
+                "state": g["state"], "state_text": state_text,
+                "can_revoke": editable and may}
+        a = _DESK_ANSWER.match(g["words"].strip())
+        if a and questions.get(a.group(1)):
+            line["question"] = questions[a.group(1)]
+        return line
+
+    def build_grants(request, person: str = "", before: str = "") -> dict:
+        """The Grants tab (TR-1860): one page of the grants in effect and waiting, newest first, and
+        how many there are, in one statement of the grants table; then the questions of only the
+        grants on the page that answer a desk label. No read per project, of every decision or of
+        a crew or session."""
+        now = now_utc()
+        chosen, holder, editable = grants_view_of(request, person)
+        hidden = h.hidden_ids()
+        cursor = None
+        if before:
+            try:
+                at, n = before.rsplit("|", 1)
+                cursor = (datetime.fromisoformat(at.replace("Z", "+00:00")), int(n))
+            except ValueError:
+                h.err(ValueError("before is the next_before of the page before"))
+        rows, total = store.grants_page(holder, hidden, GRANTS_PAGE, cursor)
+        projects = store.list_projects()
+        names = {p["id"]: p["name"] for p in projects}
+        leads = {p["id"]: p.get("lead_person_id") for p in projects}
+        labels = [m.group(1)[1:] for m in (_DESK_ANSWER.match(g["words"].strip()) for g in rows) if m]
+        questions = store.desk_questions(labels, hidden) if labels else {}
+        outs = {o["id"]: o for o in h.team_reader().grants_view(rows)} if rows else {}
+        mine = h.current_person(request)
+        me_pid = mine["id"] if mine else None
+        admin = h.is_admin(request)
+        refs = store._person_refs([holder]) if holder else {}
+        if chosen == "all":
+            title, whose = "What the team allowed", "its holder's"
+        elif editable:
+            title, whose = "What you allowed", "your"
+        else:
+            name = (refs.get(holder) or {}).get("name") or "this person"
+            title, whose = f"What {name} allowed", f"{name}'s"
+        lines = [grant_line(g, outs.get(g["id"], {}), names, leads, me_pid, admin, editable, whose, questions, now)
+                 for g in rows]
+        last = rows[-1] if rows and len(rows) == GRANTS_PAGE else None
+        return {"person": chosen, "title": title, "editable": editable,
+                "can_add": editable and (chosen != "all" or admin), "grants": lines, "total": total,
+                "next_before": (f"{last['given_at'].isoformat()}|{last['id'][1:]}"
+                                if last is not None and last.get("given_at") else None),
+                "now": now.isoformat()}
+
     @app.get("/api/factory/crew")
     @reads.route(reads.OPEN)
     def get_crew_page(request: Request, person: str = ""):
@@ -422,6 +511,24 @@ def register(app, h: Deps):
         `rules_href`, the shared rules (AGENTS.md) on Docs and memory, where an accepted rule for every
         project is added; one for a project goes to that project's AGENTS.md. Reads no crew or session."""
         return build_rules(request)
+
+    @app.get("/api/factory/crew/grants")
+    @reads.route(reads.OPEN)
+    def get_crew_grants(request: Request, person: str = "", before: str = ""):
+        """The Grants tab of the Crew page (TR-1860): what the crew may do without asking again.
+        `person` follows the person dropdown: the caller's own (the default whenever the caller is a
+        person) lists the team's grants, every project's the caller can see and the caller's personal
+        ones, and the caller adds and revokes as POST /api/grants and POST /api/grants/{gid}/revoke
+        allow; another person's id adds that person's personal grants instead, read only; `all` lists
+        the team's and the projects' grants, which only an admin changes there. The response is
+        {person, title, editable, can_add, grants, total, next_before}: `grants` is one page of 50,
+        newest first, each {id, text, kind, project, scope_text ("For every project", "In <project>",
+        "Only on your machine"), given, state (active or waiting), state_text ("given 3 days ago",
+        "waiting for <name>"), question (when the words only answer a desk question), can_revoke};
+        `total` counts them all; `next_before` is passed as `before` for the next page, null on the
+        last. A private project the caller cannot see shows none of its grants. Reads no crew or
+        session."""
+        return build_grants(request, person, before)
 
     @app.get("/api/factory/crew/{crew_id}")
     @reads.route(reads.OPEN)

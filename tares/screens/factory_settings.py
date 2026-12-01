@@ -1,23 +1,19 @@
 """The factory Settings page (TR-738): GET /api/factory/settings.
 
-One read gives the whole page: the tools the crew works with, how far it may go and what it was
-allowed, the default model provider, the keys and the links to everything else. Nothing is
-stored here. Each part reads what the cell already keeps (the crew's settings, the grants
-documents, the connections, the keys) and words it for people, so every string is shown as it is.
-The words of a grant are the person's own and are exempt from the word check; a grant that only
-says "D79 A" carries the question of that desk decision beside it.
+One read gives the whole page: the tools the crew works with, how far it may go, the default model
+provider, the keys and the links to everything else. Nothing is stored here. Each part reads what
+the cell already keeps (the crew's settings, the connections, the keys) and words it for people, so
+every string is shown as it is. What the crew was allowed is the Crew page's Grants tab
+(screens/factory_crew.py, TR-1860).
 
-A change goes through the routes that exist: PUT /api/crew/settings with the one field changed,
-POST /api/grants. `can_change` is false for a read key; those routes
-refuse it anyway, and the page dims its controls.
+A change goes through the routes that exist: PUT /api/crew/settings with the one field changed.
+`can_change` is false for a read key; that route refuses it anyway, and the page dims its controls.
 """
 from __future__ import annotations
 
 
 import json
 import os
-import re
-from datetime import datetime, timezone
 
 from fastapi import Body, Request
 
@@ -26,12 +22,8 @@ from .. import providers as providers_mod
 from .. import factory_tools
 from ..envelope import now_utc
 from ..factory_home import _count, _dt, _how_far, for_caller, plain_ago
-from .factory_docs import ago
 from ..deps import Deps
 
-GRANT_LINE = re.compile(r'^\s*-\s+"(.*)"\s+\((\d{4}-\d{2}-\d{2})\)\s*$')
-DESK_ANSWER = re.compile(r"^(D\d+)(?:\s+\S{1,20})?$")
-MAX_GRANTS = 200
 REPORTING_DAYS = 7
 
 
@@ -67,50 +59,6 @@ def register(app, h: Deps):
         except Exception:
             return default
 
-    # ── grants ───────────────────────────────────────────────────────────────
-    def grants(now) -> tuple[list[dict], int]:
-        shared_id = store.get_setting("global_grants")
-        docs = []   # (doc id, project name or None)
-        if shared_id:
-            docs.append((shared_id, None))
-        hidden = h.hidden_ids()
-        for p in safe(store.list_projects, []) or []:
-            if p["id"] in hidden:
-                continue   # a private project's grants name its repos and people
-            for d in safe(lambda: store.list_docs(p["id"], "grants"), []) or []:
-                if d["id"] != shared_id and (d["id"], p["name"]) not in docs:
-                    docs.append((d["id"], p["name"]))
-        questions = {}
-        for d in safe(lambda: store.list_decisions(None), []) or []:
-            if d.get("label") and d["label"] not in questions and d.get("project") not in hidden:
-                questions[d["label"]] = _text(d.get("question"))
-        out = []
-        bodies = safe(store.grant_doc_bodies, {}) or {}     # one read for every grants doc (TR-1828)
-        for doc_id, project in docs:
-            body = bodies[doc_id] if doc_id in bodies else (
-                safe(lambda: store.get_doc(None, doc_id), None) or {}).get("body") or ""
-            lines = [m for m in (GRANT_LINE.match(x) for x in str(body).splitlines()) if m]
-            for i, m in reversed(list(enumerate(lines))):   # newest line of a document first
-                words, day = m.group(1), m.group(2)
-                try:
-                    when = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
-                except ValueError:
-                    when = None
-                g = {"id": f"{doc_id}:{i}", "text": words, "project": project,
-                     "scope_text": f"In {project}" if project else "For every project",
-                     "given": day,
-                     "state_text": ("given " + ("today" if when and when.date() >= now.date()
-                                                 else ago(when, now))) if when else "",
-                     "_sort": day}
-                a = DESK_ANSWER.match(words.strip())
-                if a and questions.get(a.group(1)):
-                    g["question"] = questions[a.group(1)]
-                out.append(g)
-        out.sort(key=lambda g: g["_sort"], reverse=True)
-        for g in out:
-            g.pop("_sort", None)
-        return out[:MAX_GRANTS], len(out)
-
     # ── the default model provider (what is spent is on Usage, /api/usage/model) ──
     def models() -> dict:
         listing = safe(lambda: providers_mod.list_providers(store), {}) or {}
@@ -131,7 +79,6 @@ def register(app, h: Deps):
         builders = s.get("builders_max")
         builders = builders if isinstance(builders, int) and 1 <= builders <= 20 else 3
         pace = safe(fx.pace, {}) or {}
-        given, total = grants(now)
         hidden = h.hidden_ids()   # a private project's keys are not counted for a non-member
         keys = [k for k in safe(store.list_api_keys, []) or []
                 if not k.get("revoked_at") and k.get("project") not in hidden]
@@ -149,7 +96,6 @@ def register(app, h: Deps):
                 "challenger": bool(s.get("challenger")),
                 "pace": bool(s.get("pace")),
                 "pace_text": pace_text(pace),
-                "grants": given, "grants_total": total,
             },
             "models": safe(models, {"default_provider": "Not chosen yet", "chosen": False}),
             "people": {"keys": {"count": len(keys),

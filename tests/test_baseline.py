@@ -52,7 +52,7 @@ TABLES = [
 VERSION_TABLE = "session_store_version"
 # Every revision, oldest first. 0001_baseline is frozen since 2.0.0-rc.1 shipped; a schema change is a
 # new revision appended here (tests/test_revisions_frozen.py fails on an edit of a shipped one).
-REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_crew_holders"]
+REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_crew_holders", "0004_grants_rows"]
 HEAD = REVISIONS[-1]
 
 # The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,
@@ -76,6 +76,8 @@ SET_INDEXES = {
     "assumptions_state_project": ("assumptions", ["state", "project"], False),
     "spec_questions_state": ("spec_questions", ["state"], False),
     "grants_project": ("grants", ["project"], False),
+    "grants_kind_project_holder_state": ("grants", ["kind", "project", "holder_person_id", "state"], False),
+    "desk_items_number": ("desk_items", ["number"], False),
     "merge_queue_project_uid_state": ("merge_queue", ["project_uid", "state"], False),
     "api_keys_hash": ("api_keys", ["hash"], True),
     "project_members_person_id": ("project_members", ["person_id"], False),
@@ -334,6 +336,90 @@ def ended_postgres():
             c.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
 
 
+def grants_docs(sdb, where):
+    """A store at 0003_crew_holders with the grants documents of before TR-1860: the shared one (named by the
+    setting `global_grants`), a project's own included in two projects, and an empty one. Its lines become
+    rows, except one that a row already has (a revoked one too); a line with no day is given now. Then the
+    documents, their links and the two settings are gone, and every other doc stays (TR-1860)."""
+    with sdb.begin() as conn:
+        cfg = sdb._config()
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0003_crew_holders")
+    shared = ("# Grants\n\nWhat the person allows.\n\n- \"run the tests\" (2026-01-02)\n"
+              "- \"deploy to staging\" (2026-01-05) (added by Ann)\n- \"already a row\" (2026-01-06)\n")
+    own = "# Grants for Shop\n\n- \"merge PR 7\" (2026-02-03)\n- no day on this one\n- \"revoked before\" (2026-02-04)\n"
+    with sdb.engine.begin() as c:
+        for did, kind, body, made_by in (("doc_shared", "grants", shared, None), ("doc_shop", "grants", own, "p_shop"),
+                                         ("doc_empty", "grants", "# Grants\n", "p_blog"),
+                                         ("doc_spec", "spec", "- \"not a grant\" (2026-01-01)\n", "p_shop")):
+            c.execute(text("INSERT INTO docs (id, kind, title, body, made_by) VALUES (:i, :k, :i, :b, :m)"),
+                      {"i": did, "k": kind, "b": body, "m": made_by})
+        for project, doc in (("p_shop", "doc_shared"), ("p_shop", "doc_shop"), ("p_shop2", "doc_shop"),
+                             ("p_blog", "doc_empty"), ("p_shop", "doc_spec")):
+            c.execute(text("INSERT INTO project_docs (project, doc) VALUES (:p, :d)"), {"p": project, "d": doc})
+        c.execute(text("INSERT INTO settings (key, value) VALUES ('global_grants', 'doc_shared'), ('grants_migrated', '1'),"
+                       " ('other', 'kept')"))
+        for gid, kind, project, words, state in (("G1", "team", None, "already a row", "active"),
+                                                 ("G2", "project", "p_shop", "revoked before", "revoked"),
+                                                 ("G7", "personal", None, "use my laptop", "active")):
+            c.execute(text("INSERT INTO grants (id, kind, project, words, state, areas, consents, given_at)"
+                           " VALUES (:i, :k, :p, :w, :s, '[]', '[]', '2026-01-01 00:00:00+00:00')"),
+                      {"i": gid, "k": kind, "p": project, "w": words, "s": state})
+    sdb.upgrade()
+    ck(f"{where}: 0004_grants_rows brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [],
+       differences(sdb))
+    with sdb.engine.begin() as c:
+        rows = {(r[1], r[2], r[3]): (r[0], r[4], str(r[5])[:10]) for r in c.execute(text(
+            "SELECT id, kind, project, words, state, given_at, areas, consents FROM grants"))}
+        raw = c.execute(text("SELECT areas, consents, holder_person_id, given_by FROM grants WHERE id = 'G8'")).first()
+        docs = sorted(r[0] for r in c.execute(text("SELECT id FROM docs")))
+        links = sorted(tuple(r) for r in c.execute(text("SELECT project, doc FROM project_docs")))
+        settings = sorted(r[0] for r in c.execute(text("SELECT key FROM settings")))
+    today = __import__("datetime").datetime.now(__import__("datetime").timezone.utc).date().isoformat()
+    want = {("team", None, "already a row"): ("G1", "active", "2026-01-01"),
+            ("project", "p_shop", "revoked before"): ("G2", "revoked", "2026-01-01"),
+            ("personal", None, "use my laptop"): ("G7", "active", "2026-01-01"),
+            ("team", None, "run the tests"): ("G8", "active", "2026-01-02"),
+            ("team", None, "deploy to staging"): ("G9", "active", "2026-01-05"),
+            ("project", "p_shop", "merge PR 7"): ("G10", "active", "2026-02-03"),
+            ("project", "p_shop", "no day on this one"): ("G11", "active", today),
+            ("project", "p_shop2", "merge PR 7"): ("G12", "active", "2026-02-03"),
+            ("project", "p_shop2", "no day on this one"): ("G13", "active", today),
+            ("project", "p_shop2", "revoked before"): ("G14", "active", "2026-02-04")}
+    ck(f"{where}: each document line with no row is a row, numbered on from the highest", rows == want,
+       sorted(rows.items(), key=lambda kv: int(kv[1][0][1:])))
+    ck(f"{where}: a new row is in effect, given by no one, with no areas or consents",
+       raw is not None and (raw[0], raw[1], raw[2], raw[3]) == ("[]", "[]", None, None), raw)
+    ck(f"{where}: the grants documents are gone, every other doc stays", docs == ["doc_spec"], docs)
+    ck(f"{where}: and their links to projects", links == [("p_shop", "doc_spec")], links)
+    ck(f"{where}: global_grants and grants_migrated are gone, other settings stay", settings == ["other"], settings)
+
+
+def grants_docs_sqlite():
+    print("== grants documents become rows, on SQLite ==")
+    sdb = SessionStore(tempfile.mkdtemp())
+    grants_docs(sdb, "SQLite")
+    sdb.close()
+
+
+def grants_docs_postgres():
+    print("== grants documents become rows, on Postgres ==")
+    if not PG:
+        print("  skip  TARES_TEST_PG is not set")
+        return
+    import psycopg
+    schema = "gd_" + uuid.uuid4().hex[:12]
+    with psycopg.connect(PG, autocommit=True) as c:
+        c.execute(f"CREATE SCHEMA {schema}")
+    try:
+        sdb = SessionStore(tempfile.mkdtemp(), f"{PG}?options=-csearch_path%3D{schema}")
+        grants_docs(sdb, "Postgres")
+        sdb.close()
+    finally:
+        with psycopg.connect(PG, autocommit=True) as c:
+            c.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+
+
 if __name__ == "__main__":
     one_revision()
     sqlite()
@@ -343,5 +429,7 @@ if __name__ == "__main__":
     rc1_postgres()
     ended_sqlite()
     ended_postgres()
+    grants_docs_sqlite()
+    grants_docs_postgres()
     print("FAIL " + ", ".join(FAILS) if FAILS else "OK")
     sys.exit(1 if FAILS else 0)

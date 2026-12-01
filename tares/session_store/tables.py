@@ -844,6 +844,8 @@ desk_items = Table(
     Column("crew_person_id", Text),
 )
 Index("desk_items_state_project", desk_items.c.state, desk_items.c.project)
+# a desk item by its label (D<number>): the question a grant answered (TR-1860)
+Index("desk_items_number", desk_items.c.number)
 
 # The person's answers, in their words
 decisions = Table(
@@ -912,6 +914,9 @@ grants = Table(
     Column("needs_lead", Boolean, server_default=false()),
 )
 Index("grants_project", grants.c.project)
+# the grants that apply to a caller, a project or the same words, read by index (TR-1860)
+Index("grants_kind_project_holder_state", grants.c.kind, grants.c.project, grants.c.holder_person_id,
+      grants.c.state)
 
 # Memory lines that could not be written yet; `scope` is a project or `global`
 pending_memory = Table(

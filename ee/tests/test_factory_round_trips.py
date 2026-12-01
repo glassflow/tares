@@ -158,7 +158,8 @@ SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", 
 # name to name, and each name's newest), never the crew's sessions. Checked on both cells: the grown cell's
 # crews have had no fewer sessions. The Claude plan's share by project, which the Crew tab also shows, is
 # TR-1857's read and is left out of the check (TR-1857 replaces it); what it reads is printed.
-ROWS = {"crew": "none", "crew_person": "none", "crew_all": "none", "crew_rules": "none", "crew_open": "stations"}
+ROWS = {"crew": "none", "crew_person": "none", "crew_all": "none", "crew_rules": "none", "crew_open": "stations",
+        "crew_grants_tab": "none", "crew_grants_all": "none"}
 ENTRIES_PER_STATION = 3
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
@@ -189,7 +190,7 @@ REPEATS: dict = {
     "doc": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
     "crew_builder_brief": {"docs": (2, "the list holds each doc's size, not its body; the body is read alone, by id")},
     "crew_project_docs": {"docs": (3, "the list holds each doc's size, not its body; each of the two bodies is read alone, by id")},
-    "settings": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys"), "docs": (2, "the list holds each doc's size; the skills' bodies are read by kind")},
+    "settings": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
     "people": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
     "settings_keys": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
     "report": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
@@ -250,6 +251,9 @@ BUDGET: dict = {
     "crew_all": (14, 14),
     "crew_open": (9, 9),
     "crew_rules": (4, 4),
+    # TR-1860: the Grants tab reads one page of the grants, and the questions of only that page's desk labels
+    "crew_grants_tab": (5, 5),
+    "crew_grants_all": (5, 5),
     "crew_member": (11, 13),
     "crew_tool": (10, 12),
     "docs": (5, 5),
@@ -260,7 +264,8 @@ BUDGET: dict = {
     "brain_folders": (5, 5),
     "brain_updates": (4, 4),
     "brain_decisions": (2, 2),
-    "settings": (13, 13),
+    # TR-1860: no grants docs read for What you allowed, which moved to the Crew page's Grants tab
+    "settings": (10, 10),
     "people_list": (2, 2),
     "settings_providers": (2, 2),
     "settings_usage": (1, 1),

@@ -738,35 +738,14 @@ async def read_grants(project: str = "") -> str:
     live = [g for g in rows if g.get("in_effect")]
     waiting = [g for g in rows if g["state"] == "waiting"]
     waiting += [g for g in d.get("waiting_for_me") or [] if g["id"] not in {w["id"] for w in waiting}]
-    seen = {g["words"] for g in rows} | set(d.get("known_words") or [])
-    # grants written to the docs by a path that does not make rows yet (a standing answer)
-    older = [line for body in (d.get("all"), d.get("project") if project else None)
-             for line in _doc_grants(body) if _doc_words(line) not in seen]
     parts = []
     if live:
         parts.append("In effect:\n" + "\n".join(_grant_line(g) for g in live))
-    if older:
-        parts.append("In effect (older, no kind yet):\n" + "\n".join(f"- {ln}" for ln in older))
     if waiting:
         parts.append("Waiting for consent, not in effect:\n"
                      + "\n".join(_grant_line(g) for g in waiting))
     return "\n\n".join(parts) or ("No grants yet." if not project
                                    else f"No grants for every project or for {project} yet.")
-
-
-def _doc_words(line: str) -> str:
-    """The words inside `"words" (date)`, or the whole line when it is not in that shape."""
-    m = re.match(r'^"(.*)" \(\d{4}-\d{2}-\d{2}\)', line)
-    return m.group(1) if m else line
-
-
-def _doc_grants(body) -> list[str]:
-    """The lines of an old grants doc, `"words" (date)` as kept, and their words."""
-    out = []
-    for raw in (body or "").splitlines():
-        if raw.startswith("- ") and raw[2:].strip():
-            out.append(raw[2:].strip())
-    return out
 
 
 @writable()

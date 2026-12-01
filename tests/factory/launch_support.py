@@ -45,7 +45,7 @@ from fake_launch import launch_answer  # noqa: E402
 
 IDENTITY_HEADERS = ("X-Tares-Station", "X-Tares-Role", "X-Tares-Parent", "X-Tares-Crew", "X-Tares-Machine",
                     "X-Tares-Project")
-from fake_rules import RULES_PATH, rules_answer  # noqa: E402
+from fake_rules import RULES_PATH, grants_answer, rules_answer  # noqa: E402
 PLUGIN = ROOT / "claude-plugin"
 
 DEFAULT_WORLD = {
@@ -194,8 +194,8 @@ class FakeTares:
                         mine = w["grants"]["projects"]
                         if q["project"][0] not in mine:
                             return self._send(404, {"detail": "unknown project"})
-                        return self._send(200, {"all": w["grants"]["all"], "project": mine[q["project"][0]]})
-                    return self._send(200, {"all": w["grants"]["all"]})
+                        return self._send(200, grants_answer({"all": w["grants"]["all"], "project": mine[q["project"][0]]}))
+                    return self._send(200, grants_answer({"all": w["grants"]["all"]}))
                 if "/launch" in u.path:
                     if w["launch_status"] != 200:
                         return self._send(w["launch_status"], {"detail": w["launch_detail"]})

@@ -65,6 +65,24 @@ PROJECTS = [
 ]
 GRANTS = {"all": '- "the reviewer may comment on draft PRs" (2026-01-02)', "projects": {
     "p-1": '- "builders may bump patch versions of dependencies" (2026-01-03)\n- "second line" (2026-01-04)'}}
+
+
+def grant_rows(text, kind):
+    """The rows GET /api/grants sends for these grant lines (TR-1860), in effect."""
+    out = []
+    for line in text.split("\n"):
+        words, day = line[3:].rsplit('" (', 1)
+        out.append({"id": f"G{len(out) + 1}", "kind": kind, "words": words, "given_at": day[:10] + "T00:00:00+00:00",
+                    "state": "active", "in_effect": True})
+    return out
+
+
+# what else Tares sends among the rows, which the grants text leaves out: one personal, one waiting, one of
+# another project
+OTHER_ROWS = [{"id": "G90", "kind": "personal", "words": "my laptop", "given_at": "2026-01-01", "state": "active",
+               "in_effect": True},
+              {"id": "G91", "kind": "project", "words": "waits", "given_at": "2026-01-01", "state": "waiting",
+               "in_effect": False}]
 WORLD = {"auth": True, "log": [], "mcp": True, "settings_status": 200, "elsewhere": 0}
 
 
@@ -114,8 +132,9 @@ class Fake(BaseHTTPRequestHandler):
             if "project" in q:
                 if q["project"][0] not in GRANTS["projects"]:
                     return self._json(404, {"detail": "unknown project"})
-                return self._json(200, {"all": GRANTS["all"], "project": GRANTS["projects"][q["project"][0]]})
-            return self._json(200, {"all": GRANTS["all"]})
+                return self._json(200, {"grants": grant_rows(GRANTS["all"], "team") + OTHER_ROWS
+                                        + grant_rows(GRANTS["projects"][q["project"][0]], "project")})
+            return self._json(200, {"grants": grant_rows(GRANTS["all"], "team") + OTHER_ROWS})
         if u.path == "/api/desk":
             if "mine" in parse_qs(u.query) and WORLD.get("mine_status", 200) != 200:   # a key with no person: 403
                 return self._json(WORLD["mine_status"], {"detail": "This key has no person. An admin binds it in Settings, Keys."})
@@ -484,13 +503,14 @@ print("grants: the builder gets its project's, quoted; an unknown project falls 
 c, _ = machine()
 for fn, args in ((c.grants_read, ("p-1",)),):
     out = fn(*args)
-    ck("grants_read: the grants for all, then the project's, each line led by @project",
-       out == GRANTS["all"] + "\n" + "".join(f"@project {l}\n" for l in GRANTS["projects"]["p-1"].split("\n")), out)
+    ck("grants_read: the team's in effect, then the project's, each line led by @project; no personal or waiting one",
+       out == GRANTS["all"] + "\n\n" + "".join(f"@project {l}\n" for l in GRANTS["projects"]["p-1"].split("\n"))
+       + "@project \n", out)
 ck("the project is percent-encoded in the query", c.grants_read("🔄 Emoji App") is not None and
    any(r["path"] == "/api/grants?project=%F0%9F%94%84%20Emoji%20App" for r in seen()))
-ck("without a project: just the grants for all", c.grants_read() == GRANTS["all"] + "\n")
+ck("without a project: just the grants for all", c.grants_read() == GRANTS["all"] + "\n\n", c.grants_read())
 ck("a project Tares doesn't know: the grants for all still apply (and an empty @project line, as bash prints)",
-   c.grants_read("nope") == GRANTS["all"] + "\n@project \n", c.grants_read("nope"))
+   c.grants_read("nope") == GRANTS["all"] + "\n\n@project \n", c.grants_read("nope"))
 bad, _ = machine({"TARES_AUTH_TOKEN": None})
 ck("any other failure is no answer at all, never no grants", isinstance(err_of(bad.grants_read, "p-1"), TaresHTTPError))
 buf = io.StringIO()

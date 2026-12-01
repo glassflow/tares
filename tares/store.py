@@ -961,13 +961,6 @@ class Store(FactoryStore, ClaudeUsageStore):
                 .limit(1)).first()
         return self._doc_row(r, r[8]) if r else None
 
-    def grant_doc_bodies(self) -> dict[str, str]:
-        """{doc id: body} of every grants doc, in one statement: the Settings page reads them all."""
-        d = docs_table
-        with self.sessions_db.read() as conn:
-            return {r[0]: r[1] or "" for r in conn.execute(
-                select(d.c.id, d.c.body).where(d.c.kind == "grants"))}
-
     def doc_titles(self, project: str, doc_ids: list[str]) -> dict[str, str]:
         """The titles of those docs the project includes, in one query (TR-657); a doc the
         project does not include is absent, as get_doc gives None for it."""

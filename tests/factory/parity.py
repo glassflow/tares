@@ -2421,6 +2421,8 @@ class FakeTares:
                         status, doc = hit
                 if callable(doc):   # a stateful answer: doc(request body, the fake)
                     doc = doc(body, fake)
+                if key.split("?", 1)[0] == "GET /api/grants" and status == 200:
+                    doc = fake_rules.grants_answer(doc)   # a world's grant text, as the rows Tares sends (TR-1860)
                 if key.split("?", 1)[0] == "GET /api/crew/settings" and status == 200 and isinstance(doc, dict):
                     doc = _ticking(doc)
                 data = (doc if isinstance(doc, str) else json.dumps(doc)).encode("utf-8")

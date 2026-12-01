@@ -15,7 +15,7 @@ import uuid
 from datetime import timedelta
 
 from sqlalchemy import (Integer, Text, and_, bindparam, case, cast, delete, false, func, insert,
-                        literal, null, or_, select, type_coerce, union, union_all, update)
+                        literal, null, or_, select, true, type_coerce, union, union_all, update)
 from sqlalchemy import literal_column
 from sqlalchemy import text as sql_text
 
@@ -3227,8 +3227,98 @@ class FactoryStore:
         return self.get_grant_row(gid)
 
     def get_grant_row(self, gid: str) -> dict | None:
-        r = self._rows("grants").one("id", str(gid or "").strip().upper())
-        return self._grant_row(reads.Row(r)) if r else None
+        """One grant by its id, read alone (TR-1860)."""
+        t = grants_table
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(t).where(t.c.id == str(gid or "").strip().upper())).first()
+        return self._grant_row(r) if r is not None else None
+
+    LIVE_GRANT_STATES = ("active", "waiting")
+
+    def _grants_where(self, conn, cond) -> list[dict]:
+        t = grants_table
+        rows = conn.execute(select(t).where(cond)).fetchall()
+        return sorted((self._grant_row(r) for r in rows), key=lambda g: int(g["id"][1:]))
+
+    def grants_applying(self, project: str | None, person: str | None,
+                        states=LIVE_GRANT_STATES) -> tuple[list[dict], list[dict]]:
+        """(the grants that apply to `person` working in `project`, every project grant waiting for
+        consent), each oldest first (TR-1860). The first: the team's, the project's own, and the
+        person's personal ones for no project or for this one, in `states`. One statement by the index
+        on (kind, project, holder_person_id, state), never a read of every grant ever given."""
+        t = grants_table
+        states = list(states)
+        parts = [and_(t.c.kind == "team", t.c.state.in_(states))]
+        if project:
+            parts.append(and_(t.c.kind == "project", t.c.project == project, t.c.state.in_(states)))
+        if person:
+            mine = [t.c.project.is_(None)] + ([t.c.project == project] if project else [])
+            parts.append(and_(t.c.kind == "personal", or_(*mine), t.c.holder_person_id == person,
+                              t.c.state.in_(states)))
+        waiting = and_(t.c.kind == "project", t.c.state == "waiting")
+        with self.sessions_db.read() as conn:
+            rows = self._grants_where(conn, or_(waiting, *parts))
+
+        def applies(g):
+            if g["state"] not in states:
+                return False
+            if g["kind"] == "team":
+                return True
+            if g["kind"] == "project":
+                return bool(project) and g["project"] == project
+            return bool(person) and g["holder_person_id"] == person and g["project"] in (None, project)
+        return ([g for g in rows if applies(g)],
+                [g for g in rows if g["kind"] == "project" and g["state"] == "waiting"])
+
+    def grants_in_effect(self, project: str | None = None, every_project: bool = False) -> list[dict]:
+        """The team and project grants in effect (TR-1860), oldest first: the team's and `project`'s
+        own, or with `every_project` the team's and every project's. Personal grants hold on their
+        holder's machine and are not among them. By the index on (kind, project, ..., state)."""
+        t = grants_table
+        parts = [and_(t.c.kind == "team", t.c.state == "active")]
+        if every_project:
+            parts.append(and_(t.c.kind == "project", t.c.state == "active"))
+        elif project:
+            parts.append(and_(t.c.kind == "project", t.c.project == project, t.c.state == "active"))
+        with self.sessions_db.read() as conn:
+            return self._grants_where(conn, or_(*parts))
+
+    def grant_twins(self, kind: str, project: str | None, words: str, holder: str | None) -> list[dict]:
+        """The grants in effect or waiting with these words, of this kind, project and holder
+        (TR-1860): what put_grant looks for before it adds one. By the index."""
+        t = grants_table
+        cond = and_(t.c.kind == kind,
+                    t.c.project.is_(None) if project is None else t.c.project == project,
+                    t.c.holder_person_id.is_(None) if holder is None else t.c.holder_person_id == holder,
+                    t.c.state.in_(list(self.LIVE_GRANT_STATES)), t.c.words == words)
+        with self.sessions_db.read() as conn:
+            return self._grants_where(conn, cond)
+
+    def grants_page(self, person: str | None, hidden=frozenset(), limit: int = 50,
+                    before: tuple | None = None) -> tuple[list[dict], int]:
+        """A page of the grants in effect and waiting (TR-1860), newest first (given_at, then id), and
+        how many there are in all, in one statement: the team's, every project's but those in
+        `hidden`, and `person`'s personal ones (none when `person` is None). `before` is the
+        (given_at, number) of the last grant of the page before."""
+        t = grants_table
+        num = cast(func.substr(t.c.id, 2), Integer)
+        visible = or_(t.c.project.is_(None), t.c.project.not_in(sorted(hidden))) if hidden else true()
+        parts = [t.c.kind == "team", and_(t.c.kind == "project", visible)]
+        if person:
+            parts.append(and_(t.c.kind == "personal", t.c.holder_person_id == person, visible))
+        cond = and_(t.c.state.in_(list(self.LIVE_GRANT_STATES)), or_(*parts))
+        total_q = select(func.count()).select_from(t).where(cond).correlate(None).scalar_subquery()   # every page's total
+        q = select(t, total_q.label("total")).where(cond)
+        if before is not None:
+            at, n = before
+            q = q.where(or_(t.c.given_at < at, and_(t.c.given_at == at, num < n)))
+        q = q.order_by(t.c.given_at.desc().nulls_last(), num.desc()).limit(limit)
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).fetchall()
+            if not rows and before is not None:   # past the last page: the total still counts them all
+                return [], int(conn.execute(select(total_q)).scalar() or 0)
+        total = int(rows[0].total) if rows else 0
+        return [self._grant_row(r) for r in rows], total
 
     def waiting_grant_rows(self, project: str | None = None) -> list[dict]:
         """The project grants waiting for someone to agree, oldest first (TR-1832, TR-1835): only
@@ -3237,8 +3327,21 @@ class FactoryStore:
                 else self._rows("waiting_grants"))
         return sorted((self._grant_row(reads.Row(r)) for r in rows), key=lambda g: int(g["id"][1:]))
 
+    def desk_questions(self, numbers, hidden=frozenset()) -> dict[str, str]:
+        """{"D<n>": question} of the desk items numbered `numbers` (TR-1860), by the index on
+        desk_items (number): what a grant that only answers a desk question ("D79 A") was answering.
+        An item of a project in `hidden` is left out."""
+        nums = sorted({int(n) for n in numbers})
+        if not nums:
+            return {}
+        t = desk_table
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(t.c.number, t.c.question, t.c.project).where(t.c.number.in_(nums))).fetchall()
+        return {f"D{r.number}": r.question for r in rows if r.question and r.project not in hidden}
+
     def all_grant_rows(self) -> list[dict]:
-        """Every grant of every kind and state, oldest first."""
+        """Every grant of every kind and state, oldest first. For tests and scripts: a route reads
+        only the grants it needs (grants_applying, grants_in_effect, grant_twins, grants_page)."""
         return sorted((self._grant_row(reads.Row(r)) for r in self._rows("grants")),
                       key=lambda g: int(g["id"][1:]))
 

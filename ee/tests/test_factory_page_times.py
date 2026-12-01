@@ -147,6 +147,9 @@ ROUTES = [
     ("crew_all", "/api/factory/crew?person=all", lambda d: len(d["crews"]) == d["crews_total"]),
     ("crew_open", "/api/factory/crew/{crew}", lambda d: d["talk_to"] and d["reviewer"]),
     ("crew_rules", "/api/factory/crew/rules", lambda d: d["rule_proposals"]),
+    # the Grants tab (TR-1860): the reader's own grants, and the team's (every crew)
+    ("crew_grants_tab", "/api/factory/crew/grants", lambda d: d["grants"] and d["total"]),
+    ("crew_grants_all", "/api/factory/crew/grants?person=all", lambda d: d["grants"] and d["person"] == "all"),
     ("crew_member", "/api/crew/{station}?recent=0&conversation=200&crew={crew}", lambda d: d["lines"] and d["conversation"]),
     ("crew_tool", "/api/crew/{station}/tool/{tool}?crew={crew}", lambda d: d["output"]),
     ("docs", "/api/factory/docs", lambda d: d["shared"] and d["projects"]),

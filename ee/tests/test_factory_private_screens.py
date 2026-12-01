@@ -4,7 +4,7 @@
 Lee leads Vault, a private factory project. Kim and Alex are teammates with admin keys who are not
 on it. The screens answer for the person asking: the two single-project routes (the project page and
 the ticket page) answer 404 for Vault exactly as they do for a project that does not exist, and
-every list the screens return (projects, tickets, reviews, docs, crew, settings, home) leaves Vault
+every list the screens return (projects, tickets, reviews, docs, crew, grants, settings, home) leaves Vault
 out, its tickets, its pull requests, its documents, its builder and its people's grants. Lee, the
 cell's own key and a key for Vault still see all of it. With auth off everything shows.
 
@@ -162,18 +162,18 @@ async def main():
         store.update_ticket(t_vault, holder="atlas-build-m1", holder_crew_id=lees, holder_session="l2")
         # Vault picks an integration; the setup page names the projects that pick one (TR-871)
         store.set_project_choice(vault, "tickets", "tares", {}, "Lee")
-        # a grant given on Vault, in the project's own grants document
-        store.create_doc(vault, "grants", "Grants", '# Grants\n\n- "Zephyrvault may read the status of a '
-                         'commit" (2026-11-01)\n')
+        # a grant given on Vault (TR-1860: a row of the grants table, no grants document)
+        store.add_grant_row("project", "Zephyrvault may read the status of a commit", project=vault)
         # Vault's desk question was answered once; a line in the grants of Atlas points at that answer
         d_label = f"D{dk_vault['number']} A"
         store.add_decision(vault, dk_vault["id"], "Zephyrvault launch plan, go?", d_label, "yes", False,
                            "project", False, None, True, [], now_utc())
-        store.create_doc(atlas, "grants", "Grants", '# Grants\n\n- "Atlas may read the status of a '
-                         f'commit" (2026-11-01)\n- "{d_label}" (2026-11-02)\n')
+        store.add_grant_row("project", "Atlas may read the status of a commit", project=atlas)
+        store.add_grant_row("project", d_label, project=atlas)
 
         lists = ["/api/factory/projects", "/api/factory/tickets", "/api/factory/reviews",
-                 "/api/factory/docs", "/api/factory/crew", "/api/factory/settings", "/api/factory/setup",
+                 "/api/factory/docs", "/api/factory/crew", "/api/factory/crew/grants",
+                 "/api/factory/crew/grants?person=all", "/api/factory/settings", "/api/factory/setup",
                  "/api/home"]
         singles = [f"/api/factory/projects/{vault}", f"/api/factory/projects/{vault}/tickets/{t_vault}",
                    f"/api/factory/projects/{vault}/tickets/T1"]
@@ -221,13 +221,13 @@ async def main():
            any((i.get("project") or {}).get("id") == vault for i in items), [i["title"] for i in items])
         ck("and leave it out when told Vault is hidden", not any(
             (i.get("project") or {}).get("id") == vault for i in fh.waiting_items(store, fx, now_utc(), {vault})))
-        r = await get("lee", "/api/factory/settings")
-        ck("Lee reads the grant of Vault on the settings page", "zephyrvault" in json.dumps(r.json()).lower(),
+        r = await get("lee", "/api/factory/crew/grants")
+        ck("Lee reads the grant of Vault on the Crew page's Grants tab", "zephyrvault" in json.dumps(r.json()).lower(),
            r.text[:200])
         ck("Lee reads the question behind the grant that points at the answer on Vault",
            "launch plan" in json.dumps(r.json()).lower(), r.text[:300])
-        r = await get("kim", "/api/factory/settings")
-        g = next((g for g in r.json().get("crew", {}).get("grants", []) if str(g.get("text")).startswith("D")), None)
+        r = await get("kim", "/api/factory/crew/grants")
+        g = next((g for g in r.json().get("grants", []) if str(g.get("text")).startswith("D")), None)
         ck("Kim sees the grant that points at the answer on Vault, without the question", bool(g)
            and not g.get("question") and not leaks(r.json()), g)
         body = await crew_page("lee")

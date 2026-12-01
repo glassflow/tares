@@ -205,13 +205,14 @@ async def auth_on():
             r = await cx.post(f"{B}/api/projects", headers=Bn, json={
                 "template": "custom", "name": "Tools", "objects": [], "kind": "software_factory"})
             tuid = r.json()["id"]
-            async def grants_by():
-                docs = (await cx.get(f"{B}/api/projects/{tuid}/docs", headers=A)).json()
-                docs = docs if isinstance(docs, list) else docs.get("docs", [])
-                return [d.get("updated_by") for d in docs if d.get("kind") == "grants"]
+            async def given_by(words):
+                """Who gave the grant of these words, as its row says (TR-1860: no grants doc keeps a label)."""
+                rows = (await cx.get(f"{B}/api/grants", headers=ROOT, params={"project": tuid})).json()["grants"]
+                return [(g.get("given_by") or {}).get("name") for g in rows if g["words"] == words]
             out = json.loads(await mf.add_grant("Ann says go ahead", "project", project=tuid))
             ck("add_grant with Ann's key", out.get("added") is True, str(out))
-            ck("... records Ann, not the tool's label", "Ann" in await grants_by(), str(await grants_by()))
+            ck("... records Ann, not the tool's label", await given_by("Ann says go ahead") == ["Ann"],
+               str(await given_by("Ann says go ahead")))
             await mf.hand_over(project=tuid, repos=[{"path": "/w/tools"}])
             ho = (await cx.get(f"{B}/api/projects/{tuid}/crew", headers=A)).json()["handover"]
             ck("hand_over with Ann's key shows Ann", name_of(ho) == "Ann" and ho["by_label"] == "Ann"
@@ -220,8 +221,8 @@ async def auth_on():
             try:
                 mf._cx = lambda timeout=10: httpx.AsyncClient(timeout=timeout, headers=H(tbot))
                 await mf.add_grant("The bot relays a yes", "project", project=tuid)
-                ck("add_grant with an unbound key keeps the old label",
-                   "claude code session" in await grants_by(), str(await grants_by()))
+                ck("add_grant with an unbound key records no person, never the tool's label",
+                   await given_by("The bot relays a yes") == [None], str(await given_by("The bot relays a yes")))
                 tuid2 = (await cx.post(f"{B}/api/projects", headers=ROOT, json={
                     "template": "custom", "name": "Tools 2", "objects": [],
                     "kind": "software_factory"})).json()["id"]
