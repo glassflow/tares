@@ -156,6 +156,12 @@ async def routes():
         ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
         ck("once what it waits on is delivered it is ready, since that delivery",
            "api work" in ready and when(ready["api work"]["ready_since"]) == merged and merged >= handed, str(ready))
+        store.update_ticket(web, stage="shipped")    # an edit to the delivered dependency: shipped after its merge
+        edited = when(store.get_ticket(uid, web)["updated_at"])
+        ready = {x["title"]: x for x in (await cx.get("/api/crew/my-work")).json()["ready"]}
+        ck("an edit to the delivered dependency keeps the ticket ready; ready_since follows the edit, as my_work reads "
+           "no ticket history (TR-1847)", "api work" in ready and edited > merged
+           and when(ready["api work"]["ready_since"]) == edited, str(ready))
 
 
 def tools():

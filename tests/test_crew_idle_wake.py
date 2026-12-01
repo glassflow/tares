@@ -814,6 +814,38 @@ with FakeTares({k: v for k, v in fl_routes().items() if k != "GET /api/crew/my-w
 ck("a Tares without my-work: the answer and the project, and no work part",
    [p["key"] for p in s["pending"]] == ["dk:d1", "ph:p2"] and "work" not in s["baseline"], str(s))
 
+# A ticket the orchestrator already knew was ready, whose delivered dependency was edited after its turn (shipped,
+# its PR refreshed, its ticket system marking it done). my-work reads no ticket history (TR-1847), so ready_since is
+# the dependency's last change and the first look takes the ticket for new: one extra wake, the accepted cost. Later
+# looks compare the ready tickets, not their times, so that edit, or a later one, wakes it no more.
+T7 = {"project": "Shop", "ticket": "T7", "title": "z", "repo": "", "ready_since": iso(S + 200)}
+OLD_ONLY = {"desk": {"desk": FL_DESK["desk"][:2]}, "projects": {"projects": FL_PROJECTS["projects"][:1]}}
+fl_reset()
+s = fl_scan(work={**FL_WORK, "ready": [FL_WORK["ready"][0], {**T7, "ready_since": iso(S + 150)}]}, **OLD_ONLY)
+ck("its dependency edited before its turn ended: no news, nothing pending",
+   s["pending"] == [] and s["baseline"]["work"] == ["rd:Shop/T1", "rd:Shop/T7"], str(s))
+fl_reset()
+W7 = {**FL_WORK, "ready": [FL_WORK["ready"][0], T7]}
+s = fl_scan(work=W7, **OLD_ONLY)
+ck("its dependency, delivered before its turn, edited after it: the ticket is still ready and the first look "
+   "wakes it for it", [p["key"] for p in s["pending"]] == ["rd:Shop/T7"] and s["baseline"]["work"] == ["rd:Shop/T1"],
+   str(s))
+p = fl_plan(work=W7, **OLD_ONLY)
+lifecycle.restart = fake_restart
+try:
+    sent(p)
+finally:
+    lifecycle.restart = real_restart
+ck("...one wake goes out", p and p["keys"] == ["rd:Shop/T7"] and len(restarted) == 1
+   and wake("crew-orchestrator")["seen"] == ["rd:Shop/T7"], str((p, restarted, wake("crew-orchestrator"))))
+world["updated"] = NOW + 60   # it ran the turn the wake gave it
+p = fl_plan(now=NOW + 120, work=W7, **OLD_ONLY)
+ck("...and once the baseline is set, the same edit does not wake it again", p is None, str(p))
+p = fl_plan(now=NOW + 180, work={**W7, "ready": [FL_WORK["ready"][0], {**T7, "ready_since": iso(NOW + 150)}]},
+            **OLD_ONLY)
+ck("...nor does a later edit to the same dependency: later looks compare the tickets, not their times", p is None,
+   str(p))
+
 shutil.rmtree(SCRATCH, ignore_errors=True)
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)
