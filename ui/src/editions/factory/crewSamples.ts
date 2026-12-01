@@ -1,9 +1,16 @@
 // Sample data for the Crew page, shown at /crew?sample=<name> when the browser has the sample flag
-// (see sample.ts). It is invented: project-x, project-y, Alex, Kim.
+// (see sample.ts). It is invented: project-x, project-y, Alex, Kim. Each sample answers the tab's read
+// (sampleLoad), an opened crew's (sampleOpened, by the crew's id), the person dropdown's (samplePeople),
+// the Autonomy tab's (sampleAutonomy) and the Rules tab's (sampleRules). The Standup tab's are in standupSamples.ts.
 
-import type { CrewBuilders, CrewMember, CrewPage, CrewPlan, CrewProposal, MemberDetail, MemberState } from "./FactoryCrew.api";
+import type {
+  CrewAutonomy, CrewBuilders, CrewLine, CrewMember, CrewOpened, CrewPage, CrewPeople, CrewPerson, CrewPlan, CrewProposal,
+  CrewRules, HeldTicket, MemberDetail, MemberState,
+} from "./FactoryCrew.api";
 
-export const SAMPLES = ["busy", "fold", "finished", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err"] as const;
+// the morning samples are the Standup tab's (standupSamples.ts); the other tabs show "busy" for them
+export const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err",
+  "morningoff", "morningemail", "morningself", "morningblocked"] as const;
 export const isSample = (s: string | null): s is string => !!s && (SAMPLES as readonly string[]).includes(s);
 
 const NOW = "2026-11-02T10:00:00+00:00";
@@ -11,13 +18,14 @@ const TEXT: Record<MemberState, (since: string) => string> = {
   working: () => "Working",
   idle: (s) => `Idle for ${s}`,
   "waiting for you": () => "Waiting for you",
-  "not heard": (s) => `Not heard from in ${s}`,
+  "not heard": (s) => `Not heard from in ${s}, last seen working`,
   ended: (s) => `Ended ${s} ago`,
 };
 
 let n = 0;
 interface Spec {
   role?: string; state?: MemberState; since?: string; doing: string; heard?: string | null; mem?: number | null; helpers?: number;
+  crew?: string; ticket?: HeldTicket | null;
 }
 const member = (s: Spec): CrewMember => {
   const state = s.state ?? "idle";
@@ -25,7 +33,8 @@ const member = (s: Spec): CrewMember => {
   return {
     station: `sample-${++n}`, role_label: s.role ?? "Builder", state, state_text: TEXT[state](s.since ?? "8 minutes"),
     doing: s.doing, heard: s.heard === undefined ? "8 minutes ago" : s.heard, memory_pct: mem,
-    memory_text: mem === null ? null : `Memory ${mem}% full`, helpers: s.helpers ?? 0,
+    memory_text: mem === null ? null : `Memory ${mem}% full`, helpers: s.helpers ?? 0, crew: s.crew ?? "c1",
+    can_end: state === "not heard", ...(s.role ? {} : { ticket: s.ticket ?? null }),
   };
 };
 
@@ -33,15 +42,21 @@ const LEAD = () => member({ role: "Orchestrator", state: "working", doing: "Hand
 const REVIEWER = () => member({ role: "Reviewer", state: "idle", since: "1 minute", doing: "Reviews every pull request, one project after another", heard: "1 minute ago", mem: 41 });
 const RELEASER = () => member({ role: "Releaser", state: "idle", since: "2 hours", doing: "Ships a milestone once you say so", heard: "2 hours ago", mem: 22 });
 
+const held = (project: string, ref: string, title: string, stage: HeldTicket["stage"], pr?: number): HeldTicket => ({
+  ref, title, stage, href: `/projects/${project}/tickets/${ref}`, repo: `example-org/${project}`,
+  pr: pr ? { number: pr, url: `https://github.com/example-org/${project}/pull/${pr}` } : null,
+});
 const X = (): CrewMember[] => [
-  member({ doing: "Waiting for the review of Edition routes and Settings", mem: 63 }),
-  member({ state: "working", doing: "Drawing the mocks for Reviews, Crew and Settings", heard: "1 minute ago", mem: 58, helpers: 1 }),
-  member({ state: "working", doing: "Building the shell for the second edition", heard: "just now", mem: 34 }),
-  member({ state: "ended", since: "1 day", doing: "Finished its work.", heard: "1 day ago", mem: null }),
-  member({ state: "ended", since: "3 days", doing: "Finished its work.", heard: "3 days ago", mem: null }),
+  member({ doing: "Waiting for the review of Edition routes and Settings", mem: 63,
+           ticket: held("project-x", "T4", "Edition routes and Settings", "review", 212) }),
+  member({ state: "working", doing: "Drawing the mocks for Reviews, Crew and Settings", heard: "1 minute ago", mem: 58, helpers: 1,
+           ticket: held("project-x", "T7", "Mocks for Reviews, Crew and Settings", "doing") }),
+  member({ state: "working", doing: "Building the shell for the second edition", heard: "just now", mem: 34,
+           ticket: held("project-x", "T9", "The shell for the second edition", "doing", 215) }),
 ];
 const Y = (): CrewMember[] => [
-  member({ state: "not heard", since: "1 day", doing: "Wave 6: 100 articles, changes asked", heard: "1 day ago", mem: 88 }),
+  member({ state: "not heard", since: "1 day", doing: "Wave 6: 100 articles, changes asked", heard: "1 day ago", mem: 88,
+           ticket: held("project-y", "T6", "Wave 6: 100 articles", "changes", 88) }),
 ];
 const group = (name: string, members: CrewMember[]): CrewBuilders => ({ project: { id: name, name }, members });
 
@@ -60,97 +75,164 @@ const PLAN: CrewPlan = {
 
 const PROPOSALS: CrewProposal[] = [
   { id: "p1", text: "Put the milestone check in the ticket before asking for review.", from: "the reviewer", when: "2 days ago",
-    for: "For project-x", tickets: ["project-x T3", "project-x T5", "project-x T9"] },
+    for: "For project-x", tickets: ["project-x T3", "project-x T5", "project-x T9"], project: { id: "project-x", name: "project-x" } },
   { id: "p2", text: "Never merge on a red check, even when the change looks small.", from: "the reviewer", when: "6 hours ago",
-    for: "For every project", tickets: ["project-x T2", "project-y T4", "project-y T6", "project-z T1", "project-z T8", "project-x T11"] },
+    for: "For every project", tickets: ["project-x T2", "project-y T4", "project-y T6", "project-z T1", "project-z T8", "project-x T11"], project: null },
 ];
-const STANDUP = { text: "In the last day: 4 tickets done, 2 in review. Projects that moved: project-x, project-y.", when: "The last 24 hours" };
-const L4 = { text: "The crew merges after its review and green CI.", detail: "No releases. Up to 4 builders at once.", settings_href: "/settings#crew" };
+
+const line = (l: Partial<CrewLine>): CrewLine => ({
+  id: "c1", person: { id: "local", name: null }, machine: "", machine_shown: false, mine: true, name: "crew", ended: false,
+  last_active: "Last active 12 seconds ago", last_seen: NOW, ...l,
+});
+const ME: CrewPerson[] = [{ id: "local", name: null, crews: 1, you: true }];
+const TEAM: CrewPerson[] = [{ id: "p1", name: null, crews: 2, you: true }, { id: "p2", name: "Adam", crews: 1, you: false }];
 
 const page = (p: Partial<CrewPage>): CrewPage => ({
-  summary: "Working, last heard 12 seconds ago", talk_to: LEAD(), reviewer: REVIEWER(), releaser: null,
-  builders: [group("project-x", X()), group("project-y", Y())], how_far: L4, pacing: null, plan: PLAN,
-  rule_proposals: PROPOSALS, standup: STANDUP, now: NOW, ...p,
+  person: "local", mine: true, crews_total: 1, crews: [line({})], rules_open: PROPOSALS.length, pacing: null,
+  plan: PLAN, now: NOW, ...p,
+});
+
+const opened = (o: Partial<CrewOpened>): CrewOpened => ({
+  id: "c1", ended: false, summary: "Working, last heard 12 seconds ago", talk_to: LEAD(), reviewer: REVIEWER(), releaser: null,
+  builders: [group("project-x", X()), group("project-y", Y())], all_quiet: false, can_end: false, now: NOW, ...o,
 });
 
 const LONG_DO = "Moving every answer article off the old docs template, checking each against the fact sheet and rewriting the ones that fail so a reader finds the same answer in the docs, in search and in an assistant";
-const quiet = (m: CrewMember): CrewMember => ({ ...m, state: "not heard", state_text: "Not heard from in 2 hours", heard: "2 hours ago" });
+const quiet = (m: CrewMember): CrewMember => ({
+  ...m, state: "not heard", state_text: "Not heard from in 2 hours, last seen working", heard: "2 hours ago", can_end: true,
+});
 
-const MANY = ["project-a", "project-b", "project-c", "project-d"].map((p, i) => group(p, [
+const MANY = () => ["project-a", "project-b", "project-c", "project-d"].map((p, i) => group(p, [
   member({ state: i % 2 ? "idle" : "working", since: `${i * 5 + 3} minutes`, doing: `Ticket title number ${i * 2 + 1}`, heard: `${i + 1} minutes ago`, mem: 30 + i * 15 }),
   member({ state: "working", doing: `Ticket title number ${i * 2 + 2}`, heard: "1 minute ago", mem: 50 + i * 10 }),
 ]));
 
-const done = (hours: number): CrewMember => member({ state: "ended", since: `${hours} hours`, doing: "Finished its work.", heard: `${hours} hours ago`, mem: null });
-// A group that has had many builders, the live ones in the middle; one with only finished ones; one with none finished.
-const FINISHED = () => [
-  group("project-x", Array.from({ length: 19 }, (_, i) => {
-    if (i === 6) return member({ state: "working", doing: "Building the shell for the second edition", heard: "just now", mem: 34 });
-    if (i === 11) return member({ state: "not heard", since: "14 hours", doing: "Waiting for the review of Edition routes and Settings", heard: "14 hours ago", mem: 77 });
-    return done(i + 1);
-  })),
-  group("project-y", [done(3), done(5)]),
-  group("project-z", [member({ state: "working", doing: "Drawing the mocks for Reviews", heard: "1 minute ago", mem: 50 })]),
-];
-
 const NONE = page({
-  summary: "Not started", talk_to: null, reviewer: null, builders: [], plan: { known: false, limits: [], share_text: null, by_project: [] },
-  rule_proposals: [], standup: null,
+  crews_total: 0, crews: [], rules_open: 0,
+  plan: { known: false, limits: [], share_text: null, by_project: [] },
 });
 
-export function sampleLoad(name: string): Promise<CrewPage> {
+let current = "busy";
+
+export function sampleLoad(name: string, crew = ""): Promise<CrewPage> {
   n = 0;
+  current = name;
   switch (name) {
     case "load": return new Promise(() => undefined);
     case "err": return Promise.reject(new Error("sample failure"));
     case "none": return Promise.resolve(NONE);
-    case "l3":
-      return Promise.resolve(page({
-        reviewer: member({ role: "Reviewer", state: "waiting for you", doing: "4 reviewed pull requests wait for you to merge", heard: "3 minutes ago", mem: 41 }),
-        releaser: RELEASER(), builders: [group("project-x", X().slice(0, 2))],
-        how_far: { text: "You approve each merge.", detail: "Releases wait for you. Up to 4 builders at once.", settings_href: "/settings#crew" },
-      }));
     case "pace":
       return Promise.resolve(page({
-        pacing: "Pacing: the 5-hour window is at 86%, so no new builder starts until 21:50.",
-        builders: [group("project-x", X().slice(0, 3))], rule_proposals: [],
+        pacing: "Pacing: the 5-hour window is at 86%, so no new builder starts until 21:50.", rules_open: 0,
         plan: { ...PLAN, limits: [
           { kind: "session", label: "Current 5 hours", pct: 86, resets: "21:50", resets_at: null, text: "86% used, resets 21:50" },
           { kind: "weekly_all", label: "This week", pct: 61, resets: "Friday", resets_at: null, text: "61% used, resets Friday" },
         ] },
       }));
-    case "quiet":
-      return Promise.resolve(page({
-        summary: "Not heard from in 2 hours", talk_to: quiet(LEAD()), reviewer: quiet(REVIEWER()),
-        builders: [group("project-x", X().slice(0, 2).map(quiet))], rule_proposals: [], standup: null,
-      }));
-    case "finished": return Promise.resolve(page({ builders: FINISHED() }));
-    case "many": return Promise.resolve(page({ builders: MANY }));
-    case "team": {
+    case "quiet": return Promise.resolve(page({ crews: [line({ last_active: "Last active 2 hours ago" })], rules_open: 0 }));
+    case "team":
       // two people's crews with the same station names (TR-1223): the caller's runs, Adam's ended
-      const ended = (m: CrewMember): CrewMember => ({ ...m, state: "ended", state_text: "Ended 1 hour ago", doing: "Finished its work.",
-        heard: "1 hour ago", memory_pct: null, memory_text: null });
-      const mine = { id: "c1", person: { id: "p1", name: "Ashish" }, machine: "ashish-mbp", machine_shown: false, mine: true,
-        summary: "Working, last heard 12 seconds ago", talk_to: LEAD(), reviewer: REVIEWER(), releaser: null,
-        builders: [group("factory-is-modular", X())] };
-      const theirs = { id: "c2", person: { id: "p2", name: "Adam" }, machine: "adam-mbp", machine_shown: false, mine: false,
-        summary: "Not running", talk_to: ended(LEAD()), reviewer: ended(REVIEWER()), releaser: null, builders: [] };
-      // the same person's crew from before the cell had a licence: no machine, ended two days ago
-      const before = { id: "c3", person: { id: "p1", name: "Ashish" }, machine: "", machine_shown: true, mine: true, name: "crew",
-        ended: true, last_heard: "2 days ago", summary: "Not running", talk_to: ended(LEAD()), reviewer: null, releaser: null, builders: [] };
-      return Promise.resolve(page({ crews: [{ ...mine, name: "ashish-mbp", machine_shown: true }, theirs, before], summary: mine.summary,
-        talk_to: mine.talk_to, reviewer: mine.reviewer, builders: mine.builders }));
-    }
-    case "long":
       return Promise.resolve(page({
+        person: "all", mine: false, crews_total: 3, open_crew: ["c1", "c2", "c3"].includes(crew) ? crew : null,
+        crews: [
+          line({ id: "c1", person: { id: "p1", name: "Ashish" }, machine: "ashish-mbp", machine_shown: true, name: "ashish-mbp" }),
+          line({ id: "c2", person: { id: "p2", name: "Adam" }, machine: "adam-mbp", mine: false, ended: true, last_active: "Last active 1 hour ago" }),
+          // the same person's crew from before the cell had a licence: no machine, ended two days ago
+          line({ id: "c3", person: { id: "p1", name: "Ashish" }, machine: "", machine_shown: true, ended: true, last_active: "Last active 2 days ago" }),
+        ],
+      }));
+    default: return Promise.resolve(page({})); // busy, fold, many
+  }
+}
+
+/** An opened crew in the sample the page was loaded with. */
+export function sampleOpened(id: string): Promise<CrewOpened> {
+  const ended = (m: CrewMember): CrewMember => ({ ...m, state: "ended", state_text: "Ended 1 hour ago", doing: "Finished its work.",
+    heard: "1 hour ago", memory_pct: null, memory_text: null, can_end: false });
+  switch (current) {
+    case "l3":
+      return Promise.resolve(opened({
+        reviewer: member({ role: "Reviewer", state: "waiting for you", doing: "4 reviewed pull requests wait for you to merge", heard: "3 minutes ago", mem: 41 }),
+        releaser: RELEASER(), builders: [group("project-x", X().slice(0, 2))],
+      }));
+    case "pace": return Promise.resolve(opened({ builders: [group("project-x", X())] }));
+    case "quiet":
+      return Promise.resolve(opened({
+        summary: "Not heard from in 2 hours, last seen working", talk_to: quiet(LEAD()), reviewer: quiet(REVIEWER()),
+        builders: [group("project-x", X().slice(0, 2).map(quiet))], all_quiet: true, can_end: true,
+      }));
+    case "many": return Promise.resolve(opened({ builders: MANY() }));
+    case "team":
+      return Promise.resolve(id === "c1"
+        ? opened({ id, builders: [group("factory-is-modular", X())] })
+        : opened({ id, ended: true, summary: "Not running", talk_to: ended(LEAD()), reviewer: id === "c2" ? ended(REVIEWER()) : null, builders: [] }));
+    case "long":
+      return Promise.resolve(opened({
         builders: [group("customer-connectors-for-the-enterprise-edition-2026",
           [member({ state: "working", doing: LONG_DO, heard: "2 minutes ago", mem: 91 })])],
-        rule_proposals: [{ id: "p1", from: "the reviewer", when: "2 days ago",
-          text: "When a change touches more than one repository, open the pull requests together and say in each one which other pull request has to merge first, so nobody merges half of a change." }],
-        standup: { text: `${LONG_DO}. ${LONG_DO}.`, when: "The last 24 hours" },
       }));
-    default: return Promise.resolve(page({})); // busy, fold
+    default: return Promise.resolve(opened({}));
   }
+}
+
+/** The person dropdown in a sample: the reader's own by default, as the cell chooses. */
+export function samplePeople(name: string, person: string): Promise<CrewPeople> {
+  const people = name === "team" ? TEAM : name === "none" ? [{ ...ME[0], crews: 0 }] : ME;
+  const total = name === "team" ? 3 : name === "none" ? 0 : 1;
+  const chosen = person === "all" || people.some((p) => p.id === person) ? person : people[0].id;
+  return Promise.resolve({ person: name === "team" && !person ? "all" : chosen, people, crews_total: total, now: NOW });
+}
+
+const autonomy = (a: Partial<CrewAutonomy>): CrewAutonomy => ({
+  person: "local", whose: "mine", title: "Your autonomy", lead: "These apply to all your crews.", team_line: null, read_only: null,
+  can_change: true, how_far: { value: "L4-ship", releases: false }, release_profile: false, releases_text: "No releases.",
+  builders_max: 4, builders_text: "Up to 4 builders at once", challenger: false, pace: false,
+  pace_text: "Pacing is off. The crew keeps starting builders whatever the plan has left.", now: NOW, ...a,
+});
+
+/** The Autonomy tab in a sample, for the person chosen. */
+export function sampleAutonomy(name: string, person: string): Promise<CrewAutonomy> {
+  if (name === "load") return new Promise(() => undefined);
+  if (name === "err") return Promise.reject(new Error("sample failure"));
+  if (name === "l3") {
+    return Promise.resolve(autonomy({
+      how_far: { value: "L3-review", releases: true }, release_profile: true,
+      releases_text: "The crew may ship a finished milestone when you say so.", challenger: true, pace: true,
+      pace_text: "Pacing is on. The crew slows down before the plan's limits.",
+    }));
+  }
+  if (name === "team" && person === "p2") {
+    return Promise.resolve(autonomy({
+      person: "p2", whose: "person", title: "Adam's autonomy", lead: "These apply to all of Adam's crews.",
+      team_line: "The team allows up to merge. Theirs can be stricter, not looser.", read_only: "Only Adam can change these.",
+      can_change: false, how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.",
+    }));
+  }
+  if (name === "team" && (person === "all" || !person)) {
+    return Promise.resolve(autonomy({
+      person: "all", whose: "team", title: "The team's ceiling",
+      lead: "Every person's crews start from these settings. Who merges and the second check are the most any crew may do: a person can choose stricter, never looser. The rest is a default each person can change for their own crews.",
+      how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.", builders_max: 3, builders_text: "Up to 3 builders at once",
+    }));
+  }
+  if (name === "team") {
+    return Promise.resolve(autonomy({
+      person: "p1", team_line: "The team allows up to merge. Yours can be stricter, not looser.",
+      how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.",
+    }));
+  }
+  return Promise.resolve(autonomy({}));
+}
+
+/** The Rules tab in a sample. */
+export function sampleRules(name: string): Promise<CrewRules> {
+  if (name === "load") return new Promise(() => undefined);
+  if (name === "err") return Promise.reject(new Error("sample failure"));
+  const list: CrewProposal[] = name === "long"
+    ? [{ id: "p1", from: "the reviewer", when: "2 days ago", for: "For every project", project: null,
+         text: "When a change touches more than one repository, open the pull requests together and say in each one which other pull request has to merge first, so nobody merges half of a change." }]
+    : ["none", "pace", "quiet"].includes(name) ? [] : PROPOSALS;
+  return Promise.resolve({ rule_proposals: list, rules_href: "/docs?doc=sample-agents", now: NOW });
 }
 
 const SAMPLE_LOG = Array.from({ length: 120 }, (_, i) => `ok ${i + 1} - claude_update: frozen kit case ${i + 1}`).join("\n");

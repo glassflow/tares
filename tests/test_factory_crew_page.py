@@ -1,10 +1,13 @@
-"""The factory Crew page (TR-736): GET /api/factory/crew.
+"""The factory Crew page (TR-736, TR-1856, TR-1859): GET /api/factory/crew, the opened crew
+(GET /api/factory/crew/{crew_id}), the person dropdown (GET /api/factory/crew/people), the Autonomy tab
+(GET /api/factory/crew/autonomy) and the Rules tab (GET /api/factory/crew/rules).
 
-Who is on the crew by role, each member's state in words, builders grouped by project (an ended
-builder of a finished project left out, helpers counted under their builder), how far the crew may
-go, the pacing sentence, the plan with the share of each project, the rule proposals and the
-standup, plus the cases that must not break the page: nothing started, a station never heard from,
-text with markup in it. The body is checked against tares/words.py.
+Who is on the crew by role, each member's state in words, the builders on the crew now grouped by
+project (no finished builder, helpers counted under their builder), a quiet member's last state, the
+Autonomy tab's controls and words, the pacing sentence, the plan with the share of each project, the rule proposals
+and no standup (the Standup tab's, TR-1858), plus the cases that must not break the page: nothing started, a station never heard
+from, text with markup in it. The body is checked against tares/words.py. The Crew page has no
+questions of its own: Home answers them (TR-1856).
 
 Run: .venv/bin/python tests/test_factory_crew_page.py
 """
@@ -37,7 +40,24 @@ from tares.screens import factory_crew as fc
 P = F = 0
 
 MEMBER_KEYS = {"station", "role_label", "state", "state_text", "doing", "heard", "memory_pct",
-               "memory_text", "helpers", "crew", "runtime", "runtime_text", "usage_text", "stopped"}
+               "memory_text", "helpers", "crew", "runtime", "runtime_text", "usage_text", "stopped", "can_end",
+               "ticket"}
+LINE_KEYS = {"id", "person", "machine", "name", "mine", "machine_shown", "ended", "last_active", "last_seen"}
+# what the machine header says: a cell with no licence keeps no machine, so any name finds the crew
+MACHINE = {"X-Tares-Machine": "mac"}
+
+
+async def opened(cx, headers=None) -> dict:
+    """The Crew tab with its first crew opened: the crew line's fields and its members, as one dict, the
+    way the page shows the crew it opens; the tab's own keys stay as they are. No crew: the tab alone."""
+    r = await cx.get("/api/factory/crew", headers=headers or {})
+    assert r.status_code == 200, r.text
+    a = r.json()
+    if not a["crews"]:
+        return {**a, "summary": "Not started", "talk_to": None, "reviewer": None, "releaser": None, "builders": []}
+    r = await cx.get(f"/api/factory/crew/{a['crews'][0]['id']}", headers=headers or {})
+    assert r.status_code == 200, r.text
+    return {**a, **r.json(), "line": a["crews"][0]}
 
 
 def ck(label, cond, detail=""):
@@ -99,21 +119,34 @@ def plan_line(session_pct, weekly_pct):
             "extra_usage": {"is_enabled": False, "monthly_limit": None}}}}
 
 
+def fc_state(store, session):
+    """The state a session reported, as stored."""
+    return (store.session_state(session) or {}).get("state")
+
+
 def units():
     print("== the helpers ==")
     ck("a cost in dollars, or under one", [fc._cost(12.4), fc._cost(0.2), fc._cost(None), fc._cost("x")]
        == ["$12 at API prices", "under $1 at API prices", "", ""], fc._cost(12.4))
-    ck("how far: L3 with a releaser and no limit", fc._how({"autonomy": None, "releaser": None}) ==
-       {"text": "You approve each merge.", "detail": "Releases wait for you.",
-        "settings_href": "/settings#crew"}, fc._how({"autonomy": None, "releaser": None}))
-    ck("how far: L4 with no releaser and 4 builders", fc._how(
-        {"autonomy": "L4-ship", "releaser": False, "builders_max": 4}) ==
-       {"text": "The crew merges after its review and green CI.",
-        "detail": "No releases. Up to 4 builders at once.", "settings_href": "/settings#crew"})
-    ck("how far: one builder, a junk limit is ignored",
-       fc._how({"releaser": True, "builders_max": 1})["detail"] == "Releases wait for you. Up to 1 builder at once."
-       and fc._how({"releaser": True, "builders_max": "x"})["detail"] == "Releases wait for you."
-       and fc._how({"releaser": True, "builders_max": True})["detail"] == "Releases wait for you.")
+    a = fc._autonomy({"autonomy": None, "releaser": None})
+    ck("autonomy: nothing set is L3, releases wait, 3 builders, no second check, pacing off", a == {
+        "how_far": {"value": "L3-review", "releases": True}, "release_profile": False,
+        "releases_text": "Releases wait for you.", "builders_max": 3, "builders_text": "Up to 3 builders at once",
+        "challenger": False, "pace": False,
+        "pace_text": "Pacing is off. The crew keeps starting builders whatever the plan has left."}, a)
+    a = fc._autonomy({"autonomy": "L4-ship", "releaser": False, "builders_max": 4, "challenger": True, "pace": True})
+    ck("autonomy: L4 with no releaser, 4 builders, the second check, pacing on in words that read no plan",
+       a["how_far"] == {"value": "L4-ship", "releases": False} and a["releases_text"] == "No releases."
+       and a["builders_text"] == "Up to 4 builders at once" and a["challenger"] is True
+       and a["pace_text"] == "Pacing is on. The crew slows down before the plan's limits.", a)
+    ck("autonomy: a release profile gives the Releases switch its Settings words; one builder; a junk limit is 3",
+       fc._autonomy({"release_profile": "milestone", "releaser": True})["releases_text"]
+       == "The crew may ship a finished milestone when you say so."
+       and fc._autonomy({"release_profile": "milestone", "releaser": False})["releases_text"]
+       == "The crew does not ship. Merged work waits."
+       and fc._autonomy({"builders_max": 1})["builders_text"] == "Up to 1 builder at once"
+       and fc._autonomy({"builders_max": "x"})["builders_max"] == 3
+       and fc._autonomy({"builders_max": True})["builders_max"] == 3)
     now = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
     ck("no pacing sentence while pacing is off or the plan has room",
        fc._pacing({"on": False, "level": 1}, now) is None and fc._pacing({"on": True, "level": 0}, now) is None
@@ -143,7 +176,10 @@ async def main():
         factory_home.clear_cache()   # the page is kept 5 s (TR-1630)
 
     async def page(cx):
-        r = await cx.get("/api/factory/crew")
+        return await opened(cx)
+
+    async def rules(cx):
+        r = await cx.get("/api/factory/crew/rules")
         assert r.status_code == 200, r.text
         return r.json()
 
@@ -157,19 +193,30 @@ async def main():
             r = await cx.get("/api/factory/crew")
             a = r.json()
             ck("the page answers", r.status_code == 200, r.text)
-            ck("every key of the shape", set(a) == {"summary", "talk_to", "reviewer", "releaser", "builders",
-               "how_far", "pacing", "plan", "rule_proposals", "standup", "now", "crews"}, sorted(a))
-            ck("nobody on the crew, and the summary says it was never started",
-               a["summary"] == "Not started" and a["talk_to"] is None and a["reviewer"] is None
-               and a["releaser"] is None and a["builders"] == [], a)
-            ck("no pacing, no rules, no standup, the plan unknown",
-               a["pacing"] is None and a["rule_proposals"] == [] and a["standup"] is None
+            ck("every key of the shape", set(a) == {"person", "mine", "crews_total", "crews", "open_crew", "rules_open",
+               "pacing", "plan", "now"}, sorted(a))
+            p = (await cx.get("/api/factory/crew/people")).json()
+            ck("no crew yet: the cell's own person is the viewer, with none, and the page opens on their crews (TR-1859)",
+               a["crews"] == [] and a["crews_total"] == 0 and a["person"] == "local" and a["mine"] is True
+               and p["person"] == "local"
+               and p["people"] == [{"id": "local", "name": None, "crews": 0, "you": True}], (a, p))
+            ck("no pacing, no rules, the plan unknown",
+               a["pacing"] is None and a["rules_open"] == 0 and (await rules(cx))["rule_proposals"] == []
                and a["plan"]["known"] is False and a["plan"]["limits"] == []
                and a["plan"]["by_project"] == [], a["plan"])
-            ck("how far it may go has its words and the link to Settings",
-               a["how_far"] == {"text": "You approve each merge.", "detail": "Releases wait for you.",
-                                "settings_href": "/settings#crew"}, a["how_far"])
+            au = (await cx.get("/api/factory/crew/autonomy")).json()
+            ck("the Autonomy tab: the cell's own person's settings are the cell's, changed here, no team line",
+               au["whose"] == "mine" and au["person"] == "local" and au["title"] == "Your autonomy"
+               and au["team_line"] is None and au["can_change"] is True and au["read_only"] is None
+               and au["how_far"] == {"value": "L3-review", "releases": True}
+               and au["releases_text"] == "Releases wait for you.", au)
+            team = (await cx.get("/api/factory/crew/autonomy", params={"person": "all"})).json()
+            ck("all crews: the team's ceiling, which the cell's own credential may change",
+               team["whose"] == "team" and team["person"] == "all" and team["title"] == "The team's ceiling"
+               and team["can_change"] is True and team["read_only"] is None, team)
             clean("an empty cell", a)
+            clean("the Autonomy tab", au)
+            clean("the team's ceiling", team)
 
             print("== a crew at work ==")
             px = json.loads(await m.create_project("project-x", "Ship the docs site"))["id"]
@@ -191,16 +238,24 @@ async def main():
             assert (await cx.post(f"/api/projects/{px}/tickets/T1/stage",
                                   json={"stage": "merged"})).status_code == 200
             sh = {"X-Tares-Station": "project-x-build-m1", "X-Tares-Role": "builder"}
-            await cx.post(f"/api/projects/{px}/tickets/T2/assign", json={"holder": "project-x-build-m1"})
+            # the orchestrator's crew is on the cell before it assigns: its own session reported first
+            store.resolve_crew("crew", "local", "", datetime.now(timezone.utc) - timedelta(hours=2))
+            await cx.post(f"/api/projects/{px}/tickets/T2/assign", json={"holder": "project-x-build-m1"},
+                          headers=MACHINE)
             assert (await cx.post(f"/api/projects/{px}/tickets/T2/stage", json={"stage": "doing"},
                                   headers=sh)).status_code == 200
-            await cx.post(f"/api/projects/{px}/tickets/T3/assign", json={"holder": "project-x-build-m2"})
+            await cx.post(f"/api/projects/{px}/tickets/T3/assign", json={"holder": "project-x-build-m2"},
+                          headers=MACHINE)
             assert (await cx.post(f"/api/projects/{px}/tickets/T3/stage", json={"stage": "doing"},
                                   headers={"X-Tares-Station": "project-x-build-m2",
                                            "X-Tares-Role": "builder"})).status_code == 200
             assert (await cx.post(f"/api/projects/{px}/tickets/T3/stage", json={"stage": "review"},
                                   headers={"X-Tares-Station": "project-x-build-m2",
                                            "X-Tares-Role": "builder"})).status_code == 200
+            # the PR the review waits on, as the builder's review records it (the number read from the url)
+            t3 = store.get_ticket(px, "T3")
+            store.update_ticket(t3["id"], pr={"url": "https://github.com/example-org/docs-site/pull/41",
+                                              "repo": "example-org/docs-site"})
             await ingest(cx, [
                 st_line("o1", "crew-orchestrator", "orchestrator"), state("o1", "working", 12),
                 context("o1", 82), reply("o1", "o-1", 30),
@@ -227,6 +282,12 @@ async def main():
             a = await page(cx)
             print("   ", json.dumps(a)[:300])
             t, rv, rl = a["talk_to"], a["reviewer"], a["releaser"]
+            line = a["line"]
+            ck("one crew line, the cell's own, from the crews table: its name and when it was last active",
+               len(a["crews"]) == 1 and set(line) == LINE_KEYS and line["mine"] is True and line["ended"] is False
+               and line["name"] == "crew" and line["last_active"].startswith("Last active ")
+               and a["person"] == "local" and (await cx.get("/api/factory/crew/people")).json()["people"][0]["crews"] == 1,
+               a["crews"])
             ck("the orchestrator: role, working, with its memory", t["role_label"] == "Orchestrator"
                and t["state"] == "working" and t["state_text"] == "Working" and t["memory_pct"] == 82
                and t["memory_text"] == "Memory 82% full" and t["helpers"] == 0, t)
@@ -243,13 +304,13 @@ async def main():
                all(set(x) == MEMBER_KEYS for x in [t, rv, rl] + [b for g in a["builders"] for b in g["members"]])
                and "claude_version" not in json.dumps(a), "")
             groups = {g["project"]["name"]: g for g in a["builders"]}
-            ck("builders are grouped by project, in order of name, a finished project's ended builder left out",
+            ck("builders are grouped by project, in order of name, no ended builder",
                [g["project"]["name"] for g in a["builders"]] == ["project-x", "project-y"]
                and "project-d" not in groups and groups["project-x"]["project"]["id"] == px,
                [g["project"]["name"] for g in a["builders"]])
             xs = {b["station"]: b for b in groups["project-x"]["members"]}
-            ck("a project's builders: working, waiting for the review, ended; helpers counted not listed",
-               sorted(xs) == ["project-x-build-m1", "project-x-build-m2", "project-x-build-old"]
+            ck("a project's builders: working, waiting for the review; helpers counted not listed",
+               sorted(xs) == ["project-x-build-m1", "project-x-build-m2"]
                and xs["project-x-build-m1"]["state"] == "working" and xs["project-x-build-m1"]["helpers"] == 1
                and xs["project-x-build-m1"]["doing"] == "Working on Footer"
                and xs["project-x-build-m1"]["role_label"] == "Builder", xs)
@@ -257,15 +318,30 @@ async def main():
             ck("an idle builder with a ticket in review says what it waits for",
                b2["state"] == "idle" and b2["state_text"] == "Idle for 8 minutes"
                and b2["doing"] == "Waiting for the review of Search box" and b2["memory_pct"] == 63, b2)
-            old = xs["project-x-build-old"]
-            ck("an ended builder of an open project stays, with no memory reading",
-               old["state"] == "ended" and old["state_text"] == "Ended 1 day ago"
-               and old["doing"] == "Finished its work." and old["memory_pct"] is None
-               and old["memory_text"] is None and old["helpers"] == 0, old)
+            ck("a working builder's ticket: its ref, title, stage, its page and the repo, no PR yet (TR-1899)",
+               xs["project-x-build-m1"]["ticket"] == {"ref": "T2", "title": "Footer", "stage": "doing",
+                                                      "href": f"/projects/{px}/tickets/T2",
+                                                      "repo": "example-org/docs-site", "pr": None},
+               xs["project-x-build-m1"]["ticket"])
+            ck("a ticket in review carries its PR, the number read from the url",
+               b2["ticket"] is not None and b2["ticket"]["ref"] == "T3" and b2["ticket"]["stage"] == "review"
+               and b2["ticket"]["pr"] == {"number": 41, "url": "https://github.com/example-org/docs-site/pull/41"},
+               b2["ticket"])
+            ck("the leads hold no ticket on the page", t["ticket"] is None and rv["ticket"] is None and rl["ticket"] is None,
+               [t["ticket"], rv["ticket"], rl["ticket"]])
+            bad = {"stage": "review", "title": "x", "project": px, "number": 9, "id": "t9",
+                   "pr": {"url": "javascript:alert(1)//pull/7", "number": 7}}
+            ck("a PR url that is not a web address never reaches the page, the number stays",
+               fc._held_ticket([bad])["pr"] == {"number": 7, "url": None}, fc._held_ticket([bad]))
+            ck("nor is a number read out of one", fc._held_ticket([{**bad, "pr": {"url": "javascript://x/pull/7"}}])["pr"] is None)
+            ck("a finished builder is not read or shown (TR-1856)", "project-x-build-old" not in json.dumps(a), "")
             y = groups["project-y"]["members"][0]
-            ck("a builder not heard from for two hours is 'not heard'",
-               y["state"] == "not heard" and y["state_text"] == "Not heard from in 2 hours"
-               and y["memory_text"] == "Memory 88% full", y)
+            ck("a builder not heard from for two hours is 'not heard', and says what it was last doing",
+               y["state"] == "not heard" and y["state_text"] == "Not heard from in 2 hours, last seen working"
+               and y["memory_text"] == "Memory 88% full" and y["can_end"] is True, y)
+            ck("the members that are heard from cannot be marked ended",
+               not any(m["can_end"] for m in (t, rv, rl, b2)) and a["all_quiet"] is False
+               and a["can_end"] is False, a["can_end"])
             ck("the plan, with its by-project share and what it cost",
                a["plan"]["known"] is True and [x["label"] for x in a["plan"]["limits"]] ==
                ["Current 5 hours", "This week"]
@@ -276,10 +352,7 @@ async def main():
                and a["plan"]["by_project"][0]["share_text"].endswith("%")
                and a["plan"]["by_project"][0]["cost_text"].endswith(" at API prices"), a["plan"])
             ck("no pacing while the plan has room", a["pacing"] is None, a["pacing"])
-            ck("the standup counts what moved in the last day",
-               a["standup"] is not None and a["standup"]["text"].startswith("In the last day: ")
-               and "project-x" in a["standup"]["text"] and a["standup"]["when"] == "The last 24 hours",
-               a["standup"])
+            ck("the Crew tab has no standup line (TR-1858)", "standup" not in a, sorted(a))
             clean("a crew at work", a)
 
             print("== the lines a member shows come from the member route ==")
@@ -297,9 +370,21 @@ async def main():
                                                          "builders_max": 4, "pace": True})
             ck("the settings are changed", r.status_code == 200, r.text)
             a = await page(cx)
-            ck("L4 with no releaser: the releaser leaves the page and the words follow",
-               a["releaser"] is None and a["how_far"]["text"] == "The crew merges after its review and green CI."
-               and a["how_far"]["detail"] == "No releases. Up to 4 builders at once.", a["how_far"])
+            au = (await cx.get("/api/factory/crew/autonomy")).json()
+            ck("L4 with no releaser: the releaser leaves the page and the Autonomy tab's words follow",
+               a["releaser"] is None and au["how_far"] == {"value": "L4-ship", "releases": False}
+               and au["releases_text"] == "No releases." and au["builders_text"] == "Up to 4 builders at once"
+               and au["pace"] is True
+               and au["pace_text"] == "Pacing is on. The crew slows down before the plan's limits.", au)
+            r = await cx.put("/api/crew/settings/team", json={"builders_max": 5})
+            team = (await cx.get("/api/factory/crew/autonomy", params={"person": "all"})).json()
+            ck("the team's ceiling is saved by its own route, and it is the cell's default the tab shows",
+               r.status_code == 200 and r.json()["builders_max"] == 5 and team["builders_max"] == 5
+               and (await cx.get("/api/factory/crew/autonomy")).json()["builders_max"] == 5, r.text)
+            r = await cx.put("/api/crew/settings/team", json={"kit": {"frozen": None}})
+            r2 = await cx.put("/api/crew/settings/team", json={"autonomy": "L9"})
+            ck("the team route refuses the kit, which stays the cell credential's, and a bad value",
+               r.status_code == 403 and "kit" in r.json()["detail"] and r2.status_code == 400, (r.text, r2.text))
             await ingest(cx, [plan_line(86, 61)])
             a = await page(cx)
             ck("pacing on with the window at 86%: the sentence names it and when it ends",
@@ -319,15 +404,21 @@ async def main():
                                        datetime.now(timezone.utc) - timedelta(hours=6))
             factory_home.clear_cache()   # written to the store directly, past the page's 5 s (TR-1630)
             a = await page(cx)
-            props = a["rule_proposals"]
+            ck("the Crew tab counts the open ones", a["rules_open"] == 2, a["rules_open"])
+            rr = await rules(cx)
+            props = rr["rule_proposals"]
+            ck("the Rules tab links to the shared rules on Docs and memory",
+               rr["rules_href"].startswith("/docs"), rr["rules_href"])
             ck("the open ones, each with who proposed it and when",
-               len(props) == 2 and all(set(p) == {"id", "text", "from", "when", "for", "tickets"} for p in props)
+               len(props) == 2 and all(set(p) == {"id", "text", "from", "when", "for", "tickets", "project"}
+                                       for p in props)
                and all(p["from"] == "the reviewer" for p in props)
                and sorted(p["when"] for p in props) == ["2 days ago", "6 hours ago"], props)
             by_text = {p["text"][:5]: p for p in props}
             ck("each says where it goes: its project's, or every project's (TR-1223)",
                by_text["In ex"]["for"].startswith("For ") and by_text["In ex"]["for"] != "For every project"
-               and by_text["Never"]["for"] == "For every project", [(p["for"]) for p in props])
+               and by_text["Never"]["for"] == "For every project" and by_text["Never"]["project"] is None
+               and by_text["In ex"]["project"] == {"id": py, "name": "project-y"}, [(p["for"]) for p in props])
             ck("and the tickets it came back in, so nobody reads it as one crew's",
                by_text["In ex"]["tickets"] == ["T1", "T2"] and by_text["Never"]["tickets"] == ["T9"], props)
             ck("text with markup comes through as it was written", any("<i>on a red check</i>" in p["text"]
@@ -336,8 +427,8 @@ async def main():
             r = await cx.post(f"/api/rule-proposals/{first}/reject")
             ck("a rule is rejected with the route that exists", r.status_code == 200
                and r.json()["state"] == "rejected", r.text)
-            ck("and then it leaves the page", [p["id"] for p in (await page(cx))["rule_proposals"]]
-               == [p["id"] for p in props if p["id"] != first])
+            ck("and then it leaves the page", [p["id"] for p in (await rules(cx))["rule_proposals"]]
+               == [p["id"] for p in props if p["id"] != first] and (await page(cx))["rules_open"] == 1)
 
             print("== the order in a group ==")
             await ingest(cx, [
@@ -348,10 +439,9 @@ async def main():
             ])
             a = await page(cx)
             ys = next(g for g in a["builders"] if g["project"]["name"] == "project-y")["members"]
-            ck("running builders come first, a quiet one with them, then the finished ones, even when a "
-               "finished name sorts first",
-               [b["station"] for b in ys] == ["project-y-build-m1", "project-y-build-z", "project-y-build-a-old"]
-               and [b["state"] for b in ys] == ["not heard", "working", "ended"], [b["station"] for b in ys])
+            ck("the builders on the crew by name, a quiet one with them, the finished one not there",
+               [b["station"] for b in ys] == ["project-y-build-m1", "project-y-build-z"]
+               and [b["state"] for b in ys] == ["not heard", "working"], [b["station"] for b in ys])
             ck("a quiet builder keeps its own words",
                ys[0]["state_text"].startswith("Not heard from in "), ys[0])
 
@@ -383,6 +473,7 @@ async def holes():
     from tares.daemon import make_app
     from tares.factory_home import crew_member
     app = make_app()
+    store = app.state.store
     mk = lambda timeout=10: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                               headers={"Authorization": f"Bearer {TOKEN}"})
     print("== a lead that went quiet ==")
@@ -392,13 +483,53 @@ async def holes():
                 st_line("o1", "crew-orchestrator", "orchestrator", ago=7200), state("o1", "idle", 7200)]) + "\n",
                 headers={"Content-Type": "application/x-ndjson"})
             assert r.status_code < 300, r.text
-            a = (await cx.get("/api/factory/crew")).json()
-            ck("silent for two hours: the summary and the member say so",
-               a["summary"] == "Not heard from in 2 hours" and a["talk_to"]["state"] == "not heard"
-               and a["talk_to"]["state_text"] == "Not heard from in 2 hours"
+            a = await opened(cx)
+            ck("silent for two hours: the summary and the member say so, and what it was last doing",
+               a["summary"] == "Not heard from in 2 hours, last seen idle" and a["talk_to"]["state"] == "not heard"
+               and a["talk_to"]["state_text"] == "Not heard from in 2 hours, last seen idle"
                and a["talk_to"]["heard"] == "2 hours ago", (a["summary"], a["talk_to"]))
             ck("and the page is still free of forbidden words",
                words.offenders_in(a, ("name", "doing", "text")) == [])
+
+            print("== a quiet crew, marked ended by hand ==")
+            ck("every member is quiet: the crew may be marked ended, and so may the member",
+               a["all_quiet"] is True and a["can_end"] is True and a["talk_to"]["can_end"] is True
+               and a["line"]["ended"] is False, a)
+            # a helper of the orchestrator still works: it is no member of the card, but the crew runs
+            r = await cx.post("/ingest/claude_code", content="\n".join(json.dumps(x) for x in [
+                st_line("hh1", "crew-orchestrator-lint", "helper", "crew-orchestrator", ago=30),
+                state("hh1", "working", 10)]) + "\n", headers={"Content-Type": "application/x-ndjson"})
+            assert r.status_code < 300, r.text
+            w = await opened(cx)
+            ck("a helper that still works keeps the crew from being marked ended (review of TR-1856)",
+               w["all_quiet"] is False and w["can_end"] is False and w["talk_to"]["can_end"] is True, w)
+            r = await cx.post(f"/api/factory/crew/{w['id']}/end")
+            ck("and the route refuses it, 409, leaving the helper at work",
+               r.status_code == 409 and fc_state(store, "hh1") == "working", (r.status_code, r.text))
+            r = await cx.post("/ingest/claude_code", content=json.dumps(state("hh1", "ended", 1)) + "\n",
+                              headers={"Content-Type": "application/x-ndjson"})
+            assert r.status_code < 300, r.text
+            w = await opened(cx)
+            ck("once the helper ended, the crew may be marked ended again", w["can_end"] is True, w)
+            r = await cx.post(f"/api/factory/crew/{w['id']}/end",
+                              headers={"X-Tares-Station": "crew-orchestrator-lint", "X-Tares-Role": "builder"})
+            ck("a builder's station may not mark the crew ended, as it may not end a station (review of TR-1856)",
+               r.status_code == 403 and fc_state(store, "o1") != "ended", (r.status_code, r.text))
+            r = await cx.post(f"/api/factory/crew/{w['id']}/end")
+            ck("Mark crew as ended is one POST that answers with the opened crew", r.status_code == 200
+               and r.json()["id"] == w["id"] and r.json()["ended"] is True, r.text[:300])
+            factory_home.clear_cache()
+            b = await opened(cx)
+            ck("the crew is ended at once, whenever it was last active, and its line says so",
+               b["line"]["ended"] is True and b["ended"] is True and b["summary"] == "Not running"
+               and b["can_end"] is False and fc_state(store, "o1") == "ended", (b["line"], b["summary"]))
+            r = await cx.post("/ingest/claude_code", content=json.dumps(
+                st_line("o2", "crew-orchestrator", "orchestrator", ago=1)) + "\n",
+                headers={"Content-Type": "application/x-ndjson"})
+            assert r.status_code < 300, r.text
+            c = await opened(cx)
+            ck("a station that reports in again brings the crew back",
+               c["line"]["ended"] is False and c["summary"].startswith(("Working", "Running")), (c["line"], c["summary"]))
     print("== missing and odd values ==")
     odd = [
         {"name": "crew-orchestrator", "role": "orchestrator", "state": "idle", "parent": None,
@@ -517,44 +648,9 @@ def desk(store, text, hours_ago, to=None, project=None, blocking=False, assumpti
                                **more)["label"]
 
 
-async def questions_alone(name: str, auth: bool):
-    """A cell of one person: every open question about no project is theirs, with or without auth."""
-    import tares.daemon as daemon_mod
-    own = os.path.join(_TMP, name)
-    os.makedirs(own, exist_ok=True)
-    daemon_mod.DATA_DIR = os.path.join(own, f"{name}")
-    was = daemon_mod.AUTH_TOKEN
-    if not auth:
-        daemon_mod.AUTH_TOKEN = ""
-    try:
-        app = daemon_mod.make_app()
-        print(f"== questions about no project: one person, auth {'on' if auth else 'off'} ==")
-        async with app.router.lifespan_context(app):
-            store = app.state.store
-            headers = {"Authorization": f"Bearer {TOKEN}"} if auth else {}
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
-                                         headers=headers) as cx:
-                a = (await cx.get("/api/factory/crew")).json()
-                ck(f"auth {'on' if auth else 'off'}: with no question the page has no list of them",
-                   "summary" in a and "questions_for_you" not in a, a)
-                newer = desk(store, "Where do the release notes go?", 1)
-                older = desk(store, "crew-reviewer was refused a command. Allow it?", 2,
-                             station="crew-reviewer", command="gh pr comment 12 --body ok")
-                desk(store, "Keep these assumptions?", 3, assumptions=["A1"])
-                factory_home.clear_cache()   # written to the store directly, past the 5 s (TR-1630)
-                a = (await cx.get("/api/factory/crew")).json()
-                got = [(q["label"], q["text"]) for q in a.get("questions_for_you", [])]
-                ck(f"auth {'on' if auth else 'off'}: the question and the permission request, oldest "
-                   "first, a batch of assumptions that holds nothing up left out",
-                   got == [(older, "crew-reviewer was refused a command. Allow it?"),
-                           (newer, "Where do the release notes go?")], got)
-    finally:
-        daemon_mod.AUTH_TOKEN = was
-
-
-async def questions_in_a_team():
-    """A cell of several people: each reads the questions about no project that Home would count
-    for them, and nothing of anybody else's."""
+async def no_questions():
+    """The Crew page has no questions of its own (TR-1856): an open question about no project is
+    answered on Home, and neither Home nor the Report links to the Crew page for it."""
     import tares.daemon as daemon_mod
     from tares import factory_home as fh
     from tares import report
@@ -562,93 +658,27 @@ async def questions_in_a_team():
     os.makedirs(own, exist_ok=True)
     daemon_mod.DATA_DIR = os.path.join(own, "questions")
     app = daemon_mod.make_app()
-    print("== questions about no project: several people ==")
+    print("== questions about no project are not on the Crew page ==")
     async with app.router.lifespan_context(app):
         store = app.state.store
-        mia = store.create_person("Mia", "mia@example.com")["id"]
-        bo = store.create_person("Bo", "bo@example.com")["id"]
-        store.create_project("uc_x", "project-x", goal="Build X")
-        store.set_project_kind("uc_x", "software_factory")
-        store.set_project_lead("uc_x", mia)
-
-        def key(kid, person=None):
-            token = f"nvf_{kid}_{kid}-secret-for-the-test"
-            store.insert_api_key(kid, kid, f"nvf_{kid}", hashlib.sha256(token.encode()).hexdigest(),
-                                 ["read"], person_id=person)
-            return {"Authorization": f"Bearer {token}"}
-
-        keys = {"Mia": key("qmia", mia), "Bo": key("qbo", bo), "a key with no person": key("qnobody"),
-                "the cell's token": {"Authorization": f"Bearer {TOKEN}"}}
-        long = "Mia, where do the release notes go?\n" + "They are long. " * 60 + "The end."
-        texts = {}
-
-        def add(text, hours_ago, **more):
-            label = desk(store, text, hours_ago, **more)
-            texts[label] = text
-            return label
-
-        # written out of order of age: the page sorts by when each was asked, not by number
-        newest = add(long, 1, to=mia)
-        permission = add("Mia, allow the refused command?", 5, to=mia, station="crew-reviewer",
-                         command="gh pr comment 12 --body ok")
-        bos = add("Bo, which port?", 6, to=bo, blocking=True)
-        nobodys = add("Which region for every project?", 7)
-        add("Mia, keep these assumptions?", 8, to=mia, assumptions=["A1"])
-        batch = add("Mia, keep the assumptions that hold the release?", 4, to=mia, blocking=True,
-                    assumptions=["A2"])
-        closed = add("Mia, answered already?", 9, to=mia)
-        store.close_desk_item(store.get_desk_item(closed)["id"], "answered", None,
-                              datetime.now(timezone.utc))
-        add("Mia, a question of a project?", 10, to=mia, project="uc_x", blocking=True)
-        gone = add("Mia, a question of a project that is gone?", 3, to=mia, project="uc_gone")
+        texts = [("Where do the release notes go?", {}),
+                 ("crew-reviewer was refused a command. Allow it?",
+                  {"station": "crew-reviewer", "command": "gh pr comment 12 --body ok"}),
+                 ("Which region for every project?", {"blocking": True})]
+        labels = [desk(store, t, i + 1, **more) for i, (t, more) in enumerate(texts)]
         report.rebuild_all(store)
-
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as cx:
-            async def check(want: dict):
-                for who, labels in want.items():
-                    r = await cx.get("/api/factory/crew", headers=keys[who])
-                    assert r.status_code == 200, r.text
-                    rows = r.json().get("questions_for_you", [])
-                    got = [q["label"] for q in rows]
-                    ck(f"{who}: their open questions about no project, oldest first", got == labels,
-                       (got, labels))
-                    ck(f"{who}: the whole text, the label and the time, and nothing else",
-                       all(set(q) == {"label", "text", "at"} and q["text"] == texts[q["label"]]
-                           and fc._dt(q["at"]) == fc._dt(store.get_desk_item(q["label"])["created_at"])
-                           for q in rows), rows)
-                    ck(f"{who}: the list is there only when it has a row",
-                       ("questions_for_you" in r.json()) == bool(labels), sorted(r.json()))
-                    leaked = [(n, t[:40]) for n, t in texts.items() if n not in labels
-                              and (f'"{n}"' in r.text or json.dumps(t)[1:-1] in r.text)]
-                    ck(f"{who}: neither the label nor the text of any other question", leaked == [],
-                       leaked)
-                    ck(f"{who}: no command", "gh pr comment" not in r.text, r.text)
-
-                    # what Home and the Report link to on this page is on it
-                    fh.clear_cache()
-                    h = (await cx.get("/api/home", headers=keys[who])).json()
-                    homes = {x["href"].split("#desk-")[1] for i in h["waiting_for_you"]
-                             for x in i["actions"] if x.get("href", "").startswith("/crew#desk-")}
-                    ck(f"{who}: every question Home links to here is here", homes <= set(got),
-                       (sorted(homes), got))
-                    stuck = (await cx.get("/api/factory/report", headers=keys[who])).json()[
-                        "sections"]["time"]["stuck"]
-                    reports = {q["label"] for q in stuck["questions"]["rows"] if not q.get("project")}
-                    ck(f"{who}: every question of no project the Report links to is here",
-                       reports <= set(got), (sorted(reports), got))
-                    seen[who] = (homes, reports)
-
-            seen = {}
-            await check({"Mia": [permission, batch, gone, newest], "Bo": [bos],
-                         "a key with no person": [], "the cell's token": [nobodys]})
-            ck("and Home and the Report do link to some of them",
-               {permission, newest} <= seen["Mia"][0] and batch in seen["Mia"][1]
-               and bos in seen["Bo"][1] and nobodys in seen["the cell's token"][0], seen)
-
-            print("== a question nobody is named on goes to the admin, as on Home ==")
-            store.update_person(bo, is_admin=True)
-            await check({"Bo": [nobodys, bos], "Mia": [permission, batch, gone, newest],
-                         "the cell's token": []})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
+                                     headers={"Authorization": f"Bearer {TOKEN}"}) as cx:
+            r = await cx.get("/api/factory/crew")
+            ck("the Crew tab has no list of questions", r.status_code == 200
+               and "questions_for_you" not in r.json() and not any(t in r.text for t, _ in texts), r.text[:300])
+            fh.clear_cache()
+            home = (await cx.get("/api/home")).json()
+            hrefs = [x.get("href", "") for i in home["waiting_for_you"] for x in i["actions"]]
+            asks = [x for i in home["waiting_for_you"] for x in i["actions"] if x.get("do") == "answer"]
+            ck("Home answers them itself and links nowhere on the Crew page for them",
+               not [x for x in hrefs if x.startswith("/crew#desk-")]
+               and {x.get("desk") for x in asks} >= set(labels[:1]), (hrefs, asks))
 
 
 async def codex_members():
@@ -683,7 +713,7 @@ async def codex_members():
             r = await cx.post("/ingest/codex", content="\n".join(json.dumps(x) for x in facts) + "\n",
                               headers={"Content-Type": "application/x-ndjson"})
             assert r.status_code < 300, r.text
-            a = (await cx.get("/api/factory/crew")).json()
+            a = await opened(cx)
             rv, t = a.get("reviewer") or {}, a.get("talk_to") or {}
             ck("a Codex member says it runs on Codex, with the model it was started on",
                rv.get("runtime") == "codex" and rv.get("runtime_text") == "Codex, gpt-5.6-luna", rv)
@@ -691,8 +721,8 @@ async def codex_members():
                t.get("runtime_text") == "Codex, its account's default model", t)
             ck("a wait for an approval is said in words", rv.get("state") == "waiting for you"
                and rv.get("doing") == "waiting for an approval", rv)
-            ck("its tokens are counted and its cost is said to be unknown, never $0",
-               rv.get("usage_text") == "1,500 tokens, cost unknown (no price for a Codex model).", rv.get("usage_text"))
+            ck("its tokens are counted for its current session only (TR-1856)",
+               rv.get("usage_text") == "1,500 tokens this session", rv.get("usage_text"))
             ck("one with no token counts says its usage is unknown",
                (t.get("usage_text") or "").startswith("Usage unknown"), t.get("usage_text"))
             ck("a member the crew stopped says so and why, not that it finished its work",
@@ -701,13 +731,37 @@ async def codex_members():
             ck("the page is still free of forbidden words", words.offenders_in(a, ("name", "doing", "text")) == [])
 
 
+def ended_mark():
+    """A crew's ended mark (TR-1856): its last station's newest session ending sets it; a late `idle` of
+    an older session of that station leaves it (review of TR-1856); the newest session working again
+    clears it."""
+    from tares.store import Store
+    print("== the crew's ended mark ==")
+    st = Store(tempfile.mkdtemp(prefix="tares-ended-mark-"))
+    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    cid = st.resolve_crew("k", "local", "mac", t0)
+    mark = lambda: next(c["ended_at"] for c in st.list_crews() if c["id"] == cid)
+    st.set_session_station("o1", "k-orchestrator", "orchestrator", "", None, t0, cid)
+    st.set_session_state("o1", "working", None, t0 + timedelta(minutes=1))
+    st.set_session_station("o2", "k-orchestrator", "orchestrator", "", None, t0 + timedelta(hours=1), cid)
+    st.set_session_state("o2", "ended", None, t0 + timedelta(hours=1, minutes=1))
+    ck("its only station's newest session ended: the crew is marked ended, then",
+       mark() == t0 + timedelta(hours=1, minutes=1), mark())
+    st.set_session_state("o1", "idle", None, t0 + timedelta(hours=2))
+    ck("a late idle of the station's older session leaves the crew ended", mark() is not None, mark())
+    st.set_session_station("o1", "k-orchestrator", "orchestrator", "", None, t0 + timedelta(hours=2), cid)
+    ck("and so does that older session reporting its station again", mark() is not None, mark())
+    st.set_session_state("o2", "working", None, t0 + timedelta(hours=3), force=True)
+    ck("the newest session working again clears it", mark() is None, mark())
+    st.close()
+
+
 units()
+ended_mark()
 asyncio.run(main())
 asyncio.run(codex_members())
 asyncio.run(holes())
 asyncio.run(private_shares())
-asyncio.run(questions_alone("alone", auth=True))
-asyncio.run(questions_alone("open", auth=False))
-asyncio.run(questions_in_a_team())
+asyncio.run(no_questions())
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)

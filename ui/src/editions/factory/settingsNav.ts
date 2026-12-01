@@ -3,7 +3,6 @@
 // and so do the items Tares 2.0 dropped (Edition, Budget, the agents' tabs), on the nearest item left.
 
 export type SettingId =
-  | "crew" | "allowed" | "morning"
   | "github" | "linear" | "slack" | "claude_code"
   | "providers"
   | "people" | "keys"
@@ -14,7 +13,6 @@ export interface SettingItem { id: string; label: string; to?: string }
 export interface SettingGroup { id: string; label: string; items: SettingItem[] }
 
 export const SETTING_GROUPS: SettingGroup[] = [
-  { id: "crew", label: "Crew", items: [{ id: "crew", label: "How it works" }, { id: "allowed", label: "What you allowed" }, { id: "morning", label: "Morning status" }] },
   { id: "models", label: "Models", items: [{ id: "providers", label: "Providers" }] },
   { id: "team", label: "Team", items: [{ id: "people", label: "People" }, { id: "keys", label: "Access keys" }] },
   { id: "workspace", label: "Workspace", items: [
@@ -25,7 +23,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
   ] },
 ];
 
-export const FIRST_SETTING: SettingId = "crew";
+export const FIRST_SETTING: SettingId = "providers";
 
 // Budget and the agents' run budget went with the agents: what is spent is on Usage, and the
 // model itself on Providers. The edition is fixed: its old address opens Workspace.
@@ -34,8 +32,19 @@ const OLD_TABS: Record<string, SettingId> = {
   edition: "general", advanced: "areas",
 };
 const OLD_SECTIONS: Record<string, SettingId> = {
-  crew: "crew", models: "providers", people: "people", edition: "general", advanced: "areas",
+  models: "providers", people: "people", edition: "general", advanced: "areas",
 };
+
+/** The items that moved to the Crew page, and where they open there: How it works is the Autonomy tab
+ *  (TR-1859: `?tab=crew` and `#crew`), What you allowed the Grants tab (TR-1860: `?tab=allowed`), Morning
+ *  status the Standup tab (TR-1858: `?tab=morning`). Null for any other address. */
+export function movedToCrew(search: string, hash: string): string | null {
+  const tab = new URLSearchParams(search).get("tab");
+  if (tab === "crew" || (!tab && hash === "#crew")) return "/crew?tab=autonomy";
+  if (tab === "allowed") return "/crew?tab=grants";
+  if (tab === "morning") return "/crew?tab=standup";
+  return null;
+}
 
 /** Workspace's first item is General on Tares Cloud and Usage on a self-hosted cell: an address of
  *  one opens the other where it is missing. */

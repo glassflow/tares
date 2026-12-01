@@ -5,14 +5,14 @@ every row there is, and the table `pull_request_files`. The facts pass (pr_facts
 each pull request there is gets one read after this revision. Two indexes let the pass read only the
 review rounds and merge queue rows written since its last one.
 
-Revision ID: 0004_pr_facts
-Revises: 0003_milestone_target
+Revision ID: 0008_pr_facts
+Revises: 0006_standup_sends
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0004_pr_facts"
-down_revision = "0003_milestone_target"
+revision = "0008_pr_facts"
+down_revision = "0006_standup_sends"
 branch_labels = None
 depends_on = None
 

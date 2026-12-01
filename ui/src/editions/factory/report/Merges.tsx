@@ -118,7 +118,7 @@ export function Merges({ data }: { data: ReportData }) {
                   ? `Showing the newest ${formatCount(d.rows.length)} of ${formatCount(d.total)} merges. The CSV holds all of them.`
                   : `${formatCount(d.total)} ${d.total === 1 ? "merge" : "merges"} in these weeks, newest first.`}
               </p>
-              <Button variant="secondary" data-testid="merges-csv" onClick={() => download(d.csv, `merges-${from}-to-${to}.csv`)}>
+              <Button variant="secondary" data-testid="merges-csv" data-print="hide" onClick={() => download(d.csv, `merges-${from}-to-${to}.csv`)}>
                 Download CSV
               </Button>
             </div>

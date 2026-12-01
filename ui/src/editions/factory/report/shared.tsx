@@ -48,7 +48,9 @@ export const SUB = "block text-xs text-muted-foreground";
 /** A caption over a table that scrolls sideways when it does not fit. The box is `relative` so that
  *  text for screen readers in a far column stays inside it and does not widen the page. `note` is a
  *  line under the caption. */
-export function Figure({ title, note, children, ...props }: { title: string; note?: React.ReactNode; children: React.ReactNode; "data-testid": string }) {
+export function Figure({ title, note, children, ...props }: {
+  title: string; note?: React.ReactNode; children: React.ReactNode; "data-testid": string; "data-print-split"?: string;
+}) {
   const id = React.useId();
   return (
     <figure aria-labelledby={id} className="m-0 grid min-w-0 content-start gap-2" {...props}>

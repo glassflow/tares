@@ -12,10 +12,10 @@ a person says yes or no: `POST /api/grants/{gid}/consent` and `.../decline`. Eac
 ee at all the same paths answer from `tares.team.FALLBACKS`. The MCP tool is in `mcp_grants.py`.
 
 Without ee a grant that is already waiting stays waiting: nothing here runs, so nothing settles it,
-it is not copied into the grants docs, and it can only be revoked (core).
+and it can only be revoked (core). A grant is kept in the grants table alone (TR-1860).
 
 `c` is the namespace `factory_api.team_reader()` builds: `store`, `h` (the daemon's Deps),
-`mirror_in`, `mirror_out`, `visible_grant` and `grants_view`.
+`visible_grant` and `grants_view`.
 """
 from __future__ import annotations
 
@@ -103,13 +103,11 @@ def settle(c, g: dict, by: str) -> dict:
     """A grant still waiting with nobody left to wait for (an owner removed, the repo given
     to the giver) takes effect now."""
     if g["state"] == "waiting" and not waiting_for(c, g):
-        c.mirror_in(g, by)   # first: a failure leaves it waiting, to settle on the next try
         if not c.store.activate_waiting_grant(g["id"]):
             now = c.store.get_grant_row(g["id"])
             if now is not None and now["state"] == "active":
-                return now   # another settle took it into effect first: its line stays
-            # declined or revoked since it was read: it stays so, and its line comes back out
-            c.mirror_out(g, by)
+                return now   # another settle took it into effect first
+            # declined or revoked since it was read: it stays so
             c.h.err(ValueError(f"{g['id']} is no longer waiting"), 409)
         g = c.store.get_grant_row(g["id"])
     return g

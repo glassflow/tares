@@ -14,7 +14,9 @@ For Ann and the two keys, each of the four reads leaves those sessions out:
   3. [sessions] GET /api/factory/crew/{crew}/{station}/sessions: not listed, counted or paged by;
   4. [list]     GET /api/crew (and the Crew page, the project's crew and one station's row): not in
                 `earlier`, `earlier_count` or `coordination_calls`; a current session that is one of
-                them shows no session id, lines, start, context window or Claude Code version.
+                them shows no session id, lines, start, context window or Claude Code version. The
+                Crew page reads each station's newest session alone (TR-1856): a station whose newest
+                session is the private project's own is not on it.
 
 Kim, Lee, Mo and the cell's own credential read everything ([same]), `usage` stays what TR-1696 made
 it, and the two writes on a station keep working.
@@ -209,8 +211,14 @@ def row(body, name):
 
 
 def page_members(body) -> dict:
-    """The Crew page's builders by station."""
+    """The Crew page's builders by station, from `crew_page`."""
     return {m["station"]: m for c in body["crews"] for g in c["builders"] for m in g["members"]}
+
+
+async def crew_page(app, world, who) -> dict:
+    """The Crew page with every crew opened (TR-1856): {"crews": [each opened crew's body]}."""
+    tab = (await get(app, world, who, "/api/factory/crew", person="all")).json()
+    return {"crews": [(await get(app, world, who, f"/api/factory/crew/{c['id']}")).json() for c in tab["crews"]]}
 
 
 def leaked(body) -> list[str]:
@@ -331,10 +339,17 @@ async def check_outsider(app, world, who, path_name):
         r = await get(app, world, who, path)
         ck("list", f"{label}: nothing of a hidden session is in GET {path.replace(world['atlas'], 'atlas')}",
            r.status_code == 200 and not leaked(r.json()), (r.status_code, leaked(r.json())))
-    members = page_members((await get(app, world, who, "/api/factory/crew")).json())
-    got = {n: (members[n]["memory_pct"], members[n]["memory_text"]) for n in CURRENT_HIDDEN}
+    opened = await crew_page(app, world, who)
+    ck("list", f"{label}: nothing of a hidden session is in an opened crew on the Crew page",
+       not leaked(opened), leaked(opened))
+    members = page_members(await crew_page(app, world, who))
+    # the Crew page reads a station's newest session alone (TR-1856): a station whose newest session
+    # is the private project's own is not on it, and one tied to it otherwise shows no memory reading
+    ck("list", f"{label}: the Crew page leaves out a station whose newest session is the private project's",
+       BYSTATION not in members, sorted(members))
+    got = {n: (members[n]["memory_pct"], members[n]["memory_text"]) for n in (BYLINK, BYREPLY)}
     ck("list", f"{label}: the Crew page says nothing of how full a hidden session's memory is",
-       got == {n: (None, None) for n in CURRENT_HIDDEN}, got)
+       got == {n: (None, None) for n in (BYLINK, BYREPLY)}, got)
     for name in CURRENT_HIDDEN + (HISTORY, DEEP):
         one = (await get(app, world, who, f"/api/crew/{name}")).json()
         shown = {k: one.get(k) for k in ROW_KEYS}
@@ -348,10 +363,15 @@ async def check_insider(app, world, who, path_name):
     label = f"{who}, {path_name}"
     crew = (await get(app, world, who, "/api/crew")).json()
     cid = row(crew, CONTROL)["crew_id"]
-    members = page_members((await get(app, world, who, "/api/factory/crew")).json())
-    got = {n: members[n]["memory_pct"] for n in CURRENT_HIDDEN}
+    members = page_members(await crew_page(app, world, who))
+    # TR-629 on the newest session (TR-1856): Kim owns the crew but is not on the vault, so the station
+    # whose newest session is the vault's own is not on her Crew page; the others read it whole
+    shown = tuple(n for n in CURRENT_HIDDEN if not (who == "kim" and n == BYSTATION))
+    ck("same", f"{label}: the Crew page has the stations whose newest session it may name",
+       sorted(n for n in CURRENT_HIDDEN if n in members) == sorted(shown), sorted(members))
+    got = {n: members[n]["memory_pct"] for n in shown if n in members}
     ck("same", f"{label}: the Crew page says how full each one's memory is",
-       got == {n: 10 for n in CURRENT_HIDDEN}, got)
+       got == {n: 10 for n in shown}, got)
     for name in CURRENT_HIDDEN:
         sid = PLAN[name][-1][0]
         body = row(crew, name)
@@ -384,8 +404,9 @@ async def check_insider(app, world, who, path_name):
 
 
 async def check_writes(app, world):
-    """A key with no person may still ask for a reading and end a station of the person `local`,
-    though it reads nothing of its hidden session."""
+    """A key with no person may still ask for a reading of a station of the person `local`, though it
+    reads nothing of its hidden session; it may not end one (review of TR-1856: on a cell of several
+    people it is nobody, not `local`). An admin who is not on the vault ends it, and reads nothing of it."""
     store = app.state.store
     # the open session before it keeps the station in the list for someone who is not on the vault
     name, older, sid = "shop-build-m9", "loc-0000", "loc-0001"
@@ -399,13 +420,18 @@ async def check_writes(app, world):
     await asyncio.sleep(0.5)
     async with client(app, world["who"]["bot"]) as cx:
         asked = await cx.post(f"/api/crew/{name}/context")
-        ended = await cx.post(f"/api/crew/{name}/end")
+        refused = await cx.post(f"/api/crew/{name}/end")
     ck("same", "a key with no person still asks for the reading of a station of `local`, and the "
        "answer names no session", asked.status_code == 200
        and asked.json().get("session", "missing") is None
        and sid in store.context_asks(datetime.now(timezone.utc) - timedelta(minutes=15)),
        (asked.status_code, asked.text))
-    ck("same", "and still ends it, on the session the station really runs",
+    ck("same", "but it may not end it, whatever its scope: it is nobody's",
+       refused.status_code == 403 and (store.session_state(sid) or {}).get("state") != "ended",
+       (refused.status_code, refused.text))
+    async with client(app, world["who"]["ann"]) as cx:
+        ended = await cx.post(f"/api/crew/{name}/end")
+    ck("same", "an admin ends it, on the session the station really runs",
        ended.status_code == 200 and ended.json()["name"] == name
        and (store.session_state(sid) or {}).get("state") == "ended", (ended.status_code, ended.text))
     ck("list", "the answer to ending it shows nothing of the hidden session",

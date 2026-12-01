@@ -619,3 +619,68 @@ button:focus-visible, .btn:focus-visible, .tabs button:focus-visible { outline: 
 /* The shadcn/ui bridge (@custom-variant dark and the @theme inline map from roles to utilities),
    the reduced-motion guard and the shared m-* keyframes and motion-* classes now come from the
    vendored paper files imported above (TR-1565). Edit them in arche-design, never here. */
+
+/* Printing the Report (TR-1677). The browser's Print, and the page's "Save as PDF", give the report
+   alone: no console around it, the light paper palette (lib/print.ts), and its scope, dates and the
+   time of printing at the head of every page. Unlayered, so it beats the layers above and the
+   utilities. Apart from the page margin, these rules reach only the Report page. */
+@page { margin: 12mm; }
+
+@media print {
+  /* the paper's own colours, and nothing caught half way in */
+  html:has([data-print="report"]) { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  html:has([data-print="report"]) :is(*, *::before, *::after) { animation: none !important; transition: none !important; }
+  html:has([data-print="report"]) :focus-visible { outline: none; }
+
+  /* the console around the report, its controls and anything floating over it */
+  html:has([data-print="report"]) :is([data-print="hide"], [data-radix-popper-content-wrapper], [role="region"][aria-label^="Notifications"]) { display: none; }
+
+  /* block boxes from the root to the report, so the pages can break anywhere along the way */
+  html:has([data-print="report"]) :is(#root, #root div:has(.main), .main, [data-print="flow"]) { display: block; min-height: 0; }
+  html:has([data-print="report"]) .main { max-width: none; padding: 0 12px; } /* words off the paper's edge */
+  [data-print="flow"] > * + *, [data-print="report"] > * + * { margin-top: 20px; }
+
+  /* A grid keeps the heights it measured before the pages broke it, so what follows a table or a row
+     moved to the next page is painted over it. Stacked, as the one-column grids here are, it is not. */
+  [data-print="report"] .grid:not(.grid-cols-2, .sm\:grid-cols-2, [data-finding], [data-findings-head]) {
+    display: flex; flex-direction: column;
+  }
+
+  /* Room between a section's title and its body is the title's. Padding at the top of the body is a place
+     the browser may end a page, which leaves the title alone at its foot. */
+  [data-print="report"] section > div:first-child { padding-bottom: 16px; }
+  [data-print="report"] section > div + div > * { padding-top: 0; }
+
+  /* a table's header group is printed again on each page the table reaches */
+  [data-print="report"] { display: table; table-layout: fixed; width: 100%; }
+  [data-print="head"] { display: table-header-group; break-inside: avoid; }
+
+  /* kept whole: a chart, a block of weeks, a row, a figure of up to ten rows, a number with its words */
+  [data-print="report"] :is(tr, li, thead, [data-print-block], [data-testid$="-row"], [data-finding], [data-findings-head]),
+  [data-print="report"] :is(.grid-cols-2, [data-testid="cost-per-milestone"], [data-testid="cost-untied"], [data-testid="cost-total"]),
+  [data-print="report"] figure:not([data-print-split]):not(:has(tbody > tr:nth-of-type(11))) { break-inside: avoid; }
+  /* a heading stays with what comes under it */
+  [data-print="report"] :is(h2, h3, figcaption, .uppercase, section > div:first-child, div:has(> h3), [data-findings-head]) { break-after: avoid; }
+  [data-print="report"] section > div:first-child { break-inside: avoid; }
+
+  /* nothing scrolls, clips or is cut short on paper */
+  [data-print="report"] :is([role="region"], table) { overflow: visible; }
+  [data-print="report"] .line-clamp-3 { display: block; overflow: visible; -webkit-line-clamp: unset; }
+
+  /* week columns share the page's width */
+  [data-print="report"] [data-week-chart] thead th:not(:first-child) { width: auto; }
+  [data-print="report"] [data-week-chart] :is(th, td) { position: static; }
+
+  /* the wide tables give up their fixed widths */
+  [data-print="report"] [data-testid="merges-ledger"] :is(th, td) { min-width: 0; padding-right: 8px; }
+  [data-print="report"] [data-testid="merges-ledger"] [data-commits] .whitespace-nowrap { white-space: normal; }
+  [data-print="report"] [data-testid="merges-ledger"] [data-merged-ticket] { width: 30%; overflow-wrap: anywhere; }
+  [data-print="report"] [data-testid="architecture-weeks"] :is(th, td) { padding-right: 6px; }
+  [data-print="report"] [data-testid="architecture-weeks"] thead .whitespace-nowrap { white-space: normal; }
+  [data-print="report"] [data-testid="architecture-weeks"] tbody th { overflow-wrap: anywhere; min-width: 6rem; }
+  [data-print="report"] [data-testid="architecture-weeks"] table + table { margin-top: 16px; }
+
+  /* a sort button reads as the column's header */
+  [data-print="report"] [data-sort] > [aria-hidden="true"] { display: none; }
+  [data-print="report"] [data-sort] { background: transparent; box-shadow: none; cursor: auto; }
+}

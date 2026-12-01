@@ -9,8 +9,8 @@ Crew page showed the same person twice, the old one empty and ended. Now:
   - a session with no machine (the licence gone again) joins the person's only crew of that name;
   - with two crews of that name on two machines, a session with no machine can't be placed: a new crew;
   - a cell that already split merges them when it starts: the sessions move, the bare record goes;
-  - the Crew page puts a crew whose members all ended over a day ago last, marked ended, and gives
-    each crew its own name.
+  - the Crew page puts a crew whose stations all ended last, marked ended, and gives each crew its own
+    name (TR-1856: whenever they ended).
 
 Run: .venv/bin/python ee/tests/test_crew_split.py
 """
@@ -149,13 +149,17 @@ async def main():
         await push("adam", [st_line("d-x", "crew-orchestrator", "orchestrator", "adam-mbp", crew="adam-crew", ago=60 * 50),
                             state("d-x", "ended", 60 * 49)])
         async with mk(keys["ashish"]) as cx:
-            page = (await cx.get("/api/factory/crew")).json()
+            page = (await cx.get("/api/factory/crew?person=all")).json()
         rows = [(c["person"]["name"], c["name"], c["ended"]) for c in page["crews"]]
-        ck("a crew whose members all ended over a day ago is marked ended and comes after the live ones",
+        ck("a crew whose stations all ended is marked ended and comes after the live ones",
            rows[-1] == ("Adam", "adam-crew", True) and not any(e for _, _, e in rows[:-1]), rows)
-        ck("it says when it was last heard from", (page["crews"][-1]["last_heard"] or "").endswith("ago"), page["crews"][-1])
+        ck("it says when it was last active", page["crews"][-1]["last_active"].startswith("Last active ")
+           and page["crews"][-1]["last_active"].endswith("ago"), page["crews"][-1])
         ck("each crew carries its own name", {n for _, n, _ in rows} >= {"crew", "adam-crew"}, rows)
-        ck("the caller's live crew is first", page["crews"][0]["mine"] and not page["crews"][0]["ended"], page["crews"][0])
+        live = [c for c in page["crews"] if not c["ended"]]
+        ck("the live crews come newest activity first, the caller's among them (TR-1856)",
+           [c["last_seen"] for c in live] == sorted((c["last_seen"] for c in live), reverse=True)
+           and any(c["mine"] for c in live), live)
 
     print(f"{P} passed, {F} failed")
     return F
