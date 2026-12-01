@@ -163,10 +163,12 @@ def register(app, h: Deps):
             title = "Your Claude plan"
         else:
             title = f"{name}'s Claude plan" if name else "Claude plan"
-        limits = plan_limits(claude_usage.plan_for(store, person), now)
+        plan = claude_usage.plan_for(store, person)
         week = claude_usage.crews_week(store, [c["id"] for c in crews], now, hidden) or []
-        return {"person": person, "title": title, "known": bool(limits), "limits": limits,
-                "empty_text": None if limits else NO_READING, "by_project": by_project(names, week)}
+        # "no reading" only when there is none at all: a reading with neither the window nor the week
+        # (a model's own week from /usage) is a reading, and shows no limit
+        return {"person": person, "title": title, "known": plan is not None, "limits": plan_limits(plan, now),
+                "empty_text": None if plan is not None else NO_READING, "by_project": by_project(names, week)}
 
     def viewer(request) -> str | None:
         """Whose crews are "your crews": the caller's person, `local` with auth off and for the system
@@ -237,6 +239,10 @@ def register(app, h: Deps):
             names = {p["id"]: p["name"] for p in store.list_projects(kind="software_factory", exclude_ids=hidden)}
             plan = plan_of(person, picked, me, names, hidden, now)
             pacing = _pacing(fx_.pace() if me and person == me else fx_.pace_of(person), now)
+        elif me and any(c.get("person_id") == me for c in picked):
+            # All crews of more than one person: no plan, but the caller's own crews among them still say
+            # when the caller's plan paces them
+            pacing = _pacing(fx_.pace(), now)
         return {"person": chosen, "mine": bool(me) and chosen == me, "crews_total": len(crews), "crews": lines,
                 "rules_open": store.open_rule_count(hidden),
                 "pacing": pacing, "plan": plan,
@@ -584,7 +590,8 @@ def register(app, h: Deps):
         by_project (what that person's crews spent over 7 days, the largest first, each {name,
         share_text, cost_text})}; null under All crews when the crews belong to more than one person,
         and for a person with no crew. `pacing` is a sentence while that person's plan presses on
-        their crews under their settings, else null.
+        their crews under their settings, else null; under All crews of more than one person it is the
+        caller's own, when the caller has crews among them.
         The standup is the Standup tab's (GET /api/factory/crew/standup): nothing of it is read here.
         Read afresh on every call (TR-1828)."""
         return build(request, person)

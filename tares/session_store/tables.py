@@ -143,14 +143,17 @@ session_meters = Table(
     Column("status_person", Text),
 )
 
-# Each person's newest status line report that carried the plan's limits (claude_usage_store.py,
-# TR-1857): `rate_limits` is its JSON, `person_id` the person of the credential that sent it (`local`
-# for one that names nobody). The Crew page and pacing read one row per person, never the meters.
+# Each person's Claude plan readings (claude_usage_store.py, TR-1857): their newest status line report
+# that carried the plan's limits (`at`, `rate_limits` as JSON) and their newest /usage report from the
+# factory watch (`usage_at`, `usage_report` as JSON). `person_id` is the person of the credential that sent
+# them (`local` for one that names nobody). The Crew page and pacing read one row per person.
 plan_readings = Table(
     "plan_readings", metadata,
     Column("person_id", Text, primary_key=True),
     Column("at", UTCDateTime),
     Column("rate_limits", Text),
+    Column("usage_at", UTCDateTime),
+    Column("usage_report", Text),
 )
 
 # What a session's lines add up to (session_ingest.py): written as each claude_code line is

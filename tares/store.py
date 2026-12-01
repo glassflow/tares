@@ -1429,8 +1429,9 @@ class Store(FactoryStore, ClaudeUsageStore):
         ).on_conflict_do_nothing(index_elements=["project", "session"])
         with self.sessions_db.begin() as conn:
             new = conn.execute(stmt).rowcount == 1
-        if new:   # its replies may count for this project now (TR-1857)
-            hourly.restamp(self, [session])
+        # its replies may count for this project now (TR-1857); asked whether new or not, as a driver's
+        # rowcount for an insert that does nothing on conflict is not one to trust on every database
+        hourly.restamp(self, [session])
         return new
 
     def sessions_of_projects(self, projects: list[str]) -> list[str]:

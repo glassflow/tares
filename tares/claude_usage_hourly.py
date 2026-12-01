@@ -243,9 +243,43 @@ def _buckets(rows, labelled: dict | None = None) -> list[dict]:
     return list(out.values())
 
 
+_UNKNOWN = object()
+
+
+def _carried(conn, raw, gone, part) -> dict[str, tuple]:
+    """The labels of `part` for an hour's rebuild, carried from the session's own buckets (`restamp` keeps
+    them current): first from the buckets this rebuild deleted (`gone`, rows of session, project, crew_id,
+    counts_for), then from the session's buckets of other hours, and only for a session that has none
+    that tells, from `labels`. A session's unstamped replies need its default project, which only a
+    bucket of no stamp holds."""
+    known: dict[str, list] = {}
+
+    def take(rows):
+        for session, stamped, crew, counts_for in rows:
+            k = known.setdefault(session, [crew, _UNKNOWN])
+            k[0] = crew
+            if not stamped:
+                k[1] = counts_for
+    take(gone)
+    needs_default = {r[0] for r in raw if not r[2]}
+
+    def missing():
+        return [s for s in part if s not in known or (s in needs_default and known[s][1] is _UNKNOWN)]
+    if missing():
+        h = session_usage_hourly
+        take(conn.execute(select(h.c.session, h.c.project, h.c.crew_id, h.c.counts_for)
+                          .where(h.c.session.in_(missing()))).all())
+    out = {s: (k[0], None if k[1] is _UNKNOWN else k[1]) for s, k in known.items()}
+    if missing():
+        out.update(labels(conn, missing()))
+    return out
+
+
 def rebuild(db, conn, sessions, hour: datetime | None = None) -> None:
     """Rebuild the buckets of `sessions` (one hour of them when `hour` is given) from the raw rows,
-    inside the caller's transaction, which holds their locks (`lock`)."""
+    inside the caller's transaction, which holds their locks (`lock`). A whole session's rebuild reads its
+    labels afresh (`labels`); one hour's, a reply's, carries them from the session's own buckets
+    (`_carried`), so a reply in an hour that has its bucket reads nothing more than before TR-1857."""
     sessions = sorted(set(sessions))
     if not sessions:
         return
@@ -261,8 +295,15 @@ def rebuild(db, conn, sessions, hour: datetime | None = None) -> None:
             dd = dd.where(h.c.hour == hour)
         elif hour == NO_TIME:
             qq, dd = qq.where(u.c.replied_at.is_(None)), dd.where(h.c.hour == NO_TIME)
-        conn.execute(dd)
-        rows = _buckets(conn.execute(qq).all(), labels(conn, part))
+        if hour is None:
+            conn.execute(dd)
+            raw = conn.execute(qq).all()
+            got = labels(conn, part)
+        else:
+            gone = conn.execute(dd.returning(h.c.session, h.c.project, h.c.crew_id, h.c.counts_for)).all()
+            raw = conn.execute(qq).all()
+            got = _carried(conn, raw, gone, part)
+        rows = _buckets(raw, got)
         for j in range(0, len(rows), 1000):
             conn.execute(insert(h), rows[j:j + 1000])
 

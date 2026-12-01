@@ -113,7 +113,7 @@ async def main():
         ck("the hourly totals are ready", hourly.ready(store))
         async with mk() as cx:
             keys, pid = {}, {}
-            for who, name in (("kim", "Kim"), ("lee", "Lee"), ("max", "Max")):
+            for who, name in (("kim", "Kim"), ("lee", "Lee"), ("max", "Max"), ("bo", "Bo")):
                 r = await cx.post("/api/keys", json={"name": f"{who}-laptop", "scopes": ["admin", "ingest", "read"],
                                                      "person": {"email": f"{who}@example.com", "name": name}})
                 keys[who] = {"Authorization": f"Bearer {r.json()['secret']}"}
@@ -122,7 +122,7 @@ async def main():
             for name in ("project-a", "project-b", "project-c"):
                 ids[name] = (await cx.post("/api/projects", json={"name": name, "goal": "Build it",
                                                                   "kind": "software_factory"})).json()["id"]
-            for who in ("kim", "lee", "max"):   # pacing on for all three
+            for who in ("kim", "lee", "max", "bo"):   # pacing on for all four
                 r = await cx.put("/api/crew/settings", json={"pace": True}, headers=keys[who])
                 assert r.status_code < 300, r.text
 
@@ -168,8 +168,11 @@ async def main():
         ck("and their crews' week all the same", [x["name"] for x in mx["plan"]["by_project"]] == ["project-c"],
            mx["plan"]["by_project"])
         every = await get("kim", "/api/factory/crew", person="all")
-        ck("All crews, of three people: no plan section and no pacing line",
-           every["plan"] is None and every["pacing"] is None, (every["plan"], every["pacing"]))
+        ck("All crews, of three people: no plan section",  every["plan"] is None, every["plan"])
+        ck("... but Kim's own crews are among them: Kim's own pacing line",
+           (every["pacing"] or "").startswith("Pacing: the 5-hour window is at 86%"), every["pacing"])
+        ck("... and a reader with no crew among them has none",
+           (await get("bo", "/api/factory/crew", person="all"))["pacing"] is None)
 
         print("== pacing follows the person's own reading ==")
         ck("Kim's Crew tab says Kim's window presses", (kim["pacing"] or "").startswith("Pacing: the 5-hour window is at 86%"),
@@ -189,6 +192,31 @@ async def main():
         await push("kim", [status("k-o", 60, 1, 1)])
         ck("Kim's plan keeps the newer reading",
            limits((await get("kim", "/api/factory/crew"))["plan"]) == [("Current 5 hours", 86), ("This week", 40)])
+
+        print("== each person's /usage report is their own ==")
+        from tares import claude_usage
+
+        def usage_line(ago, pct):
+            return {"type": "claude_plan", "timestamp": ts(ago), "usage_report": {"rate_limits": {"limits": [
+                {"kind": "weekly_scoped", "percent": pct, "scope": {"model": {"display_name": "Fable"}},
+                 "severity": "normal", "is_active": False}]}}}
+
+        def scoped(person):
+            got = claude_usage.plan_for(store, person) or {}
+            return [x["percent"] for x in got.get("limits") or [] if x["kind"] == "weekly_scoped"]
+        await push("kim", [usage_line(4, 21)])
+        await push("lee", [usage_line(3, 64)])
+        await push("kim", [usage_line(2, 22)])
+        await push("lee", [usage_line(1, 65)])
+        ck("two people's /usage reports in turn: each keeps their own newest",
+           scoped(pid["kim"]) == [22] and scoped(pid["lee"]) == [65], (scoped(pid["kim"]), scoped(pid["lee"])))
+        ck("and a person with none has none of theirs", scoped(pid["max"]) == [], scoped(pid["max"]))
+        ck("Kim's crew is still paced on Kim's status line, beside it",
+           (await get("kim", "/api/crew/pace"))["session_pct"] == 86)
+        await push("max", [usage_line(1, 30)])
+        mx = (await get("kim", "/api/factory/crew", person=pid["max"]))["plan"]
+        ck("a reading with neither the window nor the week is a reading: known, no limit shown, no no-reading line",
+           mx["known"] is True and mx["limits"] == [] and mx["empty_text"] is None, mx)
 
         print("== labels written later ==")
         # a session whose replies came before its station line, and a builder with no project linked later

@@ -1,10 +1,12 @@
 """The Claude plan is read per person, and the 7-day usage per crew, by index (TR-1857).
 
-- `plan_readings`: one row per person, their newest status line report that carried the plan's limits:
-  when it was sent (`at`), the limits as the report gave them (`rate_limits`, JSON) and the person of the
-  credential that sent it (`person_id`, `local` for one that names nobody, as a crew does). Written as each
-  such report arrives, so a page reads one row per person and never searches the session meters. It is
-  filled here from each person's newest report in `session_meters` that carried the limits.
+- `plan_readings`: one row per person (`person_id`, the person of the credential that sent it, `local` for
+  one that names nobody, as a crew does): their newest status line report that carried the plan's limits
+  (`at`, and `rate_limits` as the report gave them, JSON), and their newest /usage report from the factory
+  watch (`usage_at`, and `usage_report`, the limits as claude_usage.compact_plan keeps them, JSON). Written
+  as each report arrives, so a page reads one row per person and never searches the session meters. It is
+  filled here from each person's newest report in `session_meters` that carried the limits, and from the
+  one /usage report the cell kept until now (the setting `claude_plan`), for the person who sent it.
 - `session_usage_hourly.crew_id` and `session_usage_hourly.counts_for`: the crew of the session (and so
   its person, through `crews`) and the project the bucket's replies count for, written when the replies
   are counted, so the Crew page sums a person's crews' week with no join to `session_stations` or
@@ -20,6 +22,7 @@ Revision ID: 0006_plan_by_person
 Revises: 0005_standup_sends
 """
 import json
+from datetime import datetime, timezone
 
 from alembic import op
 import sqlalchemy as sa
@@ -32,6 +35,7 @@ depends_on = None
 _TS = sa.DateTime(timezone=True)
 _CREW_ROLES = ("orchestrator", "reviewer", "releaser", "comms")
 _DELETED_PRIVATE = "deleted_private_projects"   # the setting store.py keeps them in
+_PLAN = "claude_plan"                           # the one /usage report the cell kept before this revision
 
 
 def _deleted_private(bind) -> list:
@@ -56,7 +60,7 @@ def _fill_labels(bind) -> None:
         "UPDATE session_usage_hourly SET"
         f" crew_id = ({station.format('crew_id')}),"
         " counts_for = COALESCE(NULLIF(project, ''),"
-        f" ({station.format('project')}),"
+        f" NULLIF(({station.format('project')}), ''),"
         f" CASE WHEN ({station.format('role')}) IN ({roles}) THEN NULL"
         " ELSE (SELECT min(p.project) FROM project_sessions p"
         f" WHERE p.session = session_usage_hourly.session{skip}) END)"), params)
@@ -78,9 +82,27 @@ def _fill_readings(bind) -> None:
         who = person or "local"
         if who not in newest or at > newest[who][0]:
             newest[who] = (at, limits)
-    for who, (at, limits) in sorted(newest.items()):
-        bind.execute(sa.text("INSERT INTO plan_readings (person_id, at, rate_limits) VALUES (:p, :a, :l)"),
-                     {"p": who, "a": at, "l": json.dumps(limits)})
+    usage = None
+    raw = bind.execute(sa.text("SELECT value FROM settings WHERE key = :k"), {"k": _PLAN}).scalar()
+    try:
+        saved = json.loads(raw) if raw else None
+    except ValueError:
+        saved = None
+    if isinstance(saved, dict) and isinstance(saved.get("plan"), dict) and isinstance(saved.get("at"), str):
+        try:
+            when = datetime.fromisoformat(saved["at"].replace("Z", "+00:00"))
+        except ValueError:
+            when = None
+        if when is not None:
+            when = when.replace(tzinfo=timezone.utc) if when.tzinfo is None else when.astimezone(timezone.utc)
+            usage = (saved.get("person_id") or "local", when, saved["plan"])
+    for who in sorted(set(newest) | ({usage[0]} if usage else set())):
+        at, limits = newest.get(who, (None, None))
+        mine = usage if usage and usage[0] == who else None
+        bind.execute(sa.text("INSERT INTO plan_readings (person_id, at, rate_limits, usage_at, usage_report) "
+                             "VALUES (:p, :a, :l, :ua, :ur)").bindparams(sa.bindparam("ua", type_=_TS)),
+                     {"p": who, "a": at, "l": json.dumps(limits) if limits else None,
+                      "ua": mine[1] if mine else None, "ur": json.dumps(mine[2]) if mine else None})
 
 
 def upgrade() -> None:
@@ -88,6 +110,8 @@ def upgrade() -> None:
         sa.Column("person_id", sa.Text(), nullable=False),
         sa.Column("at", _TS, nullable=True),
         sa.Column("rate_limits", sa.Text(), nullable=True),
+        sa.Column("usage_at", _TS, nullable=True),
+        sa.Column("usage_report", sa.Text(), nullable=True),
         sa.PrimaryKeyConstraint("person_id")
         )
     op.add_column("session_usage_hourly", sa.Column("crew_id", sa.Text(), nullable=True))

@@ -5,6 +5,7 @@ Three things arrive through the claude_code source (tares/connectors/claude_code
 - the status line's report (a station's context window and the plan's limits), the newest per session;
 - a /context reading (the window by category) and the plan's limits from /usage, which the factory
   CLI reads on the crew's machine.
+The plan's limits, from the status line and from /usage, are kept per person (`plan_readings`, TR-1857).
 Cost is priced at write time at API list prices (tares/pricing.py): on a subscription it is what the
 tokens would cost on the API, a way to compare projects, not a bill.
 The usage and meter rows live in the session store (tares/session_store), read and written with
@@ -25,7 +26,6 @@ from . import read_sets as reads
 from .session_store.tables import (plan_readings, project_sessions, session_meters, session_stations,
                                    session_usage, session_usage_hourly)
 
-PLAN_SETTING = "claude_plan"          # the plan's limits as /usage last reported them
 SYNTHETIC = "<synthetic>"             # the model of Claude Code's own notices: no model call, no tokens
 CREW_ROLES = ("orchestrator", "reviewer", "releaser", "comms")
 TICKET_ROLES = ("builder", "helper", "reviewer")   # whose replies a ticket's cost can hold
@@ -202,6 +202,20 @@ class ClaudeUsageStore:
             if reading is not None:
                 conn.execute(reading)
 
+    def set_plan_usage(self, person_id: str | None, at, plan: dict) -> None:
+        """The plan's limits as the factory watch read /usage (claude_usage.compact_plan), kept as the
+        reading of the person whose credential sent it (`local` for none, TR-1857); an older one than the
+        one kept does not win. Each person keeps their own: another person's report never replaces it."""
+        p = plan_readings
+        stmt = self.sessions_db.upsert(p).values(person_id=person_id or "local", usage_at=at,
+                                                 usage_report=json.dumps(plan))
+        x = stmt.excluded
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["person_id"], set_={"usage_at": x.usage_at, "usage_report": x.usage_report},
+            where=(p.c.usage_at.is_(None)) | (x.usage_at >= p.c.usage_at))
+        with self.sessions_db.begin() as conn:
+            conn.execute(stmt)
+
     def set_session_context(self, session: str, context: dict, at) -> None:
         m = session_meters
         stmt = self.sessions_db.upsert(m).values(
@@ -255,19 +269,23 @@ class ClaudeUsageStore:
                              "context_at": r[4], "context_asked_at": r[5]}
         return out
 
-    def plan_reading(self, person_id: str) -> tuple | None:
-        """(when, rate_limits, person id) of the person's newest status line report that carried the
-        plan's limits, from its one saved row (TR-1857); `local` is the person of a report that named
-        nobody. Read once per request and person: the request's read context keeps the answer."""
+    def plan_reading(self, person_id: str) -> dict:
+        """The person's plan readings, from their one saved row (TR-1857): `status` is (when, rate_limits,
+        person id) of their newest status line report that carried the limits, `usage` (when, report) of
+        their newest /usage report; each None when there is none. `local` is the person of a report that
+        named nobody. Read once per request and person: the request's read context keeps the answer."""
         ctx = reads.current()
         key = (id(self.sessions_db), "plan_reading", person_id)
         if ctx is not None and ctx.on and key in ctx.kept:
             return reads.own(ctx.kept[key])
         p = plan_readings
         with self.sessions_db.read() as conn:
-            row = conn.execute(select(p.c.at, p.c.rate_limits).where(p.c.person_id == person_id)).first()
+            row = conn.execute(select(p.c.at, p.c.rate_limits, p.c.usage_at, p.c.usage_report)
+                               .where(p.c.person_id == person_id)).first()
         limits = _json(row[1]) if row is not None else None
-        got = (row[0], limits, person_id) if isinstance(limits, dict) else None
+        report = _json(row[3]) if row is not None else None
+        got = {"status": (row[0], limits, person_id) if isinstance(limits, dict) else None,
+               "usage": (row[2], report) if isinstance(report, dict) else None}
         if ctx is not None and ctx.on:
             ctx.kept[key] = got
         return reads.own(got)

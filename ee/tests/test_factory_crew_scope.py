@@ -100,7 +100,7 @@ async def main():
            and r.json()["can_change"] is False and r.json()["title"] == "Alex's autonomy", r.text)
 
         print("== what waits on the person follows the saved how-far ==")
-        from tares import claude_usage, factory as factory_mod
+        from tares import factory as factory_mod
         from tares.envelope import now_utc
         store.set_project_kind("prj-x", "software_factory")
         store.update_project("prj-x", status="active")
@@ -164,9 +164,9 @@ async def main():
         # the /usage reading Alex's crew sent: it paces Alex's crew only, and the Crew page says so while
         # Alex has a crew (TR-1857)
         store.resolve_crew("crew", pids["alex"], "alex-mbp", now_utc())
-        store.set_setting(claude_usage.PLAN_SETTING, json.dumps({"at": now_utc().isoformat(), "plan": {"limits": [
+        store.set_plan_usage(pids["alex"], now_utc(), {"limits": [
             {"kind": "session", "label": "5-hour", "percent": 96, "resets_at": soon,
-             "severity": "high", "active": True}]}, "person_id": pids["alex"]}))
+             "severity": "high", "active": True}]})
         fh_clear = __import__("tares.factory_home", fromlist=["clear_cache"]).clear_cache
         fh_clear()
         a = (await call("alex", "GET", "/api/factory/settings")).json()["crew"]

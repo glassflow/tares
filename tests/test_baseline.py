@@ -435,13 +435,17 @@ def plan_by_person(sdb, where):
     with sdb.engine.begin() as c:
         c.execute(text("INSERT INTO settings (key, value) VALUES ('deleted_private_projects', :v)"),
                   {"v": json.dumps({"p_gone": {"name": "x"}})})
+        # the one /usage report the cell kept until now, Lee's
+        c.execute(text("INSERT INTO settings (key, value) VALUES ('claude_plan', :v)"), {"v": json.dumps(
+            {"at": "2026-11-30T07:00:00+00:00", "person_id": "lee", "plan": {"limits": [{"kind": "session", "percent": 12}]}})})
         for sid, role, crew, project in (("s_b", "builder", "c1", None), ("s_o", "orchestrator", "c1", None),
-                                         ("s_p", "builder", "c2", "p_x")):
+                                         ("s_p", "builder", "c2", "p_x"), ("s_e", "builder", "c2", "")):
             c.execute(text("INSERT INTO session_stations (session, station, role, crew_id, project) "
                            "VALUES (:s, :s, :r, :c, :p)"), {"s": sid, "r": role, "c": crew, "p": project})
-        for project, sid in (("p_gone", "s_b"), ("p_z", "s_b"), ("p_y", "s_o"), ("p_y", "s_none")):
+        for project, sid in (("p_gone", "s_b"), ("p_z", "s_b"), ("p_y", "s_o"), ("p_y", "s_none"), ("p_w", "s_e")):
             c.execute(text("INSERT INTO project_sessions (project, session) VALUES (:p, :s)"), {"p": project, "s": sid})
-        for sid, stamped in (("s_b", ""), ("s_b", "p_s"), ("s_o", ""), ("s_p", ""), ("s_none", ""), ("s_alone", "")):
+        for sid, stamped in (("s_b", ""), ("s_b", "p_s"), ("s_o", ""), ("s_p", ""), ("s_none", ""), ("s_alone", ""),
+                             ("s_e", "")):
             c.execute(text("INSERT INTO session_usage_hourly (session, hour, project, replies, input_tokens, "
                            "output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, unpriced) "
                            "VALUES (:s, :h, :p, 1, 0, 0, 0, 0, 1.0, 0)"), {"s": sid, "h": hour, "p": stamped})
@@ -460,8 +464,9 @@ def plan_by_person(sdb, where):
     with sdb.engine.begin() as c:
         got = {(r[0], r[1]): (r[2], r[3]) for r in c.execute(text(
             "SELECT session, project, crew_id, counts_for FROM session_usage_hourly"))}
-        read = {r[0]: (json.loads(r[1]), str(r[2])[:16]) for r in c.execute(text(
-            "SELECT person_id, rate_limits, at FROM plan_readings"))}
+        read = {r[0]: (json.loads(r[1]) if r[1] else None, str(r[2])[:16] if r[2] else None,
+                       json.loads(r[3]) if r[3] else None, str(r[4])[:16] if r[4] else None)
+                for r in c.execute(text("SELECT person_id, rate_limits, at, usage_report, usage_at FROM plan_readings"))}
     ck(f"{where}: a builder with no project counts for its lowest link that is no deleted private one",
        got[("s_b", "")] == ("c1", "p_z"), got)
     ck(f"{where}: a stamped bucket counts for its stamp", got[("s_b", "p_s")] == ("c1", "p_s"), got)
@@ -469,9 +474,15 @@ def plan_by_person(sdb, where):
     ck(f"{where}: a builder counts for its station's project", got[("s_p", "")] == ("c2", "p_x"), got)
     ck(f"{where}: a session no station plays has no crew, and counts for its link",
        got[("s_none", "")] == (None, "p_y") and got[("s_alone", "")] == (None, None), got)
+    ck(f"{where}: a station's empty project is none: the builder counts for its link",
+       got[("s_e", "")] == ("c2", "p_w"), got)
     ck(f"{where}: each person's newest report with the limits is saved, one with no person under local",
-       read == {"kim": ({"five_hour": {"used_percentage": 70, "resets_at": 2}}, "2026-11-30 11:00"),
-                "local": (limits, "2026-11-30 08:00")}, read)
+       {k: v[:2] for k, v in read.items()} == {
+           "kim": ({"five_hour": {"used_percentage": 70, "resets_at": 2}}, "2026-11-30 11:00"),
+           "local": (limits, "2026-11-30 08:00"), "lee": (None, None)}, read)
+    ck(f"{where}: the cell's one /usage report is its sender's, Lee's, and nobody else's",
+       read["lee"][2:] == ({"limits": [{"kind": "session", "percent": 12}]}, "2026-11-30 07:00")
+       and read["kim"][2:] == (None, None) and read["local"][2:] == (None, None), read)
 
 
 def plan_by_person_sqlite():

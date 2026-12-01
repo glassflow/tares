@@ -11,10 +11,8 @@ Crew page and for pacing (TR-1857).
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta, timezone
 
-from .claude_usage_store import PLAN_SETTING
 from .envelope import now_utc
 
 MAX_SKILLS = 10
@@ -218,19 +216,14 @@ def context_now(meters: dict | None) -> dict | None:
 # ── a person's plan and their crews' week (the Crew page and pacing, TR-1857) ───────────────────
 
 def plan_for(store, person_id: str | None) -> dict | None:
-    """The plan's limits of one person: their saved status line reading (`plan_readings`), and the
-    /usage report the factory watch last saved when that person sent it. `person_id` None is `local`,
-    the person of a credential that names nobody, as a crew is filed."""
+    """The plan's limits of one person: their saved status line reading and their saved /usage report
+    (`plan_readings`, TR-1857), each kept per person, so another person's report never takes their place.
+    `person_id` None is `local`, the person of a credential that names nobody, as a crew is filed."""
     who = person_id or "local"
-    raw = store.get_setting(PLAN_SETTING)
-    try:
-        saved = json.loads(raw) if raw else None
-    except ValueError:
-        saved = None
-    saved = saved if isinstance(saved, dict) and (saved.get("person_id") or "local") == who else None
-    at = _when(saved.get("at")) if saved else None
-    return plan_now(saved.get("plan") if saved else None, at, store.plan_reading(who),
-                    report_person=who if saved else None)
+    saved = store.plan_reading(who)
+    usage = saved.get("usage")
+    return plan_now(usage[1] if usage else None, usage[0] if usage else None, saved.get("status"),
+                    report_person=who if usage else None)
 
 
 def crews_week(store, crew_ids, now, hidden=frozenset()) -> list[dict] | None:
