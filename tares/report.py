@@ -1193,13 +1193,17 @@ def range_weeks(from_: str | None, to: str | None, today: date) -> list[date]:
 def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
          scope: str = "factory", from_: str | None = None, to: str | None = None,
          today: date | None = None, asks_me: Callable[[dict], bool] | None = None,
-         accepted_rules: Callable[[], set[tuple]] = set) -> dict:
+         accepted_rules: Callable[[], set[tuple]] = set,
+         paragraph: Callable[..., dict] | None = None) -> dict:
     """What GET /api/factory/report answers. `projects` are the ones the caller can read, and no
     other is ever named or counted. `mine` gives the ids that are the caller's own (None: nothing
     narrows them) and is asked for the "mine" scope only. `owners` (factory_owners.Owners) says
     who is here to lead a team. `asks_me` says whether the caller reads a desk question that
     belongs to no project (None: none). `accepted_rules` gives the (repo, kind) of each accepted
-    rule the caller sees (none by default), which marks the recurring findings.
+    rule the caller sees (none by default), which marks the recurring findings. `paragraph`
+    answers `sections["paragraph"]` for the newest week of the range that is over, from (scope,
+    ids, rest, rows, week, stuck over projects only) (report_week.subject); null with no such
+    week or nothing in the scope, and no such section without it.
 
     A team is the projects one person leads, named by that person's id; a cell of one person has
     none. The "" rows (cost no project claims) belong to the whole factory only."""
@@ -1253,6 +1257,10 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
     sections["cost"]["by_ticket"] = _costs_now(store, visible, ids, weeks, rest)
     sections["merges"] = merges(store, visible, ids, weeks)
     sections["architecture"] = architecture(store, visible, ids, weeks, read, finished)
+    if paragraph:
+        sections["paragraph"] = paragraph(
+            scope, ids, rest, read, finished, _stuck_now(store, visible, ids, None)
+        ) if finished >= weeks[0] and (ids or rest) else None
     return {
         "range": {"from": weeks[0].isoformat(),
                   "to": (weeks[-1] + timedelta(days=6)).isoformat(),

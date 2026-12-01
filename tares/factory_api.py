@@ -36,6 +36,7 @@ from . import memory_route
 from . import merge_ready as merge_ready_mod
 from . import metrics
 from . import report as report_mod
+from . import report_week
 from . import team as team_mod
 from .integrations import hooks as integrations_hooks
 from .integrations import registry as integrations_registry
@@ -3953,17 +3954,12 @@ def register(app, h: Deps) -> SimpleNamespace:
         rows = repo_rows(uid, ho.get("repos") or [])
         return {"repos": [r for r in rows if r["path"] or r["name"]]}
 
-    @app.get("/api/factory/report")
-    def report_read(request: Request, scope: str = "factory", to: str | None = None,
-                    from_: str | None = Query(None, alias="from")):
-        """The Report page in one read, from the weekly figures: {range, scope, cannot_see,
-        sections}. `from` and `to` are days (year-month-day) widened to whole ISO weeks in UTC;
-        with neither it is the last 8 weeks. `scope` is factory (default), mine (Home's rule),
-        team:<person id> (what that person leads) or project:<id>. Every scope counts only the
-        projects the caller can read, so a private one is not in it and, asked for by name, is
-        unknown. What is stuck now lists a desk question of no project only in the factory scope,
-        and only one the caller is asked (desk_is_mine). Needs the read scope; a project key is
-        refused."""
+    paragraphs = report_week.Paragraphs(store, h.record_model_usage)
+
+    def report_page(request: Request, scope: str, from_: str | None, to: str | None,
+                    paragraph) -> dict:
+        """The report as this caller reads it; `paragraph` (a Paragraphs method) answers for the
+        range's last finished week."""
         hidden = h.hidden_ids()
         projects = [p for p in store.list_projects() if p["id"] not in hidden]
         me, o = answerer(request), owners_mod.Owners(store)
@@ -3976,11 +3972,40 @@ def register(app, h: Deps) -> SimpleNamespace:
             return report_mod.page(
                 store, projects, lambda: my_projects(request), o, scope, from_, to,
                 asks_me=lambda d: me is not None and desk_is_mine(d, me, o),
-                accepted_rules=accepted_rules)
+                accepted_rules=accepted_rules,
+                paragraph=lambda *about: paragraph(report_week.subject(*about)))
         except report_mod.UnknownScope as e:
             raise HTTPException(404, str(e))
         except ValueError as e:
             raise HTTPException(400, str(e))
+
+    @app.get("/api/factory/report")
+    def report_read(request: Request, scope: str = "factory", to: str | None = None,
+                    from_: str | None = Query(None, alias="from")):
+        """The Report page in one read, from the weekly figures: {range, scope, cannot_see,
+        sections}. `from` and `to` are days (year-month-day) widened to whole ISO weeks in UTC;
+        with neither it is the last 8 weeks. `scope` is factory (default), mine (Home's rule),
+        team:<person id> (what that person leads) or project:<id>. Every scope counts only the
+        projects the caller can read, so a private one is not in it and, asked for by name, is
+        unknown. What is stuck now lists a desk question of no project only in the factory scope,
+        and only one the caller is asked (desk_is_mine). `sections.paragraph` is a few sentences
+        on the last finished week of the range (report_week.py), null with none: {week, writing,
+        source, written_at, stale, can_rewrite, segments: [{text, figure?, week?}]}. Needs the
+        read scope; a project key is refused."""
+        return report_page(request, scope, from_, to, paragraphs.read)
+
+    @app.post("/api/factory/report/paragraph/rewrite", status_code=202)
+    def report_paragraph_rewrite(request: Request, scope: str = "factory", to: str | None = None,
+                                 from_: str | None = Query(None, alias="from")):
+        """Write the weekly paragraph of this scope and range again, from today's figures. Answers
+        at once with `sections.paragraph` as GET /api/factory/report says it: the kept text and
+        `writing`. Needs the admin scope, as every write does; a station is refused."""
+        if caller(request)["station"]:
+            h.err(PermissionError("a person asks for the paragraph again, not a station"), 403)
+        out = report_page(request, scope, from_, to, paragraphs.rewrite)["sections"]["paragraph"]
+        if out is None:
+            h.err(ValueError("these weeks have no finished week to write about"), 409)
+        return out
 
     @app.post("/api/factory/report/rebuild")
     def report_rebuild():
