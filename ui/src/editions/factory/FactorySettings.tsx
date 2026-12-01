@@ -337,9 +337,10 @@ export default function FactorySettings() {
 /** The Crew page's tab for an old address of an item that moved there (`to`, from movedToCrew: How it works
  *  to Autonomy, TR-1859; What you allowed to Grants, TR-1860), with a sample kept. */
 function crewAddress(search: string, to: string): string {
-  const q = new URLSearchParams(to.split("?")[1] ?? "");
+  const q = new URLSearchParams();
   const sample = new URLSearchParams(search).get("sample");
   if (sample) q.set("sample", sample);
+  new URLSearchParams(to.split("?")[1] ?? "").forEach((v, k) => q.set(k, v));
   return `/crew?${q}`;
 }
 
