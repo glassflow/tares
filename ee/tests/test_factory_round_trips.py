@@ -315,8 +315,8 @@ BUDGET: dict = {
     "crew_integrations_effective": (4, 4),
     "crew_project": (6, 6),
     "crew_project_crew": (8, 8),
-    # TR-1684: setting a budget reads that project's replies of this month and the desk only when needed
-    "budget_put": (11, 15),
+    # TR-1684: the project, its budget row, the settings, this month's replies and the kept spend
+    "budget_put": (8, 12),
 }
 
 
