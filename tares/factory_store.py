@@ -1373,7 +1373,7 @@ class FactoryStore:
                         "state_at": stt.state_at if stt else None, "crew_id": crew_id,
                         "runtime": h["runtime"], "model": h["model"],
                         "stored_state": stt.state if stt else None, "own_project": h["project"],
-                        "named_any": named_any,
+                        "named_any": named_any, "linked": sorted({r.project for r in links.get(sid, [])}),
                         "meters": ({"status": _json_value(mt.status), "status_at": mt.status_at,
                                     "context": _json_value(mt.context), "context_at": mt.context_at,
                                     "context_asked_at": mt.context_asked_at} if mt else None)})
@@ -1471,16 +1471,37 @@ class FactoryStore:
                 out[sid]["linked"].append(project)
         return out
 
-    def reply_project(self, stamped, station_project, role, linked) -> str | None:
+    @staticmethod
+    def reply_project(stamped, station_project, role, linked, deleted) -> str | None:
         """The project a reply counts for, by `_replies_by_project`'s rule, from what the caller has read:
         the one it was stamped with, else its station's project, else, for a session that is no crew
-        station's, the lowest project it is linked to that is not a deleted private one, else none."""
+        station's, the lowest project it is linked to that is not in `deleted` (the deleted private
+        ones, read once by the caller), else none."""
         if stamped or station_project:
             return stamped or station_project
         if role in CREW_USAGE_ROLES:
             return None
-        deleted = set(self.deleted_private_projects())
         return min((p for p in linked if p not in deleted), default=None)
+
+    def ticket_holder(self, ticket: str) -> tuple:
+        """(holder_crew_id, holder_session) the ticket records of its holder (TR-1856), each None when unknown."""
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(t.c.holder_crew_id, t.c.holder_session).where(t.c.id == ticket)).first()
+        return (r[0], r[1]) if r else (None, None)
+
+    def get_crew(self, crew_id: str) -> dict | None:
+        """One crew by its id, as list_crews gives it, or None: a read of that one row (TR-1856)."""
+        t = crews_table
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(t).where(t.c.id == crew_id)).first() if crew_id else None
+        if r is None:
+            return None
+        r = r._mapping
+        ref = self._person_refs([r["person_id"]]).get(r["person_id"])
+        return {"id": r["id"], "name": r["name"], "machine": r["machine"] or "", "first_seen": r["first_seen"],
+                "last_seen": r["last_seen"], "ended_at": r["ended_at"], "person_id": r["person_id"],
+                "person": ref or {"id": r["person_id"], "name": None}}
 
     def open_rule_count(self, hidden=frozenset()) -> int:
         """How many rule proposals are open, by the index on (state, created_at) (TR-1856); those of a

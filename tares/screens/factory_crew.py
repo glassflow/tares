@@ -330,8 +330,6 @@ def register(app, h: Deps):
             else:
                 summary = f"Running, last heard {heard}" if heard else "Running"
         releaser = None if settings.get("releaser") is False else first("releaser")
-        members = [m for m in (first("orchestrator"), first("reviewer"), releaser) if m] + [
-            m for g in groups_list for m in g["members"]]
         quiet = all_quiet(read["all"])
         return {"id": crew["id"], "ended": crew.get("ended_at") is not None, "summary": summary,
                 "talk_to": first("orchestrator"), "reviewer": first("reviewer"), "releaser": releaser,
@@ -370,7 +368,9 @@ def register(app, h: Deps):
         name, mine, machine_shown, ended, last_active, last_seen}, from the crews table alone: the running
         ones first, then those whose stations all ended (`ended`), each newest activity first.
         `last_active` is "Last active 3 hours ago"; `machine_shown` is true when that person has more than
-        one crew. What a crew's members do is read when it is opened: GET /api/factory/crew/{crew_id}.
+        one crew. A line reads no station, so a crew whose stations all worked only in projects the caller
+        cannot see keeps its line (name, person, machine, last active, never a project); opened, it shows
+        only the members the caller may see. What a crew's members do is read when it is opened: GET /api/factory/crew/{crew_id}.
         `rules_open` counts the open rule proposals (the Rules tab's own read is GET
         /api/factory/crew/rules). `pacing` is a sentence while the plan presses on the crew, else null;
         `standup` is null when nothing moved. `crew=<id>` (a link to one crew, such as Home's "Open in
@@ -399,10 +399,11 @@ def register(app, h: Deps):
         usage_text, stopped, can_end}; a quiet member's `state_text` says what it was last doing ("Not
         heard from in 1 week, last seen working") and `can_end` is true when the caller may mark it ended
         (the crew's own person or an admin). `summary` says whether the crew runs; `all_quiet` is true
-        when every member not ended is quiet, `can_end` when the caller may then end the crew, and
-        Each station is read from its newest
-        session alone, one row per station name. 404 for a crew the cell does not have."""
-        crew = next((c for c in store.list_crews() if c["id"] == crew_id), None)
+        when every station of the crew that has not ended is quiet, those hidden from the caller and the
+        helpers included, and `can_end` when the caller may then mark the crew ended (POST
+        /api/factory/crew/{crew_id}/end). Each station is read from its newest session alone, one row per
+        station name. 404 for a crew the cell does not have."""
+        crew = store.get_crew(crew_id)
         if crew is None:
             raise HTTPException(404, "no such crew")
         return build_crew(request, crew)
@@ -418,10 +419,10 @@ def register(app, h: Deps):
         why = factory_mod.may(caller(request), "end_station")   # the role check POST /api/crew/{name}/end runs
         if why:
             raise HTTPException(403, why)
-        crew = next((c for c in store.list_crews() if c["id"] == crew_id), None)
+        crew = store.get_crew(crew_id)
         if crew is None:
             raise HTTPException(404, "no such crew")
-        fx.may_end(request, crew)
+        fx.may_end(request, crew, "this crew belongs to another person: only its owner or an admin marks it ended")
         every = fx.crew_stations(crew, whole=True)["all"]
         if not all_quiet(every):
             raise HTTPException(409, "a station of this crew is still running: only a crew whose stations "
@@ -431,7 +432,7 @@ def register(app, h: Deps):
             if x["state"] != "ended" and x["session"]:
                 store.set_session_state(x["session"], "ended", "marked ended", at, force=True)
         factory_home.clear_cache()   # Home shows it ended on the next read
-        crew = next((c for c in store.list_crews() if c["id"] == crew_id), crew)
+        crew = store.get_crew(crew_id) or crew
         return build_crew(request, crew)
 
     @app.get("/api/factory/crew/{crew_id}/{station}/sessions")
