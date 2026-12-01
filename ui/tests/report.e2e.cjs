@@ -17,6 +17,11 @@
  * Architecture's weekly table by repo, the Rising mark, the decisions by repo and of none, its empty
  * states and how it is counted (from a response made in the suite); a scope or a date the cell refuses; a read that fails; at 1440 and 390 wide, and embedded in the desktop
  * (?embed=desktop).
+ * Printed (TR-1677), under print media at an A4 page's width: the Save as PDF button; the console and the
+ * controls hidden; the head with scope, dates and time, set up to repeat on each page; the "cannot see"
+ * line and the cost label; every week of 8, 13 and 62 weeks, in blocks of 8 on one scale; nothing past
+ * the page or scrolling; what is kept whole; the light paper from dark, restored after; beforeprint and
+ * afterprint; embedded. Where the browser breaks the pages is not checked here.
  * Run:  npm run build && TARES_E2E_PORT=<free port> node tests/report.e2e.cjs
  * (tares installed in ../.venv or on PATH). Set SHOTS_DIR to keep screenshots. TARES_E2E_PORT
  * (default 8883), MCP port +1. TARES_E2E_CHROME points Playwright at another Chrome binary.
@@ -1239,6 +1244,293 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       ck(`${tag}: and the page stays embedded`, (await count(page, "edition-header")) === 0
          && (await attr(page, "data-embed")) === "desktop" && query(page).range === "8w", page.url());
       await ctx.close();
+    }
+
+    // ---- printed, and saved as a PDF (TR-1677): print media at the width an A4 page leaves inside 12mm margins
+    {
+      const A4 = 703;
+      const head = (page) => page.getByTestId("report-print-head");
+      /** Print media at `width` pixels; the head is on the page once the report is drawn for print. */
+      const printed = async (page, width = A4) => {
+        await page.setViewportSize({ width, height: 1000 });
+        await page.emulateMedia({ media: "print" });
+        try { await head(page).waitFor({ timeout: 5000 }); } catch { /* the checks say what is there */ }
+      };
+      const screened = async (page, width = 1440) => {
+        await page.emulateMedia({ media: "screen" });
+        await page.setViewportSize({ width, height: 900 });
+        try { await head(page).waitFor({ state: "detached", timeout: 5000 }); } catch { /* the checks say */ }
+      };
+      /** Which of these test ids are in view. */
+      const visible = async (page, testids) => {
+        const out = [];
+        for (const id of testids) if (await page.getByTestId(id).isVisible()) out.push(id);
+        return out.join(" ");
+      };
+      const AROUND = ["edition-header", "embed-bar", "edition-menu", "menu-button", "embed-actions",
+        "report-pickers", "report-save-pdf", "merges-csv"];
+      /** An architecture table with a week for each of the range's, which the seed has none of. */
+      const everyWeek = (page) => page.route(/\/api\/factory\/report\?/, async (r) => {
+        const res = await r.fetch();
+        const body = await res.json();
+        const weeks = body.range.weeks.map((week, i) => ({ week, count: i % 3 }));
+        body.sections.architecture = { unplaced: { decisions: [], decisions_total: 0 },
+          repos: ["acme/api", "acme/a-repository-whose-name-has-no-break-in-it-and-is-longer-than-a-column"].map((repo) => (
+            { repo, rising: true, weeks, total: weeks.length, decisions: [], decisions_total: 0 })) };
+        await r.fulfill({ response: res, json: body });
+      });
+      /** What a page would cut: what reaches past its right edge, and boxes that scroll or hold more than they show. */
+      const cut = (page) => page.evaluate(() => {
+        const width = document.documentElement.clientWidth;
+        const drawn = [...document.querySelectorAll('[data-testid="report-read"] *')]
+          .filter((e) => e.getClientRects().length && !e.closest(".sr-only"));
+        const name = (e) => `${e.tagName} in ${e.closest("[data-testid]").dataset.testid}: ${e.textContent.trim().slice(0, 30)}`;
+        const clips = (e) => e instanceof HTMLElement && getComputedStyle(e).overflowX !== "visible";
+        return {
+          wide: Math.max(document.documentElement.scrollWidth - width, 0),
+          past: drawn.filter((e) => e.getBoundingClientRect().right > width + 1).map(name).slice(0, 4),
+          scrolls: drawn.filter((e) => clips(e) && (e.matches('[role="region"], table') || e.scrollWidth > e.clientWidth + 1))
+            .map(name).slice(0, 4),
+        };
+      });
+      /** Each table with a column per week: its weeks in order, the weeks of each printed block, how many
+       *  values it shows and how it may be broken. */
+      const columns = (page) => page.evaluate(() => [...document.querySelectorAll('figure[data-week-chart], [data-testid="architecture-weeks"]')]
+        .map((f) => {
+          const heads = [...f.querySelectorAll("th[data-week]")];
+          const blocks = [...f.querySelectorAll("[data-print-block]")];
+          const widths = heads.map((th) => th.getBoundingClientRect().width);
+          return {
+            id: f.dataset.testid, chart: f.hasAttribute("data-week-chart"),
+            weeks: heads.filter((th) => th.getClientRects().length).map((th) => th.dataset.week),
+            blocks: blocks.map((b) => b.querySelectorAll("th[data-week]").length),
+            values: [...f.querySelectorAll("tr[data-series]")].reduce((n, tr) => n + [...tr.querySelectorAll("td")].filter((td) => td.getClientRects().length).length, 0),
+            series: new Set([...f.querySelectorAll("tr[data-series]")].map((tr) => tr.dataset.series)).size,
+            spread: Math.max(...widths) - Math.min(...widths),
+            whole: getComputedStyle(f).breakInside, kept: blocks.map((b) => getComputedStyle(b).breakInside),
+            totals: [...f.querySelectorAll("table")].map((t) => [...t.querySelectorAll("thead th")].some((th) => th.textContent === "Total")),
+          };
+        }));
+
+      {
+        const { ctx, page } = await fresh(1440);
+        await open(page, "/report");
+        await page.getByTestId("report-read").waitFor();
+        const screen = await text(page, "report-read");
+        const button = page.getByTestId("report-save-pdf");
+        ck("screen: the Save as PDF button is there, and no print head",
+           await button.isVisible() && (await button.innerText()).trim() === "Save as PDF" && (await head(page).count()) === 0);
+        await page.evaluate(() => { window.__printed = 0; window.print = () => { window.__printed += 1; }; });
+        await button.click();
+        ck("button: Save as PDF opens the browser's print once", (await page.evaluate(() => window.__printed)) === 1);
+
+        await printed(page, 1440);
+        const wide = await visible(page, AROUND);
+        ck("print, wide: the header, the menu, the pickers, the button and Download CSV are not printed",
+           wide === "" && !(await page.getByRole("heading", { level: 1, name: "Report", exact: true }).isVisible()), wide);
+        await printed(page);
+        const narrow = await visible(page, AROUND);
+        ck("print, A4: nothing of the narrow layout is printed either", narrow === "", narrow);
+        const first = plus(ids.monday, -49);
+        const said8 = (await head(page).count()) ? await text(page, "report-print-head") : "(no head)";
+        const line = said8.match(/^(.*) Made (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})Z$/);
+        ck("print: the head says the scope, the range's dates and when it was made",
+           await head(page).isVisible() && !!line
+           && line[1] === `Report · The whole factory · ${said(first)} to ${said(plus(ids.monday, 6))}`
+           && Math.abs(Date.parse(`${line[2]}T${line[3]}:00Z`) - Date.now()) < 300_000, said8);
+        const repeats = await page.evaluate(() => {
+          const h = document.querySelector('[data-testid="report-print-head"]');
+          if (!h) return null;
+          return { head: getComputedStyle(h).display, inside: getComputedStyle(h).breakInside,
+            report: getComputedStyle(h.parentElement).display, first: h.parentElement.firstElementChild === h,
+            tall: h.getBoundingClientRect().height };
+        });
+        ck("print: the head is the report table's header group, whole and short, so each page repeats it",
+           !!repeats && repeats.head === "table-header-group" && repeats.inside === "avoid" && repeats.report === "table"
+           && repeats.first && repeats.tall > 0 && repeats.tall < 100, JSON.stringify(repeats));
+        ck("print: what the report cannot see is printed, in full",
+           await page.getByTestId("report-cannot-see").isVisible() && (await text(page, "report-cannot-see")) === CANNOT_SEE);
+        ck("print: the API-equivalent cost label is printed",
+           await page.getByTestId("cost-label").isVisible() && (await text(page, "cost-label")).startsWith("API-equivalent cost:"));
+        const sorts = await page.locator("[data-sort]").evaluateAll((els) => els.map((e) => ({
+          word: e.innerText.trim(), fill: getComputedStyle(e).backgroundColor,
+          arrow: [...e.querySelectorAll(':scope > [aria-hidden="true"]')].some((a) => a.getClientRects().length) })));
+        ck("print: a sort button prints as its column's name alone",
+           sorts.length === 4 && sorts.every((s) => s.word && !s.arrow && s.fill === "rgba(0, 0, 0, 0)"), JSON.stringify(sorts));
+        const kept = await page.evaluate(() => {
+          const read = document.querySelector('[data-testid="report-read"]');
+          const style = (e) => getComputedStyle(e);
+          const rows = [...read.querySelectorAll('tr, [data-testid$="-row"], [data-finding]')];
+          const titles = [...read.querySelectorAll("section > div:first-child")];
+          return {
+            rows: rows.length, broken: rows.filter((e) => style(e).breakInside !== "avoid").length,
+            titles: titles.map((t) => `${style(t).breakInside} ${style(t).breakAfter} ${style(t).paddingBottom}`),
+            captions: [...read.querySelectorAll("figcaption, h3")].filter((e) => style(e).breakAfter !== "avoid").length,
+            bodies: [...read.querySelectorAll("section > div + div > *")].filter((e) => style(e).paddingTop !== "0px").length,
+            grids: [...read.querySelectorAll(".grid:not(.grid-cols-2, .sm\\:grid-cols-2, [data-finding], [data-findings-head])")]
+              .filter((e) => style(e).display === "grid").length,
+          };
+        });
+        ck("print: no table row or list row is cut across pages", kept.rows > 30 && kept.broken === 0, JSON.stringify(kept));
+        ck("print: a section's title stays whole and with its body, and so do captions and headings",
+           kept.titles.length === 6 && kept.titles.every((t) => t === "avoid avoid 16px") && kept.captions === 0 && kept.bodies === 0,
+           JSON.stringify(kept));
+        ck("print: the one-column grids are stacked, so nothing is painted over after a page break", kept.grids === 0, `${kept.grids} grids`);
+
+        await screened(page);
+        ck("back on screen: no head, the controls again and the page reads as before",
+           (await head(page).count()) === 0 && await button.isVisible() && await page.getByTestId("edition-menu").isVisible()
+           && (await text(page, "report-read")) === screen, await text(page, "report-read"));
+
+        await page.getByTestId("report-range").click();
+        // a list hidden by print is still there, so it is looked for hidden too
+        const option = page.getByRole("option", { name: "Last 4 weeks", exact: true, includeHidden: true });
+        await option.waitFor();
+        // the window keeps its size: a resize would close the list
+        await page.emulateMedia({ media: "print" });
+        try { await head(page).waitFor({ timeout: 5000 }); } catch { /* the checks say */ }
+        const list = { count: await option.count(), visible: await option.isVisible() };
+        ck("print: an open list is not printed", list.count === 1 && !list.visible, JSON.stringify(list));
+        await page.emulateMedia({ media: "screen" });
+        try { await head(page).waitFor({ state: "detached", timeout: 5000 }); } catch { /* the checks say */ }
+        await page.keyboard.press("Escape");
+        await option.waitFor({ state: "detached" });
+        await page.setViewportSize({ width: A4, height: 900 });
+        await page.getByTestId("menu-button").click();
+        await page.getByTestId("edition-menu").waitFor();
+        await printed(page);
+        ck("print: an open phone menu is not printed", !(await page.getByTestId("edition-menu").isVisible()));
+        await ctx.close();
+      }
+
+      for (const [scope, name] of [["mine", "My projects"], [`team:${ids.Ada}`, "Team led by Ada"],
+                                   [`project:${ids["project-b"]}`, "Project: project-b"]]) {
+        const { ctx, page } = await fresh(1440);
+        await open(page, `/report?scope=${scope}`);
+        await page.getByTestId("report-read").waitFor();
+        await printed(page);
+        const got = (await head(page).count()) ? await text(page, "report-print-head") : "(no head)";
+        ck(`print: the head names the scope, ${name}`, got.startsWith(`Report · ${name} · `), got);
+        await ctx.close();
+      }
+
+      for (const [tag, n] of [["8 weeks", 8], ["a quarter", 13], ["62 weeks", 62]]) {
+        const { ctx, page } = await fresh(1440);
+        await everyWeek(page);
+        const from = plus(ids.monday, -7 * (n - 1));
+        await open(page, `/report?range=dates&from=${from}`);
+        await page.getByTestId("architecture-weeks").waitFor();
+        const onScreen = await columns(page);
+        ck(`screen, ${tag}: one table a chart, as before printing`,
+           onScreen.length === 7 && onScreen.every((c) => c.weeks.length === n && c.blocks.length === 0), JSON.stringify(onScreen.map((c) => c.blocks)));
+        await printed(page);
+        const got = await columns(page);
+        const every = Array.from({ length: n }, (_, i) => plus(from, 7 * i));
+        ck(`print, ${tag}: every week of the range is in each chart, with its values, and in the architecture table`,
+           got.length === 7 && got.every((c) => JSON.stringify(c.weeks) === JSON.stringify(every) && c.values === c.series * n),
+           JSON.stringify(got.map((c) => [c.id, c.weeks.length, c.values, c.series])));
+        const parts = n <= 8 ? [] : Array.from({ length: Math.ceil(n / 8) }, (_, i) => Math.min(8, n - 8 * i));
+        ck(`print, ${tag}: ${parts.length ? "blocks of up to 8 weeks, a week as wide in each" : "no split"}`,
+           got.every((c) => JSON.stringify(c.blocks) === JSON.stringify(parts)) && got.filter((c) => c.chart).every((c) => c.spread <= 1),
+           JSON.stringify(got.map((c) => [c.id, c.blocks, c.spread])));
+        ck(`print, ${tag}: ${parts.length ? "each block of weeks is kept whole" : "each chart is kept whole"}`,
+           got.every((c) => (parts.length ? c.whole === "auto" && c.kept.every((k) => k === "avoid") : c.whole === "avoid")),
+           JSON.stringify(got.map((c) => [c.id, c.whole, c.kept])));
+        const table = got.find((c) => !c.chart);
+        ck(`print, ${tag}: the architecture totals come once, after the last week`,
+           JSON.stringify(table.totals) === JSON.stringify(Array.from({ length: parts.length || 1 }, (_, i) => i === (parts.length || 1) - 1)),
+           JSON.stringify(table.totals));
+        const off = await cut(page);
+        ck(`print, ${tag}: nothing reaches past an A4 page, and nothing scrolls or is clipped`,
+           off.wide === 0 && off.past.length === 0 && off.scrolls.length === 0, JSON.stringify(off));
+        const dates = await text(page, "report-print-head");
+        ck(`print, ${tag}: the head has the range's dates`, dates.includes(`${said(from)} to ${said(plus(ids.monday, 6))}`), dates);
+        if (n === 13) {
+          // a bar's height for each unit of its value, in whichever block it is
+          const bars = await page.getByTestId("delivered-merged-weeks").evaluate((f) => [...f.querySelectorAll("[data-print-block]")]
+            .flatMap((block, at) => [...block.querySelectorAll("rect[data-bar]")].map((bar) => {
+              const row = [...block.querySelectorAll("tr[data-series]")].find((tr) => tr.dataset.series === bar.dataset.bar);
+              const value = Number(row.querySelectorAll("td")[Math.floor(Number(bar.getAttribute("x")) / 10)].textContent);
+              return { at, value, per: Number(bar.getAttribute("height")) / value };
+            })));
+          ck("print, a quarter: a chart's blocks share one scale",
+             new Set(bars.map((b) => b.at)).size === 2 && Math.max(...bars.map((b) => b.per)) - Math.min(...bars.map((b) => b.per)) < 1e-6,
+             JSON.stringify(bars));
+        }
+        if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `report-print-${n}w.png`), fullPage: true });
+        await ctx.close();
+      }
+
+      {
+        const look = (page) => page.evaluate(() => ({ theme: document.documentElement.getAttribute("data-theme"),
+          saved: localStorage.getItem("tares-theme"),
+          paper: [document.documentElement, document.body].map((e) => getComputedStyle(e).backgroundColor).join(" ") }));
+        const light = await fresh(1440);
+        await open(light.page, "/report");
+        const paper = (await look(light.page)).paper;
+        await light.ctx.close();
+        const { ctx, page } = await fresh(1440);
+        await page.emulateMedia({ colorScheme: "dark" });
+        await open(page, `/report?range=dates&from=${plus(ids.monday, -84)}`);
+        await page.getByTestId("report-read").waitFor();
+        const before = await look(page);
+        await printed(page);
+        const during = await look(page);
+        ck("dark: printed on the light paper", before.theme === "dark" && before.paper !== paper
+           && during.theme === "light" && during.paper === paper, JSON.stringify({ before, during, paper }));
+        const exact = await page.locator('[data-testid="report-read"] rect[data-bar]').first()
+          .evaluate((e) => getComputedStyle(e).getPropertyValue("-webkit-print-color-adjust"));
+        ck("print: fills and swatches keep their colours", exact === "exact", exact);
+        await screened(page);
+        const after = await look(page);
+        ck("dark: the screen is dark again after, and no theme was saved",
+           after.theme === "dark" && after.paper === before.paper && during.saved === before.saved && after.saved === before.saved,
+           JSON.stringify({ before, during, after }));
+        // the browser's Print lays the pages out as soon as the beforeprint listeners return
+        const events = await page.evaluate(() => {
+          const now = () => ({ head: document.querySelectorAll('[data-testid="report-print-head"]').length,
+            theme: document.documentElement.getAttribute("data-theme"),
+            blocks: document.querySelectorAll("[data-print-block]").length > 0 });
+          window.dispatchEvent(new Event("beforeprint"));
+          const during = now();
+          window.dispatchEvent(new Event("afterprint"));
+          return { during, after: now() };
+        });
+        ck("beforeprint: the head, the light paper and the blocks are on the page before the listener returns",
+           JSON.stringify(events.during) === JSON.stringify({ head: 1, theme: "light", blocks: true }), JSON.stringify(events.during));
+        ck("afterprint: the screen is back",
+           JSON.stringify(events.after) === JSON.stringify({ head: 0, theme: "dark", blocks: false }), JSON.stringify(events.after));
+        await ctx.close();
+      }
+
+      {
+        const { ctx, page } = await fresh(1440);
+        await open(page, "/report?embed=desktop&theme=dark&range=4w");
+        await page.getByTestId("report-read").waitFor();
+        await printed(page, 1440);
+        const wide = await visible(page, AROUND);
+        ck("embedded, print: no menu or controls, the head, on the light paper",
+           wide === "" && await head(page).isVisible() && (await attr(page, "data-theme")) === "light", wide);
+        await screened(page, A4);
+        const bar = await page.getByTestId("embed-bar").isVisible();
+        await printed(page);
+        const narrow = await visible(page, AROUND);
+        const off = await cut(page);
+        ck("embedded, print: the slim bar is not printed, and nothing is cut",
+           bar && narrow === "" && off.wide === 0 && off.past.length === 0 && off.scrolls.length === 0, `${bar} ${narrow} ${JSON.stringify(off)}`);
+        await screened(page);
+        ck("embedded, after print: the desktop's theme again", (await attr(page, "data-theme")) === "dark");
+        await ctx.close();
+      }
+
+      {
+        const { ctx, page } = await fresh(1440);
+        await page.route(/\/api\/factory\/report\?/, (r) => r.fulfill({ status: 500, json: { detail: "no" } }));
+        await open(page, "/report");
+        await page.getByTestId("report-error").waitFor();
+        ck("a read that fails: no Save as PDF button", (await count(page, "report-save-pdf")) === 0);
+        await ctx.close();
+      }
     }
 
     ck("no page error anywhere", errors.length === 0, errors.join(" | "));
