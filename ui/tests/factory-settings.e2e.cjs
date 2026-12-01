@@ -33,7 +33,7 @@ const PORT = Number(process.env.TARES_E2E_PORT || 8855);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS_DIR;
 const TOKEN = "e2e-admin-token-settings";
-const SAMPLES = ["busy", "newc", "ro", "rel", "long", "many", "load", "err", "morning", "morningoff", "morningemail", "morningself", "morningblocked"];
+const SAMPLES = ["busy", "newc", "ro", "rel", "long", "many", "load", "err", "morning", "morningoff", "morningemail", "morningself", "morningblocked", "codex", "codexon", "codexteam"];
 // The tools (GitHub, Linear, Slack, Claude Code) moved to Integrations; their old addresses go there.
 const GROUPS = ["Crew", "Models", "Team", "Workspace"];   // Advanced holds only Areas now, an enterprise item
 
@@ -598,6 +598,23 @@ const until = async (fn, tries = 40) => {
     await page.getByTestId("toggle-challenger").click();
     ck("the second check off persists", await until(async () => (await crew()).challenger === false));
 
+    // 5b. a factory whose crews start on Codex has no second check to offer, and says so when one is on (TR-1853)
+    ck("the factory's runtime set to Codex", (await api(TOKEN, "PUT", "/api/factory/integrations/runtime", { name: "codex" })).status === 200);
+    await go(page, "crew");
+    ck("on Codex with it off, the Second check row is not offered", (await page.getByTestId("row-challenger").count()) === 0 && (await page.getByTestId("toggle-challenger").count()) === 0);
+    ck("set on elsewhere (an older setup)", (await api(TOKEN, "PUT", "/api/crew/settings", { challenger: true })).status === 200);
+    await go(page, "crew");
+    ck("the row says no second check happens on Codex and the crew's reviewer is the only check", /a Codex crew has no second check: the crew's reviewer is the only check before the merge gate/.test(await text(page, "row-challenger")), await text(page, "row-challenger"));
+    await checkWords(page, ck, "second check on Codex");
+    await shot(page, "live-codex-second-check-1440.png");
+    await page.getByTestId("toggle-challenger").click();
+    ck("and it can be turned off there", await until(async () => (await crew()).challenger === false));
+    await settle(page);
+    ck("off, the row is gone", (await page.getByTestId("row-challenger").count()) === 0);
+    ck("the runtime back to Claude Code", (await api(TOKEN, "PUT", "/api/factory/integrations/runtime", { name: "claude_code" })).status === 200);
+    await go(page, "crew");
+    ck("and the row and its switch are back", (await page.getByTestId("toggle-challenger").count()) === 1);
+
     // 6. merging on its own asks first
     await page.getByTestId("how-L4-ship").click();
     const ship = page.getByTestId("confirm-ship");
@@ -963,6 +980,9 @@ s.close()
         if (name === "rel") ck(`${tag}: the Releases row, second check and pacing on`, (await p.getByTestId("row-releases").count()) === 1 && (await p.getByTestId("toggle-challenger").getAttribute("aria-checked")) === "true" && /91%/.test(await text(p, "row-pace")), await text(p, "row-pace"));
         if (name === "long") ck(`${tag}: very long names wrap and markup stays text`, (await overflow(p)) <= 0 && (await p.getByTestId("grant").first().locator("b, img").count()) === 0);
         if (name === "many") ck(`${tag}: all 12 grants`, (await p.getByTestId("grant").count()) === 12);
+        if (name === "codex") ck(`${tag}: on Codex with it off, no Second check row`, (await p.getByTestId("row-challenger").count()) === 0 && (await p.getByTestId("row-pace").count()) === 1);
+        if (name === "codexon") ck(`${tag}: on, the row warns and keeps its switch to turn it off`, /reviewer is the only check before the merge gate/.test(await text(p, "row-challenger")) && (await p.getByTestId("toggle-challenger").getAttribute("aria-checked")) === "true", await text(p, "row-challenger"));
+        if (name === "codexteam") ck(`${tag}: the team requires it: the row says so, with no switch`, /^Second check Your team requires a second check/.test(await text(p, "row-challenger")) && /Claude Code/.test(await text(p, "row-challenger")) && (await p.getByTestId("toggle-challenger").count()) === 0, await text(p, "row-challenger"));
         ck(`${tag}: no sideways scroll`, (await overflow(p)) <= 0, `${await overflow(p)}px`);
         await checkWords(p, ck, tag);
         ck(`${tag}: a sample makes no read of the cell`, reads === 0, `${reads} calls`);

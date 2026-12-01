@@ -2,11 +2,11 @@
 
 A crew on Codex is asked for what its stations start on and run with, and never for `claude`:
 
-  the machine   the `codex` program, its version against the oldest one a station starts on
-                (codex.TESTED_VERSION), the person's login file and that it holds a ChatGPT sign-in
-                (codex.check_login, the check a start makes), and the kit's guard (`hooks/guard.py`
-                under the plugin root, which `tares hook codex-guard` loads) with a `tares` on PATH to
-                run it;
+  the machine   a platform a station runs on (Windows is a FIX, TR-1852), the `codex` program, its
+                version against the oldest one a station starts on (codex.TESTED_VERSION), the
+                person's login file and that it holds a ChatGPT sign-in (codex.check_login, the check
+                a start makes), and the kit's guard (`hooks/guard.py` under the plugin root, which
+                `tares hook codex-guard` loads) with a `tares` on PATH to run it;
   a station     the app-server it runs on and its Codex version; its own Codex folder (the owner's
                 alone, the login a link to the person's, no setup of its own); its guard: registered in
                 the settings its conversation starts from for every tool call and every turn start,
@@ -44,10 +44,13 @@ _OWN_CONFIG = re.compile(r'^(\[projects\."(?:[^"\\]|\\.)*"\]|trust_level = "untr
 _OWN_PATH = re.compile(r'^\[shell_environment_policy\.set\]\nPATH = "(?:[^"\\\n]|\\.)*"$', re.MULTILINE)
 
 
-def machine(env: dict) -> tuple:
-    """(rows, the installed Codex version or ""): the `codex` program, its version and the person's login."""
+def machine(env: dict, platform: str | None = None) -> tuple:
+    """(rows, the installed Codex version or ""): on Windows a FIX first, as no station starts there; then the
+    `codex` program, its version and the person's login. `platform` is for tests ("win32")."""
     rows = []
     version = ""
+    if cx.on_windows(platform):
+        rows.append(("fix", "codex_platform", cx.WINDOWS_TEXT, cx.WINDOWS_FIX))
     try:
         path = cx.codex_bin(env)
     except CrewError as e:
