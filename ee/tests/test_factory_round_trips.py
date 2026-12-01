@@ -156,7 +156,8 @@ SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", 
 # the crew lines and the Rules tab read none of its rows ("none"); an opened crew reads one row per station
 # name the crew has had ("stations"), and at most ENTRIES_PER_STATION index entries per name (the walk from
 # name to name, and each name's newest), never the crew's sessions. Checked on both cells: the grown cell's
-# crews have had no fewer sessions.
+# crews have had no fewer sessions. The Claude plan's share by project, which the Crew tab also shows, is
+# TR-1857's read and is left out of the check (TR-1857 replaces it); what it reads is printed.
 ROWS = {"crew": "none", "crew_person": "none", "crew_all": "none", "crew_rules": "none", "crew_open": "stations"}
 ENTRIES_PER_STATION = 3
 
@@ -415,6 +416,7 @@ async def read_cell(which: str, out_path: str) -> None:
     counter: contextvars.ContextVar = contextvars.ContextVar("round_trip_statements", default=None)
     waiting: contextvars.ContextVar = contextvars.ContextVar("waiting_statements", default=None)
     explained: contextvars.ContextVar = contextvars.ContextVar("explained_statements", default=None)
+    in_plan: contextvars.ContextVar = contextvars.ContextVar("plan_statements", default=None)
 
     def seen(conn, cursor, statement, parameters, context, executemany):
         got = counter.get()
@@ -422,7 +424,8 @@ async def read_cell(which: str, out_path: str) -> None:
             got.append(statement)
         e = explained.get()
         if e is not None:
-            e.append((statement, parameters))
+            p = in_plan.get()
+            (p if p is not None else e).append((statement, parameters))
         w = waiting.get()
         if w is not None:
             w.append((statement, repr(parameters)))
@@ -443,6 +446,22 @@ async def read_cell(which: str, out_path: str) -> None:
             if took is not None:
                 took.extend(spent)
     fh.project_waiting = counted_waiting
+
+    # the Claude plan's share by project on the Crew tab (TR-1857's read, which TR-1857 replaces): its
+    # statements are kept apart from the Crew page's own reads that ROWS checks
+    from tares import claude_usage
+    real_week = claude_usage.week_by_project
+
+    def plan_week(*a, **kw):
+        token = in_plan.set([]) if explained.get() is not None else None
+        try:
+            return real_week(*a, **kw)
+        finally:
+            if token is not None:
+                plan_seen.extend(in_plan.get())
+                in_plan.reset(token)
+    plan_seen: list = []
+    claude_usage.week_by_project = plan_week
 
     known = table_names()
     root = {"Authorization": f"Bearer {pt.TOKEN}"}
@@ -552,7 +571,12 @@ async def read_cell(which: str, out_path: str) -> None:
                     for _, clear in caches:
                         clear()
                     await quiet_wire()
+                    # the routes before this one wrote to the table: vacuumed again, an index-only scan
+                    # reads no heap, as on a cell autovacuum keeps
+                    with store.sessions_db.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+                        c.exec_driver_sql("VACUUM session_stations")
                     stmts = []
+                    plan_seen.clear()
                     token = explained.set(stmts)
                     try:
                         await cx.get(path)
@@ -560,6 +584,7 @@ async def read_cell(which: str, out_path: str) -> None:
                         explained.reset(token)
                     with store.sessions_db.engine.connect() as c:
                         best["session_stations"] = pg_rows.table_reads(c, stmts, "session_stations")
+                        best["plan_session_stations"] = pg_rows.table_reads(c, list(plan_seen), "session_stations")
                         if ROWS[name] == "stations":
                             best["station_names"] = c.exec_driver_sql(
                                 "SELECT count(DISTINCT station) FROM session_stations WHERE crew_id = %(c)s",
@@ -692,6 +717,10 @@ def check(cells: dict) -> None:
                 continue
             print(f"  [{which}] {name:<14} {got['rows']:>5} rows {got['entries']:>5} index entries  "
                   + "; ".join(got["scans"]))
+            plan = r.get("plan_session_stations") or {}
+            if plan.get("statements"):
+                print(f"  [{which}] {name:<14} and the plan's share by project (TR-1857's read, not checked): "
+                      f"{plan['rows']} rows")
             if kind == "none":
                 ck(f"[{which}] {name} reads no row of session_stations", got["rows"] == 0 and got["entries"] == 0,
                    got["scans"])
