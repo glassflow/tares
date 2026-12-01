@@ -174,14 +174,18 @@ try:
                   "REPOS": repos, "TOKEN_FILE": f"{home}/{paths.token_file.name}",
                   "SETTINGS_FILE": L.settings_path(client, station)[1]}
         want = fill_placeholders({"args": raw["command"], "env": raw["env"], "settings": raw["settings"]}, values)
-        env = {k: v for k, v in plan["env"].items() if k != "FACTORY_TARES"}
+        env = {k: v for k, v in plan["env"].items() if k not in ("FACTORY_TARES", "FACTORY_MACHINE")}
         lean = list(L.LEAN_FLAGS)
         at = plan["args"].index("--settings") + 2
         ck(f"{label}: the plan adds the lean flags right after --settings", plan["args"][at:at + len(lean)] == lean, str(plan["args"])[:300])
         bare = plan["args"][:at] + plan["args"][at + len(lean):]
         ck(f"{label}: the arguments equal the filled command, one for one, but for the lean flags", bare == want["args"], str(plan["args"])[:300])
-        ck(f"{label}: the environment equals the filled env, but for FACTORY_TARES", env == want["env"],
+        ck(f"{label}: the environment equals the filled env, but for FACTORY_TARES and FACTORY_MACHINE", env == want["env"],
            {k: (env.get(k), want["env"].get(k)) for k in set(env) | set(want["env"]) if env.get(k) != want["env"].get(k)})
+        # the machine the crew runs on, as the recorder stamps it, for the X-Tares-Machine header (TR-1856)
+        from tares.crew import codex_record
+        ck(f"{label}: the plan adds FACTORY_MACHINE, the machine as the recorder names it",
+           plan["env"].get("FACTORY_MACHINE") == codex_record.machine(client.env), plan["env"].get("FACTORY_MACHINE"))
         ck(f"{label}: the plan turns the claude.ai connectors off", plan["settings"].get("disableClaudeAiConnectors") is True)
         ck(f"{label}: the plan starts the station without auto-memory", plan["settings"].get("autoMemoryEnabled") is False)
         bare = {k: v for k, v in plan["settings"].items() if k not in ("disableClaudeAiConnectors", "autoMemoryEnabled")}

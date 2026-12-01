@@ -667,6 +667,10 @@ else:
             # FACTORY_TARES is the path of the `tares` on this machine's PATH (TR-1069): not part of the sample
             bin_ = doc["env"].pop("FACTORY_TARES", None)
             ck("settings builder: FACTORY_TARES, when set, is an absolute path", bin_ is None or os.path.isabs(bin_), bin_)
+            # FACTORY_MACHINE is this machine's name, as the recorder stamps it (TR-1856): not part of the sample
+            from tares.crew import codex_record
+            machine = doc["env"].pop("FACTORY_MACHINE", None)
+            ck("settings builder: FACTORY_MACHINE is the machine the recorder names", machine == codex_record.machine(env), machine)
             fixture("settings.json", stable(pretty(doc), tmp))
     ck("settings: a settings file without its env fails the schema", problems("settings", {"permissions": {"allow": []}}) != [])
     ck("settings: a token in TARES_AUTH_TOKEN fails the schema", problems("settings", dict(doc, env=dict(doc["env"], TARES_AUTH_TOKEN="secret"))) != [])

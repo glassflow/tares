@@ -49,13 +49,6 @@ PERSONAL_DOCS = {
 }
 PERSONAL_CONFLICT = ("These add to the team rules above; when they conflict, the team rule "
                      "wins.")
-# The grants for every project of a tares-factory crew (TR-419): on the cell, made with the first
-# grant, and included in the projects that read their grants (not in every project, like the two
-# above: only a crew-built project has grants).
-GRANTS_DOC = ("Grants (all projects)",
-              "# Grants\n\n"
-              "What the person allows a tares-factory crew to do in every project, in their own "
-              "words with the day they said it. Only the person's words become a grant.\n\n")
 MAX_LINE = 500
 # A person's own AGENTS.md or memory is read into every session they start, so it has a ceiling of
 # its own, well under MAX_DOC_BYTES.

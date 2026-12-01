@@ -121,7 +121,7 @@ function StuckNow({ stuck }: { stuck: TimeData["stuck"] }) {
       {!stuck ? <EmptyState className="py-1" data-testid="stuck-not-yet">Stuck now is not worked out yet.</EmptyState> : (
         <div className="grid min-w-0 grid-cols-1 gap-5 lg:grid-cols-2 lg:gap-x-8">
           <Stuck id="questions" title="Blocking questions, oldest first" list={stuck.questions} empty="No blocking question is open."
-                 to={(q) => `${q.project ? page(q.project.id) : "/crew"}#desk-${q.label}`}>
+                 to={(q) => (q.project ? `${page(q.project.id)}#desk-${q.label}` : `/?item=${q.kind ?? "question"}:${q.label}`)}>
             {(q) => (
               <>
                 <span className="line-clamp-3 text-sm" data-user-text>{q.text}</span>

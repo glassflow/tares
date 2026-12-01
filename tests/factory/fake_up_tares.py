@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_launch import launch_answer  # noqa: E402
-from fake_rules import RULES_PATH, rules_answer  # noqa: E402
+from fake_rules import RULES_PATH, grants_answer, rules_answer  # noqa: E402
 
 
 class FakeTares:
@@ -111,8 +111,8 @@ class FakeTares:
                                 return self._send(404, {"detail": "unknown project"})
                             pid = found[0]["id"]
                             mine = outer.project_grants.get(pid, [])
-                            return self._send(200, {"all": allg, "project": "".join(line + "\n" for line in mine).rstrip("\n")})
-                        return self._send(200, {"all": allg})
+                            return self._send(200, grants_answer({"all": allg, "project": "".join(line + "\n" for line in mine).rstrip("\n")}))
+                        return self._send(200, grants_answer({"all": allg}))
                     if "/launch" in path:
                         def rules_for(name, role):
                             found = [p for p in outer.projects if name in (p.get("id"), p.get("name"))] if name else []

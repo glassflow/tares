@@ -182,6 +182,7 @@ tares factory: limits.autocompact_tokens is 100000; stations use 150000, since a
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "",
     "FACTORY_ROLE": "orchestrator",

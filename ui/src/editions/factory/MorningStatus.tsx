@@ -6,10 +6,10 @@ import { Input } from "../../components/edition";
 import { SlackPick } from "../../components/SlackPick";
 import { Switch } from "@paper-kit/ui/switch";
 import type { Person } from "../../types";
-import type { MorningResult, MorningStatus } from "./FactorySettings.api";
+import type { MorningResult, MorningStatus } from "./CrewStandup.api";
 import { viewerZone } from "../../lib/time";
 
-// Settings, Crew, Morning status: the standup report, sent by the cell itself on weekday mornings
+// The morning status, on the Crew page's Standup tab (TR-1858; on Settings before): the standup report, sent by the cell itself on weekday mornings
 // to Slack, by email, or both. Off until someone turns it on. Email is Tares Cloud only, so on a
 // self-hosted cell its box says that and stays off; Slack not connected only rules out Slack.
 

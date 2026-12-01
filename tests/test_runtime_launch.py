@@ -64,6 +64,7 @@ import httpx  # noqa: E402
 
 from tares.envelope import now_utc  # noqa: E402
 from tares.integrations import registry, resolve  # noqa: E402
+from tares.crew import codex_record  # noqa: E402
 from tares.crew.launch import LEAN_FLAGS  # noqa: E402
 from tares.integrations.builtin.runtime_claude_code import ROLES, RuntimeClaudeCode  # noqa: E402
 from tares.integrations.runtime import PLACEHOLDERS, fill_placeholders  # noqa: E402
@@ -203,10 +204,14 @@ for i, (station, role, *_rest) in enumerate(CASES):
     ck(f"{role}: the settings are the spec's settings with this machine's values",
        same(spec.settings, plan_settings, values),
        [k for k in plan_settings if not same(spec.settings.get(k), plan_settings[k], values)])
-    plan_env = {k: v for k, v in plan["env"].items() if k != "FACTORY_TARES"}
-    ck(f"{role}: the environment is the spec's, but for FACTORY_TARES", same(spec.env, plan_env, values),
+    plan_env = {k: v for k, v in plan["env"].items() if k not in ("FACTORY_TARES", "FACTORY_MACHINE")}
+    ck(f"{role}: the environment is the spec's, but for FACTORY_TARES and FACTORY_MACHINE", same(spec.env, plan_env, values),
        {k: (spec.env.get(k), plan_env.get(k)) for k in set(spec.env) | set(plan_env) if not same(spec.env.get(k, ""), plan_env.get(k, ""), values)})
     ck(f"{role}: FACTORY_TARES is added by the command line only", "FACTORY_TARES" not in spec.env)
+    # the machine the crew runs on, as the recorder names it, for the X-Tares-Machine header (TR-1856)
+    ck(f"{role}: FACTORY_MACHINE is added by the command line only, as the recorder names the machine",
+       "FACTORY_MACHINE" not in spec.env and plan["env"].get("FACTORY_MACHINE") == codex_record.machine(parity.crew_env(tmp)),
+       plan["env"].get("FACTORY_MACHINE"))
     ck(f"{role}: the spec has no --resume, no boot prompt and no claude binary",
        "--resume" not in spec.command and spec.command[0] == "--bg" and spec.command[-2] == "--plugin-dir"
        and spec.command[-1] == "{PLUGIN_DIR}" and "{SETTINGS_FILE}" in spec.command)
