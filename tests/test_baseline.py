@@ -290,13 +290,16 @@ def ended_crews(sdb, where):
         command.upgrade(cfg, "0002_rc1_stores")
     tickets = {col["name"] for col in inspect(sdb.engine).get_columns("tickets")}
     with sdb.engine.begin() as c:
-        for cid in ("c_done", "c_live", "c_none", "c_x1", "c_x2"):
-            c.execute(text("INSERT INTO crews (id, name, person_id, machine) VALUES (:i, :i, 'local', '')"), {"i": cid})
+        for cid in ("c_done", "c_live", "c_none", "c_x1", "c_x2", "c_notime"):
+            c.execute(text("INSERT INTO crews (id, name, person_id, machine, last_seen) VALUES (:i, :i, 'local', '', :at)"),
+                      {"i": cid, "at": "2026-11-23 09:00:00+00:00"})
         rows = (("s1", "c_done", "k-orchestrator", "2026-11-20 10:00:00+00:00", "ended", "2026-11-21 10:00:00+00:00"),
                 ("s0", "c_done", "k-builder", "2026-11-19 10:00:00+00:00", "working", "2026-11-19 11:00:00+00:00"),
                 ("s2", "c_done", "k-builder", "2026-11-20 12:00:00+00:00", "ended", "2026-11-22 08:00:00+00:00"),
                 ("s3", "c_live", "l-orchestrator", "2026-11-20 10:00:00+00:00", "ended", "2026-11-21 10:00:00+00:00"),
-                ("s4", "c_live", "l-reviewer", "2026-11-20 10:00:00+00:00", "idle", "2026-11-21 10:00:00+00:00"))
+                ("s4", "c_live", "l-reviewer", "2026-11-20 10:00:00+00:00", "idle", "2026-11-21 10:00:00+00:00"),
+                # every station ended, but no time of it is known
+                ("s5", "c_notime", "n-orchestrator", "2026-11-20 10:00:00+00:00", "ended", None))
         for sid, cid, station, seen, state, at in rows:
             c.execute(text("INSERT INTO session_stations (session, station, crew_id, seen_at) VALUES (:s, :st, :c, :at)"),
                       {"s": sid, "st": station, "c": cid, "at": seen})
@@ -323,6 +326,8 @@ def ended_crews(sdb, where):
         got = {r[0]: r[1] for r in c.execute(text("SELECT id, ended_at FROM crews"))}
     ck(f"{where}: a crew whose stations all ended has ended_at, the last one's end",
        str(got.get("c_done"))[:16] == "2026-11-22 08:00", got)
+    ck(f"{where}: a crew whose stations all ended with no time known has its last_seen as ended_at (review of TR-1856)",
+       str(got.get("c_notime"))[:16] == "2026-11-23 09:00", got)
     ck(f"{where}: a crew with a station still running, and one with none, have no ended_at",
        got.get("c_live") is None and got.get("c_none") is None, got)
 
