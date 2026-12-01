@@ -5,8 +5,9 @@ Two people, each with a crew whose stations are called the same (crew-orchestrat
 builder proj-build-m1): Ashish's orchestrator is working, Adam's crew ended an hour ago but for a builder
 that went quiet. Now:
 
-  - the page opens on the caller's crews; the dropdown lists "your crews", then every other person with a
-    crew, and all crews counts them all; `?person=<id>` and `?person=all` choose;
+  - the page opens on the caller's crews, also for a person with no crew yet (TR-1859); the dropdown
+    above the tabs (GET /api/factory/crew/people) lists "your crews", then every other person with a crew,
+    and all crews counts them all; `?person=<id>` and `?person=all` choose;
   - a crew line comes from the crews table: its name, machine and when it was last active; a crew whose
     stations all ended is marked ended;
   - an opened crew has only its own members, each member names its crew, and the detail call with that
@@ -147,12 +148,23 @@ async def main():
            sorted(t["holder_session"] for t in held.values()) == ["a-b", "d-b"], held)
 
         page = await get("ashish", "/api/factory/crew")
-        ck("the page opens on the caller's crews", page["person"] == pid["ashish"]
+        ck("the page opens on the caller's crews", page["person"] == pid["ashish"] and page["mine"] is True
            and [c["person"]["name"] for c in page["crews"]] == ["Ashish"] and page["crews"][0]["mine"], page["crews"])
+        people = await get("ashish", "/api/factory/crew/people")
         ck("the dropdown: your crews, then every other person with a crew; a person with none is not listed",
-           [(x["id"], x["name"], x["crews"], x["you"]) for x in page["people"]]
-           == [(pid["ashish"], None, 1, True), (pid["adam"], "Adam", 1, False)] and page["crews_total"] == 2,
-           page["people"])
+           [(x["id"], x["name"], x["crews"], x["you"]) for x in people["people"]]
+           == [(pid["ashish"], None, 1, True), (pid["adam"], "Adam", 1, False)] and people["crews_total"] == 2
+           and people["person"] == pid["ashish"] and set(people) == {"person", "people", "crews_total", "now"},
+           people)
+        chosen = [(await get("ashish", "/api/factory/crew/people", person=x))["person"]
+                  for x in ("all", pid["adam"], pid["bo"], "nobody")]
+        ck("the dropdown chooses all crews or a listed person; anyone else falls back on the caller",
+           chosen == ["all", pid["adam"], pid["ashish"], pid["ashish"]], chosen)
+        bo_page, bo_people = await get("bo", "/api/factory/crew"), await get("bo", "/api/factory/crew/people")
+        ck("a person with no crew yet opens on their own crews, empty: Your crews (0) (TR-1859)",
+           bo_page["person"] == pid["bo"] and bo_page["mine"] is True and bo_page["crews"] == []
+           and bo_page["crews_total"] == 2 and bo_people["person"] == pid["bo"]
+           and bo_people["people"][0] == {"id": pid["bo"], "name": None, "crews": 0, "you": True}, (bo_page, bo_people))
         line = page["crews"][0]
         ck("a crew line is the crews table's: its name, machine and when it was last active, nothing more",
            set(line) == {"id", "person", "machine", "name", "mine", "machine_shown", "ended", "last_active",
@@ -202,9 +214,43 @@ async def main():
            [(c["person"]["name"], c["ended"]) for c in every["crews"]] == [("Ashish", False), ("Adam", True)],
            every["crews"])
         page = await get("adam", "/api/factory/crew")
+        people = await get("adam", "/api/factory/crew/people")
         ck("Adam's page opens on his own crews, and lists Ashish as another person",
            page["person"] == pid["adam"] and [c["person"]["name"] for c in page["crews"]] == ["Adam"]
-           and [x["name"] for x in page["people"]] == [None, "Ashish"], page["people"])
+           and [x["name"] for x in people["people"]] == [None, "Ashish"], people["people"])
+
+        # the Autonomy tab (TR-1859): the chosen person's settings, read from the settings alone
+        au = {who: await get(who, "/api/factory/crew/autonomy") for who in ("ashish", "adam", "bo")}
+        ck("on Your crews each person sees their own, which a key that may write changes",
+           [(au[w]["whose"], au[w]["person"], au[w]["can_change"]) for w in ("ashish", "adam", "bo")]
+           == [("mine", pid["ashish"], True), ("mine", pid["adam"], True), ("mine", pid["bo"], False)]
+           and au["bo"]["read_only"] == "Your key can look but not change these."
+           and au["adam"]["team_line"] == "The team allows up to merge. Yours can be stricter, not looser.", au)
+        async with mk(keys["adam"]) as cx:
+            r = await cx.put("/api/crew/settings", json={"challenger": True, "builders_max": 2})
+        ck("Adam saves his own, for all his crews", r.status_code == 200, r.text)
+        theirs_au = await get("ashish", "/api/factory/crew/autonomy", person=pid["adam"])
+        ck("another person's: theirs, by name, read only",
+           theirs_au["whose"] == "person" and theirs_au["title"] == "Adam's autonomy"
+           and theirs_au["challenger"] is True and theirs_au["builders_max"] == 2
+           and theirs_au["can_change"] is False and theirs_au["read_only"] == "Only Adam can change these."
+           and theirs_au["team_line"] == "The team allows up to merge. Theirs can be stricter, not looser.", theirs_au)
+        ck("and Ashish's own are untouched", (await get("ashish", "/api/factory/crew/autonomy"))["challenger"] is False)
+        team_ashish = await get("ashish", "/api/factory/crew/autonomy", person="all")
+        team_adam = await get("adam", "/api/factory/crew/autonomy", person="all")
+        ck("All crews: the team's ceiling, which only an admin changes",
+           team_ashish["whose"] == team_adam["whose"] == "team" and team_ashish["can_change"] is True
+           and team_adam["can_change"] is False and team_adam["read_only"] == "Only an admin can change these."
+           and team_ashish["team_line"] is None, (team_ashish, team_adam))
+        async with mk(keys["adam"]) as cx:
+            r = await cx.put("/api/crew/settings/team", json={"autonomy": "L4-ship"})
+        ck("a person who is no admin cannot save the team's ceiling", r.status_code == 403, r.text)
+        async with mk(keys["ashish"]) as cx:
+            r = await cx.put("/api/crew/settings/team", json={"challenger": True})
+            r2 = await cx.put("/api/crew/settings", json={"challenger": False})
+        ck("Ashish, an admin, turns the team's second check on; then no person may turn theirs off",
+           r.status_code == 200 and r2.status_code == 400 and "looser" in r2.text, (r.text, r2.text))
+        ck("every crew is held to it", (await get("bo", "/api/factory/crew/autonomy"))["challenger"] is True)
 
         d = await get("ashish", "/api/crew/crew-orchestrator", crew=theirs_id)
         ck("the detail call with a member's crew opens that crew's station",
@@ -218,7 +264,8 @@ async def main():
            sorted(rows[:2]) == [("Ashish", "ashish-mbp", True), ("Ashish", "ashish-studio", True)]
            and rows[2] == ("Adam", "adam-mbp", False), rows)
         page = await get("ashish", "/api/factory/crew")
-        ck("and the dropdown counts both", page["people"][0]["crews"] == 2 and len(page["crews"]) == 2, page["people"])
+        people = await get("ashish", "/api/factory/crew/people")
+        ck("and the dropdown counts both", people["people"][0]["crews"] == 2 and len(page["crews"]) == 2, people["people"])
 
     print(f"{P} passed, {F} failed")
     return F

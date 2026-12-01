@@ -140,13 +140,18 @@ ROUTES = [
     # FactoryCrew.api.ts, FactoryDocs.api.ts, FactoryPeople.api.ts)
     ("reviews", "/api/factory/reviews", lambda d: d["with_the_crew"]),
     ("report", "/api/factory/report?scope=factory&from={from}&to={to}", lambda d: d["range"]["merged"] and d["sections"]["delivered"]),
-    # the Crew page (TR-1856): the crew lines of the reader's own (Sam has none, so every crew), of one
-    # person, of every crew, one crew opened, and the Rules tab
-    ("crew", "/api/factory/crew", lambda d: d["crews"] and d["people"]),
+    # the Crew page (TR-1856, TR-1859): the person dropdown above its tabs; the crew lines of the reader's
+    # own, of one person, of every crew, one crew opened; the Autonomy tab of
+    # the reader, of another person and of the team; and the Rules tab
+    ("crew_people", "/api/factory/crew/people", lambda d: d["people"] and d["people"][0]["you"] and len(d["people"]) > 1),
+    ("crew", "/api/factory/crew", lambda d: d["mine"] and d["crews"]),
     ("crew_person", "/api/factory/crew?person={crew_person}", lambda d: d["crews"] and d["person"] != "all"),
     ("crew_all", "/api/factory/crew?person=all", lambda d: len(d["crews"]) == d["crews_total"]),
     ("crew_open", "/api/factory/crew/{crew}", lambda d: d["talk_to"] and d["reviewer"]),
     ("crew_rules", "/api/factory/crew/rules", lambda d: d["rule_proposals"]),
+    ("crew_autonomy", "/api/factory/crew/autonomy", lambda d: d["whose"] == "mine" and d["can_change"]),
+    ("crew_autonomy_person", "/api/factory/crew/autonomy?person={other_person}", lambda d: d["whose"] == "person"),
+    ("crew_autonomy_team", "/api/factory/crew/autonomy?person=all", lambda d: d["whose"] == "team"),
     ("crew_member", "/api/crew/{station}?recent=0&conversation=200&crew={crew}", lambda d: d["lines"] and d["conversation"]),
     ("crew_tool", "/api/crew/{station}/tool/{tool}?crew={crew}", lambda d: d["output"]),
     ("docs", "/api/factory/docs", lambda d: d["shared"] and d["projects"]),
@@ -363,6 +368,9 @@ async def fixtures(cx, made: dict) -> dict:
     ids = {"p": p, "t": made["anchor_ticket"], "bp": made["big_project"], "bt": made["big_ticket"],
            "station": station, "crew": crew, "app": APP_CREDENTIAL,
            "crew_person": next(c["person_id"] for c in STORE.list_crews() if c["id"] == crew)}
+    # another person with a crew, for the Autonomy tab of someone else (TR-1859)
+    sam = (await get("/api/whoami"))["person"]["id"]
+    ids["other_person"] = next(c["person_id"] for c in STORE.list_crews() if c["person_id"] not in (sam, "local", None))
 
     # Claude Code usage by hour: the app built these totals while the cell was still empty and the seed
     # writes its replies past them, so every "this week" read would be empty. Build them again.

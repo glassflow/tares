@@ -3,8 +3,9 @@
  *
  * The page has a two-level sidebar (Crew, Models, Team, Workspace, Advanced) in place of the
  * main menu, with a Back link, and shows one item at a time. Each change goes through the route that exists and is read back from the cell:
- * builders at once, the second check, pacing, how far the crew may go (merging on its own asks first),
- * a grant. There is no Edition, Budget, Agent tools or Observability item (TR-1823): their old addresses land on
+ * a grant. How it works moved to the Crew page's Autonomy tab (TR-1859): its old addresses open that tab,
+ * and its controls are checked there as the cell's own credential sees them (builders at once, the second
+ * check, pacing, how far the crew may go, merging on its own asking first). There is no Edition, Budget, Agent tools or Observability item (TR-1823): their old addresses land on
  * the nearest item, Providers and Usage say what the model is for in 2.0, and station telemetry is set under
  * Monitoring on Integrations, whose saved headers the plugin's header route returns. A grant shows its words and, for
  * "D79 A", the question it answers. A read key sees the page with every control dimmed and disabled. Markup in a
@@ -113,14 +114,16 @@ const until = async (fn, tries = 40) => {
     const { ctx, page } = await newPage(1440);
     const one = expectOneCall(page, "/api/factory/settings");
     await page.goto(`${BASE}/settings`, { waitUntil: "load" });
-    await page.getByTestId("pane-crew").waitFor();
+    await page.getByTestId("pane-allowed").waitFor();
     await settle(page);
     await one(ck, "/settings");
     ck("the page has its heading", await page.getByRole("heading", { name: "Settings", exact: true }).isVisible());
     const heads = await page.locator('[data-testid^="group-open-"]').evaluateAll((b) => b.map((x) => x.textContent.trim()));
     ck("the groups are in order", heads.filter((h) => GROUPS.includes(h)).join() === GROUPS.join(), heads.join());
     ck("only the group of the item shown is open", (await groupOpen(page)).join() === "Crew", (await groupOpen(page)).join());
-    ck("the first level opens to the second", (await page.getByTestId("nav-crew").getAttribute("aria-current")) === "page" && (await page.getByTestId("nav-allowed").isVisible()) && (await page.getByTestId("nav-github").count()) === 0);
+    ck("the first level opens to the second, on What you allowed: How it works moved to the Crew page (TR-1859)",
+       (await page.getByTestId("nav-allowed").getAttribute("aria-current")) === "page" && (await page.getByTestId("nav-morning").isVisible())
+       && (await page.getByTestId("nav-crew").count()) === 0 && (await page.getByTestId("nav-github").count()) === 0);
     ck("the main menu is hidden in Settings", (await page.locator('nav[aria-label="Main"]').count()) === 0);
     ck("What you allowed says how many", (await text(page, "nav-grants")) === "10", await text(page, "nav-grants"));
     await page.getByTestId("group-open-models").click();
@@ -560,19 +563,25 @@ const until = async (fn, tries = 40) => {
       await api(TOKEN, "DELETE", `/api/keys/${pkey.id}`);
     }
 
-    // 3. the crew starts as a new cell has it
-    await go(page, "crew");
+    // 3. the crew starts as a new cell has it, on the Crew page's Autonomy tab (TR-1859)
+    const goAutonomy = async (pg) => {
+      await pg.goto(`${BASE}/crew?tab=autonomy`, { waitUntil: "load" });
+      await pg.getByTestId("crew-autonomy").waitFor();
+      await settle(pg);
+    };
+    await goAutonomy(page);
     ck("You approve each merge is chosen", (await page.getByTestId("how-L3-review").getAttribute("aria-checked")) === "true" && (await page.getByTestId("how-L4-ship").getAttribute("aria-checked")) === "false");
     ck("builders at once: 3", (await page.getByTestId("builders-count").innerText()) === "3" && /Up to 3 builders at once/.test(await text(page, "row-builders")));
     ck("second check and pacing are off", (await page.getByTestId("toggle-challenger").getAttribute("aria-checked")) === "false" && (await page.getByTestId("toggle-pace").getAttribute("aria-checked")) === "false");
-    ck("there is no Releases row without a release profile", (await page.getByTestId("row-releases").count()) === 0);
+    ck("there is no Releases switch without a release profile", (await page.getByTestId("toggle-releases").count()) === 0
+       && /Releases wait for you\./.test(await text(page, "row-releases")));
     ck("what you allowed is not on this page", (await page.getByTestId("grant").count()) === 0);
     await checkWords(page, ck, "live page");
     await shot(page, "live-1440.png");
     await go(page, "keys");
     ck("Access keys lists the two keys, without the introduction", (await page.getByTestId("pane-keys").getByRole("heading", { name: "Access keys", exact: true }).count()) === 1 && /writer/.test(await text(page, "pane-keys")) && /reader/.test(await text(page, "pane-keys")) && !/Give each agent/.test(await text(page, "pane-keys")));
     await checkWords(page, ck, "access keys");
-    await go(page, "crew");
+    await goAutonomy(page);
 
     // 4. builders at once
     await page.getByTestId("builders-more").click();
@@ -589,7 +598,7 @@ const until = async (fn, tries = 40) => {
     await page.getByTestId("toggle-pace").click();
     ck("pacing on persists", await until(async () => (await crew()).pace === true));
     await settle(page);
-    ck("and says it is on", /^Pacing Pacing is on/.test(await text(page, "row-pace")), await text(page, "row-pace"));
+    ck("and says it is on", /^Pacing Pacing is on\. The crew slows down before the plan's limits\.$/.test(await text(page, "row-pace")), await text(page, "row-pace"));
     await checkWords(page, ck, "pacing on");
     await page.getByTestId("toggle-pace").click();
     ck("pace off persists", await until(async () => (await crew()).pace === false));
@@ -679,10 +688,16 @@ const until = async (fn, tries = 40) => {
     }
 
     // 10. the old addresses still land on the right item
-    for (const [address, id] of [["/settings#crew", "crew"], ["/settings#models", "providers"], ["/settings?tab=anthropic", "providers"],
+    for (const address of ["/settings#crew", "/settings?tab=crew"]) {
+      await page.goto(`${BASE}${address}`, { waitUntil: "load" });
+      await page.getByTestId("crew-autonomy").waitFor();
+      ck(`${address} opens the Crew page's Autonomy tab (TR-1859)`, new URL(page.url()).pathname === "/crew"
+         && new URL(page.url()).search === "?tab=autonomy", page.url());
+    }
+    for (const [address, id] of [["/settings#models", "providers"], ["/settings?tab=anthropic", "providers"],
                                  ["/settings?tab=agents", "providers"], ["/settings?tab=budget", "providers"],
                                  ["/settings?tab=edition", "usage"], ["/settings#edition", "usage"], ["/settings?tab=workspace", "usage"],
-                                 ["/settings?tab=access", "keys"], ["/settings/advanced", "crew"]]) {
+                                 ["/settings?tab=access", "keys"], ["/settings/advanced", "allowed"]]) {
       await page.goto(`${BASE}${address}`, { waitUntil: "load" });
       await page.getByTestId(`pane-${id}`).waitFor();
       ck(`${address} lands on ${id}`, new URL(page.url()).pathname === "/settings", page.url());
@@ -946,7 +961,7 @@ s.close()
         const tag = `sample ${name} at ${width}`;
         let reads = 0;
         p.on("request", (r) => { if (r.url().includes("/api/factory/settings")) reads++; });
-        const pane = name.startsWith("morning") ? "morning" : ["busy", "newc", "long", "many"].includes(name) ? "allowed" : "crew";
+        const pane = name.startsWith("morning") ? "morning" : "allowed";
         await p.goto(`${BASE}/settings?sample=${name}&tab=${pane}`, { waitUntil: "load" });
         if (name === "load") await p.getByTestId("settings-loading").waitFor();
         else if (name === "err") await p.getByText("Settings did not load.").waitFor();
@@ -959,8 +974,7 @@ s.close()
         else ck(`${tag}: one item is shown`, panes === 1, `${panes}`);
         if (name === "busy") ck(`${tag}: all 7 grants`, (await p.getByTestId("grant").count()) === 7);
         if (name === "newc") ck(`${tag}: nothing allowed yet`, /Nothing allowed yet\. The crew asks when it needs something\./.test(body), body);
-        if (name === "ro") ck(`${tag}: read only, every control disabled`, (await p.getByTestId("read-only").count()) === 1 && (await p.getByTestId("pane-crew").locator("button:not([disabled])").count()) === 0);
-        if (name === "rel") ck(`${tag}: the Releases row, second check and pacing on`, (await p.getByTestId("row-releases").count()) === 1 && (await p.getByTestId("toggle-challenger").getAttribute("aria-checked")) === "true" && /91%/.test(await text(p, "row-pace")), await text(p, "row-pace"));
+        if (name === "ro") ck(`${tag}: read only, every control disabled`, (await p.getByTestId("read-only").count()) === 1 && (await p.getByTestId("pane-allowed").locator("button:not([disabled])").count()) === 0);
         if (name === "long") ck(`${tag}: very long names wrap and markup stays text`, (await overflow(p)) <= 0 && (await p.getByTestId("grant").first().locator("b, img").count()) === 0);
         if (name === "many") ck(`${tag}: all 12 grants`, (await p.getByTestId("grant").count()) === 12);
         ck(`${tag}: no sideways scroll`, (await overflow(p)) <= 0, `${await overflow(p)}px`);

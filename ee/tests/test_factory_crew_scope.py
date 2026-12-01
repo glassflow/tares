@@ -64,7 +64,7 @@ async def main():
         async def seen(who):
             """What the three screens show, for this person, right now."""
             s = (await call(who, "GET", "/api/factory/settings")).json()["crew"]
-            c = (await call(who, "GET", "/api/factory/crew")).json()["how_far"]
+            c = (await call(who, "GET", "/api/factory/crew/autonomy")).json()   # the Crew page's Autonomy tab
             hm = (await call(who, "GET", "/api/home")).json()["crew"]["how_far"]
             rv = (await call(who, "GET", "/api/factory/reviews")).json()["autonomy_text"]
             return {"reviews": rv, "settings": (s["how_far"]["value"], s["builders_max"], s["challenger"], s["pace"]),
@@ -83,7 +83,8 @@ async def main():
         now = await seen("alex")
         ck("Settings shows the saved value after a reload", now["settings"] == ("L4-ship", 5, True, True),
            str(now["settings"]))
-        ck("the Crew page shows it", MERGES in now["crew"]["text"] and "5 builders" in now["crew"]["detail"],
+        ck("the Crew page's Autonomy tab shows it", now["crew"]["how_far"]["value"] == "L4-ship"
+           and now["crew"]["builders_text"] == "Up to 5 builders at once" and now["crew"]["whose"] == "mine",
            str(now["crew"]))
         ck("the home card shows it", now["home"]["autonomy"] == "L4-ship", str(now["home"]))
         ck("the Reviews page says who merges", MERGES in now["reviews"], now["reviews"])
@@ -92,7 +93,11 @@ async def main():
         other = await seen("kim")
         ck("a second person sees the cell's default", other["settings"][0] != "L4-ship", str(other))
         ck("on every screen", other["home"]["autonomy"] != "L4-ship"
-           and MERGES not in other["crew"]["text"] and MERGES not in other["reviews"], str(other))
+           and other["crew"]["how_far"]["value"] != "L4-ship" and MERGES not in other["reviews"], str(other))
+        r = await call("kim", "GET", f"/api/factory/crew/autonomy?person={pids['alex']}")
+        ck("and Kim sees Alex's own on the Autonomy tab, read only",
+           r.json()["whose"] == "person" and r.json()["how_far"]["value"] == "L4-ship"
+           and r.json()["can_change"] is False and r.json()["title"] == "Alex's autonomy", r.text)
 
         print("== what waits on the person follows the saved how-far ==")
         from tares import claude_usage, factory as factory_mod
@@ -190,7 +195,20 @@ async def main():
         ck("the default saves", r.status_code == 200, r.text[:200])
         root = await seen("root")
         ck("and shows on every screen for it", root["settings"][0] == "L3-review"
-           and root["home"]["autonomy"] == "L3-review" and MERGES not in root["crew"]["text"], str(root))
+           and root["home"]["autonomy"] == "L3-review" and root["crew"]["how_far"]["value"] == "L3-review", str(root))
+        print("== an admin signed in as themselves saves the team's ceiling from All crews (TR-1859) ==")
+        r = await call("kim", "PUT", "/api/crew/settings/team", {"autonomy": "L4-ship", "builders_max": 6})
+        team = (await call("kim", "GET", "/api/factory/crew/autonomy?person=all")).json()
+        ck("Kim, an admin, saves the cell's default, not her own", r.status_code == 200
+           and team["how_far"]["value"] == "L4-ship" and team["builders_max"] == 6 and team["can_change"] is True
+           and json.loads(store.get_setting("crew_settings"))["autonomy"] == "L4-ship"
+           and store.get_setting(f"crew_settings:{pids['kim']}") is None, (r.text, team))
+        mine = (await call("kim", "GET", "/api/factory/crew/autonomy")).json()
+        ck("and her own follow it, with the team's line", mine["how_far"]["value"] == "L4-ship"
+           and mine["team_line"] == "The team allows merging on its own after review and green CI. Yours can be "
+                                    "stricter, not looser.", mine)
+        r = await call("root", "PUT", "/api/crew/settings/team", {"autonomy": "L3-review"})
+        ck("the cell's own credential may save it too", r.status_code == 200, r.text[:200])
 
         # the licensed Home answers in place, so its rows are read by id, not by a link; the Crew page
         # has no questions of its own (TR-1856)

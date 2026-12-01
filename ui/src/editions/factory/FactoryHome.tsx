@@ -288,7 +288,7 @@ function CrewCard({ data }: { data: HomeData }) {
   const limit = isTeam(data) ? data.crew_limit : undefined;
   const autonomy = (
     <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-border pt-3 text-xs">
-      <Link to="/settings#crew" className="text-foreground">Autonomy</Link>
+      <Link to="/crew?tab=autonomy" className="text-foreground">Autonomy</Link>
       <span className="text-muted-foreground">{crew.how_far.text}</span>
     </div>
   );

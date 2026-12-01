@@ -1,9 +1,11 @@
 // Sample data for the Crew page, shown at /crew?sample=<name> when the browser has the sample flag
 // (see sample.ts). It is invented: project-x, project-y, Alex, Kim. Each sample answers the tab's read
-// (sampleLoad), an opened crew's (sampleOpened, by the crew's id) and the Rules tab's (sampleRules).
+// (sampleLoad), an opened crew's (sampleOpened, by the crew's id), the person dropdown's (samplePeople),
+// the Autonomy tab's (sampleAutonomy) and the Rules tab's (sampleRules).
 
 import type {
-  CrewBuilders, CrewLine, CrewMember, CrewOpened, CrewPage, CrewPlan, CrewProposal, CrewRules, MemberDetail, MemberState,
+  CrewAutonomy, CrewBuilders, CrewLine, CrewMember, CrewOpened, CrewPage, CrewPeople, CrewPerson, CrewPlan, CrewProposal,
+  CrewRules, MemberDetail, MemberState,
 } from "./FactoryCrew.api";
 
 export const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err"] as const;
@@ -68,16 +70,16 @@ const PROPOSALS: CrewProposal[] = [
     for: "For every project", tickets: ["project-x T2", "project-y T4", "project-y T6", "project-z T1", "project-z T8", "project-x T11"], project: null },
 ];
 const STANDUP = { text: "In the last day: 4 tickets done, 2 in review. Projects that moved: project-x, project-y.", when: "The last 24 hours" };
-const L4 = { text: "The crew merges after its review and green CI.", detail: "No releases. Up to 4 builders at once.", settings_href: "/settings#crew" };
 
 const line = (l: Partial<CrewLine>): CrewLine => ({
   id: "c1", person: { id: "local", name: null }, machine: "", machine_shown: false, mine: true, name: "crew", ended: false,
   last_active: "Last active 12 seconds ago", last_seen: NOW, ...l,
 });
-const ME = [{ id: "local", name: null, crews: 1, you: true }];
+const ME: CrewPerson[] = [{ id: "local", name: null, crews: 1, you: true }];
+const TEAM: CrewPerson[] = [{ id: "p1", name: null, crews: 2, you: true }, { id: "p2", name: "Adam", crews: 1, you: false }];
 
 const page = (p: Partial<CrewPage>): CrewPage => ({
-  person: "local", people: ME, crews_total: 1, crews: [line({})], rules_open: PROPOSALS.length, how_far: L4, pacing: null,
+  person: "local", mine: true, crews_total: 1, crews: [line({})], rules_open: PROPOSALS.length, pacing: null,
   plan: PLAN, standup: STANDUP, now: NOW, ...p,
 });
 
@@ -97,7 +99,7 @@ const MANY = () => ["project-a", "project-b", "project-c", "project-d"].map((p, 
 ]));
 
 const NONE = page({
-  person: "all", people: [{ id: "local", name: null, crews: 0, you: true }], crews_total: 0, crews: [], rules_open: 0,
+  crews_total: 0, crews: [], rules_open: 0,
   plan: { known: false, limits: [], share_text: null, by_project: [] }, standup: null,
 });
 
@@ -118,16 +120,11 @@ export function sampleLoad(name: string): Promise<CrewPage> {
           { kind: "weekly_all", label: "This week", pct: 61, resets: "Friday", resets_at: null, text: "61% used, resets Friday" },
         ] },
       }));
-    case "l3":
-      return Promise.resolve(page({
-        how_far: { text: "You approve each merge.", detail: "Releases wait for you. Up to 4 builders at once.", settings_href: "/settings#crew" },
-      }));
     case "quiet": return Promise.resolve(page({ crews: [line({ last_active: "Last active 2 hours ago" })], rules_open: 0, standup: null }));
     case "team":
       // two people's crews with the same station names (TR-1223): the caller's runs, Adam's ended
       return Promise.resolve(page({
-        person: "all", crews_total: 3,
-        people: [{ id: "p1", name: null, crews: 2, you: true }, { id: "p2", name: "Adam", crews: 1, you: false }],
+        person: "all", mine: false, crews_total: 3,
         crews: [
           line({ id: "c1", person: { id: "p1", name: "Ashish" }, machine: "ashish-mbp", machine_shown: true, name: "ashish-mbp" }),
           line({ id: "c2", person: { id: "p2", name: "Adam" }, machine: "adam-mbp", mine: false, ended: true, last_active: "Last active 1 hour ago" }),
@@ -169,6 +166,55 @@ export function sampleOpened(id: string): Promise<CrewOpened> {
       }));
     default: return Promise.resolve(opened({}));
   }
+}
+
+/** The person dropdown in a sample: the reader's own by default, as the cell chooses. */
+export function samplePeople(name: string, person: string): Promise<CrewPeople> {
+  const people = name === "team" ? TEAM : name === "none" ? [{ ...ME[0], crews: 0 }] : ME;
+  const total = name === "team" ? 3 : name === "none" ? 0 : 1;
+  const chosen = person === "all" || people.some((p) => p.id === person) ? person : people[0].id;
+  return Promise.resolve({ person: name === "team" && !person ? "all" : chosen, people, crews_total: total, now: NOW });
+}
+
+const autonomy = (a: Partial<CrewAutonomy>): CrewAutonomy => ({
+  person: "local", whose: "mine", title: "Your autonomy", lead: "These apply to all your crews.", team_line: null, read_only: null,
+  can_change: true, how_far: { value: "L4-ship", releases: false }, release_profile: false, releases_text: "No releases.",
+  builders_max: 4, builders_text: "Up to 4 builders at once", challenger: false, pace: false,
+  pace_text: "Pacing is off. The crew keeps starting builders whatever the plan has left.", now: NOW, ...a,
+});
+
+/** The Autonomy tab in a sample, for the person chosen. */
+export function sampleAutonomy(name: string, person: string): Promise<CrewAutonomy> {
+  if (name === "load") return new Promise(() => undefined);
+  if (name === "err") return Promise.reject(new Error("sample failure"));
+  if (name === "l3") {
+    return Promise.resolve(autonomy({
+      how_far: { value: "L3-review", releases: true }, release_profile: true,
+      releases_text: "The crew may ship a finished milestone when you say so.", challenger: true, pace: true,
+      pace_text: "Pacing is on. The crew slows down before the plan's limits.",
+    }));
+  }
+  if (name === "team" && person === "p2") {
+    return Promise.resolve(autonomy({
+      person: "p2", whose: "person", title: "Adam's autonomy", lead: "These apply to all of Adam's crews.",
+      team_line: "The team allows up to merge. Theirs can be stricter, not looser.", read_only: "Only Adam can change these.",
+      can_change: false, how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.",
+    }));
+  }
+  if (name === "team" && (person === "all" || !person)) {
+    return Promise.resolve(autonomy({
+      person: "all", whose: "team", title: "The team's ceiling",
+      lead: "Every person's crews start from these settings. Who merges and the second check are the most any crew may do: a person can choose stricter, never looser. The rest is a default each person can change for their own crews.",
+      how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.", builders_max: 3, builders_text: "Up to 3 builders at once",
+    }));
+  }
+  if (name === "team") {
+    return Promise.resolve(autonomy({
+      person: "p1", team_line: "The team allows up to merge. Yours can be stricter, not looser.",
+      how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.",
+    }));
+  }
+  return Promise.resolve(autonomy({}));
 }
 
 /** The Rules tab in a sample. */

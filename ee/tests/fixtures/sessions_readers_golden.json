@@ -615,22 +615,10 @@
  "factory_crew": {
   "crews": [],
   "crews_total": 0,
-  "how_far": {
-   "detail": "Releases wait for you.",
-   "settings_href": "/settings#crew",
-   "text": "You approve each merge."
-  },
+  "mine": true,
   "now": "2026-11-19T12:00:00+00:00",
   "pacing": null,
-  "people": [
-   {
-    "crews": 0,
-    "id": "p_1",
-    "name": null,
-    "you": true
-   }
-  ],
-  "person": "all",
+  "person": "p_1",
   "plan": {
    "by_project": [],
    "known": false,
