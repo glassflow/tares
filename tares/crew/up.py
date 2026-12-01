@@ -738,15 +738,13 @@ def entry_crew_up(argv: list, env: dict) -> int:
 def codex_ready(env: dict, platform: str | None = None) -> str:
     """What a crew on Codex needs on this machine before a station is started, checked once at the start of
     `crew up` so a missing piece stops here and not halfway: a platform it runs on (not Windows, TR-1852), the
-    `codex` program, a version stations start on, and the person's login file. Returns the version. Dies
-    (CrewError) with what is missing. `platform` is for tests ("win32")."""
+    `codex` program, a version stations start on, and the person's login file, which must hold a ChatGPT sign-in
+    (codex.check_login). Returns the version. Dies (CrewError) with what is missing. `platform` is for tests
+    ("win32")."""
     from . import codex as cx
     cx.refuse_windows(platform)
     version = cx.check_version(cx.codex_version(cx.codex_bin(env)), lambda text: _err(f"  note: {text}\n"))
-    login = cx.person_login(env)
-    if not login.is_file():
-        raise CrewError(f"no Codex login at {login}: a station runs on the login of the person who starts it. Run "
-                        "`codex login`, then run this again.")
+    cx.check_login(env)
     return version
 
 
