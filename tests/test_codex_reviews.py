@@ -12,7 +12,9 @@ planned action follows "Planned action JSON:" in its prompt and its last answer 
  c. a second look, and a watch started again, record nothing twice: every name whose file is there stays kept,
     and one whose file is gone is dropped; a station on Claude Code is not looked at;
  d. the watch's Codex round runs this part after recording;
- f. a station's reviews are read and kept under its lock, so two watches at once record a review once.
+ f. a station's reviews are read and kept under its lock, so two watches at once record a review once;
+ g. a call Codex's reviewer refused, or ended on without a decision, never ran: `never_ran` names it, by the first
+    review of its command started when or after the guard let it through (TR-1893).
 
 Run: python tests/test_codex_reviews.py
 """
@@ -213,6 +215,49 @@ print("d. the watch's Codex round")
 names = [n for n, _ in codex_round.PARTS]
 ck("the reviews part runs right after recording, before the desk's",
    names[:3] == ["record", "reviews", "asks"] and dict(codex_round.PARTS)["reviews"] is rv.step, names)
+
+print("g. a call Codex's reviewer refused never ran (TR-1893)")
+from datetime import datetime as _dt, timezone as _tz  # noqa: E402
+S2 = "shop-orchestrator"
+T = 1796132924.0   # when the guard let the calls through
+
+
+def iso(t):
+    return _dt.fromtimestamp(t, _tz.utc).isoformat().replace("+00:00", "Z")
+
+
+def timed(tid, script, when, outcome=None, aborted=False):
+    """A review conversation whose turn started at `when`."""
+    lines = review(tid, script, outcome, "by its rules")
+    lines[1] = {"timestamp": iso(when), **lines[1]}
+    if aborted:
+        lines.append({"type": "event_msg", "payload": {"type": "turn_aborted"}})
+    return lines
+
+
+write(S2, "rollout-2026-12-01T14-48-50-g1.jsonl", timed("g1", 'tares factory report log "Boot complete"', T + 6, "deny"))
+write(S2, "rollout-2026-12-01T14-48-51-g2.jsonl", timed("g2", "git push origin factory/t1", T + 6, "allow"))
+write(S2, "rollout-2026-12-01T14-48-52-g3.jsonl", timed("g3", "rm -rf build", T + 6, aborted=True))
+write(S2, "rollout-2026-12-01T14-47-00-g4.jsonl", timed("g4", "git fetch origin", T - 60, "deny"))
+write(S2, "rollout-2026-12-01T14-48-53-g5.jsonl", timed("g5", "git fetch origin", T + 5, "allow"))
+rows = [{"call": "c1", "command": 'tares factory report log  "Boot complete"', "at": T},   # spaced otherwise
+        {"call": "c2", "command": "git push origin factory/t1", "at": T},
+        {"call": "c3", "command": "make deploy", "at": T},
+        {"call": "c4", "command": "rm -rf build", "at": T},
+        {"call": "c5", "command": "git fetch origin", "at": T},
+        {"call": "c6", "command": "", "tool": "mcp__tares__set_stage", "at": T},
+        {"call": "c7", "command": 'tares factory report log "Boot complete"', "at": None},
+        {"call": "c8", "command": "git fetch origin", "at": None}]
+got = rv.never_ran(paths, S2, rows)
+ck("refused, and ended without a decision: never ran; allowed, never asked, a tool's call: may have run",
+   got >= {"c1", "c4"} and not got & {"c2", "c3", "c6"}, sorted(got))
+ck("the first review after the guard let the call through decides: an older refusal of the same command does not",
+   "c5" not in got, sorted(got))
+ck("a call with no time: never ran only when no review of its command allowed it",
+   "c7" in got and "c8" not in got, sorted(got))
+ck("a station with no review conversation: nothing", rv.never_ran(paths, "shop-nobody", rows) == set())
+ck("each review keeps its own start time", [r.get("when") for r in rv.reviews(str(
+   cx.station_home(paths, S2) / "sessions" / "2026" / "11" / "26" / "rollout-2026-12-01T14-48-50-g1.jsonl"))] == [iso(T + 6)])
 
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)
