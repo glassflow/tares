@@ -140,7 +140,13 @@ ROUTES = [
     # FactoryCrew.api.ts, FactoryDocs.api.ts, FactoryPeople.api.ts)
     ("reviews", "/api/factory/reviews", lambda d: d["with_the_crew"]),
     ("report", "/api/factory/report?scope=factory&from={from}&to={to}", lambda d: d["range"]["merged"] and d["sections"]["delivered"]),
-    ("crew", "/api/factory/crew", lambda d: d["talk_to"] and d["reviewer"]),
+    # the Crew page (TR-1856): the crew lines of the reader's own (Sam has none, so every crew), of one
+    # person, of every crew, one crew opened, and the Rules tab
+    ("crew", "/api/factory/crew", lambda d: d["crews"] and d["people"]),
+    ("crew_person", "/api/factory/crew?person={crew_person}", lambda d: d["crews"] and d["person"] != "all"),
+    ("crew_all", "/api/factory/crew?person=all", lambda d: len(d["crews"]) == d["crews_total"]),
+    ("crew_open", "/api/factory/crew/{crew}", lambda d: d["talk_to"] and d["reviewer"]),
+    ("crew_rules", "/api/factory/crew/rules", lambda d: d["rule_proposals"]),
     ("crew_member", "/api/crew/{station}?recent=0&conversation=200&crew={crew}", lambda d: d["lines"] and d["conversation"]),
     ("crew_tool", "/api/crew/{station}/tool/{tool}?crew={crew}", lambda d: d["output"]),
     ("docs", "/api/factory/docs", lambda d: d["shared"] and d["projects"]),
@@ -355,7 +361,8 @@ async def fixtures(cx, made: dict) -> dict:
 
     p, station, crew = made["anchor_project"], made["station"], made["crew_id"]
     ids = {"p": p, "t": made["anchor_ticket"], "bp": made["big_project"], "bt": made["big_ticket"],
-           "station": station, "crew": crew, "app": APP_CREDENTIAL}
+           "station": station, "crew": crew, "app": APP_CREDENTIAL,
+           "crew_person": next(c["person_id"] for c in STORE.list_crews() if c["id"] == crew)}
 
     # Claude Code usage by hour: the app built these totals while the cell was still empty and the seed
     # writes its replies past them, so every "this week" read would be empty. Build them again.

@@ -100,9 +100,9 @@ DONE_PROJECTS = 12
 _SQLITE = {**_TODAY, "home": 36, "projects": 15, "project": 40, "ticket": 44, "raw_tickets": 11,
            "raw_ticket": 25}
 # Setup, its progress and Crew had no entry before TR-1634 and TR-1633; their counts are kept the
-# same way.
-BUDGET = {"sqlite": {**_SQLITE, "setup": 23, "setup_progress": 21, "crew": 33},
-          "postgres": {**_TODAY, "setup": 12, "setup_progress": 11, "crew": 17}}
+# same way. TR-1856: the Crew tab reads the crews and people, not the stations (33 and 17 before).
+BUDGET = {"sqlite": {**_SQLITE, "setup": 23, "setup_progress": 21, "crew": 29},
+          "postgres": {**_TODAY, "setup": 12, "setup_progress": 11, "crew": 15}}
 
 FLOOR = 0.9   # a count under this share of its budget means BUDGET is stale: the PR that saved the queries lowers it
 

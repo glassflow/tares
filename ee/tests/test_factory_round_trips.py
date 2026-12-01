@@ -152,6 +152,14 @@ GROWS: dict = {}
 SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine",
                  "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project"}
 
+# The Crew page's reads of session_stations (TR-1856), measured with EXPLAIN ANALYZE (ee/tests/pg_rows.py):
+# the crew lines and the Rules tab read none of its rows ("none"); an opened crew reads one row per station
+# name the crew has had ("stations"), and at most ENTRIES_PER_STATION index entries per name (the walk from
+# name to name, and each name's newest), never the crew's sessions. Checked on both cells: the grown cell's
+# crews have had no fewer sessions.
+ROWS = {"crew": "none", "crew_person": "none", "crew_all": "none", "crew_rules": "none", "crew_open": "stations"}
+ENTRIES_PER_STATION = 3
+
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
 _IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
 _BIND = re.compile(r"%\((\w+?)(?:_\d+)*\)s")
@@ -168,7 +176,6 @@ def statement_shape(sql: str) -> str:
 # request"): {route: {table: (statements, why)}}. A route reading a table more often than named here fails.
 REPEATS: dict = {
     "home": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
-    "crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "crew_crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "project": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
                 "tickets": (2, "the project's tickets (a set), and the Milestones box's current milestone's own tickets, by milestone (TR-1839)")},
@@ -235,7 +242,13 @@ BUDGET: dict = {
     "tickets_list": (10, 10),
     "reviews": (10, 10),
     "report": (12, 16),
-    "crew": (15, 15),
+    # TR-1856: the Crew tab reads the crews and people, never the stations; one crew opened reads its
+    # stations' newest sessions by index; the Rules tab reads the open proposals
+    "crew": (14, 14),
+    "crew_person": (14, 14),
+    "crew_all": (14, 14),
+    "crew_open": (9, 9),
+    "crew_rules": (4, 4),
     "crew_member": (11, 13),
     "crew_tool": (10, 12),
     "docs": (5, 5),
@@ -401,11 +414,15 @@ async def read_cell(which: str, out_path: str) -> None:
     store = pt.STORE = app.state.store
     counter: contextvars.ContextVar = contextvars.ContextVar("round_trip_statements", default=None)
     waiting: contextvars.ContextVar = contextvars.ContextVar("waiting_statements", default=None)
+    explained: contextvars.ContextVar = contextvars.ContextVar("explained_statements", default=None)
 
     def seen(conn, cursor, statement, parameters, context, executemany):
         got = counter.get()
         if got is not None:
             got.append(statement)
+        e = explained.get()
+        if e is not None:
+            e.append((statement, parameters))
         w = waiting.get()
         if w is not None:
             w.append((statement, repr(parameters)))
@@ -450,6 +467,11 @@ async def read_cell(which: str, out_path: str) -> None:
             result["rows"]["handovers_finished"] = c.execute(
                 select(func.count()).select_from(handovers).where(handovers.c.finished_at.is_not(None))).scalar()
         caches = pt.caches()
+        # the station table's rows are what the Crew page's reads are measured in (ROWS): its index-only
+        # scans read no heap once the table is vacuumed, as autovacuum leaves it on a cell
+        import pg_rows
+        with store.sessions_db.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
+            c.exec_driver_sql("VACUUM (ANALYZE) session_stations")
 
         async def quiet_wire(still: float = 0.3, longest: float = 30.0) -> None:
             """Return once the proxy has carried no round trip for `still` seconds (at most `longest`)."""
@@ -526,6 +548,22 @@ async def read_cell(which: str, out_path: str) -> None:
                     seen.add((rec["round_trips"], rec["statements"]))
                     if best is None or (rec["round_trips"], rec["statements"]) < (best["round_trips"], best["statements"]):
                         best = rec
+                if name in ROWS:
+                    for _, clear in caches:
+                        clear()
+                    await quiet_wire()
+                    stmts = []
+                    token = explained.set(stmts)
+                    try:
+                        await cx.get(path)
+                    finally:
+                        explained.reset(token)
+                    with store.sessions_db.engine.connect() as c:
+                        best["session_stations"] = pg_rows.table_reads(c, stmts, "session_stations")
+                        if ROWS[name] == "stations":
+                            best["station_names"] = c.exec_driver_sql(
+                                "SELECT count(DISTINCT station) FROM session_stations WHERE crew_id = %(c)s",
+                                {"c": ids["crew"]}).scalar()
                 result["routes"][name] = best
                 print(f"  [{which}] {name:<28} {best['statements']:>4} statements {best['round_trips']:>4} round trips",
                       flush=True)
@@ -644,6 +682,25 @@ def check(cells: dict) -> None:
         else:
             ck(f"{name}: {r['round_trips']} round trips within the {group} budget {GROUP_BUDGET[group]}",
                r["round_trips"] <= GROUP_BUDGET[group])
+    print("\n  the Crew page's reads of session_stations (TR-1856)")
+    for which, cell in cells.items():
+        for name, kind in ROWS.items():
+            r = cell["routes"].get(name) or {}
+            got = r.get("session_stations")
+            if got is None:
+                ck(f"[{which}] {name}: its reads of session_stations were measured", False)
+                continue
+            print(f"  [{which}] {name:<14} {got['rows']:>5} rows {got['entries']:>5} index entries  "
+                  + "; ".join(got["scans"]))
+            if kind == "none":
+                ck(f"[{which}] {name} reads no row of session_stations", got["rows"] == 0 and got["entries"] == 0,
+                   got["scans"])
+            else:
+                n = r.get("station_names") or 0
+                ck(f"[{which}] {name} reads one session_stations row per station name of the crew ({n})",
+                   0 < got["rows"] <= n, got)
+                ck(f"[{which}] {name} reads at most {ENTRIES_PER_STATION} index entries per station name",
+                   got["entries"] <= ENTRIES_PER_STATION * n + 1, got)
     if base.get("on_loop_anywhere"):
         print("\n  statements on the event loop during the run (a route's or a background job's), by where:")
         for where, n in sorted(base["on_loop_anywhere"].items(), key=lambda x: -x[1]):

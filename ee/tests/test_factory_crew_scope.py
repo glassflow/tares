@@ -192,8 +192,9 @@ async def main():
         ck("and shows on every screen for it", root["settings"][0] == "L3-review"
            and root["home"]["autonomy"] == "L3-review" and MERGES not in root["crew"]["text"], str(root))
 
-        # the licensed Home answers in place, so its rows are read by id, not by a link
-        print("== a question about no project is on the Crew page of whom Home asks (TR-1669) ==")
+        # the licensed Home answers in place, so its rows are read by id, not by a link; the Crew page
+        # has no questions of its own (TR-1856)
+        print("== a question about no project waits on Home, for whom it asks, and not on the Crew page ==")
         asked = {}
         for who, text, to in (("kim", "Kim, where do the notes go?", pids["kim"]),
                               ("root", "Which region for every project?", None)):
@@ -203,14 +204,12 @@ async def main():
         for who in ("kim", "alex", "root"):
             fh.clear_cache()
             r = await call(who, "GET", "/api/factory/crew")
-            got = [q["label"] for q in r.json().get("questions_for_you", [])]
             home = (await call(who, "GET", "/api/home")).json()["waiting_for_you"]
             homes = [i["id"][len("desk:"):] for i in home if str(i.get("id", "")).startswith("desk:")]
             want = [asked[who][0]] if who in asked else []
-            ck(f"{who}: the page has what is theirs, the same rows Home asks them",
-               got == want and homes == want, (got, homes, want))
-            ck(f"{who}: and no other question's text",
-               not [t for k, (_, t) in asked.items() if k != who and t in r.text], r.text[:400])
+            ck(f"{who}: Home asks them what is theirs", homes == want, (homes, want))
+            ck(f"{who}: and the Crew page has no question's text",
+               "questions_for_you" not in r.json() and not [t for _, t in asked.values() if t in r.text], r.text[:400])
 
     print(f"\n{P} passed, {F} failed")
     return F

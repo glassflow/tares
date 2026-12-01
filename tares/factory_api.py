@@ -1944,14 +1944,17 @@ def register(app, h: Deps) -> SimpleNamespace:
         """{reason?}: mark the station's current session ended, for a station that was retired or
         whose session is gone, so it stops showing as working or quiet. Its earlier sessions and
         lines are kept. The orchestrator or the person (unlabeled, such as `factory retire`) may.
-        A session that is still alive turns the row back with its next line."""
+        A session that is still alive turns the row back with its next line. The crew's own person
+        or an admin ends it (TR-1856); when it was the crew's last session running, the crew is
+        ended too."""
         deny(request, "end_station")
         st = pick_station(name, request, crew, whole=True)
         # `crew` narrows the name; with none, pick_station falls back to another person's station
-        # of that name, which a caller must not end (the system credential may)
-        if not h.is_system(request) and (st["person"] or {}).get("id") != caller_person_id(request):
+        # of that name, which a caller must not end unless an admin (the system credential may)
+        if (not h.is_system(request) and (st["person"] or {}).get("id") != caller_person_id(request)
+                and not h.is_admin(request)):
             h.err(PermissionError(f"{name} belongs to another person's crew: only its owner "
-                                  "ends it"), 403)
+                                  "or an admin ends it"), 403)
         reason = " ".join(str((body or {}).get("reason") or "").split())[:100] or "marked ended"
         if (store.session_state(st["session"]) or {}).get("state") != "ended":
             store.set_session_state(st["session"], "ended", reason, now_utc(), force=True)
@@ -2059,14 +2062,34 @@ def register(app, h: Deps) -> SimpleNamespace:
         holder = str(body.get("holder") or "").strip()[:factory_mod.MAX_NAME]
         if not holder:
             h.err(ValueError("name the station that holds it (holder)"))
-        fields = {"holder": holder}
+        crew_id = holder_crew(request)
+        # the station's session when it already runs in that crew (its next ticket); a station not
+        # started yet gets it when its session first reports in (store.set_session_station)
+        session = store.station_live_session(crew_id, holder) if crew_id else None
+        fields = {"holder": holder, "holder_crew_id": crew_id, "holder_session": session}
         if not t["stage"]:
             fields["stage"] = "todo"
         store.update_ticket(t["id"], **fields)
         by, role = who(request, body)
         store.add_ticket_history(t["id"], uid, "holder", holder, None, by, role, now_utc(),
-                                 person_of(request))
+                                 person_of(request), holder_crew_id=crew_id, holder_session=session)
         return h.ticket_out(uid, ticket_or_404(uid, t["id"]), with_doc=False)
+
+    def holder_crew(request: Request) -> str | None:
+        """The crew an assign comes from, so the ticket names whose station holds it (TR-1856): the
+        caller's person, the crew's name (X-Tares-Crew) and its machine (X-Tares-Machine), as a station
+        line files them. None when the call names no machine (a plugin from before TR-1856), or no crew
+        has those three."""
+        machine = (request.headers.get("x-tares-machine") or "").strip()
+        if not machine:
+            return None
+        try:
+            name = crew_name_of(request)
+        except ValueError:
+            return None
+        person = caller_person_id(request)
+        name, machine = team_mod.get().resolve_crew(name, person, machine)
+        return store.crew_named(person, (name or "").strip() or "crew", (machine or "").strip())
 
     @app.post("/api/projects/{uid}/tickets/{ref}/stage")
     async def set_stage(uid: str, ref: str, request: Request, body: dict = Body(...)):

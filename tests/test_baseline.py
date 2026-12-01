@@ -52,7 +52,7 @@ TABLES = [
 VERSION_TABLE = "session_store_version"
 # Every revision, oldest first. 0001_baseline is frozen since 2.0.0-rc.1 shipped; a schema change is a
 # new revision appended here (tests/test_revisions_frozen.py fails on an edit of a shipped one).
-REVISIONS = ["0001_baseline", "0002_rc1_stores"]
+REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_crew_holders"]
 HEAD = REVISIONS[-1]
 
 # The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,
@@ -206,8 +206,12 @@ def rc1_store(sdb, where):
     """A store that 2.0.0-rc.1 built: 0001_baseline as rc.1 shipped it had no
     `pull_requests.in_review_since` and no `tickets_project_updated_at` (rc.2 added both by editing it
     in place, TR-1876). Make one, with a ticket that moved to review twice, then open it with this
-    code: 0002_rc1_stores adds both and fills the column from the ticket's history."""
-    sdb.upgrade()
+    code: 0002_rc1_stores adds both and fills the column from the ticket's history. The store is made
+    at 0002_rc1_stores, so the revisions after it run on it as on a real rc.1 store."""
+    with sdb.begin() as conn:
+        cfg = sdb._config()
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0002_rc1_stores")
     with sdb.engine.begin() as c:
         c.execute(text("DROP INDEX tickets_project_updated_at"))
         c.execute(text("ALTER TABLE pull_requests DROP COLUMN in_review_since"))
@@ -273,6 +277,63 @@ def rc1_postgres():
         with psycopg.connect(PG, autocommit=True) as c:
             c.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
 
+def ended_crews(sdb, where):
+    """A store at 0002_rc1_stores with three crews: one whose stations' newest sessions all ended (an
+    older session of a station still running does not count), one with a station whose newest session
+    still runs, one with no station. 0003_crew_holders gives the first its `ended_at`, the time the
+    last of them ended, and leaves the others NULL (TR-1856)."""
+    with sdb.begin() as conn:
+        cfg = sdb._config()
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0002_rc1_stores")
+    with sdb.engine.begin() as c:
+        for cid in ("c_done", "c_live", "c_none"):
+            c.execute(text("INSERT INTO crews (id, name, person_id, machine) VALUES (:i, :i, 'local', '')"), {"i": cid})
+        rows = (("s1", "c_done", "k-orchestrator", "2026-11-20 10:00:00+00:00", "ended", "2026-11-21 10:00:00+00:00"),
+                ("s0", "c_done", "k-builder", "2026-11-19 10:00:00+00:00", "working", "2026-11-19 11:00:00+00:00"),
+                ("s2", "c_done", "k-builder", "2026-11-20 12:00:00+00:00", "ended", "2026-11-22 08:00:00+00:00"),
+                ("s3", "c_live", "l-orchestrator", "2026-11-20 10:00:00+00:00", "ended", "2026-11-21 10:00:00+00:00"),
+                ("s4", "c_live", "l-reviewer", "2026-11-20 10:00:00+00:00", "idle", "2026-11-21 10:00:00+00:00"))
+        for sid, cid, station, seen, state, at in rows:
+            c.execute(text("INSERT INTO session_stations (session, station, crew_id, seen_at) VALUES (:s, :st, :c, :at)"),
+                      {"s": sid, "st": station, "c": cid, "at": seen})
+            c.execute(text("INSERT INTO session_states (session, state, state_at) VALUES (:s, :st, :at)"),
+                      {"s": sid, "st": state, "at": at})
+    sdb.upgrade()
+    ck(f"{where}: 0003_crew_holders brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [])
+    with sdb.engine.begin() as c:
+        got = {r[0]: r[1] for r in c.execute(text("SELECT id, ended_at FROM crews"))}
+    ck(f"{where}: a crew whose stations all ended has ended_at, the last one's end",
+       str(got.get("c_done"))[:16] == "2026-11-22 08:00", got)
+    ck(f"{where}: a crew with a station still running, and one with none, have no ended_at",
+       got.get("c_live") is None and got.get("c_none") is None, got)
+
+
+def ended_sqlite():
+    print("== crews that had ended, on SQLite ==")
+    sdb = SessionStore(tempfile.mkdtemp())
+    ended_crews(sdb, "SQLite")
+    sdb.close()
+
+
+def ended_postgres():
+    print("== crews that had ended, on Postgres ==")
+    if not PG:
+        print("  skip  TARES_TEST_PG is not set")
+        return
+    import psycopg
+    schema = "ec_" + uuid.uuid4().hex[:12]
+    with psycopg.connect(PG, autocommit=True) as c:
+        c.execute(f"CREATE SCHEMA {schema}")
+    try:
+        sdb = SessionStore(tempfile.mkdtemp(), f"{PG}?options=-csearch_path%3D{schema}")
+        ended_crews(sdb, "Postgres")
+        sdb.close()
+    finally:
+        with psycopg.connect(PG, autocommit=True) as c:
+            c.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+
+
 if __name__ == "__main__":
     one_revision()
     sqlite()
@@ -280,5 +341,7 @@ if __name__ == "__main__":
     old_store()
     rc1_sqlite()
     rc1_postgres()
+    ended_sqlite()
+    ended_postgres()
     print("FAIL " + ", ".join(FAILS) if FAILS else "OK")
     sys.exit(1 if FAILS else 0)

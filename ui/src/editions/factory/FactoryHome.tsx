@@ -117,8 +117,10 @@ function ActionButton({ action, item, onAction, state, top }: {
   );
 }
 
-function WaitingRow({ item, onAction, state, top, focused }: {
+function WaitingRow({ item, onAction, state, top, focused, panel }: {
   item: HomeItem; onAction?: OnAction; state?: RowState; top?: boolean;
+  /** The answer box, open under the row while the person answers it in place (TR-1856). */
+  panel?: React.ReactNode;
   /** A link named this row (`/?item=`): it is marked. */
   focused?: boolean;
 }) {
@@ -141,6 +143,7 @@ function WaitingRow({ item, onAction, state, top, focused }: {
           {actions.map((a) => <ActionButton key={a.label} action={a} item={item} onAction={onAction} state={state} top={top} />)}
         </div>
       )}
+      {panel}
       {state?.error && (
         <div role="alert" data-testid="row-error" className="basis-full text-[13px] text-err" data-words-exempt>
           {state.error}
@@ -191,8 +194,8 @@ function AnsweredToday({ answers }: { answers?: HomeAnswered[] }) {
   );
 }
 
-function Waiting({ items, focus, onAction, rows }: {
-  items: HomeItem[]; focus?: string; onAction?: OnAction; rows?: Record<string, RowState>;
+function Waiting({ items, focus, onAction, rows, panels }: {
+  items: HomeItem[]; focus?: string; onAction?: OnAction; rows?: Record<string, RowState>; panels?: Record<string, React.ReactNode>;
 }) {
   const [all, setAll] = React.useState(false);
   // the row a link named stands above the groups, outside the fold, and has the page's one primary button
@@ -201,7 +204,7 @@ function Waiting({ items, focus, onAction, rows }: {
   const rest = all ? g.rest : g.rest.slice(0, SHOW_FIRST);
   const more = g.rest.length - rest.length;
   const top = named.focus?.id ?? topItem(named.rest)?.id;
-  const row = (it: HomeItem) => <WaitingRow key={it.id} item={it} onAction={onAction} state={rows?.[it.id]} top={it.id === top} />;
+  const row = (it: HomeItem) => <WaitingRow key={it.id} item={it} onAction={onAction} state={rows?.[it.id]} top={it.id === top} panel={panels?.[it.id]} />;
   return (
     <section aria-label="Waiting for you" className="min-w-0">
       <SectionHead title="Waiting for you" aside={<span className={MUTED}>what holds the crew up first</span>} />
@@ -210,7 +213,8 @@ function Waiting({ items, focus, onAction, rows }: {
           <EmptyState title="Nothing waits for you." className="py-6" />
         ) : (
           <>
-            {named.focus && <WaitingRow key={named.focus.id} item={named.focus} onAction={onAction} state={rows?.[named.focus.id]} top focused />}
+            {named.focus && <WaitingRow key={named.focus.id} item={named.focus} onAction={onAction} state={rows?.[named.focus.id]} top focused
+                                         panel={panels?.[named.focus.id]} />}
             {g.now.length > 0 && <GroupHead title="The crew is waiting for you" testid="waiting-now" flush />}
             {g.now.map(row)}
             {g.now.length > 0 && rest.length > 0 && <GroupHead title="When you have a moment" testid="waiting-rest" flush />}
@@ -351,7 +355,7 @@ function WaitingBlock({ data, onAction, rows, panels, focus }: {
   const eePending = useEePending();
   const named = splitFocus(data.waiting_for_you, focus);
   const top = named.focus?.id ?? topItem(named.rest)?.id;
-  const core = <Waiting items={data.waiting_for_you} focus={focus} onAction={onAction} rows={rows} />;
+  const core = <Waiting items={data.waiting_for_you} focus={focus} onAction={onAction} rows={rows} panels={panels} />;
   if (!isTeam(data)) return core;
   return (
     // the team's lists are enterprise: without it the single-person list shows

@@ -21,9 +21,9 @@ for k in ("TARES_AUTH_TOKEN", "TARES_CATALOG", "TARESD_URL"):
 base = f"http://127.0.0.1:{port}"
 
 
-def call(path, body=None, method=None, raw=None, ctype="application/json"):
+def call(path, body=None, method=None, raw=None, ctype="application/json", headers=None):
     data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
-    r = urllib.request.Request(base + path, data, {"content-type": ctype}, method=method)
+    r = urllib.request.Request(base + path, data, {"content-type": ctype, **(headers or {})}, method=method)
     try:
         return json.load(urllib.request.urlopen(r))
     except urllib.error.HTTPError as e:
@@ -107,9 +107,13 @@ try:
     call(f"/api/projects/{pd}/tickets/T1/stage", {"stage": "merged"})
     call(f"/api/projects/{pd}/finish", {"words": "done"})
     call(f"/api/projects/{px}/tickets/T1/stage", {"stage": "merged"})
-    call(f"/api/projects/{px}/tickets/T2/assign", {"holder": "project-x-build-m1"})
+    # the orchestrator reports in before it assigns, and its assign names its crew's machine (TR-1856): a
+    # cell with no licence keeps no machine, so any name finds the crew
+    ingest([st_line("o1", "crew-orchestrator", "orchestrator")])
+    orch = {"X-Tares-Station": "crew-orchestrator", "X-Tares-Role": "orchestrator", "X-Tares-Machine": "mac"}
+    call(f"/api/projects/{px}/tickets/T2/assign", {"holder": "project-x-build-m1"}, headers=orch)
     call(f"/api/projects/{px}/tickets/T2/stage", {"stage": "doing"})
-    call(f"/api/projects/{px}/tickets/T3/assign", {"holder": "project-x-build-m2"})
+    call(f"/api/projects/{px}/tickets/T3/assign", {"holder": "project-x-build-m2"}, headers=orch)
     call(f"/api/projects/{px}/tickets/T3/stage", {"stage": "doing"})
     call(f"/api/projects/{px}/tickets/T3/stage", {"stage": "review"})
     ingest([

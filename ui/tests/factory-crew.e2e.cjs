@@ -1,17 +1,17 @@
 /*
- * Browser e2e for TR-736: the factory Crew page (/crew).
+ * Browser e2e for TR-736 and TR-1856: the factory Crew page (/crew).
  *
- * The page shows who is on the crew by role (the one you talk to, the reviewer, the releaser, the
- * builders of each project), what each is doing, how heard from, how full its memory is, how far the
- * crew may go, the Claude plan, the rules the reviewer proposes (accept or reject from here) and the
- * standup. "Show what it did" opens a member's lines, its terminal command and a way to ask for a new
- * memory reading; those are read only when the fold is opened. No station name shows outside the fold.
- * Each project lists its running builders first and hides the finished ones behind "Show N finished";
- * its header reads running and total.
+ * Two tabs, each read only while it is open. Crew: whose crews to show (the reader's by default, in the
+ * address as ?person=), a line per crew, and an opened crew's members by role (the one you talk to, the
+ * reviewer, the releaser, the builders on the crew now by project), what each is doing, how heard from,
+ * how full its memory is; how far the crew may go, the Claude plan and the standup. A quiet member says
+ * what it was last doing and may be marked ended. Rules the crew proposes (?tab=rules): accept or reject
+ * from here, and where an accepted rule goes. "Show what it did" opens a member's lines, its terminal
+ * command and a way to ask for a new memory reading; those are read only when the fold is opened. No
+ * station name shows outside the fold. No finished builder is read or shown.
  * Raw HTML in a line or a rule is shown as text. Pacing shows as a sentence. At 390 px nothing scrolls
  * sideways. Every state shows only words from words.json (the crew's own words are exempt).
- * An open question about no project shows first, read only, and Home's Answer link scrolls to it
- * (TR-1669).
+ * The page has no questions of its own: Home answers them (TR-1856).
  *
  * Seeds a scratch factory cell (tests/seed-factory-crew.py, invented names), then runs the real daemon
  * on it, serving the built console. The sample states (?sample=<name>, with the sample flag in
@@ -34,7 +34,7 @@ const { checkWords, expectOneCall } = require("./words.cjs");
 const PORT = Number(process.env.TARES_E2E_PORT || 8851);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS_DIR;
-const SAMPLES = ["busy", "fold", "finished", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err"];
+const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err"];
 
 let pass = 0, fail = 0;
 const ck = (label, cond, detail = "") => {
@@ -78,24 +78,44 @@ async function waitFor(url, tries = 100) {
     const overflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     const settle = async (page) => { await page.waitForLoadState("networkidle"); await page.waitForTimeout(150); };
     const member = (page, text) => page.getByTestId("crew-member").filter({ hasText: text });
-    const heads = (page) => page.locator("[data-testid=factory-crew] h2").allInnerTexts().then((a) => a.map((t) => t.trim()));
+    // the section headings, a crew line's own heading left out
+    const heads = (page) => page.locator("[data-testid=factory-crew] h2").evaluateAll((a) => a
+      .filter((e) => !e.parentElement.matches("[data-testid=crew-of-person]")).map((e) => e.textContent.trim()));
     const api = (p, init) => fetch(BASE + p, { headers: { "content-type": "application/json" }, ...init });
 
     const { ctx, page } = await newPage(1440);
 
-    // 1. one read call; the page, in the order of the mock
-    const one = expectOneCall(page, "/api/factory/crew");
+    // 1. two read calls: the tab, and the reader's own crew it opens; the page, in the order of the mock
+    const tab = await (await api("/api/factory/crew")).json();
+    const crewId = tab.crews[0].id;
+    const one = expectOneCall(page, "/api/factory/crew", [`/api/factory/crew/${crewId}`]);
     const detailCalls = [];
-    page.on("request", (r) => { if (/\/api\/crew\//.test(r.url())) detailCalls.push(`${r.method()} ${new URL(r.url()).pathname}${new URL(r.url()).search}`); });
+    const pageCalls = [];
+    page.on("request", (r) => {
+      const u = new URL(r.url());
+      if (/\/api\/crew\//.test(u.pathname)) detailCalls.push(`${r.method()} ${u.pathname}${u.search}`);
+      if (/^\/api\/factory\/crew/.test(u.pathname)) pageCalls.push(u.pathname);
+    });
     await page.goto(`${BASE}/crew`, { waitUntil: "load" });
     await page.getByTestId("crew-builders").waitFor();
     await settle(page);
     await one(ck, "/crew");
+    ck("the Crew tab never reads the rules", !pageCalls.includes("/api/factory/crew/rules"), pageCalls.join(", "));
     ck("the page has its heading", await page.getByRole("heading", { name: "Crew", exact: true }).isVisible());
+    ck("two tabs, Crew the current one, and the Rules tab counts the open ones",
+       (await page.getByTestId("crew-tab-crew").getAttribute("aria-current")) === "page"
+       && /^Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tab-rules").innerText()).trim()),
+       await page.getByTestId("crew-tabs").innerText());
     ck("the sections, in order", JSON.stringify(await heads(page)) === JSON.stringify(["Orchestrator", "Reviewer", "Releaser", "Builders",
-       "Rules the crew proposes", "Standup", "Autonomy", "Claude plan"]), JSON.stringify(await heads(page)));
-    ck("the summary says the crew works and when it was heard", /^Working, last heard \d+ seconds? ago$/.test((await page.getByTestId("crew-summary").innerText()).trim()),
-       await page.getByTestId("crew-summary").innerText());
+       "Standup", "Autonomy", "Claude plan"]), JSON.stringify(await heads(page)));
+    ck("a line says whose crews it shows, and the dropdown is set to the reader's",
+       (await page.getByTestId("crew-person-line").innerText()).trim() === "It shows only your crews."
+       && /Your crews \(1\)/.test(await page.getByTestId("crew-person").innerText()), await page.getByTestId("crew-person-filter").innerText());
+    ck("the crew line says when it was last active", /^Last active /.test((await page.getByTestId("crew-of-person-line").innerText()).trim()),
+       await page.getByTestId("crew-of-person-line").innerText());
+    ck("the opened crew says it works, when it was heard and how many builders are on it",
+       /^Working, last heard \d+ seconds? ago, 3 builders on it$/.test((await page.getByTestId("crew-of-person-summary").innerText()).trim()),
+       await page.getByTestId("crew-of-person-summary").innerText());
     ck("the menu has Crew, and it is the current one",
        (await page.locator('nav[aria-label="Main"] a[aria-current="page"]').allInnerTexts()).map((t) => t.trim()).join() === "Crew");
 
@@ -108,27 +128,24 @@ async function waitFor(url, tries = 100) {
     ck("the releaser is idle for two hours", /Releaser · Idle for 2 hours/.test(await member(page, "Releaser").first().innerText()));
     const groups = await page.getByTestId("crew-builders").evaluate((s) => [...s.querySelectorAll("[data-user-text]")].filter((e) => e.parentElement.className.includes("bg-wash-strong"))
       .map((e) => [e.textContent, e.nextElementSibling.textContent]));
-    ck("builders sit in their projects, each with running and total; the finished project's builder is left out",
-       JSON.stringify(groups) === JSON.stringify([["project-x", "2 running · 3"], ["project-y", "1 running · 1"]]), JSON.stringify(groups));
+    ck("builders sit in their projects, each with how many run; no finished builder",
+       JSON.stringify(groups) === JSON.stringify([["project-x", "2 running"], ["project-y", "1 running"]]), JSON.stringify(groups));
     ck("the count says how many are on the crew now", /3 on the crew now/.test(await page.getByTestId("crew-builders").innerText()));
     const m1 = member(page, "Working on Footer");
-    ck("a working builder with a helper", (await m1.count()) === 1 && /1 helper/.test(await m1.innerText()) && (await m1.getAttribute("data-state")) === "working", await m1.innerText());
+    ck("a working builder with a helper, and what it works on from its own crew's ticket",
+       (await m1.count()) === 1 && /1 helper/.test(await m1.innerText()) && (await m1.getAttribute("data-state")) === "working", await m1.innerText());
     const m2 = member(page, "Waiting for the review of Search box");
     ck("an idle builder says what it waits for", (await m2.count()) === 1 && /Idle for 8 minutes/.test(await m2.innerText()));
-    const mold = page.getByTestId("crew-member").and(page.locator("[data-state=ended]"));
-    const finishedFold = page.getByTestId("crew-finished-fold");
-    ck("an ended builder is hidden behind Show 1 finished", (await mold.count()) === 0 && (await finishedFold.count()) === 1
-       && (await finishedFold.innerText()) === "Show 1 finished" && (await finishedFold.getAttribute("aria-expanded")) === "false", await finishedFold.innerText());
-    await finishedFold.click();
-    ck("the toggle opens it and says Hide 1 finished", (await finishedFold.innerText()) === "Hide 1 finished" && (await finishedFold.getAttribute("aria-expanded")) === "true");
-    ck("an ended builder: finished, no memory, no fold", (await mold.count()) === 1 && /Finished its work\./.test(await mold.innerText())
-       && (await mold.getByTestId("member-fold").count()) === 0 && (await mold.getByTestId("memory-bar").count()) === 0 && /Ended 1 day ago/.test(await mold.innerText()));
-    const xStates = await page.getByTestId("crew-group").first().getByTestId("crew-member").evaluateAll((r) => r.map((x) => x.dataset.state));
-    ck("the finished builder comes after the running ones", JSON.stringify(xStates) === JSON.stringify(["working", "idle", "ended"]), JSON.stringify(xStates));
-    await finishedFold.click();
-    ck("the toggle hides it again", (await mold.count()) === 0 && (await finishedFold.innerText()) === "Show 1 finished");
+    ck("no finished builder is shown, and nothing to unfold one",
+       (await page.getByTestId("crew-member").and(page.locator("[data-state=ended]")).count()) === 0
+       && (await page.getByTestId("crew-finished-fold").count()) === 0 && !/Finished its work\./.test(await page.getByTestId("factory-crew").innerText()));
     const y = member(page, "Not heard from in 2 hours");
-    ck("a builder not heard from for two hours says so", (await y.count()) === 1 && (await y.getAttribute("data-state")) === "not heard" && /Memory 88% full/.test(await y.innerText()));
+    ck("a builder not heard from for two hours says so, and what it was last doing",
+       (await y.count()) === 1 && (await y.getAttribute("data-state")) === "not heard" && /Memory 88% full/.test(await y.innerText())
+       && /Not heard from in 2 hours, last seen working/.test(await y.innerText()), await y.innerText());
+    ck("a quiet member has Mark as ended, and the members heard from have none",
+       (await y.getByTestId("member-end").count()) === 1 && (await page.getByTestId("member-end").count()) === 1
+       && (await page.getByTestId("crew-end").count()) === 0);
     const bars = await page.getByTestId("memory-bar").evaluateAll((b) => b.map((x) => [x.getAttribute("aria-valuenow"), x.className.includes("--warn") ? "warn" : x.className.includes("bg-foreground") ? "ink" : "?"]));
     ck("every memory bar is ink, amber stays for action (TR-1273)", JSON.stringify(bars) === JSON.stringify([["82", "ink"], ["41", "ink"], ["58", "ink"], ["63", "ink"], ["88", "ink"]]), JSON.stringify(bars));
     const loud = await page.getByTestId("memory-bar").evaluateAll((b) => b.map((x) => x.nextElementSibling?.className.includes("text-foreground") ? "ink" : "muted"));
@@ -150,14 +167,29 @@ async function waitFor(url, tries = 100) {
     ck("pace and grants are not set here: no switch, no pace control, no pacing banner", (await page.getByRole("switch").count()) === 0
        && (await page.getByRole("checkbox").count()) === 0 && (await page.getByText(/^pace\b/i).count()) === 0 && (await page.getByTestId("crew-pacing").count()) === 0);
 
-    // 4. rules: markup is text; reject one, accept the other
+    // 4. the Rules tab: its own read only; where accepted rules go; markup is text; reject one, accept the other
+    pageCalls.length = 0;
+    await page.getByTestId("crew-tab-rules").click();
+    await page.getByTestId("crew-rules").waitFor();
+    await settle(page);
+    ck("the Rules tab is in the address and reads only the rules",
+       new URL(page.url()).search === "?tab=rules" && JSON.stringify([...new Set(pageCalls)]) === JSON.stringify(["/api/factory/crew/rules"]),
+       `${page.url()} ${pageCalls.join(", ")}`);
     const rules = page.getByTestId("crew-rule");
-    ck("two rules the reviewer proposes", (await rules.count()) === 2 && /^Rules the crew proposes\s*2$/m.test(await page.getByTestId("crew-rules").innerText()), `${await rules.count()}`);
+    ck("two rules the reviewer proposes, counted on the tab", (await rules.count()) === 2
+       && /^Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tab-rules").innerText()).trim()), `${await rules.count()}`);
+    const where = page.getByTestId("crew-rules-where");
+    ck("a line says where accepted rules go, and links the crew's rules in Docs and memory",
+       /^Accepted rules are added to the crew's rules in Docs and memory\. A rule for one project goes to that project's AGENTS\.md, under the project's Docs and memory\.$/.test((await where.innerText()).trim())
+       && /^\/docs(\?doc=.+)?$/.test(await page.getByTestId("crew-rules-link").getAttribute("href")), await where.innerText());
     const markup = rules.filter({ hasText: "on a red check" });
     ck("markup in a rule shows as text", /<i>on a red check<\/i>/.test(await markup.innerText()) && (await markup.locator("i").count()) === 0);
     ck("each rule says where it goes and when (TR-1223)", /For (every project|\S+) · .*6 hours ago/.test(await markup.innerText()), await markup.innerText());
-    await checkWords(page, ck, "live");
-    await shot(page, "live-1440.png");
+    const forY = rules.filter({ hasText: "missing tests" }).getByRole("link", { name: "For project-y" });
+    ck("a rule for one project links that project's Docs and memory", (await forY.getAttribute("href")) === `/projects/${ids["project-y"]}/docs`,
+       await rules.filter({ hasText: "missing tests" }).innerText());
+    await checkWords(page, ck, "live rules");
+    await shot(page, "live-rules-1440.png");
     const rejected = page.waitForResponse((r) => /\/api\/rule-proposals\/.+\/reject$/.test(r.url()) && r.request().method() === "POST");
     await markup.getByRole("button", { name: "Reject" }).click();
     ck("Reject is one POST that answers 200", (await rejected).status() === 200);
@@ -168,6 +200,11 @@ async function waitFor(url, tries = 100) {
     ck("Accept is one POST that answers 200", (await accepted).status() === 200);
     await settle(page);
     ck("no rules are left, and it says so", /No rules are proposed\./.test(await page.getByTestId("crew-rules").innerText()) && (await rules.count()) === 0);
+    await page.getByTestId("crew-tab-crew").click();
+    await page.getByTestId("crew-builders").waitFor();
+    await settle(page);
+    await checkWords(page, ck, "live");
+    await shot(page, "live-1440.png");
 
     // 5. the fold
     const fold = m1.getByTestId("member-fold");
@@ -318,27 +355,7 @@ async function waitFor(url, tries = 100) {
         const text = await p.getByTestId("factory-crew").innerText();
         if (name === "load") ck(`${tag}: it is the loading state, no crew`, (await p.getByTestId("crew-member").count()) === 0 && (await p.getByTestId("crew-loading").isVisible()));
         if (name === "err") ck(`${tag}: it says the crew did not load and offers Retry`, /The crew did not load\./.test(text) && (await p.getByRole("button", { name: "Retry" }).count()) === 1 && (await p.getByTestId("crew-member").count()) === 0, text);
-        if (name === "busy") ck(`${tag}: 6 members shown, the 2 finished ones folded, no Releaser`, (await p.getByTestId("crew-member").count()) === 6 && !/Releaser/.test(text), `${await p.getByTestId("crew-member").count()}`);
-        if (name === "finished") {
-          const g = p.getByTestId("crew-group");
-          const heads2 = await g.evaluateAll((a) => a.map((e) => e.firstElementChild.lastElementChild.textContent));
-          ck(`${tag}: the headers read running and total`, JSON.stringify(heads2) === JSON.stringify(["2 running · 19", "0 running · 2", "1 running · 1"]), JSON.stringify(heads2));
-          const states = () => g.first().getByTestId("crew-member").evaluateAll((r) => r.map((x) => x.dataset.state));
-          ck(`${tag}: the two running ones are the only rows, the quiet one among them`, JSON.stringify(await states()) === JSON.stringify(["working", "not heard"]), JSON.stringify(await states()));
-          const folds = p.getByTestId("crew-finished-fold");
-          ck(`${tag}: a toggle where something finished, and none where nothing did`, JSON.stringify(await folds.allInnerTexts()) === JSON.stringify(["Show 17 finished", "Show 2 finished"]), JSON.stringify(await folds.allInnerTexts()));
-          await checkWords(p, ck, `${tag} closed`);
-          await shot(p, `crew-finished-closed-${width}.png`);
-          await folds.first().click();
-          const open = await states();
-          ck(`${tag}: open, every finished one is reachable under the running ones`, open.length === 19 && open[0] === "working" && open[1] === "not heard" && open.slice(2).every((s) => s === "ended"), JSON.stringify(open));
-          ck(`${tag}: open, the toggle says Hide and the other group stays closed`, JSON.stringify(await folds.allInnerTexts()) === JSON.stringify(["Hide 17 finished", "Show 2 finished"]), JSON.stringify(await folds.allInnerTexts()));
-          ck(`${tag}: open, no sideways scroll`, (await overflow(p)) <= 0, `${await overflow(p)}px`);
-          if (width === 390) {
-            const box = await folds.first().boundingBox();
-            ck(`${tag}: the toggle is a row wide and easy to tap`, box.height >= 36 && box.width > 300, JSON.stringify(box));
-          }
-        }
+        if (name === "busy") ck(`${tag}: 6 members shown, no finished one, no Releaser`, (await p.getByTestId("crew-member").count()) === 6 && !/Releaser/.test(text), `${await p.getByTestId("crew-member").count()}`);
         if (name === "fold") {
           await p.getByTestId("member-fold").nth(3).click();
           await p.getByTestId("member-conversation").waitFor();
@@ -483,45 +500,44 @@ async function waitFor(url, tries = 100) {
         }
         if (name === "l3") ck(`${tag}: a Releaser, a reviewer waiting for you, and the L3 words`, /Releaser/.test(text) && /Waiting for you/.test(text) && /You approve each merge\./.test(text), text);
         if (name === "pace") ck(`${tag}: the pacing banner and no switch`, (await p.getByTestId("crew-pacing").isVisible()) && (await p.getByRole("switch").count()) === 0);
-        if (name === "quiet") ck(`${tag}: everybody is not heard from, with no standup yet`, (await p.getByTestId("crew-member").and(p.locator("[data-state='not heard']")).count()) === 4 && /Nothing moved in the last day\./.test(text), text);
-        if (name === "none") ck(`${tag}: not started, how to start it, no other section`, /The crew is not started\./.test(text) && (await p.getByTestId("crew-not-started").locator("code").innerText()) === "tares factory crew up"
-           && JSON.stringify(await heads(p)) === JSON.stringify(["Orchestrator", "Autonomy"]) && (await p.getByTestId("crew-member").count()) === 0, JSON.stringify(await heads(p)));
-        if (name === "busy") {
-          const metas = await p.getByTestId("crew-rule-meta").allInnerTexts();
-          ck(`${tag}: each rule says where it goes and the tickets it came back in (TR-1223)`,
-             /^For project-x · came back in 3 tickets \(project-x T3, project-x T5, project-x T9\), 2 days ago$/.test(metas[0] || "")
-             && /^For every project · came back in 6 tickets \(.* and 2 more\), 6 hours ago$/.test(metas[1] || ""), JSON.stringify(metas));
+        if (name === "quiet") {
+          ck(`${tag}: everybody is not heard from and says what it last did, with no standup yet`,
+             (await p.getByTestId("crew-member").and(p.locator("[data-state='not heard']")).count()) === 4 && /Nothing moved in the last day\./.test(text)
+             && /^Not heard from in 2 hours, last seen working, 2 builders on it$/.test((await p.getByTestId("crew-of-person-summary").innerText()).trim()), text);
+          ck(`${tag}: the crew may be marked ended, and each quiet member too`,
+             (await p.getByTestId("crew-end").count()) === 1 && (await p.getByTestId("member-end").count()) === 4);
         }
+        if (name === "none") ck(`${tag}: not started, how to start it, no other section`, /The crew is not started\./.test(text) && (await p.getByTestId("crew-not-started").locator("code").innerText()) === "tares factory crew up"
+           && JSON.stringify(await heads(p)) === JSON.stringify(["Autonomy"]) && (await p.getByTestId("crew-member").count()) === 0
+           && (await p.getByTestId("crew-person-filter").count()) === 0, JSON.stringify(await heads(p)));
         if (name === "team") {
           const crews = p.getByTestId("crew-of-person");
-          ck(`${tag}: one section per person's crew, the caller's first, each with its own state (TR-1223)`,
-             (await crews.count()) === 2 && /^Ashish \(you\)/.test(await crews.nth(0).locator("h2").first().innerText())
-             && /^Adam/.test(await crews.nth(1).locator("h2").first().innerText())
-             && /Working/.test(await crews.nth(0).getByTestId("crew-of-person-summary").innerText())
-             && /^Not running/.test(await crews.nth(1).getByTestId("crew-of-person-summary").innerText())
-             && (await p.getByTestId("crew-summary").count()) === 0);
-          ck(`${tag}: a crew's own name shows next to its person, and an ended crew is put away`,
-             /, crew ashish-mbp/.test(await crews.nth(0).locator("h2").first().innerText())
-             && (await p.getByTestId("crew-ended-toggle").innerText()) === "Show 1 ended crew");
+          ck(`${tag}: every crew, with the dropdown on All crews and its line (TR-1856)`,
+             (await p.getByTestId("crew-person-line").innerText()).trim() === "Every crew on the cell."
+             && /All crews \(3\)/.test(await p.getByTestId("crew-person").innerText()));
+          ck(`${tag}: the running crew is a line of its own, the reader's, with its machine and when it was last active`,
+             (await crews.count()) === 1 && /^Ashish \(you\), crew ashish-mbp on ashish-mbp/.test(await crews.nth(0).locator("h2").first().innerText())
+             && /^Last active /.test(await crews.nth(0).getByTestId("crew-of-person-line").innerText())
+             && (await p.getByTestId("crew-ended-toggle").innerText()) === "Show 2 ended crews");
           await p.getByTestId("crew-ended-toggle").click();
-          ck(`${tag}: Show 1 ended crew shows it, folded, with when it was last heard and its unknown machine`,
-             (await crews.count()) === 3 && /Ended, last heard 2 days ago/.test(await crews.nth(2).innerText())
+          ck(`${tag}: Show 2 ended crews shows them, folded, with when each was last active and an unknown machine`,
+             (await crews.count()) === 3 && /Last active 1 hour ago/.test(await crews.nth(1).innerText())
              && /on an unknown machine/.test(await crews.nth(2).locator("h2").first().innerText())
-             && (await crews.nth(2).getByTestId("crew-of-person-body").count()) === 0);
-          await p.getByTestId("crew-ended-toggle").click();
-          ck(`${tag}: the caller's crew starts open, the others folded, each still saying how it runs`,
+             && (await crews.nth(1).getByTestId("crew-of-person-body").count()) === 0 && (await crews.nth(2).getByTestId("crew-of-person-body").count()) === 0);
+          ck(`${tag}: the reader's running crew starts open, with how it runs and its builders`,
              (await crews.nth(0).getByTestId("crew-of-person-body").count()) === 1
-             && (await crews.nth(1).getByTestId("crew-of-person-body").count()) === 0
-             && /Not running, no builder on it/.test(await crews.nth(1).getByTestId("crew-of-person-summary").innerText())
              && /3 builders on it/.test(await crews.nth(0).getByTestId("crew-of-person-summary").innerText()));
           await crews.nth(1).getByTestId("crew-of-person-toggle").click();
-          ck(`${tag}: opening a folded crew shows only its own members`, /Finished its work\./.test(await crews.nth(1).innerText())
+          await crews.nth(1).getByTestId("crew-of-person-summary").waitFor();
+          ck(`${tag}: opening a folded crew reads and shows only its own members`, /Finished its work\./.test(await crews.nth(1).innerText())
              && !/Finished its work\./.test(await crews.nth(0).innerText())
+             && /^Not running, no builder on it$/.test((await crews.nth(1).getByTestId("crew-of-person-summary").innerText()).trim())
              && (await crews.nth(1).getByTestId("crew-of-person-toggle").getAttribute("aria-expanded")) === "true");
           await crews.nth(0).getByTestId("crew-of-person-toggle").click();
-          ck(`${tag}: the caller's own crew folds too`, (await crews.nth(0).getByTestId("crew-of-person-body").count()) === 0);
+          ck(`${tag}: the reader's own crew folds too`, (await crews.nth(0).getByTestId("crew-of-person-body").count()) === 0);
           await p.reload({ waitUntil: "load" });
           await p.getByTestId("crew-of-person").first().waitFor();
+          await p.getByTestId("crew-ended-toggle").click();
           ck(`${tag}: the folds are kept in this browser after a reload`,
              (await p.getByTestId("crew-of-person").nth(0).getByTestId("crew-of-person-body").count()) === 0
              && (await p.getByTestId("crew-of-person").nth(1).getByTestId("crew-of-person-body").count()) === 1);
@@ -535,97 +551,52 @@ async function waitFor(url, tries = 100) {
         await c.close();
       }
     }
-    // a sample rule is taken off the page (the sample has no cell to write to)
+    // a sample rule is taken off the page (the sample has no cell to write to); each rule says where it goes
     {
       const { ctx: c, page: p } = await newPage(1440, true);
-      await p.goto(`${BASE}/crew?sample=busy`, { waitUntil: "load" });
+      await p.goto(`${BASE}/crew?sample=busy&tab=rules`, { waitUntil: "load" });
       await p.getByTestId("crew-rules").waitFor();
+      const metas = await p.getByTestId("crew-rule-meta").allInnerTexts();
+      ck("sample: each rule says where it goes and the tickets it came back in (TR-1223)",
+         /^For project-x · came back in 3 tickets \(project-x T3, project-x T5, project-x T9\), 2 days ago$/.test(metas[0] || "")
+         && /^For every project · came back in 6 tickets \(.* and 2 more\), 6 hours ago$/.test(metas[1] || ""), JSON.stringify(metas));
+      await checkWords(p, ck, "sample rules");
+      await shot(p, "crew-rules-1440.png");
       await p.getByTestId("crew-rule").first().getByRole("button", { name: "Reject" }).click();
       await settle(p);
       ck("sample: Reject takes the rule off the page", (await p.getByTestId("crew-rule").count()) === 1);
       await c.close();
     }
 
-    // 11. a question about no project (TR-1669): the page has it, read only, and Home's Answer lands
-    // on it. Eight older rows sit above it, so landing on it takes a scroll.
+    // 11. whose crews: the dropdown, in the address; no questions of its own; Mark as ended
     {
       const { ctx: c, page: p } = await newPage(1440);
       await p.goto(`${BASE}/crew`, { waitUntil: "load" });
       await p.getByTestId("crew-builders").waitFor();
-      ck("no question waits: the page has no section for one", (await p.getByTestId("crew-questions").count()) === 0
-         && (await heads(p))[0] === "Orchestrator", JSON.stringify(await heads(p)));
-      const file = async (body) => {
-        const r = await api("/api/desk", { method: "POST", body: JSON.stringify({ recommendation: "yes", why: "it is short", ...body }) });
-        const out = await r.json();
-        if (!out.label) throw new Error(`desk row not filed: ${r.status} ${JSON.stringify(out)}`);
-        return out.label;
-      };
-      const older = [await file({ question: "May the reviewer read pull requests?", station: "crew-reviewer", command: "gh pr view 12 --json state" })];
-      // the cell keeps a question on one line: long ones make the rows tall
-      const long = "It has to stay where the next reader looks, and the crew needs the place before it writes. ".repeat(3).trim();
-      for (let n = 1; n <= 7; n++) older.push(await file({ question: `Where does note ${n} go? ${long}` }));
-      const question = `Which region for every project? ${long} This is the last sentence of the question.`;
-      const asked = await file({ question });
-
-      // where the asked row sits: in the window, under the top bar, and drawn on top at its corner
-      const landed = (pg) => pg.evaluate((id) => {
-        const row = document.getElementById(id);
-        const r = row.getBoundingClientRect();
-        return { top: r.top, bottom: r.bottom, height: window.innerHeight, scrolled: window.scrollY,
-                 fromStart: r.top + window.scrollY, onTop: row.contains(document.elementFromPoint(r.left + 20, r.top + 4)) };
-      }, `desk-${asked}`);
-      const good = (b) => b.scrolled > 0 && b.fromStart > b.height && b.top >= 0 && b.bottom <= b.height && b.onTop;
-      const target = (pg) => pg.locator(`#desk-${asked}`);
-
-      // the daemon keeps Home for a few seconds: wait until the kept copy asks the new row
-      for (let t = 0; t < 40; t++) {
-        const h = await (await api("/api/home")).json();
-        if ((h.waiting_for_you || []).some((i) => i.id === `question:${asked}`)) break;
-        await new Promise((ok) => setTimeout(ok, 250));
-      }
-      await p.goto(`${BASE}/`, { waitUntil: "load" });
-      await p.getByTestId("home-headline").waitFor();
-      await settle(p);
-      const answer = p.locator(`a[href="/crew#desk-${asked}"]`);
-      const more = p.getByRole("button", { name: /^\d+ more$/ });
-      if (!(await answer.count()) && (await more.count())) await more.click();
-      ck("Home asks it with an Answer link to the Crew page", (await answer.count()) === 1 && (await answer.innerText()).trim() === "Answer",
-         `${await answer.count()} ${JSON.stringify(await p.locator("a[href*='#desk-']").evaluateAll((a) => a.map((e) => e.getAttribute("href"))))}`);
-      await answer.click();
-      await target(p).waitFor();
-      await settle(p);
-      ck("following Home's Answer lands on the question, in view and clear of the top bar",
-         new URL(p.url()).pathname === "/crew" && good(await landed(p)), `${p.url()} ${JSON.stringify(await landed(p))}`);
-      const rows = p.getByTestId("crew-question");
-      const ids2 = await rows.evaluateAll((a) => a.map((e) => e.id));
-      ck("the rows are the open ones, oldest first", JSON.stringify(ids2) === JSON.stringify([...older, asked].map((l) => `desk-${l}`)), JSON.stringify(ids2));
-      const text = await target(p).innerText();
-      ck("a row is the full text, its label and its age",
-         text.startsWith(`${question}\n`)
-         && new RegExp(`${asked} · Asked (just now|\\d+ minutes? ago)$`).test(text.trim()), JSON.stringify(text));
-      const section = p.getByTestId("crew-questions");
-      ck("read only: no button, field or link, and no command of a permission request",
-         (await section.locator("button, input, textarea, select, a").count()) === 0
-         && !/gh pr view/.test(await p.getByTestId("factory-crew").innerText()), await section.innerText());
-      ck("the section comes first, with its count", (await heads(p))[0] === "Questions for you"
-         && /^Questions for you\s*9$/m.test(await section.innerText()), JSON.stringify(await heads(p)));
-      await checkWords(p, ck, "live questions");
-      await shot(p, "live-questions-1440.png");
-      await p.evaluate(() => window.scrollTo(0, 0));
-      await p.waitForResponse((r) => /\/api\/factory\/crew$/.test(r.url()), { timeout: 15000 });
-      await p.waitForTimeout(500);
-      ck("the next read does not scroll the reader back", (await p.evaluate(() => window.scrollY)) === 0);
+      await p.getByTestId("crew-person").click();
+      await p.getByRole("option", { name: "All crews (1)" }).click();
+      await p.waitForURL(/\?person=all$/);
+      await p.getByTestId("crew-builders").waitFor();
+      ck("choosing All crews puts it in the address, and the line says so",
+         (await p.getByTestId("crew-person-line").innerText()).trim() === "Every crew on the cell.");
+      await p.reload({ waitUntil: "load" });
+      await p.getByTestId("crew-person-line").waitFor();
+      ck("the choice survives a reload", (await p.getByTestId("crew-person-line").innerText()).trim() === "Every crew on the cell."
+         && /All crews \(1\)/.test(await p.getByTestId("crew-person").innerText()));
+      await p.goto(`${BASE}/crew#desk-D1`, { waitUntil: "load" });
+      await p.getByTestId("crew-builders").waitFor();
+      ck("the page has no questions of its own, and an old #desk- link opens it with nothing to scroll to",
+         (await p.getByTestId("crew-questions").count()) === 0 && (await p.evaluate(() => window.scrollY)) === 0);
+      const quiet = member(p, "Not heard from in 2 hours");
+      const ended = p.waitForResponse((r) => /\/api\/crew\/project-y-build-m1\/end\?crew=[^&]+$/.test(r.url()) && r.request().method() === "POST");
+      await quiet.getByTestId("member-end").click();
+      ck("Mark as ended is one POST to the station's end route that answers 200", (await ended).status() === 200);
+      await p.waitForFunction(() => !/Not heard from in 2 hours/.test(document.querySelector("[data-testid=crew-builders]")?.textContent || ""));
+      ck("the builder it ended leaves the crew: no finished builder is shown",
+         /2 on the crew now/.test(await p.getByTestId("crew-builders").innerText()) && (await p.getByTestId("member-end").count()) === 0,
+         await p.getByTestId("crew-builders").innerText());
+      await checkWords(p, ck, "live after Mark as ended");
       await c.close();
-
-      for (const width of [1440, 390]) {
-        const { ctx: c2, page: p2 } = await newPage(width);
-        await p2.goto(`${BASE}/crew#desk-${asked}`, { waitUntil: "load" });
-        await target(p2).waitFor();
-        await settle(p2);
-        ck(`${width}: the address alone lands on the question once the page has its data`, good(await landed(p2)), JSON.stringify(await landed(p2)));
-        ck(`${width}: with questions the page does not scroll sideways`, (await overflow(p2)) <= 0, `${await overflow(p2)}px`);
-        await c2.close();
-      }
     }
   } finally {
     if (browser) await browser.close();

@@ -14,7 +14,7 @@
   "src/components/WorkspaceSwitcher.tsx": 2,
   "src/editions/factory/BrainAsk.tsx": 1,
   "src/editions/factory/CrewConversation.tsx": 10,
-  "src/editions/factory/FactoryCrew.tsx": 5,
+  "src/editions/factory/FactoryCrew.tsx": 4,
   "src/editions/factory/FactoryDocs.tsx": 3,
   "src/editions/factory/FactoryHome.tsx": 2,
   "src/editions/factory/FactoryMergeQueue.tsx": 2,

@@ -1,14 +1,18 @@
 # Tares enterprise licence, see ee/LICENSE
-"""The Crew page shows every crew on the cell, under the person it belongs to (TR-1223).
+"""The Crew page shows the crews of one person, or all of them, and opens each crew on its own (TR-1223, TR-1856).
 
 Two people, each with a crew whose stations are called the same (crew-orchestrator, crew-reviewer, a
-builder): Ashish's orchestrator is working, Adam's ended an hour ago. Before TR-1223 the page took the
-first orchestrator of any crew, so Ashish saw "Not running". Now:
+builder proj-build-m1): Ashish's orchestrator is working, Adam's crew ended an hour ago but for a builder
+that went quiet. Now:
 
-  - `crews` has one entry per crew, the caller's own first, then by person name;
-  - each crew has its own summary, orchestrator, reviewer and builders, none from the other crew;
-  - the top-level summary and members are the caller's own crew's;
-  - each member names its crew, and the detail call with that crew opens that crew's station;
+  - the page opens on the caller's crews; the dropdown lists "your crews", then every other person with a
+    crew, and all crews counts them all; `?person=<id>` and `?person=all` choose;
+  - a crew line comes from the crews table: its name, machine and when it was last active; a crew whose
+    stations all ended is marked ended;
+  - an opened crew has only its own members, each member names its crew, and the detail call with that
+    crew opens that crew's station;
+  - two crews with a builder of the same name each show only the ticket their own builder holds;
+  - a quiet member may be marked ended by its crew's person or an admin, nobody else;
   - a person with two machines has two crews, and only then is the machine shown.
 
 Run: .venv/bin/python ee/tests/test_crew_page_by_person.py
@@ -83,69 +87,138 @@ async def main():
                                           headers=h or root)
     nd_h = {"Content-Type": "application/x-ndjson"}
     async with app.router.lifespan_context(app):
+        store = app.state.store
         async with mk() as cx:
             keys, pid = {}, {}
-            for who, name in (("ashish", "Ashish"), ("adam", "Adam")):
-                r = await cx.post("/api/keys", json={"name": f"{who}-laptop", "scopes": ["admin", "ingest", "read"],
+            for who, name, scopes in (("ashish", "Ashish", ["admin", "ingest", "read"]),
+                                      ("adam", "Adam", ["ingest", "read"]), ("bo", "Bo", ["read"])):
+                r = await cx.post("/api/keys", json={"name": f"{who}-laptop", "scopes": scopes,
                                                      "person": {"email": f"{who}@example.com", "name": name}})
                 keys[who] = {"Authorization": f"Bearer {r.json()['secret']}"}
                 pid[who] = r.json()["person"]["id"]
+            # the key Adam's crew runs with (an orchestrator's assign is an admin write)
+            r = await cx.post("/api/keys", json={"name": "adam-crew", "scopes": ["admin", "ingest", "read"],
+                                                 "person": {"email": "adam@example.com", "name": "Adam"}})
+            keys["adam-crew"] = {"Authorization": f"Bearer {r.json()['secret']}"}
+            uid = (await cx.post("/api/projects", json={"name": "proj", "goal": "Build it",
+                                                        "kind": "software_factory"})).json()["id"]
+            for title in ("Ashish's ticket", "Adam's ticket"):
+                r = await cx.post(f"/api/projects/{uid}/tickets", json={"title": title})
+                assert r.status_code < 300, r.text
 
         async def push(who, lines):
             async with mk(keys[who]) as cx:
                 r = await cx.post("/ingest/claude_code", content=nd(lines), headers=nd_h)
                 ck(f"{who}'s lines are taken in", r.status_code < 300, r.text)
 
+        async def get(who, path, **params):
+            async with mk(keys[who]) as cx:
+                r = await cx.get(path, params=params)
+                assert r.status_code == 200, (path, r.text)
+                return r.json()
+
         await push("ashish", [st_line("a-o", "crew-orchestrator", "orchestrator", "ashish-mbp", ago=50),
                               say("a-o", "crew-orchestrator", "handing out work", 1), state("a-o", "working", 1),
                               st_line("a-r", "crew-reviewer", "reviewer", "ashish-mbp", ago=50),
-                              say("a-r", "crew-reviewer", "reviewing", 3), state("a-r", "idle", 3),
-                              st_line("a-b", "proj-build-m1", "builder", "ashish-mbp", "crew-orchestrator", ago=20),
-                              say("a-b", "proj-build-m1", "building", 2), state("a-b", "working", 2)])
+                              say("a-r", "crew-reviewer", "reviewing", 3), state("a-r", "idle", 3)])
         await push("adam", [st_line("d-o", "crew-orchestrator", "orchestrator", "adam-mbp", ago=120),
                             say("d-o", "crew-orchestrator", "done for today", 60), state("d-o", "ended", 60),
                             st_line("d-r", "crew-reviewer", "reviewer", "adam-mbp", ago=120),
                             say("d-r", "crew-reviewer", "done", 60), state("d-r", "ended", 60)])
+        # each orchestrator assigns its ticket to its builder, which has not started yet: the builders share a name
+        for who, machine, ref in (("ashish", "ashish-mbp", "T1"), ("adam-crew", "adam-mbp", "T2")):
+            hdr = {**keys[who], "X-Tares-Station": "crew-orchestrator", "X-Tares-Role": "orchestrator",
+                   "X-Tares-Crew": "crew", "X-Tares-Machine": machine}
+            async with mk(hdr) as cx:
+                r = await cx.post(f"/api/projects/{uid}/tickets/{ref}/assign", json={"holder": "proj-build-m1"})
+                ck(f"{who}'s orchestrator assigns {ref}", r.status_code == 200, r.text)
+        await push("ashish", [st_line("a-b", "proj-build-m1", "builder", "ashish-mbp", "crew-orchestrator", ago=20),
+                              say("a-b", "proj-build-m1", "building", 2), state("a-b", "working", 2)])
+        await push("adam", [st_line("d-b", "proj-build-m1", "builder", "adam-mbp", "crew-orchestrator", ago=200),
+                            say("d-b", "proj-build-m1", "building", 180), state("d-b", "working", 180)])
+        for ref, sh in (("T1", "proj-build-m1"), ("T2", "proj-build-m1")):
+            async with mk() as cx:
+                r = await cx.post(f"/api/projects/{uid}/tickets/{ref}/stage", json={"stage": "doing"},
+                                  headers={"X-Tares-Station": sh, "X-Tares-Role": "builder"})
+                ck(f"{ref} is in the work", r.status_code == 200, r.text)
+        held = {t["id"]: t for t in (store.tickets_held_in(c["id"], ["a-b", "d-b"]) for c in store.list_crews())
+                for t in t}
+        ck("each ticket names the crew and the session of the builder that holds it",
+           sorted(t["holder_session"] for t in held.values()) == ["a-b", "d-b"], held)
 
-        async with mk(keys["ashish"]) as cx:
-            page = (await cx.get("/api/factory/crew")).json()
-        crews = page.get("crews") or []
-        ck("one crew per person, the caller's own first",
-           [c["person"]["name"] for c in crews] == ["Ashish", "Adam"] and crews[0]["mine"] and not crews[1]["mine"],
-           [(c["person"]["name"], c["mine"]) for c in crews])
-        mine, theirs = crews[0], crews[1]
+        page = await get("ashish", "/api/factory/crew")
+        ck("the page opens on the caller's crews", page["person"] == pid["ashish"]
+           and [c["person"]["name"] for c in page["crews"]] == ["Ashish"] and page["crews"][0]["mine"], page["crews"])
+        ck("the dropdown: your crews, then every other person with a crew; a person with none is not listed",
+           [(x["id"], x["name"], x["crews"], x["you"]) for x in page["people"]]
+           == [(pid["ashish"], None, 1, True), (pid["adam"], "Adam", 1, False)] and page["crews_total"] == 2,
+           page["people"])
+        line = page["crews"][0]
+        ck("a crew line is the crews table's: its name, machine and when it was last active, nothing more",
+           set(line) == {"id", "person", "machine", "name", "mine", "machine_shown", "ended", "last_active",
+                         "last_seen"} and line["machine"] == "ashish-mbp" and line["last_active"].startswith("Last active"),
+           line)
+        every = await get("ashish", "/api/factory/crew", person="all")
+        ck("all crews: every crew, the running ones first, Adam's not ended while his builder is quiet",
+           every["person"] == "all" and [c["person"]["name"] for c in every["crews"]] == ["Ashish", "Adam"]
+           and not any(c["ended"] for c in every["crews"]), every["crews"])
+        adams = await get("ashish", "/api/factory/crew", person=pid["adam"])
+        ck("choosing a person shows only that person's crews",
+           adams["person"] == pid["adam"] and [c["person"]["name"] for c in adams["crews"]] == ["Adam"], adams["crews"])
+        mine_id, theirs_id = line["id"], adams["crews"][0]["id"]
+        mine = await get("ashish", f"/api/factory/crew/{mine_id}")
+        theirs = await get("ashish", f"/api/factory/crew/{theirs_id}")
         ck("Ashish's crew runs: its own orchestrator is working",
            mine["summary"].startswith("Working") and mine["talk_to"]["state"] == "working", mine["summary"])
         ck("Adam's crew is not running: its own orchestrator ended",
            theirs["summary"] == "Not running" and theirs["talk_to"]["state"] == "ended", theirs["summary"])
-        ck("the top of the page is the caller's crew, not the first one found",
-           page["summary"] == mine["summary"] and page["talk_to"]["crew"] == mine["id"], page["summary"])
         ck("each crew has only its own members",
-           mine["reviewer"]["crew"] == mine["id"] and theirs["reviewer"]["crew"] == theirs["id"]
-           and [b["station"] for g in mine["builders"] for b in g["members"]] == ["proj-build-m1"]
-           and theirs["builders"] == [], (mine["builders"], theirs["builders"]))
-        ck("the machine is not shown while each person has one crew",
-           not mine["machine_shown"] and not theirs["machine_shown"] and mine["machine"] == "ashish-mbp")
-
+           mine["reviewer"]["crew"] == mine_id and theirs["reviewer"]["crew"] == theirs_id
+           and mine["talk_to"]["crew"] == mine_id, (mine["reviewer"], theirs["reviewer"]))
+        mb = [b for g in mine["builders"] for b in g["members"]]
+        tb = [b for g in theirs["builders"] for b in g["members"]]
+        ck("two builders of the same name each say they work on their own crew's ticket",
+           [b["doing"] for b in mb] == ["Working on Ashish's ticket"] and [b["doing"] for b in tb] == [
+               "Builds the tickets of its project."] and tb[0]["state"] == "not heard", (mb, tb))
+        ck("a quiet member says what it was last doing", tb[0]["state_text"].endswith(", last seen working"), tb)
+        ck("an admin may mark another person's quiet member ended, and its crew, whose members are all quiet",
+           tb[0]["can_end"] is True and theirs["all_quiet"] is True and theirs["can_end"] is True
+           and theirs["to_end"] == ["proj-build-m1"], theirs)
+        as_adam = await get("adam", f"/api/factory/crew/{theirs_id}")
+        as_bo = await get("bo", f"/api/factory/crew/{theirs_id}")
+        ck("the crew's own person may too, and anyone else sees the quiet state with no button",
+           [b["can_end"] for g in as_adam["builders"] for b in g["members"]] == [True] and as_adam["can_end"]
+           and [b["can_end"] for g in as_bo["builders"] for b in g["members"]] == [False]
+           and as_bo["can_end"] is False and as_bo["to_end"] == []
+           and [b["state"] for g in as_bo["builders"] for b in g["members"]] == ["not heard"], as_bo)
+        async with mk(keys["bo"]) as cx:
+            r = await cx.post("/api/crew/proj-build-m1/end", params={"crew": theirs_id})
+        ck("and the route refuses them", r.status_code == 403, r.text)
         async with mk(keys["adam"]) as cx:
-            as_adam = (await cx.get("/api/factory/crew")).json()
-        ck("Adam sees the same crews, his own first",
-           [c["person"]["name"] for c in as_adam["crews"]] == ["Adam", "Ashish"]
-           and as_adam["summary"] == "Not running", [c["person"]["name"] for c in as_adam["crews"]])
+            r = await cx.post("/api/crew/proj-build-m1/end", params={"crew": theirs_id}, json={"reason": "marked ended"})
+        ck("Adam marks his quiet builder ended", r.status_code == 200, r.text)
+        every = await get("ashish", "/api/factory/crew", person="all")
+        ck("his crew is ended at once, and goes after the running ones",
+           [(c["person"]["name"], c["ended"]) for c in every["crews"]] == [("Ashish", False), ("Adam", True)],
+           every["crews"])
+        page = await get("adam", "/api/factory/crew")
+        ck("Adam's page opens on his own crews, and lists Ashish as another person",
+           page["person"] == pid["adam"] and [c["person"]["name"] for c in page["crews"]] == ["Adam"]
+           and [x["name"] for x in page["people"]] == [None, "Ashish"], page["people"])
 
-        async with mk(keys["ashish"]) as cx:
-            d = (await cx.get("/api/crew/crew-orchestrator", params={"crew": theirs["id"]})).json()
+        d = await get("ashish", "/api/crew/crew-orchestrator", crew=theirs_id)
         ck("the detail call with a member's crew opens that crew's station",
-           d["crew_id"] == theirs["id"] and d["session"] == "d-o", (d.get("crew_id"), d.get("session")))
+           d["crew_id"] == theirs_id and d["session"] == "d-o", (d.get("crew_id"), d.get("session")))
 
         await push("ashish", [st_line("a2-o", "crew-orchestrator", "orchestrator", "ashish-studio", ago=10),
                               say("a2-o", "crew-orchestrator", "second machine", 1), state("a2-o", "working", 1)])
-        async with mk(keys["ashish"]) as cx:
-            page = (await cx.get("/api/factory/crew")).json()
+        page = await get("ashish", "/api/factory/crew", person="all")
         rows = [(c["person"]["name"], c["machine"], c["machine_shown"]) for c in page["crews"]]
         ck("a second machine is a second crew of the same person, and then the machine is shown",
-           rows[:2] == [("Ashish", "ashish-mbp", True), ("Ashish", "ashish-studio", True)]
+           sorted(rows[:2]) == [("Ashish", "ashish-mbp", True), ("Ashish", "ashish-studio", True)]
            and rows[2] == ("Adam", "adam-mbp", False), rows)
+        page = await get("ashish", "/api/factory/crew")
+        ck("and the dropdown counts both", page["people"][0]["crews"] == 2 and len(page["crews"]) == 2, page["people"])
 
     print(f"{P} passed, {F} failed")
     return F

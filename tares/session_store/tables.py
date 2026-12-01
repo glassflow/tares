@@ -46,6 +46,9 @@ session_stations = Table(
 )
 Index("session_stations_station_seen_at", session_stations.c.station, session_stations.c.seen_at)
 Index("session_stations_project", session_stations.c.project)
+# a crew's stations and each one's newest session, walked station to station (TR-1856)
+Index("session_stations_crew_station_seen_at", session_stations.c.crew_id, session_stations.c.station,
+      session_stations.c.seen_at)
 
 # What a session is doing now (store.py)
 session_states = Table(
@@ -615,6 +618,9 @@ tickets = Table(
     Column("bounce_count", Integer),
     Column("bounce_reason", Text),
     Column("ladder_step", Integer),
+    # who holds it (TR-1856): the crew whose station `holder` is, and that station's session
+    Column("holder_crew_id", Text),
+    Column("holder_session", Text),
 )
 Index("tickets_pr", tickets.c.pr_repo, tickets.c.pr_number)
 Index("tickets_assignee", tickets.c.assignee_person_id)
@@ -623,6 +629,8 @@ Index("tickets_milestone", tickets.c.milestone)
 Index("tickets_holder", tickets.c.holder)
 # the Tickets board sorts a project's tickets by their last change, and finds its newest (TR-1850)
 Index("tickets_project_updated_at", tickets.c.project, tickets.c.updated_at)
+# what a crew's builders work on: the Crew page's read (TR-1856)
+Index("tickets_holder_crew_session", tickets.c.holder_crew_id, tickets.c.holder_session)
 
 # Every change to a ticket's holder or stage (factory_store.py). No key: two lines can be alike
 ticket_history = Table(
@@ -636,6 +644,9 @@ ticket_history = Table(
     Column("by_station", Text),
     Column("by_role", Text),
     Column("person_id", Text),
+    # on a `holder` line (TR-1856): the crew whose station took the ticket, and that station's session
+    Column("holder_crew_id", Text),
+    Column("holder_session", Text),
 )
 Index("ticket_history_ticket", ticket_history.c.ticket)
 Index("ticket_history_project_field_changed_at", ticket_history.c.project, ticket_history.c.field, ticket_history.c.changed_at)
@@ -778,6 +789,8 @@ rule_proposals = Table(
     Column("created_at", UTCDateTime),
     Column("decided_at", UTCDateTime),
 )
+# the open proposals, for the Crew page's Rules tab (TR-1856)
+Index("rule_proposals_state_created_at", rule_proposals.c.state, rule_proposals.c.created_at)
 
 # What a builder assumed instead of asking, and what the person decided; `tickets` is [ticket]
 assumptions = Table(
@@ -921,6 +934,8 @@ crews = Table(
     Column("machine", Text),
     Column("first_seen", UTCDateTime),
     Column("last_seen", UTCDateTime),
+    # when every station's newest session had ended, NULL while one runs (TR-1856)
+    Column("ended_at", UTCDateTime),
     UniqueConstraint("person_id", "name", "machine", name="crews_person_id_name_machine_key"),
 )
 

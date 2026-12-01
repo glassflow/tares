@@ -1142,9 +1142,13 @@ class Store(FactoryStore, ClaudeUsageStore):
         when the ticket was written."""
         allowed = {"title", "status", "position", "working_doc", "identifier", "url",
                    "external_id", "milestone", "depends_on", "holder", "stage", "stage_reason",
-                   "pr", "repo", "assignee_person_id", "assignee_raw"}
+                   "pr", "repo", "assignee_person_id", "assignee_raw", "holder_crew_id", "holder_session"}
         t = tickets_table
         values = {"updated_at": now_utc()} if touch else {}
+        if "holder" in fields:
+            # a new holder names its own crew and session, or none (TR-1856): the old ones were the
+            # last holder's
+            fields = {"holder_crew_id": None, "holder_session": None, **fields}
         for col, v in fields.items():
             if col == "depends_on":
                 v = v or None
@@ -1499,7 +1503,10 @@ class Store(FactoryStore, ClaudeUsageStore):
                   "state_at": stmt.excluded.state_at},
             where=None if force else stmt.excluded.state_at >= session_states.c.state_at)
         with self.sessions_db.begin() as conn:
-            conn.execute(stmt)
+            # RETURNING, not rowcount: Postgres reports -1 for an upsert its condition skipped
+            won = conn.execute(stmt.returning(session_states.c.session)).first() is not None
+        if won:
+            self.crew_after_state(session, state, at)   # whether its crew ended, or runs again (TR-1856)
 
     def session_state(self, session: str) -> dict | None:
         """The session's stored state {state, reason, state_at}, as reported (not as shown), or

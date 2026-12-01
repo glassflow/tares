@@ -15,11 +15,12 @@ import uuid
 from datetime import timedelta
 
 from sqlalchemy import (Integer, Text, and_, bindparam, case, cast, delete, false, func, insert,
-                        literal, null, or_, select, type_coerce, union_all, update)
+                        literal, null, or_, select, type_coerce, union, union_all, update)
 from sqlalchemy import literal_column
 from sqlalchemy import text as sql_text
 
 from . import claude_usage_hourly as hourly
+from .claude_usage_store import CREW_ROLES as CREW_USAGE_ROLES
 from . import metrics
 from .envelope import now_utc
 from .integrations import SLOTS
@@ -115,6 +116,20 @@ PROJECT_SLOTS = ("tickets", "review", "ci")
 
 # a station row lists this many of its earlier sessions; the rest are read a page at a time (TR-1500)
 EARLIER_KEPT = 5
+# what joins the columns of a station's newest row into the one value its lookup returns (TR-1856)
+_HEAD_SEP = "\x1f"
+# the stored states of a session that no longer runs: ended, or replaced by a fresh session (TR-1856)
+ENDED_STATES = ("ended", "replaced")
+
+
+def _json_value(v):
+    """A JSON column's value as read: the parsed value of its text, None for text that is not JSON."""
+    if isinstance(v, str):
+        try:
+            return json.loads(v)
+        except ValueError:
+            return None
+    return v
 # the monitoring integrations kept in the tracing settings (TR-866)
 MONITORING_NAMES = ("off", "rius", "otlp")
 
@@ -883,7 +898,8 @@ class FactoryStore:
         rows = self._rows("crews").all
         refs = self._person_refs(r["person_id"] for r in rows)
         return [{"id": r["id"], "name": r["name"], "machine": r["machine"] or "",
-                 "first_seen": r["first_seen"], "last_seen": r["last_seen"], "person_id": r["person_id"],
+                 "first_seen": r["first_seen"], "last_seen": r["last_seen"], "ended_at": r["ended_at"],
+                 "person_id": r["person_id"],
                  "person": refs.get(r["person_id"]) or {"id": r["person_id"], "name": None}}
                 for r in rows]
 
@@ -905,7 +921,26 @@ class FactoryStore:
             "runtime": func.coalesce(x.runtime, t.c.runtime),
             "model": func.coalesce(x.model, t.c.model)})
         with self.sessions_db.begin() as conn:
+            new = conn.execute(select(t.c.session).where(t.c.session == session)).first() is None
             conn.execute(stmt)
+            if crew_id:
+                self._station_reported(conn, session, station, crew_id, new)
+
+    def _station_reported(self, conn, session: str, station: str, crew_id: str, new: bool) -> None:
+        """A station's session reported in (TR-1856). Its crew runs again unless that session has ended,
+        and a session reporting for the first time takes over the open tickets its station holds in that
+        crew, so the Crew page finds them by crew and session."""
+        cr, st, tk = crews_table, session_states, tickets_table
+        conn.execute(update(cr).where(
+            cr.c.id == crew_id, cr.c.ended_at.is_not(None),
+            ~select(st.c.session).where(st.c.session == session, st.c.state.in_(ENDED_STATES)).exists())
+            .values(ended_at=None))
+        if new:
+            conn.execute(update(tk).where(
+                tk.c.holder_crew_id == crew_id, tk.c.holder == station,
+                or_(tk.c.status.is_(None), tk.c.status.not_in(("done", "canceled"))),
+                or_(tk.c.stage.is_(None), tk.c.stage.not_in(("merged", "shipped"))))
+                .values(holder_session=session))
 
     def session_station(self, session: str) -> dict | None:
         t = session_stations
@@ -1244,15 +1279,224 @@ class FactoryStore:
         return {"earlier_count": total, "projects": projects, "sessions": page,
                 "next_before": page[-1]["last_at"] if more else None}
 
+    # ── a crew's stations by index (TR-1856) ──────────────────────────────────
+    @staticmethod
+    def _crew_station_names(crew_id: str):
+        """A recursive CTE of the station names `crew_id` has had, one row each, walked up the index on
+        (crew_id, station, seen_at) from the lowest name: each step is the smallest name greater than the
+        one before, one index entry, so the walk reads as many entries as the crew has names, however
+        many sessions played them. The last row's name is NULL (the step that found none)."""
+        sk = session_stations.alias("skip")
+        first = (select(sk.c.station).where(sk.c.crew_id == crew_id, sk.c.station.is_not(None))
+                 .order_by(sk.c.station.asc()).limit(1).scalar_subquery())
+        names = select(first.label("station")).cte("crew_stations", recursive=True)
+        above = (select(sk.c.station).where(sk.c.crew_id == crew_id, sk.c.station > names.c.station)
+                 .order_by(sk.c.station.asc()).limit(1).scalar_subquery())
+        return names.union_all(select(above.label("station")).where(names.c.station.is_not(None)))
+
+    _HEAD_COLUMNS = ("session", "role", "parent", "project", "runtime", "model")
+
+    def _crew_head_rows(self, conn, crew_id: str) -> list[dict]:
+        """The newest session_stations row of each station name of `crew_id` (TR-1856), in one recursive
+        statement: the walk of `_crew_station_names`, then for each name its newest row, the one with the
+        latest seen_at, by a lookup of the index that stops at its first entry. A lookup returns one
+        value, so the row's columns come back joined into one text (`_HEAD_COLUMNS`, NUL-free values
+        split on a unit separator): one read of the row, never a join a planner may turn into a scan of
+        the table. Two sessions of a name that share their seen_at: the lookup takes one of them."""
+        nw = session_stations.alias("newest")
+        names = self._crew_station_names(crew_id)
+        sep = type_coerce(literal(_HEAD_SEP), Text)
+
+        def newest(value):
+            return (select(value).where(nw.c.crew_id == crew_id, nw.c.station == names.c.station,
+                                        nw.c.seen_at.is_not(None))
+                    .order_by(nw.c.seen_at.desc()).limit(1).scalar_subquery())
+
+        packed = None
+        for col in self._HEAD_COLUMNS:
+            part = func.coalesce(nw.c[col], type_coerce(literal(""), Text))
+            packed = part if packed is None else packed + sep + part
+        q = select(names.c.station, newest(nw.c.seen_at).label("seen_at"), newest(packed).label("head")).where(
+            names.c.station.is_not(None))
+        out = []
+        for station, seen_at, head in conn.execute(q):
+            if head is None:
+                continue
+            row = dict(zip(self._HEAD_COLUMNS, (v or None for v in str(head).split(_HEAD_SEP))))
+            out.append({**row, "station": station, "seen_at": seen_at, "crew_id": crew_id})
+        return out
+
+    def crew_heads(self, source: str, crew_id: str) -> list[dict]:
+        """Each station of the crew `crew_id` with its newest session (TR-1856), reading one session_stations
+        row per station name and never the crew's other sessions (`_crew_head_rows`), then those sessions'
+        state, lines, meters and project links in one statement of only their rows: the rows as
+        station_sessions gives them, with `stored_state` (the state as the session reported it),
+        `own_project` (the station row's own project), `named_any` (the project the session last named,
+        a deleted private one counted: what decides whether a caller sees the station, TR-629, TR-1708)
+        and `meters`."""
+        st, sx, m, ps = session_states, sessions_table, session_meters, project_sessions
+        with self.sessions_db.read() as conn:
+            heads = self._crew_head_rows(conn, crew_id)
+            ids = sorted({h["session"] for h in heads if h["session"]})
+            if not ids:
+                return []
+            parts = [("states", select(st.c.session, st.c.state, st.c.reason, st.c.state_at).where(st.c.session.in_(ids))),
+                     ("lines", select(sx.c.session, sx.c.started_at, sx.c.last_line_at, sx.c.line_count).where(
+                         sx.c.session.in_(ids), sx.c.source == source, sx.c.line_count > 0)),
+                     ("meters", select(m.c.session, m.c.status, m.c.status_at, m.c.context, m.c.context_at,
+                                       m.c.context_asked_at).where(m.c.session.in_(ids))),
+                     ("links", select(ps.c.session, ps.c.project, ps.c.linked_at).where(ps.c.session.in_(ids)))]
+            got = reads.split(conn.execute(reads.parts_statement(parts)).all(), parts)
+        states = {r.session: r for r in got["states"]}
+        lines = {r.session: r for r in got["lines"]}
+        meters = {r.session: r for r in got["meters"]}
+        links: dict[str, list] = {}
+        for r in got["links"]:
+            links.setdefault(r.session, []).append(r)
+        deleted = set(self.deleted_private_projects()) if links else set()
+        out = []
+        for h in sorted(heads, key=lambda h: h["station"]):
+            sid = h["session"]
+            stt, ln, mt = states.get(sid), lines.get(sid), meters.get(sid)
+            named = sorted(links.get(sid, []), key=lambda r: (r.linked_at is not None, r.linked_at), reverse=True)
+            named_any = named[0].project if named else None
+            kept = next((r.project for r in named if r.project not in deleted), None)
+            first, last, n = (ln.started_at, ln.last_line_at, int(ln.line_count or 0)) if ln else (None, None, 0)
+            out.append({"session": sid, "station": h["station"], "role": h["role"], "parent": h["parent"],
+                        "project": h["project"] or kept, "seen_at": h["seen_at"],
+                        "started_at": first or h["seen_at"], "last_at": last or h["seen_at"], "lines": n,
+                        "state": stt.state if stt else None, "state_reason": stt.reason if stt else None,
+                        "state_at": stt.state_at if stt else None, "crew_id": crew_id,
+                        "runtime": h["runtime"], "model": h["model"],
+                        "stored_state": stt.state if stt else None, "own_project": h["project"],
+                        "named_any": named_any,
+                        "meters": ({"status": _json_value(mt.status), "status_at": mt.status_at,
+                                    "context": _json_value(mt.context), "context_at": mt.context_at,
+                                    "context_asked_at": mt.context_asked_at} if mt else None)})
+        return out
+
+    def crew_all_ended(self, crew_id: str) -> bool:
+        """Every station of the crew has ended its newest session (TR-1856): one session_stations row per
+        station name, as crew_heads reads them. False for a crew with no station."""
+        st = session_states
+        with self.sessions_db.read() as conn:
+            ids = [h["session"] for h in self._crew_head_rows(conn, crew_id) if h["session"]]
+            if not ids:
+                return False
+            states = dict(conn.execute(select(st.c.session, st.c.state).where(st.c.session.in_(ids))).all())
+        return all(states.get(x) in ENDED_STATES for x in ids)
+
+    def crew_after_state(self, session: str, state: str, at) -> None:
+        """A session's state was written (TR-1856). A station's session that ended may have been its
+        crew's last one running: the crew is marked ended then, at `at`. Any other state means the crew
+        runs, so its mark goes."""
+        ss, cr = session_stations, crews_table
+        with self.sessions_db.read() as conn:
+            crew_id = conn.execute(select(ss.c.crew_id).where(ss.c.session == session)).scalar()
+        if not crew_id:
+            return
+        if state not in ENDED_STATES:
+            with self.sessions_db.begin() as conn:
+                conn.execute(update(cr).where(cr.c.id == crew_id, cr.c.ended_at.is_not(None))
+                             .values(ended_at=None))
+            return
+        if self.crew_all_ended(crew_id):
+            with self.sessions_db.begin() as conn:
+                conn.execute(update(cr).where(cr.c.id == crew_id, cr.c.ended_at.is_(None))
+                             .values(ended_at=at or now_utc()))
+
+    def crew_named(self, person_id: str, name: str, machine: str) -> str | None:
+        """The id of the crew (person, name, machine), as resolve_crew files a station line under it, or
+        None when there is none. Never makes one."""
+        t = crews_table
+        with self.sessions_db.read() as conn:
+            return conn.execute(select(t.c.id).where(
+                t.c.person_id == person_id, t.c.name == name, t.c.machine == machine)).scalar()
+
+    def station_live_session(self, crew_id: str, station: str) -> str | None:
+        """The newest session of the crew's station when it has not ended, else None: one index lookup
+        (TR-1856)."""
+        ss, st = session_stations, session_states
+        q = (select(ss.c.session, st.c.state).select_from(ss.outerjoin(st, st.c.session == ss.c.session))
+             .where(ss.c.crew_id == crew_id, ss.c.station == station, ss.c.seen_at.is_not(None))
+             .order_by(ss.c.seen_at.desc()).limit(1))
+        with self.sessions_db.read() as conn:
+            r = conn.execute(q).first()
+        return r.session if r is not None and r.state not in ENDED_STATES else None
+
+    def tickets_held_in(self, crew_id: str, sessions: list[str]) -> list[dict]:
+        """The open tickets the crew's stations hold in `sessions` (TR-1856), from the index on
+        (holder_crew_id, holder_session): {id, project, title, stage, holder, holder_session}, in
+        the order the tickets were last changed, newest first."""
+        if not sessions:
+            return []
+        t = tickets_table
+        q = (select(t.c.id, t.c.project, t.c.title, t.c.stage, t.c.holder, t.c.holder_session)
+             .where(t.c.holder_crew_id == crew_id, t.c.holder_session.in_(sorted(set(sessions))),
+                    or_(t.c.status.is_(None), t.c.status.not_in(("done", "canceled"))),
+                    or_(t.c.stage.is_(None), t.c.stage.not_in(("merged", "shipped"))))
+             .order_by(t.c.updated_at.desc().nulls_last(), t.c.id))
+        with self.sessions_db.read() as conn:
+            return [dict(r._mapping) for r in conn.execute(q)]
+
+    def heads_usage(self, sessions: list[str]) -> dict[str, dict]:
+        """For a crew's current sessions (TR-1856): {session: {"replies": {project or None: [replies,
+        tokens]}, "linked": [projects]}}, the replies grouped by the project each was stamped with, and
+        the projects the session is linked to (a deleted private one kept, for what it hides). Two
+        statements of only those sessions' rows, neither of them a read of session_stations: the caller
+        has each session's station row already, and decides from it which project a reply counts for
+        (`reply_project`)."""
+        sessions = sorted({x for x in sessions if x})
+        if not sessions:
+            return {}
+        u, ps = session_usage, project_sessions
+        tokens = (func.coalesce(u.c.input_tokens, 0) + func.coalesce(u.c.output_tokens, 0)
+                  + func.coalesce(u.c.cache_write_tokens, 0) + func.coalesce(u.c.cache_read_tokens, 0))
+        out: dict[str, dict] = {x: {"replies": {}, "linked": []} for x in sessions}
+        with self.sessions_db.read() as conn:
+            for sid, project, n, total in conn.execute(
+                    select(u.c.session, u.c.project, func.count(), func.sum(tokens))
+                    .where(u.c.session.in_(sessions)).group_by(u.c.session, u.c.project)):
+                out[sid]["replies"][project] = [int(n or 0), int(total or 0)]
+            for sid, project in conn.execute(select(ps.c.session, ps.c.project).where(ps.c.session.in_(sessions))
+                                              .order_by(ps.c.session, ps.c.project)):
+                out[sid]["linked"].append(project)
+        return out
+
+    def reply_project(self, stamped, station_project, role, linked) -> str | None:
+        """The project a reply counts for, by `_replies_by_project`'s rule, from what the caller has read:
+        the one it was stamped with, else its station's project, else, for a session that is no crew
+        station's, the lowest project it is linked to that is not a deleted private one, else none."""
+        if stamped or station_project:
+            return stamped or station_project
+        if role in CREW_USAGE_ROLES:
+            return None
+        deleted = set(self.deleted_private_projects())
+        return min((p for p in linked if p not in deleted), default=None)
+
+    def open_rule_count(self, hidden=frozenset()) -> int:
+        """How many rule proposals are open, by the index on (state, created_at) (TR-1856); those of a
+        project in `hidden` are not counted."""
+        t = proposals_table
+        q = select(func.count()).select_from(t).where(t.c.state == "open")
+        if hidden:
+            q = q.where(or_(t.c.project.is_(None), t.c.project.not_in(sorted(hidden))))
+        with self.sessions_db.read() as conn:
+            return int(conn.execute(q).scalar() or 0)
+
     # ── the ledger's history (TR-427) ─────────────────────────────────────────
     def add_ticket_history(self, ticket: str, project: str, field: str, value: str | None,
                            reason: str | None, by_station: str | None, by_role: str | None,
-                           at, person_id: str | None = None) -> None:
+                           at, person_id: str | None = None, holder_crew_id: str | None = None,
+                           holder_session: str | None = None) -> None:
+        """`holder_crew_id` and `holder_session` go on a `holder` line (TR-1856): the crew whose station
+        took the ticket, and that station's session when it had one."""
         with self._swrite, self.sessions_db.begin() as conn:
             conn.execute(insert(history_table).values(
                 ticket=ticket, project=project, changed_at=at, field=field, value=value,
                 reason=reason or None, by_station=by_station or None, by_role=by_role or None,
-                person_id=person_id or None))
+                person_id=person_id or None, holder_crew_id=holder_crew_id or None,
+                holder_session=holder_session or None))
             if field == "stage" and value == "review" and at is not None:
                 # the ticket moved to review: its pull requests wait from now (TR-1849), the
                 # latest move as the history says, so a move written with an older time keeps it

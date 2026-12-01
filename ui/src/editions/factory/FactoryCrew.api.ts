@@ -1,7 +1,8 @@
-// The body of GET /api/factory/crew on a factory cell (tares/screens/factory_crew.py). Every sentence
-// is worded for people and shown as it is. What a member is doing, a project's name and a rule's text
-// carry a person's own words, so the page shows every string as text, never as markup. `station` is
-// only the key for the detail call; the page never shows it.
+// The bodies of the Crew page's reads on a factory cell (tares/screens/factory_crew.py, TR-1856): the Crew
+// tab (GET /api/factory/crew), one opened crew (GET /api/factory/crew/{crew_id}) and the Rules tab
+// (GET /api/factory/crew/rules). Every sentence is worded for people and shown as it is. What a member
+// is doing, a project's name and a rule's text carry a person's own words, so the page shows every
+// string as text, never as markup. `station` is only the key for the detail call; the page never shows it.
 
 import { request } from "../../api";
 
@@ -12,7 +13,7 @@ export interface CrewMember {
   /** "Orchestrator", "Reviewer", "Releaser" or "Builder". */
   role_label: string;
   state: MemberState;
-  /** The state in words with its length: "Working", "Idle for 8 minutes", "Not heard from in 2 hours". */
+  /** The state in words with its length: "Working", "Idle for 8 minutes", "Not heard from in 2 hours, last seen working". */
   state_text: string;
   doing: string;
   /** "12 seconds ago", or null when the station was never heard from. */
@@ -27,37 +28,57 @@ export interface CrewMember {
   runtime?: string;
   /** The runtime and its model in words: "Codex, gpt-5.6-luna", "Codex, its account's default model", "Claude Code". */
   runtime_text?: string;
-  /** A Codex member's use, with what is not known said so: "Usage unknown: ...", "12,300 tokens, cost unknown ...". */
+  /** A Codex member's use in its current session: "12,300 tokens this session", or "Usage unknown: ...". */
   usage_text?: string | null;
   /** True when the crew stopped it (its guard was off, or a turn could not be compared); `doing` says why. */
   stopped?: boolean;
+  /** A quiet member the viewer may mark ended (the crew's own person, or an admin). */
+  can_end?: boolean;
 }
 
-/** One crew on the cell, under the person it belongs to (TR-1223). */
-export interface CrewOfPerson {
-  id: string | null;
+/** One crew's line (TR-1223, TR-1856): from the crews table, no session read. */
+export interface CrewLine {
+  id: string;
   person: { id: string | null; name: string | null };
   machine: string;
   /** True when the person has more than one crew: then the machine tells them apart. */
   machine_shown: boolean;
   mine: boolean;
   /** The crew's own name (crew_name in its crew.json), "crew" when it was never given one. */
-  name?: string;
-  /** Every member ended over a day ago: the page puts it away under "Show N ended crews". */
-  ended?: boolean;
-  /** When the crew was last heard from, as "2 days ago". */
-  last_heard?: string | null;
-  summary: string;
-  talk_to: CrewMember | null;
-  reviewer: CrewMember | null;
-  releaser: CrewMember | null;
-  builders: CrewBuilders[];
+  name: string;
+  /** Every station's newest session ended: the page puts it away under "Show N ended crews". */
+  ended: boolean;
+  /** "Last active 3 hours ago". */
+  last_active: string;
+  last_seen: string | null;
 }
+
+/** A person the page can show the crews of: the viewer first (`you`, no name), then the others by name. */
+export interface CrewPerson { id: string; name: string | null; crews: number; you: boolean }
 
 export interface CrewBuilders {
   /** `id` is null for builders that are not on a project the cell knows. */
   project: { id: string | null; name: string; icon?: string | null };
   members: CrewMember[];
+}
+
+/** One crew, opened: its members, each from its station's newest session. */
+export interface CrewOpened {
+  id: string;
+  ended: boolean;
+  /** "Working, last heard 12 seconds ago", "Not heard from in 2 hours, last seen idle", "Not running" or "Not started". */
+  summary: string;
+  talk_to: CrewMember | null;
+  reviewer: CrewMember | null;
+  releaser: CrewMember | null;
+  /** The builders on the crew now; no finished builder. */
+  builders: CrewBuilders[];
+  /** Every member not ended is quiet. */
+  all_quiet: boolean;
+  /** The viewer may mark the whole crew ended: then `to_end` names the stations that ends. */
+  can_end: boolean;
+  to_end: string[];
+  now: string;
 }
 
 export interface CrewLimit {
@@ -88,28 +109,32 @@ export interface CrewProposal {
   for?: string;
   /** The tickets the finding came back in, as "shop T3". A rule belongs to no crew. */
   tickets?: string[];
+  /** The project a rule of one project is for, so the page can link its Docs and memory. */
+  project?: { id: string; name: string } | null;
 }
 
-/** An open question or permission request about no project, waiting for the viewer. */
-export interface CrewQuestion { label: string; text: string; at: string }
-
+/** The Crew tab. */
 export interface CrewPage {
-  /** There only when it has a row, oldest first. */
-  questions_for_you?: CrewQuestion[];
-  /** "Working, last heard 12 seconds ago", "Not heard from in 2 hours", "Not running" or "Not started". */
-  summary: string;
-  talk_to: CrewMember | null;
-  reviewer: CrewMember | null;
-  releaser: CrewMember | null;
-  builders: CrewBuilders[];
-  /** Every crew on the cell, the caller's own first; the fields above are the first one's. */
-  crews?: CrewOfPerson[];
+  /** Whose crews `crews` holds: a person's id, or "all". */
+  person: string;
+  people: CrewPerson[];
+  crews_total: number;
+  crews: CrewLine[];
+  /** How many rule proposals are open, for the Rules tab's name. */
+  rules_open: number;
   how_far: { text: string; detail: string; settings_href: string };
   /** A sentence while the plan's limits press on the crew, else null. */
   pacing: string | null;
   plan: CrewPlan;
-  rule_proposals: CrewProposal[];
   standup: { text: string; when: string } | null;
+  now: string;
+}
+
+/** The Rules tab. */
+export interface CrewRules {
+  rule_proposals: CrewProposal[];
+  /** The shared rules (AGENTS.md) on Docs and memory, where an accepted rule for every project goes. */
+  rules_href: string;
   now: string;
 }
 
@@ -142,7 +167,18 @@ export interface MemberDetail {
   conversation_from?: number;
 }
 
-export const factoryCrew = () => request<CrewPage>("/api/factory/crew");
+export const factoryCrew = (person?: string) =>
+  request<CrewPage>(`/api/factory/crew${person ? `?person=${encodeURIComponent(person)}` : ""}`);
+
+/** One crew's members, read when its line is opened. */
+export const factoryCrewOpened = (id: string) => request<CrewOpened>(`/api/factory/crew/${encodeURIComponent(id)}`);
+
+export const factoryCrewRules = () => request<CrewRules>("/api/factory/crew/rules");
+
+/** Marks a quiet member's session ended (POST /api/crew/{station}/end); its next line turns it back. */
+export const markEnded = (station: string, crew: string) =>
+  request<unknown>(`/api/crew/${encodeURIComponent(station)}/end?crew=${encodeURIComponent(crew)}`,
+                   { method: "POST", body: JSON.stringify({ reason: "marked ended" }) });
 
 /** What a member did lately, read only when its fold is opened. */
 const crewQ = (crew?: string | null) => (crew ? `crew=${encodeURIComponent(crew)}` : "");

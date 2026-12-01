@@ -379,7 +379,17 @@ function cleanEnv(extra) {
         ck(t("a link action keeps the daemon's address"),
            (await row(page, "2 crew answers to confirm").getByRole("link", { name: "Change some" }).getAttribute("href")) === `/projects/${ids["Billing export"]}/calls`
            && (await row(page, "Docs search").getByRole("link", { name: "Read the spec" }).getAttribute("href")) === `/projects/${ids["Docs search"]}`
-           && (await row(page, "reviewer").getByRole("link", { name: "Answer" }).getAttribute("href")) === `/crew#desk-${ids["allow-crew"]}`);
+           && (await row(page, "reviewer").getByRole("link", { name: "Answer" }).count()) === 0);
+        // a request of no project has no page of its own: Home answers it in place (TR-1856)
+        const crewAnswer = row(page, "reviewer").getByRole("button", { name: "Answer" });
+        ck(t("a request of no project is answered on Home, no link to the Crew page"),
+           (await crewAnswer.count()) === 1 && (await page.locator('a[href^="/crew#desk-"]').count()) === 0,
+           `${await crewAnswer.count()} ${await page.locator('a[href^="/crew#desk-"]').count()}`);
+        await crewAnswer.click();
+        await page.getByTestId("answer-panel").waitFor();
+        ck(t("its Answer opens the answer box under the row"), (await page.getByTestId("answer-panel").count()) === 1);
+        await page.getByTestId("answer-panel").getByRole("button", { name: "Cancel" }).click();
+        await page.getByTestId("answer-panel").waitFor({ state: "detached" });
         ck(t("the permission names its command in a monospace span"), (await row(page, "npm run test").locator("code").innerText()) === "npm run test -- --watch=false");
         if (width === 390) { await ctx.close(); continue; }
 
