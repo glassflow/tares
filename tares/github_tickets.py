@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 import httpx
 
 from .github_repo import normalize_repo as _normalize_repo
+from . import milestone_targets
 from . import team as team_mod
 from .envelope import Envelope, now_utc
 
@@ -57,7 +58,7 @@ _QUERY = """query($owner: String!, $name: String!, $label: String!, $after: Stri
   repository(owner: $owner, name: $name) {
     nameWithOwner url
     milestones(first: 100, states: [OPEN, CLOSED], orderBy: {field: NUMBER, direction: ASC}) {
-      nodes { id number title description } pageInfo { hasNextPage } }
+      nodes { id number title description dueOn } pageInfo { hasNextPage } }
     issues(first: 100, after: $after, labels: [$label], states: [OPEN, CLOSED],
            orderBy: {field: CREATED_AT, direction: ASC}) {
       nodes { id number title url state stateReason(enableDuplicate: true)
@@ -327,11 +328,11 @@ async def sync_project(store, uid: str) -> list[Envelope]:
 
 
 def _sync_milestones(store, uid: str, milestones: list[dict], issues: list[dict]) -> dict[str, str]:
-    """The repo's GitHub milestones that a labeled issue uses, mirrored on the project (name and
-    order from GitHub; goal from its description until someone writes one on Tares; checks always
-    Tares's). A mirror stays while its GitHub milestone is in the repo, used or not; it goes
-    when the milestone is gone, and its tickets keep going without one. Returns {GitHub id:
-    milestone id}."""
+    """The repo's GitHub milestones that a labeled issue uses, mirrored on the project (name,
+    order and target date, the milestone's due date, from GitHub; goal from its description until
+    someone writes one on Tares; checks always Tares's). A mirror stays while its GitHub milestone
+    is in the repo, used or not; it goes when the milestone is gone, and its tickets keep going
+    without one. Returns {GitHub id: milestone id}."""
     have = {m["external_id"]: m for m in store.list_milestones(uid) if m["owner"] == "github"}
     used = {(i.get("milestone") or {}).get("id") for i in issues}
     ids: dict[str, str] = {}
@@ -359,6 +360,15 @@ def _sync_milestones(store, uid: str, milestones: list[dict], issues: list[dict]
             store.update_milestone(cur["id"], name=name)   # a rename onto another's name waits
         if cur["position"] != pos:
             store.update_milestone(cur["id"], position=pos)
+    # every mirrored row, the new and the adopted ones too, takes GitHub's date, none included
+    held = {m["id"]: m["target"] for m in store.list_milestones(uid)}
+    for gm in milestones:
+        if gm["id"] not in ids:
+            continue
+        day = milestone_targets.from_tracker(gm.get("dueOn"),
+                                             f"GitHub milestone {gm['number']} of {uid}")
+        if held.get(ids[gm["id"]]) != day:
+            store.update_milestone(ids[gm["id"]], target=day)
     gone = {m["id"] for m in milestones}
     for ext, cur in have.items():
         if ext not in gone:

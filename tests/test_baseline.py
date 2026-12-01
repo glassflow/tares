@@ -52,7 +52,7 @@ TABLES = [
 VERSION_TABLE = "session_store_version"
 # Every revision, oldest first. 0001_baseline is frozen since 2.0.0-rc.1 shipped; a schema change is a
 # new revision appended here (tests/test_revisions_frozen.py fails on an edit of a shipped one).
-REVISIONS = ["0001_baseline", "0002_rc1_stores", "0007_project_budget"]
+REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_milestone_target", "0007_project_budget"]
 HEAD = REVISIONS[-1]
 
 # The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,

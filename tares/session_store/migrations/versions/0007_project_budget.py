@@ -5,17 +5,17 @@ calendar month in UTC (NULL for none), and `budget_asked_month` ("YYYY-MM") and 
 the month the desk question about a spent budget was raised for and that question's id. This
 revision adds whichever of them is missing and fills nothing: no project has a budget yet.
 
-The numbers 0003 to 0006 belong to other branches. Downgrade drops the three columns, and the
+The numbers 0004 to 0006 belong to other branches. Downgrade drops the three columns, and the
 budgets in them are gone.
 
 Revision ID: 0007_project_budget
-Revises: 0002_rc1_stores
+Revises: 0003_milestone_target
 """
 from alembic import op
 import sqlalchemy as sa
 
 revision = "0007_project_budget"
-down_revision = "0002_rc1_stores"
+down_revision = "0003_milestone_target"
 branch_labels = None
 depends_on = None
 
