@@ -167,9 +167,12 @@ ENTRIES_PER_STATION = 3
 # the people; the Autonomy tab reads the settings (the cell's default and the chosen person's own) and, for
 # another person, their name; the caller's key is every route's.
 ONLY_TABLES = {"crew_people": {"api_keys", "crews", "people"},
-               "crew_autonomy": {"api_keys", "people", "settings"},
-               "crew_autonomy_person": {"api_keys", "people", "settings"},
-               "crew_autonomy_team": {"api_keys", "people", "settings"},
+               # TR-1853: the runtime choice, for the Second check row on a Codex factory
+               "crew_autonomy": {"api_keys", "people", "settings", "integration_choices", "integration_connections"},
+               "crew_autonomy_person": {"api_keys", "people", "settings", "integration_choices",
+                                        "integration_connections"},
+               "crew_autonomy_team": {"api_keys", "people", "settings", "integration_choices",
+                                      "integration_connections"},
                # TR-1858: the Standup tab reads the setting and the newest standup sent; its list reads only the
                # standups sent, with the name of who pressed Send one now
                "crew_standup_tab": {"api_keys", "people", "settings", "standup_sends"},
@@ -271,11 +274,12 @@ BUDGET: dict = {
     "crew_open": (9, 9),
     "crew_rules": (4, 4),
     # TR-1859: the person dropdown above the tabs reads the crews and people; the Autonomy tab only the
-    # settings, and another person's name
+    # settings, and another person's name. TR-1853: plus the factory's runtime choice (one statement), so the
+    # Second check row can say a Codex crew has none (2 before, 3 for another person)
     "crew_people": (3, 3),
-    "crew_autonomy": (2, 2),
-    "crew_autonomy_person": (3, 3),
-    "crew_autonomy_team": (2, 2),
+    "crew_autonomy": (3, 3),
+    "crew_autonomy_person": (4, 4),
+    "crew_autonomy_team": (3, 3),
     # TR-1860: the Grants tab reads one page of the grants, and the questions of only that page's desk labels
     "crew_grants_tab": (5, 5),
     "crew_grants_all": (5, 5),
