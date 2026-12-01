@@ -17,11 +17,17 @@ export interface DeliveredFigures {
   rounds_per_ticket: number | null;
 }
 
-/** `sections.delivered` (tares/report.py `delivered`). `previous` holds the figures of as many weeks
- *  just before the range, null when nothing is there. */
+/** `sections.delivered.previous`: with the pull requests merged in those weeks. */
+export type DeliveredBefore = DeliveredFigures & { prs_merged: number };
+
+/** `sections.delivered` (tares/report.py `delivered` and `pr_figures`). `previous` holds the figures
+ *  of as many weeks just before the range, null when nothing is there. `prs_open` counts the pull
+ *  requests open now, whatever the range. */
 export interface DeliveredData extends DeliveredFigures {
-  previous: DeliveredFigures | null;
-  weeks: { week: string; merged: number; p50: number | null }[];
+  prs_merged: number;
+  prs_open: number;
+  previous: DeliveredBefore | null;
+  weeks: { week: string; merged: number; p50: number | null; prs_merged: number; prs_opened: number }[];
 }
 
 /** How review went in some weeks, counted as in DeliveredFigures. */
@@ -165,6 +171,9 @@ export interface ReportData {
    *  may pick. */
   scope: { value: string; name: string | null; count: number; teams: { id: string; name: string }[]; projects: { id: string; name: string }[] };
   cannot_see: string[];
+  /** The reads of the scope's pull requests, null with none: `read_at` is when one was last read, null
+   *  before the first read; `unreadable` names the repos the cell cannot read. */
+  pr_facts: { read_at: string | null; unreadable: string[] } | null;
   /** A section is here once the cell builds its figures. */
   sections: Partial<Record<SectionKey, unknown>>;
 }
