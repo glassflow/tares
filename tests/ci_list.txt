@@ -245,6 +245,7 @@ test_restart_cost
 test_review_gate
 test_review_post
 test_revision_imports
+test_revisions_frozen
 test_role_text
 test_runtime_codex
 test_runtime_launch

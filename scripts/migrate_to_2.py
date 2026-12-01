@@ -21,7 +21,7 @@ drop, with row counts. It writes nothing.
 empty), which becomes the 2.0 data directory (`tares.sqlite`), or a Postgres DSN whose schema (the
 first one of its search_path, made when missing) holds no table. The 2.0 tables come from this
 repo's Alembic revision (tares/session_store/migrations, run by path), the rows are copied, the
-verification below runs, and only then is the store stamped `0001_baseline` (a SQLite folder is
+verification below runs, and only then is the store stamped with the 2.0 head revision (a SQLite folder is
 built as OUT.migrating and renamed to OUT at that point). A failed apply leaves an unstamped store
 that a 2.0 daemon does not start on: delete it and run again.
 
@@ -96,7 +96,21 @@ INPUT = json.loads((Path(__file__).resolve().parent / "migrate_to_2_input.json")
 HEAD_1 = INPUT["head_revision"]                      # 0024_merge_ledger
 VERSION_TABLE = INPUT["version_table"]               # session_store_version
 MIGRATIONS = REPO / "tares" / "session_store" / "migrations"
-BASELINE = "0001_baseline"
+
+
+def _head_revision() -> str:
+    """The newest 2.0 revision of this checkout: what a 2.0 store opened by this release is at, and
+    so what the output is stamped with. 0001_baseline is the first of them, not always the last
+    (0002_rc1_stores came after it, TR-1876); stamping 0001_baseline under a later code would leave the
+    later revisions to run on the first start, harmless, but not what was verified."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+    cfg = Config()
+    cfg.set_main_option("script_location", str(MIGRATIONS).replace("%", "%%"))
+    return ScriptDirectory.from_config(cfg).get_current_head()
+
+
+BASELINE = _head_revision()                          # the 2.0 head the output is stamped with
 
 # Every table of a 2.0 cell (tests/test_baseline.py holds the same list; the test of this script
 # checks that the two agree).
