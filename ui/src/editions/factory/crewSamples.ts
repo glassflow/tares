@@ -94,7 +94,7 @@ const page = (p: Partial<CrewPage>): CrewPage => ({
 
 const opened = (o: Partial<CrewOpened>): CrewOpened => ({
   id: "c1", ended: false, summary: "Working, last heard 12 seconds ago", talk_to: LEAD(), reviewer: REVIEWER(), releaser: null,
-  builders: [group("project-x", X()), group("project-y", Y())], all_quiet: false, can_end: false, to_end: [], now: NOW, ...o,
+  builders: [group("project-x", X()), group("project-y", Y())], all_quiet: false, can_end: false, now: NOW, ...o,
 });
 
 const LONG_DO = "Moving every answer article off the old docs template, checking each against the fact sheet and rewriting the ones that fail so a reader finds the same answer in the docs, in search and in an assistant";
@@ -114,7 +114,7 @@ const NONE = page({
 
 let current = "busy";
 
-export function sampleLoad(name: string): Promise<CrewPage> {
+export function sampleLoad(name: string, crew = ""): Promise<CrewPage> {
   n = 0;
   current = name;
   switch (name) {
@@ -133,7 +133,7 @@ export function sampleLoad(name: string): Promise<CrewPage> {
     case "team":
       // two people's crews with the same station names (TR-1223): the caller's runs, Adam's ended
       return Promise.resolve(page({
-        person: "all", mine: false, crews_total: 3,
+        person: "all", mine: false, crews_total: 3, open_crew: ["c1", "c2", "c3"].includes(crew) ? crew : null,
         crews: [
           line({ id: "c1", person: { id: "p1", name: "Ashish" }, machine: "ashish-mbp", machine_shown: true, name: "ashish-mbp" }),
           line({ id: "c2", person: { id: "p2", name: "Adam" }, machine: "adam-mbp", mine: false, ended: true, last_active: "Last active 1 hour ago" }),
@@ -160,7 +160,6 @@ export function sampleOpened(id: string): Promise<CrewOpened> {
       return Promise.resolve(opened({
         summary: "Not heard from in 2 hours, last seen working", talk_to: quiet(LEAD()), reviewer: quiet(REVIEWER()),
         builders: [group("project-x", X().slice(0, 2).map(quiet))], all_quiet: true, can_end: true,
-        to_end: ["crew-orchestrator", "crew-reviewer", "project-x-build-m1", "project-x-build-m2"],
       }));
     case "many": return Promise.resolve(opened({ builders: MANY() }));
     case "team":

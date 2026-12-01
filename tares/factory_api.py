@@ -1307,6 +1307,99 @@ def register(app, h: Deps) -> SimpleNamespace:
             out = [s for s in out if project in s["projects"]]
         return in_crew_order(out)
 
+    def crew_stations(crew: dict, whole: bool = False) -> dict:
+        """One crew's stations, each from its newest session only (store.crew_heads, TR-1856):
+        {"rows": what the caller may see, as `stations()` words a row, "all": every station of the
+        crew, those hidden from the caller included, each {name, role, state, session}}. `all` is what
+        decides whether the crew may be marked ended and what that ends; it is never shown.
+        A station whose newest session worked only in projects the caller cannot see is left out of
+        `rows` (TR-629, TR-1708 on that session); the reason of a newest session that touched one is
+        taken off its row, for the crew's own person too; and the session is blanked for a caller who
+        must not read it and is not the crew's own person (TR-1704). `whole` leaves the session on,
+        for a write that acts on it."""
+        now = now_utc()
+        hidden = h.hidden_ids()
+        every = store.crew_heads(h.cc_source(), crew["id"])
+
+        def shown(x) -> str:
+            state = factory_mod.shown_state(x["state"] or "working", x["last_at"], now)
+            return "ended" if state == "replaced" else state
+
+        everything = [{"name": x["station"], "role": x["role"], "state": shown(x), "session": x["session"]}
+                      for x in every]
+        heads = [x for x in every if (x["own_project"] or x["named_any"]) not in hidden] if hidden else every
+        own = bool(own_crew_ids(h, [crew])) if hidden else True
+        codex = {x["session"] for x in heads if x.get("runtime") == "codex"}
+        # which project each reply of the current sessions counts for, from their own rows: what the
+        # caller may read of a session and of its cost (TR-1696, TR-1704), and a Codex station's tokens
+        used = store.heads_usage([x["session"] for x in heads if hidden or x["session"] in codex])
+        unread, no_cost, touched, tokens = set(), set(), set(), {}
+        for x in heads:
+            u = used.get(x["session"])
+            if x["own_project"] in hidden:
+                touched.add(x["session"])
+            if u is None:
+                continue
+            counts: dict = {}
+            for stamped, (n, total) in u["replies"].items():
+                p = store.reply_project(stamped, x["own_project"], x["role"], u["linked"])
+                counts.setdefault(p, [0, 0])
+                counts[p][0] += n
+                counts[p][1] += total
+            seen_hidden = any(p in hidden for p in counts)
+            if seen_hidden:
+                no_cost.add(x["session"])
+            if seen_hidden or set(u["linked"]) & hidden:
+                touched.add(x["session"])
+            if not own and x["session"] in touched:
+                unread.add(x["session"])
+            if x["session"] in codex:
+                kept = [v for p, v in counts.items() if p not in hidden]
+                tokens[x["session"]] = {"replies": sum(v[0] for v in kept), "tokens": sum(v[1] for v in kept)}
+        names = {p["id"]: p["name"] for p in store.list_projects()}
+        out = []
+        for x in heads:
+            row = {"name": x["station"], "role": x["role"], "parent": x["parent"], "project": x["project"],
+                   "project_name": names.get(x["project"]), "state": shown(x), "stored_state": x["stored_state"],
+                   "state_reason": None if x["session"] in touched else x["state_reason"],
+                   "state_at": x["state_at"], "session": x["session"], "started_at": x["started_at"],
+                   "last_at": x["last_at"], "lines": x["lines"], "crew_id": crew["id"], "crew": crew.get("name"),
+                   "machine": crew.get("machine") or "", "person": crew.get("person"),
+                   "runtime": x.get("runtime") or "claude_code", "model": x.get("model") or None,
+                   "usage": tokens.get(x["session"])}
+            if row["project"] in hidden:
+                row["project"], row["project_name"] = None, None
+                no_cost.add(x["session"])
+            row["context"] = claude_usage.context_now(x["meters"])
+            if row["context"] and x["session"] in no_cost:
+                row["context"]["cost_usd"] = None
+            row["claude_version"] = claude_usage.code_version(x["meters"])
+            if row["runtime"] != "codex":
+                row["model"] = (row["context"] or {}).get("model") or None
+            out.append(row)
+        for row in out:
+            row["children"] = sorted(c["name"] for c in out if c["parent"] == row["name"])
+            if row["session"] in unread and not whole:
+                blank_session(row)
+        return {"rows": out, "all": everything}
+
+    def crew_of_id(crew_id: str | None) -> dict | None:
+        """The crew whose id is `crew_id`, from the crews table; None for none."""
+        return next((c for c in store.list_crews() if c["id"] == crew_id), None) if crew_id else None
+
+    def may_end(request: Request, crew: dict) -> None:
+        """Who may mark a crew's sessions ended (TR-1856): the crew's own person or an admin; the system
+        credential too. A key with no person is refused: it is nobody's, not the person `local`."""
+        if h.is_system(request):
+            return
+        person = h.current_person(request)
+        if person is None:
+            h.err(PermissionError(NO_PERSON), 403)
+        owner = (crew.get("person") or {}).get("id") or crew.get("person_id")
+        if owner != person["id"] and not h.is_admin(request):
+            h.err(PermissionError("this station belongs to another person's crew: only its owner "
+                                  "or an admin ends it"), 403)
+
     def crew_runtime(asked: str = "") -> str:
         """The runtime whose limits pace the crew: the one the caller names (a crew knows what it runs on),
         else the cell's (the `runtime` slot, which is what a new station is started on)."""
@@ -1818,21 +1911,32 @@ def register(app, h: Deps) -> SimpleNamespace:
         lines are kept. The orchestrator or the person (unlabeled, such as `factory retire`) may.
         A session that is still alive turns the row back with its next line. The crew's own person
         or an admin ends it (TR-1856); when it was the crew's last session running, the crew is
-        ended too."""
+        ended too. `crew` (a crew's id, as the Crew page sends it) finds the station by the crew's
+        index alone, and the answer is that crew's row of it, read from its newest session (no earlier
+        session); a crew's name, or none, picks it among every station and answers its full row, as
+        before. A key with no person is refused (403), whatever its scope."""
         deny(request, "end_station")
-        st = pick_station(name, request, crew, whole=True)
-        # `crew` narrows the name; with none, pick_station falls back to another person's station
-        # of that name, which a caller must not end unless an admin (the system credential may)
-        if (not h.is_system(request) and (st["person"] or {}).get("id") != caller_person_id(request)
-                and not h.is_admin(request)):
-            h.err(PermissionError(f"{name} belongs to another person's crew: only its owner "
-                                  "or an admin ends it"), 403)
+        if not h.is_system(request) and h.current_person(request) is None:
+            h.err(PermissionError(NO_PERSON), 403)
+        c = by_id = crew_of_id(crew)
+        if c is not None:
+            st = next((r for r in crew_stations(c, whole=True)["rows"] if r["name"] == name), None)
+            if st is None:
+                h.err(KeyError(f"no station {name!r} has reported to Tares in crew {crew!r}"), 404)
+        else:
+            st = pick_station(name, request, crew, whole=True)
+            c = crew_of_id(st["crew_id"]) or {"id": st["crew_id"], "person": st["person"]}
+        # with no crew, pick_station falls back to another person's station of that name, which a caller
+        # must not end unless an admin (the system credential may)
+        may_end(request, c)
         reason = " ".join(str((body or {}).get("reason") or "").split())[:100] or "marked ended"
         if (store.session_state(st["session"]) or {}).get("state") != "ended":
             store.set_session_state(st["session"], "ended", reason, now_utc(), force=True)
             factory_home.clear_cache()   # Home shows it ended on the next read
-        row = (st["crew_id"], st["name"])
-        return next(s for s in stations() if (s["crew_id"], s["name"]) == row)
+        if by_id is None:   # found by name: answered with its row as GET /api/crew gives it, as before
+            return next(s for s in stations() if (s["crew_id"], s["name"]) == (st["crew_id"], st["name"]))
+        # found by the crew's id (the Crew page): that crew's row of the station, from its newest session
+        return next((r for r in crew_stations(c)["rows"] if r["name"] == name), {**st, "session": None})
 
     # ── a station's context by category: asked from the console, read on the crew's machine ──
     ASK_TTL = 15   # minutes an unanswered ask stays open; the watch reads on the crew's machine
@@ -3865,7 +3969,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         Needs the admin scope, as every write does; a project key is refused."""
         return report_mod.rebuild_all(store)
 
-    fx = SimpleNamespace(stations=stations, station_states=station_states, queue=queue_all, pace=pace,
+    fx = SimpleNamespace(stations=stations, station_states=station_states, crew_stations=crew_stations,
+                         may_end=may_end, queue=queue_all, pace=pace,
                          settings=settings,
                          team_home=team_home, project_waiting=project_waiting,
                          waiting_for_person=waiting_for_person,

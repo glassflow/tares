@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { usePagePolling } from "../usePagePolling";
 import { useSample } from "../sample";
 import {
-  crewMember, crewToolOutput, decideRule, factoryCrew, factoryCrewOpened, factoryCrewRules, markEnded, readMemoryAgain,
+  crewMember, crewToolOutput, decideRule, endCrew, factoryCrew, factoryCrewOpened, factoryCrewRules, markEnded, readMemoryAgain,
   type ConvoItem, type CrewBuilders, type CrewLine, type CrewMember, type CrewOpened, type CrewPage, type CrewProposal,
   type CrewRules, type HeldTicket, type MemberDetail,
 } from "./FactoryCrew.api";
@@ -54,6 +54,8 @@ export interface CrewActions {
   opened: (id: string) => Promise<CrewOpened>;
   /** Marks a quiet member's session ended. */
   end: (station: string, crew: string) => Promise<unknown>;
+  /** Marks every station of a quiet crew ended. */
+  endCrew: (crew: string) => Promise<unknown>;
 }
 
 function SectionHead({ title, aside }: { title: string; aside?: React.ReactNode }) {
@@ -273,12 +275,16 @@ function writeFold(id: string, open: boolean) {
 
 /** One crew's line: whose it is, its name, the machine when the person has more than one crew, and when it
  *  was last active. It folds; opened, it reads its members and shows them. */
-function PersonCrew({ c, actions }: { c: CrewLine; actions: CrewActions }) {
+function PersonCrew({ c, actions, changed, linked }: { c: CrewLine; actions: CrewActions; changed: () => void; linked: boolean }) {
   const name = c.person.name ?? (c.mine ? "You" : "A crew with no person");
-  const [open, setOpen] = React.useState<boolean>(() => readFolds()[c.id] ?? (c.mine && !c.ended));
+  // a link to this crew (?crew=, Home's "Open in Crew") opens it, whatever was kept in this browser
+  const [open, setOpen] = React.useState<boolean>(() => linked || (readFolds()[c.id] ?? (c.mine && !c.ended)));
+  const here = React.useRef<HTMLElement>(null);
+  React.useEffect(() => { if (linked) here.current?.scrollIntoView?.({ block: "start" }); }, [linked]);
   const toggle = () => { setOpen(!open); writeFold(c.id, !open); };
   return (
-    <section className="min-w-0 border border-border bg-card" data-testid="crew-of-person" aria-label={`${name}'s crew`}>
+    <section ref={here} className="min-w-0 scroll-mt-4 border border-border bg-card" data-testid="crew-of-person"
+             aria-label={`${name}'s crew`} data-crew={c.id}>
       <h2 className="m-0">
         <button type="button" className="block w-full px-4 py-3 text-left" aria-expanded={open} onClick={toggle}
                 data-testid="crew-of-person-toggle">
@@ -297,7 +303,7 @@ function PersonCrew({ c, actions }: { c: CrewLine; actions: CrewActions }) {
           </span>
         </button>
       </h2>
-      {open && <OpenedCrew id={c.id} actions={actions} />}
+      {open && <OpenedCrew id={c.id} actions={actions} changed={changed} />}
     </section>
   );
 }
@@ -308,12 +314,12 @@ const buildersOn = (o: CrewOpened) => {
 };
 
 /** An opened crew: read on its own, and again every few seconds while it stays open. */
-function OpenedCrew({ id, actions }: { id: string; actions: CrewActions }) {
+function OpenedCrew({ id, actions, changed }: { id: string; actions: CrewActions; changed: () => void }) {
   const { data, error, reload } = usePagePolling<CrewOpened>(() => actions.opened(id), POLL_MS);
-  const endCrew = () => {
-    const names = data?.to_end ?? [];
-    return names.reduce<Promise<unknown>>((p, n) => p.then(() => actions.end(n, id)), Promise.resolve()).then(reload);
-  };
+  // the crew's line moves under the ended crews too, so the tab's list is read again with it
+  const endCrew = () => actions.endCrew(id).then(() => { reload(); changed(); });
+  // a member marked ended may have been the crew's last one running: the list is read again with it
+  const refresh = () => { reload(); changed(); };
   return (
     <div className="grid min-w-0 gap-5 border-t border-border bg-background px-4 py-4" data-testid="crew-of-person-body">
       {error && !data && (
@@ -328,12 +334,12 @@ function OpenedCrew({ id, actions }: { id: string; actions: CrewActions }) {
             <p className="m-0 text-sm text-muted-foreground" data-testid="crew-of-person-summary">{data.summary}, {buildersOn(data)}</p>
             {data.can_end && <EndButton label="Mark crew as ended" testid="crew-end" run={endCrew} />}
           </div>
-          {data.talk_to ? <Single title="Orchestrator" m={data.talk_to} actions={actions} reload={reload} /> : (
+          {data.talk_to ? <Single title="Orchestrator" m={data.talk_to} actions={actions} reload={refresh} /> : (
             <div className={cn(CARD, "px-4 py-3 text-muted-foreground")}>No orchestrator has reported for this crew.</div>
           )}
-          {data.reviewer && <Single title="Reviewer" m={data.reviewer} actions={actions} reload={reload} />}
-          {data.releaser && <Single title="Releaser" m={data.releaser} actions={actions} reload={reload} />}
-          <Builders groups={data.builders} actions={actions} reload={reload} />
+          {data.reviewer && <Single title="Reviewer" m={data.reviewer} actions={actions} reload={refresh} />}
+          {data.releaser && <Single title="Releaser" m={data.releaser} actions={actions} reload={refresh} />}
+          <Builders groups={data.builders} actions={actions} reload={refresh} />
         </>
       )}
     </div>
@@ -341,20 +347,22 @@ function OpenedCrew({ id, actions }: { id: string; actions: CrewActions }) {
 }
 
 /** The crew lines, the running ones first; the ones whose stations all ended behind a button. */
-function People({ crews, actions }: { crews: CrewLine[]; actions: CrewActions }) {
-  const [showEnded, setShowEnded] = React.useState(false);
+function People({ crews, actions, changed, openCrew }: {
+  crews: CrewLine[]; actions: CrewActions; changed: () => void; openCrew: string | null;
+}) {
   const live = crews.filter((c) => !c.ended);
   const ended = crews.filter((c) => c.ended);
+  const [showEnded, setShowEnded] = React.useState(() => ended.some((c) => c.id === openCrew));
   return (
     <div className="grid min-w-0 gap-3" data-testid="crew-people">
-      {live.map((c) => <PersonCrew key={c.id} c={c} actions={actions} />)}
+      {live.map((c) => <PersonCrew key={c.id} c={c} actions={actions} changed={changed} linked={c.id === openCrew} />)}
       {ended.length > 0 && (
         <button type="button" className={cn(FOLD_BTN, "justify-self-start")} aria-expanded={showEnded}
                 onClick={() => setShowEnded(!showEnded)} data-testid="crew-ended-toggle">
           {showEnded ? "Hide" : "Show"} {ended.length} ended {ended.length === 1 ? "crew" : "crews"}
         </button>
       )}
-      {showEnded && ended.map((c) => <PersonCrew key={c.id} c={c} actions={actions} />)}
+      {showEnded && ended.map((c) => <PersonCrew key={c.id} c={c} actions={actions} changed={changed} linked={c.id === openCrew} />)}
     </div>
   );
 }
@@ -522,7 +530,7 @@ export function CrewTabView({ data, error, reload, actions }: {
           <Collapse>{data.pacing && <Banner tone="warn" data-testid="crew-pacing">{data.pacing}</Banner>}</Collapse>
           <div className="flex flex-wrap items-start gap-8">
             <div className="grid min-w-0 flex-[2_1_560px] gap-7">
-              {data.crews.length > 0 ? <People crews={data.crews} actions={actions} />
+              {data.crews.length > 0 ? <People crews={data.crews} actions={actions} changed={reload} openCrew={data.open_crew ?? null} />
                 : data.mine || data.person === "all" ? <NotStarted />
                 : <div className={cn(CARD, "px-4 py-5 text-muted-foreground")} data-testid="crew-none-shown">No crew of theirs has reported yet.</div>}
             </div>
@@ -575,6 +583,7 @@ const LIVE_ACTIONS: CrewActions = {
   decide: decideRule,
   opened: factoryCrewOpened,
   end: markEnded,
+  endCrew,
 };
 const SAMPLE_ACTIONS: CrewActions = {
   detail: () => sampleDetail(),
@@ -583,13 +592,14 @@ const SAMPLE_ACTIONS: CrewActions = {
   decide: () => Promise.resolve(),
   opened: (id: string) => sampleOpened(id),
   end: () => Promise.resolve(),
+  endCrew: () => Promise.resolve(),
 };
 
-function CrewTabLoad({ sample, person, onCount, actions }: {
-  sample: string | null; person: string; onCount: (n: number) => void; actions: CrewActions;
+function CrewTabLoad({ sample, person, crew, onCount, actions }: {
+  sample: string | null; person: string; crew: string; onCount: (n: number) => void; actions: CrewActions;
 }) {
   const { data, error, reload } = usePagePolling<CrewPage>(
-    () => (sample ? sampleLoad(sample) : factoryCrew(person || undefined)), POLL_MS,
+    () => (sample ? sampleLoad(sample, crew) : factoryCrew(person || undefined, crew || undefined)), POLL_MS,
   );
   React.useEffect(() => { if (data) onCount(data.rules_open); }, [data, onCount]);
   return <CrewTabView data={data} error={error} reload={reload} actions={actions} />;
@@ -619,19 +629,26 @@ export default function FactoryCrew() {
   const tab: CrewTab = asked === "rules" || asked === "autonomy" || asked === "grants" ? asked
     : asked === "allowed" ? "grants" : asked === "standup" && (standup || waiting) ? "standup" : "crew";
   const person = params.get("person") ?? "";
+  // a link to one crew (Home's "Open in Crew": ?crew=<id>&member=<station>) opens it; choosing a person drops it
+  const crew = params.get("crew") ?? "";
   const [count, setCount] = React.useState<number>();
-  // a new choice keeps the tab: the tabs below the dropdown all follow it
-  const onPerson = React.useCallback((p: string) => setParams((q) => { const n = new URLSearchParams(q); n.set("person", p); return n; }), [setParams]);
+  // a new choice keeps the tab: the tabs below the dropdown all follow it; a link's crew is dropped
+  const onPerson = React.useCallback((p: string) => setParams((q) => {
+    const n = new URLSearchParams(q);
+    n.set("person", p);
+    for (const k of ["crew", "member"]) n.delete(k);
+    return n;
+  }), [setParams]);
   const actions = sample ? SAMPLE_ACTIONS : LIVE_ACTIONS;
   return (
     <FactoryCrewView tab={tab} person={person} rulesCount={count} standup={standup}
-                     picker={<CrewPersonPicker sample={sample} person={person} onPerson={onPerson} />}>
+                     picker={<CrewPersonPicker sample={sample} person={person} crew={crew} onPerson={onPerson} />}>
       {tab === "standup" ? (waiting ? <LoadingBlocks data-testid="standup-loading" count={4} widths={["35%", "60%", "80%"]} />
                                     : <StandupTabLoad sample={sample} />)
         : tab === "rules" ? <RulesTabLoad sample={sample} onCount={setCount} actions={actions} />
         : tab === "autonomy" ? <AutonomyTabLoad key={person} sample={sample} person={person} />
         : tab === "grants" ? <GrantsTabLoad key={person} sample={sample} person={person} />
-        : <CrewTabLoad key={person} sample={sample} person={person} onCount={setCount} actions={actions} />}
+        : <CrewTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} onCount={setCount} actions={actions} />}
     </FactoryCrewView>
   );
 }

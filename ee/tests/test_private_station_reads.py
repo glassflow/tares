@@ -404,8 +404,9 @@ async def check_insider(app, world, who, path_name):
 
 
 async def check_writes(app, world):
-    """A key with no person may still ask for a reading and end a station of the person `local`,
-    though it reads nothing of its hidden session."""
+    """A key with no person may still ask for a reading of a station of the person `local`, though it
+    reads nothing of its hidden session; it may not end one (review of TR-1856: on a cell of several
+    people it is nobody, not `local`). An admin who is not on the vault ends it, and reads nothing of it."""
     store = app.state.store
     # the open session before it keeps the station in the list for someone who is not on the vault
     name, older, sid = "shop-build-m9", "loc-0000", "loc-0001"
@@ -419,13 +420,18 @@ async def check_writes(app, world):
     await asyncio.sleep(0.5)
     async with client(app, world["who"]["bot"]) as cx:
         asked = await cx.post(f"/api/crew/{name}/context")
-        ended = await cx.post(f"/api/crew/{name}/end")
+        refused = await cx.post(f"/api/crew/{name}/end")
     ck("same", "a key with no person still asks for the reading of a station of `local`, and the "
        "answer names no session", asked.status_code == 200
        and asked.json().get("session", "missing") is None
        and sid in store.context_asks(datetime.now(timezone.utc) - timedelta(minutes=15)),
        (asked.status_code, asked.text))
-    ck("same", "and still ends it, on the session the station really runs",
+    ck("same", "but it may not end it, whatever its scope: it is nobody's",
+       refused.status_code == 403 and (store.session_state(sid) or {}).get("state") != "ended",
+       (refused.status_code, refused.text))
+    async with client(app, world["who"]["ann"]) as cx:
+        ended = await cx.post(f"/api/crew/{name}/end")
+    ck("same", "an admin ends it, on the session the station really runs",
        ended.status_code == 200 and ended.json()["name"] == name
        and (store.session_state(sid) or {}).get("state") == "ended", (ended.status_code, ended.text))
     ck("list", "the answer to ending it shows nothing of the hidden session",

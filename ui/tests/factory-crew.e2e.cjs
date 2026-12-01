@@ -572,6 +572,19 @@ async function waitFor(url, tries = 100) {
         await c.close();
       }
     }
+    // a link to one crew (Home's "Open in Crew", ?crew=<id>&member=<station>) opens that crew, even another
+    // person's ended one, which the page would keep folded (review of TR-1856)
+    {
+      const { ctx: c, page: p } = await newPage(1440, true);
+      await p.goto(`${BASE}/crew?sample=team&crew=c2&member=crew-orchestrator`, { waitUntil: "load" });
+      await p.locator("[data-crew=c2] [data-testid=crew-of-person-body]").waitFor();
+      ck("a link to Adam's ended crew shows the ended crews and opens his, and not the others",
+         (await p.locator("[data-crew=c2] [data-testid=crew-of-person-summary]").count()) === 1
+         && (await p.getByTestId("crew-ended-toggle").getAttribute("aria-expanded")) === "true"
+         && (await p.locator("[data-crew=c3] [data-testid=crew-of-person-body]").count()) === 0);
+      await c.close();
+    }
+
     // a sample rule is taken off the page (the sample has no cell to write to); each rule says where it goes
     {
       const { ctx: c, page: p } = await newPage(1440, true);
