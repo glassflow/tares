@@ -254,6 +254,10 @@ async def main():
            r.status_code == 200 and (store.session_state("d-v") or {}).get("state") == "ended"
            and "vault-build-m1" not in r.text, r.text[:300])
         every = await get("ashish", "/api/factory/crew", person="all")
+        async with mk(keys["ashish"]) as cx:   # Adam's crew has ended: a console reassign to the shared name
+            r = await cx.post(f"/api/projects/{uid}/tickets/T3/assign", json={"holder": "proj-build-m1"})
+        ck("a console reassign to a name an ended crew also ran goes to the crew still running (review)",
+           r.status_code == 200 and store.ticket_holder(tid("T3")) == (ashish_crew, "a-b"), store.ticket_holder(tid("T3")))
         from sqlalchemy import text as sql_text
         with store.sessions_db.begin() as c:   # as if it ended before the mark existed
             c.execute(sql_text("UPDATE crews SET ended_at = NULL WHERE id = :c"), {"c": theirs_id})
@@ -311,6 +315,15 @@ async def main():
            and "Vault" not in json.dumps(boxed) and "uc_vault" not in json.dumps(boxed), boxed)
         mine_box = await get("adam", f"/api/factory/crew/{box}")
         ck("its own person, on the project, sees it the same", mine_box["talk_to"] is not None, mine_box["summary"])
+
+        # Adam's builder's session also worked in Vault, which Bo is not on: his fold of it blanks the
+        # session, and still lists only that crew's station's tickets (review of TR-1856)
+        store.link_session(uid, "d-b", None)
+        store.link_session("uc_vault", "d-b", None)
+        fold = await get("bo", "/api/crew/proj-build-m1", crew=adams_crew)
+        ck("Bo's fold of Adam's builder has no session, and no ticket of Ashish's same-named builder",
+           fold.get("session") is None and "Ashish's ticket" not in json.dumps(fold["tickets"])
+           and [t["title"] for t in fold["tickets"]] == ["Adam's ticket"], (fold.get("session"), fold["tickets"]))
 
     print(f"{P} passed, {F} failed")
     return F

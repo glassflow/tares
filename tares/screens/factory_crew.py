@@ -413,10 +413,10 @@ def register(app, h: Deps):
         """"Mark crew as ended" (TR-1856): every station of the crew whose newest session has not ended
         has it marked ended, the stations hidden from the caller and the helpers included, so the crew
         moves under the ended crews at once. Only while every one of them is quiet (409 otherwise: a
-        station still runs); a crew whose stations have all ended already gets its mark. Only for the
-        crew's own person or an admin (the system credential too); a key with no person is refused. A
-        session that is still alive turns its row back with its next line. Answers the opened crew, as
-        GET /api/factory/crew/{crew_id} does."""
+        station still runs; 404 for a crew with no station); a crew whose stations have all ended already
+        gets its mark. Only for the crew's own person or an admin (the system credential too); a key with
+        no person is refused. A session that is still alive turns its row back with its next line.
+        Answers the opened crew, as GET /api/factory/crew/{crew_id} does."""
         why = factory_mod.may(caller(request), "end_station")   # the role check POST /api/crew/{name}/end runs
         if why:
             raise HTTPException(403, why)
@@ -425,7 +425,9 @@ def register(app, h: Deps):
             raise HTTPException(404, "no such crew")
         fx.may_end(request, crew, "this crew belongs to another person: only its owner or an admin marks it ended")
         every = fx.crew_stations(crew, whole=True)["all"]
-        if every and all(x["state"] == "ended" for x in every):
+        if not every:
+            raise HTTPException(404, "this crew has no stations")
+        if all(x["state"] == "ended" for x in every):
             # nothing runs, yet the crew has no mark (it ended before the mark existed, or a race): the
             # ended rule marks it now
             if crew.get("ended_at") is None:

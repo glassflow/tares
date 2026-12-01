@@ -858,33 +858,47 @@ class FactoryStore:
 
         with self.sessions_db.begin() as conn:
             self._lock_numbering(conn, "tares_crews")
-            r = conn.execute(select(t.c.id, t.c.last_seen).where(
-                t.c.person_id == person_id, t.c.name == name, t.c.machine == machine)).first()
-            if r:
-                seen(conn, r.id, r.last_seen)
-                return r.id
-            # A crew recorded without its machine (a cell with no licence keeps none) and the same
-            # crew named with one (once a licence is on, or off again) are one crew (TR-1223): the
-            # line joins the person's only other crew of that name, and a crew without a machine
-            # takes the one this line names. With several machines it can't be told which one it
-            # was: a new crew is made.
-            others = conn.execute(select(t.c.id, t.c.last_seen, t.c.machine).where(
-                t.c.person_id == person_id, t.c.name == name)).fetchall()
-            bare = [o for o in others if not o.machine]
-            named = [o for o in others if o.machine]
-            pick = None
-            if machine and bare and not named:
-                pick = bare[0]
-                conn.execute(update(t).where(t.c.id == pick.id).values(machine=machine))
-            elif not machine and len(named) == 1:
-                pick = named[0]
+            pick, adopt = self._choose_crew(conn, person_id, name, machine)
             if pick is not None:
+                if adopt:   # a crew without a machine takes the one this line names
+                    conn.execute(update(t).where(t.c.id == pick.id).values(machine=machine))
                 seen(conn, pick.id, pick.last_seen)
                 return pick.id
             cid = "c_" + uuid.uuid4().hex[:10]
             conn.execute(insert(t).values(id=cid, name=name, person_id=person_id, machine=machine,
                                           first_seen=at, last_seen=at))
             return cid
+
+    @staticmethod
+    def _choose_crew(conn, person_id: str, name: str, machine: str):
+        """(the crew row (id, last_seen, machine) a line of (person, name, machine) belongs to, or None;
+        whether that crew, recorded without a machine, takes this one): the one rule of which crew is
+        which, shared by a station line (`_crew_id`) and an assign (`find_crew`). The exact match first.
+        Else a crew recorded without its machine (a cell with no licence keeps none) and the same crew
+        named with one (once a licence is on, or off again) are one crew (TR-1223): the line joins the
+        person's only other crew of that name, and a crew without a machine takes the one this line
+        names. With several machines it can't be told which one it was: None."""
+        t = crews_table
+        r = conn.execute(select(t.c.id, t.c.last_seen, t.c.machine).where(
+            t.c.person_id == person_id, t.c.name == name, t.c.machine == machine)).first()
+        if r:
+            return r, False
+        others = conn.execute(select(t.c.id, t.c.last_seen, t.c.machine).where(
+            t.c.person_id == person_id, t.c.name == name)).fetchall()
+        bare = [o for o in others if not o.machine]
+        named = [o for o in others if o.machine]
+        if machine and bare and not named:
+            return bare[0], True
+        if not machine and len(named) == 1:
+            return named[0], False
+        return None, False
+
+    def find_crew(self, person_id: str, name: str, machine: str) -> str | None:
+        """The id of the crew a line of (person, name, machine) would be filed under (`_choose_crew`),
+        or None; never makes or changes one (TR-1856: an assign names the holder's crew by it)."""
+        with self.sessions_db.read() as conn:
+            pick, _ = self._choose_crew(conn, person_id, (name or "").strip() or "crew", (machine or "").strip())
+        return pick.id if pick is not None else None
 
     def resolve_crew(self, name: str | None, person_id: str | None, machine: str | None,
                      at) -> str:
@@ -1419,8 +1433,9 @@ class FactoryStore:
                                              nw.c.seen_at.is_not(None))
                   .order_by(nw.c.seen_at.desc()).limit(1).correlate(names).scalar_subquery())
         its_state = select(st.c.state).where(st.c.session == newest).correlate(names).scalar_subquery()
+        # a name whose rows have no seen_at has no newest session (crew_heads skips it too): it runs nothing
         running = (select(literal(1)).select_from(names)
-                   .where(names.c.station.is_not(None),
+                   .where(names.c.station.is_not(None), newest.is_not(None),
                           func.coalesce(its_state, type_coerce(literal(""), Text)).not_in(ENDED_STATES)))
         conn.execute(update(cr).where(cr.c.id == crew, cr.c.ended_at.is_(None), ~running.exists())
                      .values(ended_at=at or now_utc()))
@@ -1447,11 +1462,13 @@ class FactoryStore:
                                      .order_by(t.c.id)).scalars())
 
     def crews_with_station(self, station: str) -> list[str]:
-        """The ids of the crews that have had a station of that name (TR-1856)."""
-        ss = session_stations
+        """The ids of the crews not ended that have had a station of that name (TR-1856): for each such
+        crew, one lookup of the index on (crew_id, station, seen_at), never every row of that name."""
+        ss, cr = session_stations, crews_table
+        has = select(ss.c.session).where(ss.c.crew_id == cr.c.id, ss.c.station == station).limit(1)
         with self.sessions_db.read() as conn:
-            return list(conn.execute(select(ss.c.crew_id).distinct().where(
-                ss.c.station == station, ss.c.crew_id.is_not(None)).order_by(ss.c.crew_id)).scalars())
+            return list(conn.execute(select(cr.c.id).where(cr.c.ended_at.is_(None), has.exists())
+                                     .order_by(cr.c.id)).scalars())
 
     def station_live_session(self, crew_id: str, station: str) -> str | None:
         """The newest session of the crew's station when it has not ended, else None: one index lookup

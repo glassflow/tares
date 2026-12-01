@@ -1452,7 +1452,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             out = [s for s in out if project in s["projects"]]
         return in_crew_order(out)
 
-    def crew_stations(crew: dict, whole: bool = False, meters: bool = False) -> dict:
+    def crew_stations(crew: dict, whole: bool = False, meters: bool = False, keep_session: bool = False) -> dict:
         """One crew's stations, each from its newest session only (store.crew_heads, TR-1856):
         {"rows": what the caller may see, as `stations()` words a row, "all": every station of the
         crew, those hidden from the caller included, each {name, role, state, session}}. `all` is what
@@ -1462,7 +1462,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         taken off its row, for the crew's own person too; and the session is blanked for a caller who
         must not read it and is not the crew's own person (TR-1704). `whole` leaves the session on,
         for a write that acts on it. `meters` keeps each row's meter readings as read (`meters`), for a
-        caller that shows them, so they are not read again."""
+        caller that shows them, so they are not read again. `keep_session` keeps each row's session id as
+        `_session` even when the row is blanked, for a reader that looks things up by it and never shows it."""
         now = now_utc()
         hidden = h.hidden_ids()
         every = store.crew_heads(h.cc_source(), crew["id"])
@@ -1532,6 +1533,8 @@ def register(app, h: Deps) -> SimpleNamespace:
             out.append(row)
         for row in out:
             row["children"] = sorted(c["name"] for c in out if c["parent"] == row["name"])
+            if keep_session:
+                row["_session"] = row["session"]
             if row["session"] in unread and not whole:
                 blank_session(row)
         return {"rows": out, "all": everything}
@@ -1679,7 +1682,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         c = crew_of_id(crew)
         if c is None:
             return pick_station(name, request, crew, whole=whole)
-        st = next((r for r in crew_stations(c, whole=whole, meters=meters)["rows"] if r["name"] == name), None)
+        st = next((r for r in crew_stations(c, whole=whole, meters=meters, keep_session=True)["rows"]
+                   if r["name"] == name), None)
         if st is None:
             h.err(KeyError(f"no station {name!r} has reported to Tares in crew {crew!r}"), 404)
         return {**st, "_via_crew": True}
@@ -2021,10 +2025,12 @@ def register(app, h: Deps) -> SimpleNamespace:
         st = station_of(name, request, crew, meters=True)
         held = []
         hidden = h.hidden_ids()
-        by_crew = st.pop("_via_crew", False) and st.get("session")
-        if by_crew:   # the tickets this crew's station holds in its session (TR-1856), never a same-named one's
+        if st.pop("_via_crew", False):
+            # the tickets this crew's station holds in its session (TR-1856), never a same-named station's
+            # of another crew; the session's id is the one from before a blanked row (TR-1704) lost it
+            session = st.pop("_session", None)
             mine: dict = {}
-            for t in store.tickets_held_in(crew, [st["session"]]):
+            for t in (store.tickets_held_in(crew, [session]) if session else []):
                 mine.setdefault(t["project"], []).append(t)
         else:
             mine = store.tickets_held_by(name)       # one read at the station's scope (TR-1828)
@@ -2246,8 +2252,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         A call that carries a station's identity (X-Tares-Station or X-Tares-Crew: an orchestrator) names
         its crew: the caller's person, the crew's name and its machine (X-Tares-Machine), as a station line
         files them; with no machine (a plugin from before TR-1856), the person's only crew of that name.
-        Any other call (the console) gives the crew of the station that holds the ticket: the one crew
-        that has a station of that name. None when that is not one crew."""
+        Any other call (the console) gives the crew of the station that holds the ticket: the one crew not
+        ended that has a station of that name. None when that is not one crew."""
         if (request.headers.get("x-tares-station") or "").strip() or (request.headers.get("x-tares-crew") or "").strip():
             try:
                 name = crew_name_of(request)
@@ -2256,11 +2262,13 @@ def register(app, h: Deps) -> SimpleNamespace:
             person = caller_person_id(request)
             machine = (request.headers.get("x-tares-machine") or "").strip()
             if machine:
+                # by the rule a station line is filed by (store._choose_crew): a team that dropped the
+                # machine, a licence that lapsed, still finds the crew recorded with one
                 name, machine = team_mod.get().resolve_crew(name, person, machine)
-                return store.crew_named(person, (name or "").strip() or "crew", (machine or "").strip())
+                return store.find_crew(person, name, machine)
             ids = store.crews_named(person, name)
             return ids[0] if len(ids) == 1 else None
-        ids = store.crews_with_station(holder)
+        ids = store.crews_with_station(holder)   # crews not ended only
         return ids[0] if len(ids) == 1 else None
 
     @app.post("/api/projects/{uid}/tickets/{ref}/stage")
