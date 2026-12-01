@@ -56,6 +56,7 @@ from typing import Callable
 from sqlalchemy import delete, select
 
 from . import factory as factory_mod
+from . import guardrail_log
 from . import merge_ledger
 from . import report_cost
 from .claude_usage_store import TICKET_ROLES
@@ -1132,8 +1133,8 @@ def architecture(store, visible: dict[str, dict], ids: list[str], weeks: list[da
 # of as many weeks just before the range, in the same scope: f(rows, weeks, before). A builder
 # reads nothing else; page() itself adds what is not a week's figure: the last pass's "stuck now"
 # to the time section, its recurring findings to the review section and its ticket costs to the
-# cost section. Two sections have no builder here, because page() builds them whole: `merges` has
-# no weekly figure, and `architecture` also reads the decisions and weeks before the range.
+# cost section. Three sections have no builder here, because page() builds them whole: `merges` and
+# `guardrails` have no weekly row, and `architecture` also reads the decisions and weeks before the range.
 COMPARED = {"delivered", "review"}
 SECTIONS: dict[str, Callable[..., dict] | None] = {
     "delivered": delivered,
@@ -1145,6 +1146,8 @@ SECTIONS: dict[str, Callable[..., dict] | None] = {
     "cost": spend,
 
     "merges": None,
+
+    "guardrails": None,
 
     "architecture": None,
 }
@@ -1193,13 +1196,16 @@ def range_weeks(from_: str | None, to: str | None, today: date) -> list[date]:
 def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
          scope: str = "factory", from_: str | None = None, to: str | None = None,
          today: date | None = None, asks_me: Callable[[dict], bool] | None = None,
-         accepted_rules: Callable[[], set[tuple]] = set) -> dict:
+         accepted_rules: Callable[[], set[tuple]] = set,
+         unread: Callable[[list[str]], set[str]] = set) -> dict:
     """What GET /api/factory/report answers. `projects` are the ones the caller can read, and no
     other is ever named or counted. `mine` gives the ids that are the caller's own (None: nothing
     narrows them) and is asked for the "mine" scope only. `owners` (factory_owners.Owners) says
     who is here to lead a team. `asks_me` says whether the caller reads a desk question that
     belongs to no project (None: none). `accepted_rules` gives the (repo, kind) of each accepted
-    rule the caller sees (none by default), which marks the recurring findings.
+    rule the caller sees (none by default), which marks the recurring findings. `unread` gives
+    those of some session ids the caller must not read; without it the guardrails section gives
+    no text of any session.
 
     A team is the projects one person leads, named by that person's id; a cell of one person has
     none. The "" rows (cost no project claims) belong to the whole factory only."""
@@ -1252,6 +1258,7 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         for p in sections["cost"]["projects"]]
     sections["cost"]["by_ticket"] = _costs_now(store, visible, ids, weeks, rest)
     sections["merges"] = merges(store, visible, ids, weeks)
+    sections["guardrails"] = guardrail_log.section(store, visible, ids, weeks, rest, unread)
     sections["architecture"] = architecture(store, visible, ids, weeks, read, finished)
     return {
         "range": {"from": weeks[0].isoformat(),

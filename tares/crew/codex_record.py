@@ -16,6 +16,8 @@ lines the cell already keeps. What is read, and from where:
   messages, MCP calls  the same items.
   the state            the conversation's status: working, waiting (on an approval or an answer), idle; a
                        station that is not running has ended.
+  what the guard did   the spool the guard writes its refusals and grant uses to (the kit's `guard.py`,
+                       TR-1682): a Codex station runs no ship hook, so the recorder sends it.
   tokens               the `token_count` lines Codex writes in the conversation's own file, one per reply.
                        The app-server gives a visitor no count (`account/usage/read` answers with none for
                        a conversation, measured), and that file's format is Codex's own, so a line that is
@@ -339,6 +341,40 @@ def _post(client, found: list) -> None:
         client.tares_http("POST", "/ingest/codex", found[i:i + POST_FACTS])
 
 
+def _send_guard_spool(client, paths: CrewPaths, station: str, base: dict) -> int:
+    """Send what the guard spooled for the station, each entry under the conversation it happened in and at
+    its time. An entry stays spooled until Tares takes it (raises CrewError when it does not). Returns the
+    number sent; 0 when there is no spool or no plugin to read it with."""
+    from . import hooks
+    if not os.path.isdir(os.path.join(str(paths.raw), "guard-spool")):
+        return 0
+    try:
+        rules = codex_guard.load_rules(hooks.plugin_root() / "hooks" / "guard.py")
+    except SystemExit:   # how plugin_root says the plugin is missing
+        return 0
+    drain = getattr(rules, "drain_spool", None)
+    if drain is None:   # a kit from before the spool
+        return 0
+    sent = 0
+
+    def send(entries: list) -> bool:
+        nonlocal sent
+        found = []
+        for entry in entries:
+            session = str(entry.get("session") or base.get("sessionId") or "")
+            if not session:
+                continue
+            fact = _fact({**base, "sessionId": session}, "guard", guard={**entry, "session": session})
+            fact["timestamp"] = entry.get("at") or fact["timestamp"]
+            found.append(fact)
+        _post(client, found)
+        sent += len(found)
+        return True
+
+    drain(str(paths.raw), station, send)
+    return sent
+
+
 def close_station(client, paths: CrewPaths, station: str, why: str) -> dict:
     """The station's app-server has ended (a stop): every start with no end has an outcome nobody will know,
     and the session has ended. The conversation stays the station's (a restart carries it on): only its open
@@ -465,6 +501,7 @@ def record_station(client, paths: CrewPaths, station: str, row: dict | None = No
         if out or after != _load(paths, station):
             _keep(paths, station, after)
         result["sent"] += len(out)
+        result["sent"] += _send_guard_spool(client, paths, station, base)
     except CrewError as e:   # Tares did not take the post, or a file of the crew cannot be read: next round
         result["error"] = str(e)[:300]
     except (OSError, ValueError) as e:
@@ -493,6 +530,7 @@ def _gone(client, paths: CrewPaths, known: dict) -> list:
                 found = usage + closing_all(sent, base, sent.get("closing") or "the station was retired")[0]
                 _post(client, found)
                 result["sent"] = len(found)
+                result["sent"] += _send_guard_spool(client, paths, station, base)
             _sent_file(paths, station).unlink(missing_ok=True)
         except CrewError as e:
             result["error"] = str(e)[:300]

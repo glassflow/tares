@@ -133,6 +133,11 @@ goes out over the next few hooks, and a request refused for its size or too slow
 skipped, with a note in its place. `SessionEnd` sends what is left, for up to 10 s, after it records the end. It runs on `UserPromptSubmit`, `PostToolUse`
 (async, non-blocking) and `SessionEnd` (flush). Local *or* remote — it just posts to `tares_url`.
 
+A crew station's guard (`hooks/guard.py`) sends nothing itself. For each command it refuses, and each one it
+lets through because of a grant, it keeps one line in `$FACTORY_HOME/guard-spool/<station>.jsonl`, with the
+tokens and passwords it recognises taken out. The station's next hook here sends those lines, while
+`stream_sessions` is on, and Tares shows them in the Report's Guardrails section.
+
 ## Notes / caveats (prototype)
 
 - **Push-only source.** The `claude_code` source is fed by this plugin over `/ingest` (`config.push:

@@ -496,6 +496,10 @@ class ClaudeCodeLines:
             return f"session plays station {o.get('station')}{role}"
         if o.get("type") == "session_warning":
             return f"warning: {o.get('warning')}"
+        if o.get("type") == "guard_event":
+            g = o.get("guard") if isinstance(o.get("guard"), dict) else {}
+            what = "grant used" if g.get("kind") == "grant" else "guard refused"
+            return f"{what}: {g.get('rule')}"
         if o.get("type") == "subagent_truncated":
             return str(o.get("note") or "a subagent's transcript was cut off")
         if o.get("type") in ClaudeCodeLines.CHALLENGE_TYPES:

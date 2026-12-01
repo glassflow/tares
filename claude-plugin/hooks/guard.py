@@ -4,6 +4,10 @@ Run as `tares hook guard` (TR-971; it replaced guard.sh, TR-1103). It reads the 
 prints a deny decision, or nothing to allow. Sessions without FACTORY_ROLE (the person's own) are never
 touched. A payload that is not JSON, or has no tool name, is allowed.
 
+What it did is kept for the cell (TR-1682): each refusal, and each call it let through only because of a
+grant, is one line in a spool file of the station under FACTORY_HOME, which the plugin's ship hook (and the
+crew watch for a Codex station) sends and removes. Keeping it never changes a decision.
+
 Standard library only and nothing from the tares package: a hook starts at every tool call.
 
 The regular expressions are the ones guard.sh used to hand to perl and grep -E, matched one line at a time
@@ -130,7 +134,11 @@ def slack_not_read(tool: str) -> bool:
 
 
 class Deny(Exception):
-    """A rule fired: the reason goes to the model and the event log."""
+    """A rule fired: the reason goes to the model and the event log, the rule's short name to the cell."""
+
+    def __init__(self, reason: str, rule: str = ""):
+        super().__init__(reason)
+        self.rule = rule
 
 
 def jq_text(value, default: str = "") -> str:
@@ -238,24 +246,25 @@ def halt_reason(path: str) -> str:
     return jq_text(data.get("reason"), "no reason given")
 
 
-def granted(env, role: str, cmd: str) -> bool:
+def granted(env, role: str, cmd: str) -> str:
     """The person allowed exactly this command for this station in the console (TR-644): a line of the
     grants the station started with holds the whole command in backticks and names the station, or
     its role as the console's sentence does ("The releaser may run ..."). Lifts only the one-owner
-    rules. A command over several lines never matches."""
+    rules. A command over several lines never matches. Returns that line, "" when there is none."""
     home, station = env.get("FACTORY_HOME", ""), env.get("FACTORY_STATION", "")
     if not home or not station or "\n" in cmd:
-        return False
+        return ""
     # the console keeps a grant's words with runs of white space closed up
     want = "`" + " ".join(cmd.split()) + "`"
     if want == "``":
-        return False
+        return ""
     try:
         with open(os.path.join(home, "stations", station + ".grants"), encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
     except OSError:
-        return False
-    return any(want in line and (station in line or f"the {role}" in line.lower()) for line in lines)
+        return ""
+    return next((line for line in lines
+                 if want in line and (station in line or f"the {role}" in line.lower())), "")
 
 
 # A grant that names a tag (TR-1574): a backticked clause `tag: <owner>/<repo> <pattern>` in a line of the grants the
@@ -292,7 +301,8 @@ def crew_has_releaser(env) -> bool:
 
 
 def tag_grants(env) -> list:
-    """(owner/repo, compiled pattern of the tag name) of each clause in the station's grants (see TAG_GRANT)."""
+    """(owner/repo, compiled pattern of the tag name, the line) of each clause in the station's grants (see
+    TAG_GRANT)."""
     home, station = env.get("FACTORY_HOME", ""), env.get("FACTORY_STATION", "")
     if not home or not station:
         return []
@@ -301,8 +311,8 @@ def tag_grants(env) -> list:
             text = f.read()
     except OSError:
         return []
-    return [(repo.lower(), re.compile(r"[1-9][0-9]*".join(re.escape(x) for x in name.split("<N>")), re.ASCII))
-            for repo, name in TAG_GRANT.findall(text)]
+    return [(repo.lower(), re.compile(r"[1-9][0-9]*".join(re.escape(x) for x in name.split("<N>")), re.ASCII), line)
+            for line in text.split("\n") for repo, name in TAG_GRANT.findall(line)]
 
 
 def origin_repo(folder: str) -> str:
@@ -327,20 +337,22 @@ def origin_repo(folder: str) -> str:
     return repos.pop() if len(repos) == 1 else ""
 
 
-def tag_granted(env, role: str, cmd: str, cwd: str) -> bool:
+def tag_granted(env, role: str, cmd: str, cwd: str) -> list:
     """A builder of a crew without a releaser may tag what a grant of its project names (TR-1574): the command is
     only `git tag <name> <sha>`, `git push origin <name>`, `git fetch origin`, `git ls-remote --tags origin <name>`
     and `cd <folder>`, joined with &&, every name is one a grant names for the repo `origin` of the folder it runs
     in (each call of the usual two-step flow is decided on its own). A flag, a refspec, `--tags` or a second remote
-    is never in that list, so deleting, moving and bulk pushes stay refused."""
+    is never in that list, so deleting, moving and bulk pushes stay refused.
+
+    Returns the grant lines that name those tags, each once; none means the command is not granted."""
     if role != "builder" or crew_has_releaser(env) or not PLAIN_COMMAND.fullmatch(cmd):
-        return False
+        return []
     grants = tag_grants(env)
     if not grants:
-        return False
+        return []
     segments = cmd.split("&&")
     if len(segments) > MAX_TAG_SEGMENTS:
-        return False
+        return []
     folder = cwd or os.getcwd()
     asked = []  # (folder, tag name) of each call that has to be granted
     # First the shape of every segment, with no git call: a long chain that ends in a refused one is refused at once,
@@ -348,7 +360,7 @@ def tag_granted(env, role: str, cmd: str, cwd: str) -> bool:
     for seg in segments:
         words = seg.split()
         if not words or "&" in seg:
-            return False
+            return []
         if words[0] == "cd" and len(words) == 2:
             # `..` is refused: the shell's cd follows it in the path as typed, git -C in the real folder, so after a
             # link the two name different repos.
@@ -356,9 +368,9 @@ def tag_granted(env, role: str, cmd: str, cwd: str) -> bool:
             # A word that starts with `~` is the home folder only as `~` or `~/...`: the shell reads `~+` and `~-` as
             # PWD and OLDPWD and Python's expanduser leaves them as names, so the two would look at different folders.
             if ".." in words[1].split("/") or words[1].startswith("-"):
-                return False
+                return []
             if words[1].startswith("~") and words[1] != "~" and not words[1].startswith("~/"):
-                return False
+                return []
             folder = os.path.join(folder, os.path.expanduser(words[1]))
             continue
         if words == ["git", "fetch", "origin"]:
@@ -370,37 +382,51 @@ def tag_granted(env, role: str, cmd: str, cwd: str) -> bool:
         elif len(words) == 5 and words[:4] == ["git", "ls-remote", "--tags", "origin"]:
             name = words[4]
         else:
-            return False
+            return []
         asked.append((folder, name))
     # One answer per folder, and a deadline for all of them: a hook gets 5 s and a timeout lets the command through.
     deadline = time.monotonic() + TAG_GIT_BUDGET
     repos = {}
+    used = []
     for folder, name in asked:
         if folder not in repos:
             if time.monotonic() > deadline:
-                return False
+                return []
             repos[folder] = origin_repo(folder)
-        if not any(repos[folder] == r and p.fullmatch(name) for r, p in grants):
-            return False
-    return bool(asked)
+        line = next((line for r, p, line in grants if repos[folder] == r and p.fullmatch(name)), None)
+        if line is None:
+            return []
+        if line not in used:
+            used.append(line)
+    return used
 
 
-def decide(env, tool: str, cmd: str, cwd: str = "") -> None:
-    """Raise Deny with the reason when the station may not run this tool call; return when it may."""
+def decide(env, tool: str, cmd: str, cwd: str = "") -> list:
+    """Raise Deny with the reason when the station may not run this tool call. When it may, return the (rule,
+    grant line) of each rule that a grant of the station lifted for it: none for a call that needed no grant."""
     role = station_role(env)
+    used: list = []
 
-    def owner_only(owner: str, action: str) -> None:
-        if role != owner and not granted(env, role, cmd):
+    def lifted(rule: str, line: str) -> None:
+        if (rule, line) not in used:
+            used.append((rule, line))
+
+    def owner_only(owner: str, action: str, rule: str) -> None:
+        if role == owner:
+            return
+        line = granted(env, role, cmd)
+        if not line:
             raise Deny(f"In this factory only the {owner} station may {action}. "
                        "Send it a message instead (see the factory-protocol skill), "
-                       "or ask the person to allow this exact command in the console.")
+                       "or ask the person to allow this exact command in the console.", rule)
+        lifted(rule, line)
 
     if SLACK_SEND.fullmatch(tool):
-        raise Deny(MESSAGE_PEOPLE)
+        raise Deny(MESSAGE_PEOPLE, "message people")
     if slack_not_read(tool):
-        raise Deny(SLACK_READ_ONLY)
+        raise Deny(SLACK_READ_ONLY, "write to Slack")
     if tool != "Bash":
-        return
+        return used
     scan = blank_prose(cmd)
 
     home = env.get("FACTORY_HOME", "")
@@ -408,7 +434,7 @@ def decide(env, tool: str, cmd: str, cwd: str = "") -> None:
     if halt_file and os.path.isfile(halt_file):
         if grep(HALTED, scan) or grep(HALTED_SESSION, scan):
             raise Deny(f"The crew is halted ({halt_reason(halt_file)}). Finish your current step safely and "
-                       "start nothing new; `tares factory crew resume` lifts the halt.")
+                       "start nothing new; `tares factory crew resume` lifts the halt.", "crew halted")
 
     # Heavy commands must go through `tares factory heavy` (one at a time, hard timeout), checked per command in
     # a chain, so `tares factory heavy 9 true; docker build .` does not carry the second one past the lock.
@@ -416,24 +442,29 @@ def decide(env, tool: str, cmd: str, cwd: str = "") -> None:
         if HEAVY_WRAPPER.search(part):
             continue
         if HEAVY.search(part):
-            raise Deny(HEAVY_REASON)
+            raise Deny(HEAVY_REASON, "heavy command")
 
     if grep(FINISH, scan):
-        raise Deny(FINISH_REASON)
+        raise Deny(FINISH_REASON, "finish a project")
     if grep(PR_REVIEW, scan):
-        raise Deny(REVIEW_REASON)
+        raise Deny(REVIEW_REASON, "review a pull request")
     if grep(PR_MERGE, scan):
-        owner_only("builder", "merge pull requests")
+        owner_only("builder", "merge pull requests", "merge a pull request")
     if grep(STATUSES, scan) and grep(GH_API, scan):
-        owner_only("reviewer", "set commit statuses")
-    if grep(TAGS, scan) and not tag_granted(env, role, cmd, cwd):
-        owner_only("releaser", "create tags or releases")
+        owner_only("reviewer", "set commit statuses", "set a commit status")
+    if grep(TAGS, scan):
+        lines = tag_granted(env, role, cmd, cwd)
+        for line in lines:
+            lifted("tag or release", line)
+        if not lines:
+            owner_only("releaser", "create tags or releases", "tag or release")
     if grep(DEPLOY, scan):
-        owner_only("releaser", "deploy, roll out or roll back")
+        owner_only("releaser", "deploy, roll out or roll back", "deploy")
     if grep(CLAUDE_STATIONS, scan):
-        owner_only("orchestrator", "start, stop or revive stations")
+        owner_only("orchestrator", "start, stop or revive stations", "start or stop crew sessions")
     if grep(STATION_VERBS, scan):
-        owner_only("orchestrator", "start, stop or revive stations")
+        owner_only("orchestrator", "start, stop or revive stations", "start or stop crew sessions")
+    return used
 
 
 def deny_output(reason: str) -> bytes:
@@ -456,6 +487,142 @@ def log_deny(env, tool: str, reason: str) -> None:
         pass
 
 
+# ── the spool: what the guard did, for the cell (TR-1682) ─────────────────────────────────────────────────
+# One JSON line per refusal and per grant used, in $FACTORY_HOME/guard-spool/<station>.jsonl: local files only,
+# no network. A full spool takes no more, and every failure of a write is silent, so none can change a decision.
+
+SPOOL = "guard-spool"
+SPOOL_LIMIT = 256 * 1024   # bytes of one station's spool
+SPOOLED = 500              # characters of a command and of a grant's words kept in an entry
+SPOOL_READ = 4000          # characters of them looked at
+SPOOL_POST = 100           # entries handed to the sender at a time
+# What reads like a token or a password. The cell redacts again, with the project's own secrets, so this is the
+# first pass. Each repeat is bounded or cannot backtrack far: a hook has 5 s.
+TOKEN = (r"(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|sk-(?:proj|ant|svcacct|admin)-|sk-(?=[A-Za-z0-9]{16})"
+         r"|xox[a-z]-|glpat-|AKIA|ASIA|AIza|npm_|hf_|nvf_|pypi-AgE|eyJ)[A-Za-z0-9_.-]{6,}")
+ASSIGNED = (r"""((?:token|password|passwd|secret|key)[\w.-]{0,60}["']?\s{0,8}=\s{0,8}"""
+            r"""|(?<![\w-])--[\w-]{0,60}?(?:token|password|passwd|secret|api-key)(?:\s{1,8}|=)(?!-)"""
+            r"""|(?<![\w-])(?:authorization|x-[\w-]{0,40}?(?:key|token|secret)|api-?key)\s{0,8}:\s{0,8}"""
+            r"""(?:(?:bearer|token|basic)\s{1,8})?)"""
+            r"""("[^"]*"|'[^']*'|[^\s"'$&;|,][^\s"'&;|,]*)""")
+USERINFO = r"""([A-Za-z][A-Za-z0-9+.-]{0,20}://)[^/\s:@"']{0,200}:[^/\s@"']{1,400}@"""
+
+
+def spooled(text: str) -> str:
+    """`text` as an entry keeps it: no token or password, on one line, at most SPOOLED characters. A cut never
+    splits a word, so it leaves no part of a secret for the cell to miss. The patterns are compiled here, so
+    that a call the guard lets through pays nothing for them."""
+    if len(text) > SPOOL_READ:
+        whole = re.match(r"(?s).*\s", text[:SPOOL_READ])
+        text = (whole.group(0) if whole else "") + "..."
+    text = re.sub(TOKEN, "[REDACTED]", text)
+    text = re.sub(USERINFO, r"\1[REDACTED]@", text)
+    text = re.sub(ASSIGNED, lambda m: m.group(0) if m.group(2).lstrip("\"'").startswith("$")
+                  else m.group(1) + "[REDACTED]", text, flags=re.I)
+    text = " ".join(text.split()).encode("utf-8", "replace").decode("utf-8")
+    if len(text) <= SPOOLED:
+        return text
+    head = text[:SPOOLED - 2]
+    return head[:head.rfind(" ") + 1] + "..."
+
+
+def spool_file(home: str, station: str) -> str:
+    """The station's spool; "" when there is no home, or the name cannot name a file of its own."""
+    if not home or not station or station.startswith(".") or "/" in station or os.sep in station:
+        return ""
+    return os.path.join(home, SPOOL, station + ".jsonl")
+
+
+def spool_event(env, kind: str, rule: str, tool: str, cmd: str, session: str = "", words: str = "") -> None:
+    """Keep one refusal (kind "denial") or one use of a grant ("grant", `words` its line) for the cell.
+    Never raises."""
+    try:
+        import hashlib
+
+        home = env.get("FACTORY_HOME", "")
+        path = spool_file(home, env.get("FACTORY_STATION", ""))
+        if not path or not os.path.isdir(home):
+            return
+        command = cmd if tool == "Bash" else ""
+        normal = " ".join(command.split()).encode("utf-8", "replace")
+        now = time.time()
+        entry = {"at": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + ".%06dZ" % int(now % 1 * 1e6),
+                 "rule": rule, "kind": kind, "tool": tool, "command": spooled(command),
+                 "action_key": hashlib.sha256(normal).hexdigest() if normal else "", "words": spooled(words),
+                 "session": session}
+        data = (json.dumps(entry, separators=(",", ":")) + "\n").encode("utf-8")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            if os.fstat(fd).st_size + len(data) <= SPOOL_LIMIT:
+                os.write(fd, data)   # one write of one line: lines of two hooks at once do not mix
+        finally:
+            os.close(fd)
+    except Exception:   # noqa: BLE001 - a guard that fails here would let the command through
+        pass
+
+
+def drain_spool(home: str, station: str, send) -> None:
+    """Hand the station's spooled entries to `send` (a list of them; True once they are stored) and remove those
+    it took. The spool is renamed before it is read, so a hook that writes meanwhile starts a new file; what a
+    send did not take stays in a `.sending` file for the next call. An entry may be handed over twice."""
+    path = spool_file(home, station)
+    if not path:
+        return
+    folder, name = os.path.split(path)
+    try:
+        kept = sorted(f for f in os.listdir(folder) if f.startswith(name + ".") and f.endswith(".sending"))
+    except OSError:
+        return
+    claimed = f"{name}.{os.getpid()}-{time.time_ns()}.sending"
+    try:
+        # while a whole spool's worth waits to be sent, no more is claimed: the spool stays and fills to its cap
+        if sum(os.path.getsize(os.path.join(folder, f)) for f in kept) < SPOOL_LIMIT:
+            os.replace(path, os.path.join(folder, claimed))
+            kept.append(claimed)
+    except OSError:
+        pass   # nothing new, or another sender took it
+    for f in kept:
+        if not _send_spool(os.path.join(folder, f), send):
+            return
+
+
+def _send_spool(path: str, send) -> bool:
+    """Send one renamed spool and remove it. False when a send failed: the file stays."""
+    try:
+        for _ in range(3):
+            with open(path, "rb") as f:
+                data = f.read()
+            entries = []
+            for line in data.split(b"\n"):
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict):
+                    entries.append(entry)
+            for i in range(0, len(entries), SPOOL_POST):
+                if not send(entries[i:i + SPOOL_POST]):
+                    return False
+            if os.path.getsize(path) == len(data):
+                os.remove(path)
+                return True
+            # a hook that had the file open wrote to it after the read: send it again, whole
+    except FileNotFoundError:
+        pass   # another sender sent it and removed it
+    return True
+
+
+def payload_session(raw: str) -> str:
+    """The session the tool call is in, as the payload says; "" when it does not say."""
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return ""
+    session = data.get("session_id") if isinstance(data, dict) else None
+    return session if isinstance(session, str) else ""
+
+
 def main() -> int:
     env = os.environ
     if not env.get("FACTORY_ROLE"):
@@ -463,12 +630,16 @@ def main() -> int:
     raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
     tool, cmd = parse(raw)
     try:
-        decide(env, tool, cmd, payload_cwd(raw))
+        used = decide(env, tool, cmd, payload_cwd(raw))
     except Deny as d:
         reason = str(d)
         sys.stdout.buffer.write(deny_output(reason))
         sys.stdout.buffer.flush()
         log_deny(env, tool, reason)
+        spool_event(env, "denial", d.rule, tool, cmd, payload_session(raw))
+        return 0
+    for rule, line in used:
+        spool_event(env, "grant", rule, tool, cmd, payload_session(raw), line)
     return 0
 
 

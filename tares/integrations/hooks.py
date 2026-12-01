@@ -26,6 +26,9 @@ installed or needs a licence the cell lacks did not answer, and that follows `on
 ("guardrail did not answer: <integration>"; the cause and the settings are never put in the reason).
 One pair failing never stops the next, and `run` raises only for the slot's guardrail.
 
+Every "no", a warn-only one too, is also written to `guardrail_events` (guardrail_log.py), once
+for the same refusal of the same thing. A run where nothing says no writes and reads nothing for it.
+
 Given a `ticket`, a warning with a reason is also written to that ticket's history as
 `guardrail_warn`, once: the same warning is not written again while it is the latest one.
 
@@ -39,7 +42,7 @@ import logging
 from dataclasses import replace
 from typing import Callable
 
-from .. import licence
+from .. import guardrail_log, licence
 from ..envelope import now_utc
 from . import registry, resolve
 from .types import Decision
@@ -153,6 +156,15 @@ def _record_warnings(stage: str, project: str, ticket: str, decisions: list[Deci
         log.exception("could not record a guardrail warning for ticket %s", ticket)
 
 
+async def _record_refusals(stage: str, project: str, shaped: dict, decisions: list[Decision],
+                           slot: str) -> None:
+    """Write each "no" among `decisions` to `guardrail_events`, off the event loop. `slot` names
+    the guardrail of a Decision that names none. Never raises."""
+    if any(not d.allow for d in decisions):
+        await asyncio.to_thread(guardrail_log.record_hook, _store, stage, project, shaped,
+                                decisions, slot)
+
+
 async def run(stage: str, project: str, payload: dict, ticket: str = "") -> list[Decision]:
     """The guardrails' decisions for `stage`: the slot's guardrail first, then the guardrail pairs
     (see the module docstring). None while they have nothing to say (or no store is bound).
@@ -165,11 +177,18 @@ async def run(stage: str, project: str, payload: dict, ticket: str = "") -> list
     eff = resolve.effective("guardrails", project, store=_store)
     cls = registry.get("guardrails", eff.integration)
     if cls is not None:
-        decision = await cls(_store).check(stage, shaped)
+        try:
+            decision = await cls(_store).check(stage, shaped)
+        except Exception:
+            # the caller blocks on this (`gate`), so it is a refusal too
+            silent = _did_not_answer({"integration": eff.integration, "on_fail": "block"})
+            await _record_refusals(stage, project, shaped, [silent], eff.integration)
+            raise
         if decision is not None and not (decision.allow and not decision.reason):
             decisions.append(decision)
     decisions.extend(await _run_pairs(stage, project, shaped))
     _record_warnings(stage, project, ticket, decisions)
+    await _record_refusals(stage, project, shaped, decisions, eff.integration)
     return decisions
 
 

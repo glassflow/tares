@@ -20,7 +20,8 @@ tests/test_baseline.py fails when the two differ.
 
 The Store's session methods (store.py, factory_store.py, claude_usage_store.py) read and write
 these tables, and nothing else does outside the tests' own seeding, report.py, which
-owns `report_weeks`, and merge_ledger.py, which owns `merge_records`.
+owns `report_weeks`, merge_ledger.py, which owns `merge_records`, and guardrail_log.py, which owns
+`guardrail_events` (made by the revision 0006_guardrail_events).
 """
 from __future__ import annotations
 
@@ -326,6 +327,38 @@ merge_records = Table(
     Column("outside", Boolean),
 )
 Index("merge_records_project_merged_at", merge_records.c.project, merge_records.c.merged_at)
+
+# What the guardrails did (guardrail_log.py, TR-1682): one row per action a rule or a check stopped
+# (`kind` denial), per action a grant let through (grant) and per review finding someone waived
+# (waiver). The key is a hash of what makes the event one event, so a resend or a repeated check
+# adds no row. `source` is who decided: the crew's guard (guard), a connected guardrail check
+# (hook) or the challenger review (challenger). `project` is the project's id and `station` the crew
+# member, each empty when there is none. `action`, `reason` and `words` (the grant's) are short and
+# scrubbed. `action_key` is a hash of the command, which a later grant of the same command is
+# matched by. A `warn_only` row is a check that only warned: it stopped nothing. The `waived_*`
+# columns say who later waived a refusal, why and in which session.
+guardrail_events = Table(
+    "guardrail_events", metadata,
+    Column("id", Text, primary_key=True),
+    Column("at", UTCDateTime),
+    Column("project", Text),
+    Column("station", Text),
+    Column("session", Text),
+    Column("source", Text),
+    Column("kind", Text),
+    Column("rule", Text),
+    Column("action", Text),
+    Column("action_key", Text),
+    Column("reason", Text),
+    Column("words", Text),
+    Column("warn_only", Boolean, server_default=false()),
+    Column("waived_at", UTCDateTime),
+    Column("waived_by", Text),
+    Column("waived_reason", Text),
+    Column("waived_session", Text),
+)
+Index("guardrail_events_project_at", guardrail_events.c.project, guardrail_events.c.at)
+Index("guardrail_events_station_action_key", guardrail_events.c.station, guardrail_events.c.action_key)
 
 # The keys GitHub App webhooks are delivered on (/ingest/<key>), one per App credential (TR-1805,
 # TR-1807): which integration and credential a key belongs to, and the name its events go under

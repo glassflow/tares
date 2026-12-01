@@ -234,7 +234,9 @@ BUDGET: dict = {
     "tickets": (10, 10),
     "tickets_list": (10, 10),
     "reviews": (10, 10),
-    "report": (12, 16),
+    # TR-1682: the Guardrails section reads the guardrail events of the range in one statement (12, 16
+    # before; the same on report_plain and, from 13, 17, on report_mine)
+    "report": (13, 17),
     "crew": (15, 15),
     "crew_member": (11, 13),
     "crew_tool": (10, 12),
@@ -265,10 +267,10 @@ BUDGET: dict = {
     "slack_signing_secret": (2, 2),
     "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
-    "report_plain": (12, 16),
+    "report_plain": (13, 17),
     # TR-1845: "mine" reads the project members instead of every ticket of the cell, and the
     # report then reads its own projects' tickets (12 before, served from that walk)
-    "report_mine": (13, 17),
+    "report_mine": (14, 18),
     "factory_integrations": (4, 4),
     "crew_context_asks": (4, 4),
     "crew_settings": (2, 2),

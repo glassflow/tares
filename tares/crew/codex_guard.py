@@ -38,6 +38,10 @@ cooperates. A script file with a push in it is not read. On Codex, a command tha
 itself (`bash </dev/tty`) gets around the closed input; a station has no terminal (its app-server is started
 without one), so there is none to open.
 
+What the guard refused, and what it let through on a grant, goes to the same spool as on a Claude Code
+station (TR-1682, the kit's `guard.py`); the crew watch sends it (`tares.crew.codex_record`). A repeat
+refused here is not a rule of the guard and is not spooled.
+
 Reads the hook payload on stdin. Standard library only, and nothing else of the package: a hook starts at
 every tool call (tests/test_hook_start.py holds the limit for `tares hook`).
 """
@@ -214,6 +218,17 @@ def started(tool: str, cmd, cwd, tool_input=None) -> dict:
     return line
 
 
+def _keep(rules, env, kind: str, rule: str, tool: str, cmd: str, session: str, words: str = "") -> None:
+    """Spool what the guard did for the cell, with the kit's own guard.py; a kit whose guard keeps nothing is
+    left alone. Never raises: the call is decided already."""
+    try:
+        keep = getattr(rules, "spool_event", None)
+        if keep is not None:
+            keep(env, kind, rule, tool, cmd, session, words)
+    except Exception:   # noqa: BLE001 - a failure here must not change the answer
+        pass
+
+
 def run(guard_py, env, raw: str, out) -> int:
     """One run of the hook: `raw` is the payload, `out` takes the answer's bytes. Returns the exit code."""
     if not env.get("FACTORY_ROLE"):   # the person's own session: never touched
@@ -226,14 +241,16 @@ def run(guard_py, env, raw: str, out) -> int:
     rules = load_rules(guard_py)
     tool, cmd = rules.parse(raw)
     call = _text(data.get("tool_use_id"))
+    session = _text(data.get("session_id"))
     try:
-        rules.decide(env, tool, cmd, rules.payload_cwd(raw))
+        used = rules.decide(env, tool, cmd, rules.payload_cwd(raw))
     except rules.Deny as d:
         reason = str(d)
         note(env, {"turn": turn, "call": call, "tool": tool, "said": "deny"})
         out.write(rules.deny_output(reason))
         out.flush()
         rules.log_deny(env, tool, reason)
+        _keep(rules, env, "denial", getattr(d, "rule", ""), tool, cmd, session)
         return 0
     again = repeats(env, cmd) if tool == "Bash" and cmd else None
     if again:
@@ -247,6 +264,8 @@ def run(guard_py, env, raw: str, out) -> int:
                                          "updatedInput": {"command": CLOSE_STDIN + cmd}}}
         out.write((json.dumps(answer) + "\n").encode("utf-8"))
         out.flush()
+    for rule, words in used or []:   # a kit from before the spool answers nothing
+        _keep(rules, env, "grant", rule, tool, cmd, session, words)
     return 0
 
 

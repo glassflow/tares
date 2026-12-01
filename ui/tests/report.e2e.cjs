@@ -1,13 +1,15 @@
 /*
  * Browser e2e for TR-1667 (the factory Report page's frame), TR-1668 (its Delivered section),
- * TR-1669 (its Time section), TR-1670 (its Review section), TR-1672 (its Merges section) and TR-1673
- * (its Architecture section).
+ * TR-1669 (its Time section), TR-1670 (its Review section), TR-1672 (its Merges section), TR-1673
+ * (its Architecture section) and TR-1682 (its Guardrails section).
  *
  * A scratch factory cell seeded by tests/seed-factory-report.py (8 weeks hold 9 merged tickets, 4 weeks
- * 5). Checked: the menu entry; the page from one read of GET /api/factory/report; the six section
+ * 5). Checked: the menu entry; the page from one read of GET /api/factory/report; the seven section
  * headings, the "cannot see" line and the "API-equivalent" label; each range and each kind of scope
  * changing the address and the figures; Merges' ledger, weekly counts by level, current levels, CSV
- * download and empty state; a copied address opening the same view; two dates; a range with
+ * download and empty state; Guardrails' counts per week and per project, the denials by rule, the rules
+ * that stopped the most with an example, who waived a stop and why, which crew member used which grant,
+ * how it is counted, its empty state and a row of a session the reader cannot read; a copied address opening the same view; two dates; a range with
  * no merged ticket; Delivered's four tiles, their change on the weeks before, the lines under them and
  * the two weekly charts, also with reviews and no merge and with nothing delivered; Time's stage table,
  * its two weekly charts, the start-to-merge histogram and "stuck now" with its links to the question
@@ -36,7 +38,8 @@ const PORT = Number(process.env.TARES_E2E_PORT || 8883);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS_DIR;
 const ROUTE = "/api/factory/report";
-const SECTIONS = ["delivered:Delivered", "time:Time", "review:Review", "cost:Cost", "merges:Merges", "architecture:Architecture"];
+const SECTIONS = ["delivered:Delivered", "time:Time", "review:Review", "cost:Cost", "merges:Merges", "guardrails:Guardrails",
+  "architecture:Architecture"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const waited = (n) => `Waiting on a person: ${n}% of stage time.`;
 const CANNOT_SEE = "What this report cannot see: Work done outside Tares. Pushes that skipped the merge queue. "
@@ -103,7 +106,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       const w = document.documentElement.clientWidth;
       return [...document.querySelectorAll("main *")].every((e) => e.getBoundingClientRect().right <= w + 1
         || !!e.parentElement.closest('[data-week-chart] [role="region"], [data-testid^="merges-"] [role="region"], '
-          + '[data-testid="architecture-weeks"] [role="region"]'));
+          + '[data-testid^="guardrails-"] [role="region"], [data-testid="architecture-weeks"] [role="region"]'));
     });
     const shot = async (page, name) => {
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `report-${name}.png`), fullPage: true });
@@ -163,7 +166,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
                  `9 tickets merged. ${waited(14)} ${said(first)} to ${said(plus(ids.monday, 6))}, in weeks that start on Monday (UTC). This week is not over yet.`);
       ck("frame: what the report cannot see, in full", (await text(page, "report-cannot-see")) === CANNOT_SEE,
          await text(page, "report-cannot-see"));
-      ck("frame: six section headings in order", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
+      ck("frame: seven section headings in order", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("frame: no empty line while tickets were merged", (await count(page, "report-empty")) === 0);
       ck("frame: every section is built",
          (await page.locator('[data-testid^="report-section-"]').filter({ hasText: "This section is not built yet." }).count()) === 0
@@ -286,7 +289,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          (await text(page, "report-empty")).includes("No ticket was merged in these weeks")
          && !(await text(page, "report-summary")).includes("merged.")
          && !(await text(page, "report-summary")).includes("Waiting on a person"), await text(page, "report-summary"));
-      ck("empty: the six sections stay under that line", (await sections(page)).join("|") === SECTIONS.join("|")
+      ck("empty: the seven sections stay under that line", (await sections(page)).join("|") === SECTIONS.join("|")
          && await page.evaluate(() => {
            const line = document.querySelector('[data-testid="report-empty"]');
            const first = document.querySelector('[data-testid^="report-section-"]');
@@ -1003,6 +1006,106 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       await ctx.close();
     }
 
+    // ---- the Guardrails section
+    {
+      const { ctx, page } = await fresh(1440);
+      const eq = (label, got, want) => ck(label, JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+      const flat = (s) => s.replace(/\s+/g, " ").trim();
+      const said_ = async (id) => ((await count(page, id)) ? text(page, id) : "(not there)");
+      const view = async (to) => { await open(page, to); await page.getByTestId("guardrails-counted").waitFor(); };
+      const a = ids["project-a"], b = ids["project-b"];
+      const cells = async (row) => (await row.locator("td").allInnerTexts()).map(flat).join(" | ");
+      const weekRow = (back) => page.getByTestId("guardrails-weeks").locator(`tr[data-week="${plus(ids.monday, -7 * back)}"]`);
+      const of = (uid) => page.getByTestId("guardrails-projects").locator(`tbody[data-project="${uid}"]`);
+      const column = async (rows, name) => (await rows.locator(`[data-${name}]`).allInnerTexts()).map(flat);
+
+      await view("/report");
+      eq("guardrails: the totals", await said_("guardrails-totals"), "3 denials \u00b7 2 waivers \u00b7 1 grant use \u00b7 1 warning");
+      eq("guardrails: each week's denials, by rule, waivers, grant uses and warnings",
+         [await cells(weekRow(0)), await cells(weekRow(1)), await cells(weekRow(2)), await cells(weekRow(3)),
+          await page.getByTestId("guardrails-weeks").locator("tbody tr").count(),
+          await weekRow(0).locator("th").filter({ hasText: "so far" }).count()],
+         ["0 | none | 0 | 0 | 1", "2 | merge a pull request: 2 | 1 | 1 | 0", "1 | deploy: 1 | 1 | 0 | 0",
+          "0 | none | 0 | 0 | 0", 8, 1]);
+      eq("guardrails: each project's figures, and the weeks it has something in",
+         [await cells(of(a).locator("tr[data-total]")), await of(a).locator("tr[data-week]").count(),
+          await cells(of(b).locator("tr[data-total]")), await of(b).locator("tr[data-week]").count()],
+         ["2 | merge a pull request: 2 | 1 | 1 | 1", 2, "1 | deploy: 1 | 1 | 0 | 0", 1]);
+      const rules = (await page.getByTestId("guardrails-rules").locator("li[data-rule]").allInnerTexts()).map(flat);
+      ck("guardrails: the rules that stopped the most, each with its newest example",
+         rules.length === 2 && rules[0].startsWith("merge a pull request \u00b7 2 denials")
+         && rules[0].includes("project-a \u00b7 build-a") && rules[0].endsWith("gh pr merge 2")
+         && rules[1].startsWith("deploy \u00b7 1 denial ") && rules[1].includes("build-b"), JSON.stringify(rules));
+      const waived = page.getByTestId("guardrails-waivers").locator("tr[data-waiver]");
+      eq("guardrails: who waived each stop, newest first", await column(waived, "by"), ["Ada", "Ada"]);
+      const why = await column(waived, "why");
+      ck("guardrails: and why", why.length === 2
+         && why[0].includes("The builder build-a may merge pull request 1") && why[1] === "The line is a test value",
+         JSON.stringify(why));
+      eq("guardrails: what each waiver was of", await column(waived, "action"), ["gh pr merge 1", "P1 A secret in the log"]);
+      const uses = page.getByTestId("guardrails-grants").locator("tr[data-grant-use]");
+      eq("guardrails: which crew member used a grant, and for what",
+         [await column(uses, "member"), await column(uses, "action")], [["build-a"], ["gh pr merge 1"]]);
+      ck("guardrails: and which grant", (await column(uses, "grant")).join().includes("The builder build-a may merge pull request 1"),
+         JSON.stringify(await column(uses, "grant")));
+      const counted = await said_("guardrails-counted");
+      ck("guardrails: how it is counted says what is counted and what is not",
+         ["the crew's own guard or a connected guardrail check", "auto mode inside Claude Code are not counted",
+          "is not counted as a grant use", "when the crew's plugin is up to date"].every((p) => counted.includes(p)), counted);
+      eq("guardrails: with no empty text", await count(page, "guardrails-empty"), 0);
+      await checkWords(page, ck, "guardrails @1440");
+      ck("guardrails @1440: no horizontal scroll", (await overflow(page)) <= 0 && await inside(page), `${await overflow(page)}px over`);
+      if (SHOTS) await page.getByTestId("report-section-guardrails").screenshot({ path: path.join(SHOTS, "report-guardrails-1440.png") });
+
+      await page.getByTestId("guardrails-grants-link").click();
+      await page.getByTestId("grants").waitFor();
+      eq("guardrails: the grants are one click away", [new URL(page.url()).pathname, query(page).tab], ["/settings", "allowed"]);
+
+      await view(`/report?scope=project:${b}`);
+      eq("guardrails: one project's own, with no grant table",
+         [await said_("guardrails-totals"), await count(page, "guardrails-grants"),
+          await page.getByTestId("guardrails-projects").locator("tbody").count()],
+         ["1 denial \u00b7 1 waiver \u00b7 0 grant uses \u00b7 0 warnings", 0, 1]);
+
+      await view(`/report?scope=team:${ids.Bo}`);
+      eq("guardrails: a scope with nothing says so, with no table",
+         [await said_("guardrails-empty"), await count(page, "guardrails-weeks"), await count(page, "guardrails-rules"),
+          await count(page, "guardrails-waivers"), await count(page, "guardrails-grants")],
+         ["No guardrail stopped or warned about anything, and no grant was used, in these weeks.", 0, 0, 0, 0]);
+      await checkWords(page, ck, "guardrails with nothing @1440");
+
+      // a row of a session the reader cannot read, and more waivers than the page lists
+      await page.route(/\/api\/factory\/report\?/, async (r) => {
+        const res = await r.fetch();
+        const body = await res.json();
+        const g = body.sections.guardrails;
+        Object.assign(g.grants.rows[0], { hidden: true, station: "", action: "", words: "", rule: "" });
+        g.waivers.total = 1234;
+        await r.fulfill({ response: res, json: body });
+      });
+      await view("/report?range=4w");
+      const hidden = flat(await page.getByTestId("guardrails-grants").locator("tr[data-grant-use]").first().innerText());
+      ck("guardrails: a row of a session the reader cannot read says so and shows no text",
+         hidden.includes("Not shown: you cannot read its session.") && hidden.includes("Rule not shown")
+         && !hidden.includes("build-a") && !hidden.includes("gh pr"), hidden);
+      ck("guardrails: when there are more waivers than the page lists, it says so",
+         (await text(page, "report-section-guardrails")).includes("Showing the newest 2 of 1,234 waivers."));
+      await ctx.close();
+    }
+    {
+      const { ctx, page } = await fresh(390);
+      await open(page, "/report");
+      await page.getByTestId("guardrails-weeks").waitFor();
+      const box = await page.getByTestId("guardrails-grants").locator('[role="region"]')
+        .evaluate((e) => [e.scrollWidth, e.clientWidth]);
+      ck("390: the guardrail tables scroll inside their own boxes and long commands stay inside the page",
+         (await overflow(page)) <= 0 && await inside(page) && box[0] > box[1],
+         `${await overflow(page)}px over, box ${JSON.stringify(box)}`);
+      await checkWords(page, ck, "guardrails @390");
+      if (SHOTS) await page.getByTestId("report-section-guardrails").screenshot({ path: path.join(SHOTS, "report-guardrails-390.png") });
+      await ctx.close();
+    }
+
     // ---- the links of "stuck now", on a phone so the row has to be scrolled to
     {
       const { ctx, page } = await fresh(390);
@@ -1184,7 +1287,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       const { ctx, page } = await fresh(390);
       await open(page, "/report?range=4w");
       await says(page, "390: the page reads", "5 tickets merged.");
-      ck("390: six section headings", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
+      ck("390: seven section headings", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("390: no horizontal scroll", (await overflow(page)) <= 0 && await inside(page), `${await overflow(page)}px over`);
       const at = await Promise.all(["merged", "milestones", "projects", "start-to-merge"].map((id) => page.getByTestId(`delivered-${id}`).boundingBox()));
       ck("390: the tiles sit two to a row",
@@ -1221,7 +1324,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       await says(page, `${tag}: the page reads`, "5 tickets merged.");
       ck(`${tag}: no header, the desktop's theme`, (await count(page, "edition-header")) === 0
          && (await attr(page, "data-embed")) === "desktop" && (await attr(page, "data-theme")) === theme);
-      ck(`${tag}: the title, pickers and six headings are there`,
+      ck(`${tag}: the title, pickers and seven headings are there`,
          await page.getByRole("heading", { level: 1, name: "Report", exact: true }).isVisible()
          && await page.getByTestId("report-pickers").isVisible() && (await sections(page)).join("|") === SECTIONS.join("|"));
       if (width === 390) {

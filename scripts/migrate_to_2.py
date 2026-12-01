@@ -117,8 +117,8 @@ BASELINE = _head_revision()                          # the 2.0 head the output i
 TABLES_2 = [
     "answers", "api_keys", "assumptions", "brain_calls", "brain_repo_folders",
     "brain_repo_updates", "brain_repos", "challenges", "crews", "decisions",
-    "desk_items", "docs", "github_credentials", "grants", "guardrail_pairs",
-    "guardrail_rules", "handover_overrides", "handovers", "integration_choices", "integration_connections",
+    "desk_items", "docs", "github_credentials", "grants", "guardrail_events",
+    "guardrail_pairs", "guardrail_rules", "handover_overrides", "handovers", "integration_choices", "integration_connections",
     "integration_keys", "merge_queue", "merge_records", "milestone_acceptances", "milestone_check_results",
     "milestones", "model_usage", "pending_memory", "pending_writeback", "people",
     "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
