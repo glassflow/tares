@@ -6752,16 +6752,16 @@ exit: 0
 {"at": "<TS>", "detail": "release", "event": "pace", "station": "links-app-build-m1"}
 {"at": "<TS>", "detail": "0000003a", "event": "started", "station": "crew-orchestrator"}
 {"at": "<TS>", "detail": "0000003a", "event": "revived", "station": "crew-orchestrator"}
-{"at": "<TS>", "detail": "1642884637", "event": "regranted", "station": "crew-orchestrator"}
+{"at": "<TS>", "detail": "139494956", "event": "regranted", "station": "crew-orchestrator"}
 {"at": "<TS>", "detail": "0000003b", "event": "started", "station": "crew-reviewer"}
 {"at": "<TS>", "detail": "0000003b", "event": "revived", "station": "crew-reviewer"}
-{"at": "<TS>", "detail": "1642884637", "event": "regranted", "station": "crew-reviewer"}
+{"at": "<TS>", "detail": "139494956", "event": "regranted", "station": "crew-reviewer"}
 {"at": "<TS>", "detail": "0000003c", "event": "started", "station": "crew-releaser"}
 {"at": "<TS>", "detail": "0000003c", "event": "revived", "station": "crew-releaser"}
-{"at": "<TS>", "detail": "1642884637", "event": "regranted", "station": "crew-releaser"}
+{"at": "<TS>", "detail": "139494956", "event": "regranted", "station": "crew-releaser"}
 {"at": "<TS>", "detail": "0000003d", "event": "started", "station": "links-app-build-m1"}
 {"at": "<TS>", "detail": "0000003d", "event": "revived", "station": "links-app-build-m1"}
-{"at": "<TS>", "detail": "2031211965", "event": "regranted", "station": "links-app-build-m1"}
+{"at": "<TS>", "detail": "6420966", "event": "regranted", "station": "links-app-build-m1"}
 {"at": "<TS>", "detail": "0000003e", "event": "started", "station": "crew-orchestrator"}
 {"at": "<TS>", "detail": "0000003e", "event": "revived", "station": "crew-orchestrator"}
 {"at": "<TS>", "detail": "stretch", "event": "pace", "station": "crew-orchestrator"}
@@ -7230,7 +7230,7 @@ exit: 0
   "station": "links-app-build-m2"
 }
 == file crew/stations/crew-orchestrator.grants ==
-the reviewer may label pull requests
+- "the reviewer may label pull requests" ()
 == file crew/stations/crew-orchestrator.pace ==
 {"stretched":true,"held":false}
 == file crew/stations/crew-orchestrator.settings.json ==
@@ -7303,7 +7303,7 @@ the reviewer may label pull requests
   }
 }
 == file crew/stations/crew-releaser.grants ==
-the reviewer may label pull requests
+- "the reviewer may label pull requests" ()
 == file crew/stations/crew-releaser.pace ==
 {"stretched":true,"held":false}
 == file crew/stations/crew-releaser.settings.json ==
@@ -7367,7 +7367,7 @@ the reviewer may label pull requests
   }
 }
 == file crew/stations/crew-reviewer.grants ==
-the reviewer may label pull requests
+- "the reviewer may label pull requests" ()
 == file crew/stations/crew-reviewer.pace ==
 {"stretched":true,"held":false}
 == file crew/stations/crew-reviewer.settings.json ==
@@ -7431,7 +7431,8 @@ the reviewer may label pull requests
   }
 }
 == file crew/stations/links-app-build-m1.grants ==
-the reviewer may label pull requests
+- "the reviewer may label pull requests" ()
+
 @project 
 == file crew/stations/links-app-build-m1.pace ==
 {"stretched":true,"held":false}

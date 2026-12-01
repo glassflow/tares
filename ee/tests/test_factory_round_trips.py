@@ -307,7 +307,9 @@ BUDGET: dict = {
     "crew_context_asks": (4, 4),
     "crew_settings": (2, 2),
     "crew_desk": (5, 5),
-    "crew_grants": (4, 4),
+    # TR-1860: the grants that apply and the ones waiting for consent in one statement, by index (the
+    # whole grants table before)
+    "crew_grants": (3, 3),
     # TR-1846: no ticket, no review and no milestone without progress (9 before); progress adds one
     # count of the tickets and the milestones
     "crew_projects": (6, 6),
