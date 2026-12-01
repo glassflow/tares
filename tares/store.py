@@ -149,6 +149,13 @@ BOUNCE_COLUMNS = ("bounce_count", "bounce_reason", "ladder_step")
 reads.define("settings", lambda scope: select(settings_table.c.key, settings_table.c.value))
 reads.define("projects", lambda scope: select(projects_table).order_by(
     projects_table.c.created_at, projects_table.c.id))
+# the projects with a budget, or a budget question still marked (budget.py, TR-1684)
+reads.define("budget_projects", lambda scope: select(
+    *Store._project_cols(), projects_table.c.budget_asked_month, projects_table.c.budget_desk_item)
+    .where(or_(projects_table.c.budget_usd.is_not(None),
+               projects_table.c.budget_asked_month.is_not(None),
+               projects_table.c.budget_desk_item.is_not(None)))
+    .order_by(projects_table.c.created_at, projects_table.c.id))
 reads.define("people", lambda scope: select(people_table).order_by(
     people_table.c.created_at, people_table.c.id))
 reads.define("members", lambda scope: select(members_table).order_by(
@@ -610,6 +617,21 @@ class Store(FactoryStore, ClaudeUsageStore):
         with self._swrite, self.sessions_db.begin() as conn:
             conn.execute(update(projects_table).where(projects_table.c.id == uid).values(
                 budget_usd=budget_usd))
+
+    def budget_projects(self, uid: str | None = None) -> list[dict]:
+        """The rows of the projects that have a budget or a budget question still marked
+        (budget.py), each with `budget_asked_month` and `budget_desk_item`; `uid` gives that
+        project's alone."""
+        return [{**self._project_row(r), "budget_asked_month": r["budget_asked_month"],
+                 "budget_desk_item": r["budget_desk_item"]}
+                for r in self._rows("budget_projects").all if uid is None or r["id"] == uid]
+
+    def set_project_budget_mark(self, uid: str, month: str | None, desk_item: str | None) -> None:
+        """The month ("YYYY-MM") the budget question was last asked in and its desk item; both
+        None once the project is no longer over."""
+        with self._swrite, self.sessions_db.begin() as conn:
+            conn.execute(update(projects_table).where(projects_table.c.id == uid).values(
+                budget_asked_month=month, budget_desk_item=desk_item))
 
     def set_project_scope(self, uid: str, scope: str) -> None:
         if scope not in ("team", "private"):

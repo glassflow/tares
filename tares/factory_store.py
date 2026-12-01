@@ -2288,11 +2288,14 @@ class FactoryStore:
                 t.c.number.asc().nulls_last())).fetchall()
         return self._dk_people([self._dk_row(r) for r in rows])
 
-    def close_desk_item(self, did: str, state: str, reason: str | None, at) -> None:
+    def close_desk_item(self, did: str, state: str, reason: str | None, at,
+                        only_open: bool = False) -> None:
+        """`only_open`: an item that is no longer open stays as it is, for a close that may meet an
+        answer given since the desk was read (budget.py)."""
         t = desk_table
+        cond = [t.c.id == did] + ([t.c.state == "open"] if only_open else [])
         with self._swrite, self.sessions_db.begin() as conn:
-            conn.execute(update(t).where(t.c.id == did).values(
-                state=state, reason=reason, closed_at=at))
+            conn.execute(update(t).where(*cond).values(state=state, reason=reason, closed_at=at))
 
     def add_decision(self, project: str | None, desk_item: str, question: str, words: str,
                      choice: str, standing: bool, scope: str, matched: bool, session: str | None,

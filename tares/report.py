@@ -55,6 +55,7 @@ from typing import Callable
 
 from sqlalchemy import delete, select
 
+from . import budget as budget_mod
 from . import factory as factory_mod
 from . import merge_ledger
 from . import report_cost
@@ -1132,8 +1133,9 @@ def architecture(store, visible: dict[str, dict], ids: list[str], weeks: list[da
 # of as many weeks just before the range, in the same scope: f(rows, weeks, before). A builder
 # reads nothing else; page() itself adds what is not a week's figure: the last pass's "stuck now"
 # to the time section, its recurring findings to the review section and its ticket costs to the
-# cost section. Two sections have no builder here, because page() builds them whole: `merges` has
-# no weekly figure, and `architecture` also reads the decisions and weeks before the range.
+# cost section. Three sections have no builder here, because page() builds them whole: `budget`
+# goes by calendar month, `merges` has no weekly figure, and `architecture` also reads the
+# decisions and weeks before the range.
 COMPARED = {"delivered", "review"}
 SECTIONS: dict[str, Callable[..., dict] | None] = {
     "delivered": delivered,
@@ -1143,6 +1145,8 @@ SECTIONS: dict[str, Callable[..., dict] | None] = {
     "review": review,
 
     "cost": spend,
+
+    "budget": None,
 
     "merges": None,
 
@@ -1251,6 +1255,10 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         {**p, "name": visible[p["project"]]["name"] if p["project"] else "No project"}
         for p in sections["cost"]["projects"]]
     sections["cost"]["by_ticket"] = _costs_now(store, visible, ids, weeks, rest)
+    # by calendar month: the months of the asked dates (of the weeks, when none is asked)
+    sections["budget"] = budget_mod.report_section(
+        store, visible, ids, _day(from_) if from_ else weeks[0],
+        min(_day(to), today) if to else today)
     sections["merges"] = merges(store, visible, ids, weeks)
     sections["architecture"] = architecture(store, visible, ids, weeks, read, finished)
     return {
@@ -1285,9 +1293,11 @@ async def run(store, stop: asyncio.Event, every: float = EVERY, first: float = F
         except asyncio.TimeoutError:
             pass
         delay = every
-        try:
-            await asyncio.to_thread(refresh, store)
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            print(f"taresd: report pass failed ({type(e).__name__}: {e})", flush=True)
+        # the budgets go with the report's pass, each failing on its own (budget.py, TR-1684)
+        for name, step in (("report", refresh), ("budget", budget_mod.run_pass)):
+            try:
+                await asyncio.to_thread(step, store)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                print(f"taresd: {name} pass failed ({type(e).__name__}: {e})", flush=True)

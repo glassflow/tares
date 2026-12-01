@@ -75,7 +75,7 @@ def install(app: FastAPI, deps: Deps) -> None:
     _GRANT_WRITE = re.compile(r"^/api/grants(/[^/]+/(consent|revoke|decline))?$")
     _REPLY_WRITE = re.compile(r"^/api/desk/[^/]+/reply$")
     _PROJECT_INTEGRATION = re.compile(
-        r"^/api/projects/[^/]+/(integrations/[^/]+(/test)?|required-checks|guardrails/pairs(/[^/]+)?)$")
+        r"^/api/projects/[^/]+/(integrations/[^/]+(/test)?|required-checks|guardrails/pairs(/[^/]+)?|budget)$")
     _ANSWER_WRITE = re.compile(r"^/api/projects/[^/]+/questions/[^/]+/answer$")
     _SELF_JOIN = re.compile(r"^/api/projects/[^/]+/join$")
     _BRAIN_DECISION_WRITE = re.compile(r"^/api/brain/decisions(/[^/]+)?$")
@@ -126,8 +126,9 @@ def install(app: FastAPI, deps: Deps) -> None:
                               # handler decides, from the credential's person. A read key is refused
         if method != "GET" and _PROJECT_INTEGRATION.match(path):
             return "ingest"   # a project's own integration choice and its test (TR-842), and
-                              # its required checks (TR-854) and its guardrail pairs (TR-863): an admin or the project's lead;
-                              # the handler decides, it needs the credential's person. A read
+                              # its required checks (TR-854), its guardrail pairs (TR-863) and
+                              # its budget (TR-1684): an admin or the project's lead; the
+                              # handler decides, it needs the credential's person. A read
                               # key is refused here
         if method == "PATCH" and path.startswith("/api/people/"):
             return "read"   # an admin, or a key bound to that person changing their own name:

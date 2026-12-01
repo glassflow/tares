@@ -427,27 +427,38 @@ class ClaudeUsageStore:
                  "replies": int(x[3]), "cost_usd": float(x[4] or 0), "unpriced": int(x[5])}
                 for x in rows]
 
-    def usage_by_project(self, since=None) -> list[dict]:
-        """Replies since `since` (all when None) by the project they count for: the project the
-        reply was stamped with, else the station's project (a builder), else the project the
-        session worked in. The crew's own stations serve every project, so their unstamped replies
-        are the crew's (`kind` crew); anything else unclaimed is `other`."""
+    def usage_by_project(self, since=None, until=None) -> list[dict]:
+        """Replies from `since` (all when None) up to, not at, `until` (no end when None) by the
+        project they count for: the project the reply was stamped with, else the station's project
+        (a builder), else the project the session worked in. The crew's own stations serve every
+        project, so their unstamped replies are the crew's (`kind` crew); anything else unclaimed
+        is `other`."""
         u, h = session_usage, session_usage_hourly
         if hourly.ready(self):
-            # the kept hourly totals from the first whole hour of the window on, and the replies of
-            # the partial hour before it from the rows (TR-1632); one query, one snapshot
-            parts = []
+            # the kept hourly totals of the whole hours in the window, and the replies of a partial
+            # hour at either end from the rows (TR-1632); one query, one snapshot
             first = hourly.first_whole_hour(since) if since is not None else None
+            last = hourly.hour_of(until) if until is not None else None   # where whole hours end
             b = select(h.c.session, h.c.replies, h.c.input_tokens, h.c.output_tokens,
                        h.c.cache_write_tokens, h.c.cache_read_tokens, h.c.cost_usd, h.c.unpriced,
                        func.nullif(h.c.project, "").label("project"))
-            parts.append(b if first is None else b.where(h.c.hour >= first))
-            if since is not None and first > since:
-                parts.append(select(
+            if first is not None:
+                b = b.where(h.c.hour >= first)
+            if last is not None:
+                # a reply with no time is in no window that has an end
+                b = b.where(h.c.hour < last, h.c.hour > hourly.NO_TIME)
+            parts = [b]
+
+            def rows_between(frm, to):
+                return select(
                     u.c.session, literal(1, BigInteger), u.c.input_tokens, u.c.output_tokens,
                     u.c.cache_write_tokens, u.c.cache_read_tokens, u.c.cost_usd,
-                    case((u.c.cost_usd.is_(None), 1), else_=0), u.c.project)
-                    .where(u.c.replied_at >= since, u.c.replied_at < first))
+                    case((u.c.cost_usd.is_(None), 1), else_=0), u.c.project
+                ).where(u.c.replied_at >= frm, u.c.replied_at < to)
+            if since is not None and first > since:
+                parts.append(rows_between(since, first if until is None else min(first, until)))
+            if until is not None and last < until:
+                parts.append(rows_between(last if first is None else max(last, first), until))
             src = (parts[0] if len(parts) == 1 else union_all(*parts)).subquery("src")
             replies, project, is_crew = self._replies_by_project(src)
             q = select(src.c.session, src.c.replies, src.c.input_tokens, src.c.output_tokens,
@@ -463,6 +474,8 @@ class ClaudeUsageStore:
                        is_crew.label("crew")).select_from(replies)
             if since is not None:
                 q = q.where(u.c.replied_at >= since)
+            if until is not None:
+                q = q.where(u.c.replied_at < until)
             r = q.cte("r")
             n_replies, n_unpriced = func.count(), func.count().filter(r.c.cost_usd.is_(None))
         kind = case((r.c.proj.is_not(None), "project"),
