@@ -38,8 +38,9 @@ its shape raises the number in `schema_version.json` all the same.
 `roster --json` for a crew on Codex has the same shape: `turn` is what the station's app-server says (`done`,
 `working`, `blocked`, or `gone`), `claude_code` is empty, and two optional fields, `runtime` (`codex`) and `codex`
 (the version it was started on), say what the station runs. `doctor --json` for such a crew has the ids
-`codex`, `codex_login`, and per station `codex_<station>`, `codex_home_<station>`, `codex_guard_<station>` and
-`codex_mcp_<station>`, and none of Claude Code's.
+`codex`, `codex_login` (and `codex_login_env` when CODEX_ACCESS_TOKEN or CODEX_API_KEY is set), and per station
+`codex_<station>`, `codex_home_<station>`, `codex_guard_<station>` and `codex_mcp_<station>`, and none of Claude
+Code's.
 
 On a cell that gives GitHub tokens (capability `github_token`), when a project folder of the crew is on
 github.com, `doctor --json` also has one `github_console` check: `ok` when the cell's token reaches every such
@@ -70,7 +71,7 @@ its types from them.
 `error.code` is one of: `error` (a refusal with no more specific name), `usage`, `bad_cursor`,
 `station_locked`, `claude_not_found`, `sessions_unreadable`, `job_state_unreadable`, `setup_needed`, `tares_error`
 (a call to Tares failed), `not_signed_in` (no Tares is configured: no saved `tares login`, no address set, and nothing at
-the local default), `crew_home_untrusted` (Claude Code has not trusted the crew home; `error.folder` is that folder, an optional string only this code sets). `tares login` adds `login_timeout`, `login_refused`, `cell_too_old`, `cell_unreachable`, `key_refused`, `key_lacks_admin`, `keychain_unreadable` and (for `tares logout`) `logout_failed`: the saved login is deleted but the key was not removed on the cell. `setup` also uses `cell_too_old` (the cell answers 404: it is older than the route), `key_refused` (401) and adds `forbidden` (403: the key may not read the setup, which is for an admin). A bug with `--json` is `error` with the exception named. The code is a name that matches `^[a-z][a-z0-9_]*$`, not a closed list: a caller treats a code it does not know like `error`.
+the local default), `crew_home_untrusted` (Claude Code has not trusted the crew home; `error.folder` is that folder, an optional string only this code sets), `team_requires_challenger` (`crew up` of a crew on Codex: the team requires the challenger, which no Codex station runs, so no station was started). `tares login` adds `login_timeout`, `login_refused`, `cell_too_old`, `cell_unreachable`, `key_refused`, `key_lacks_admin`, `keychain_unreadable` and (for `tares logout`) `logout_failed`: the saved login is deleted but the key was not removed on the cell. `setup` also uses `cell_too_old` (the cell answers 404: it is older than the route), `key_refused` (401) and adds `forbidden` (403: the key may not read the setup, which is for an admin). A bug with `--json` is `error` with the exception named. The code is a name that matches `^[a-z][a-z0-9_]*$`, not a closed list: a caller treats a code it does not know like `error`.
 
 ## login and logout
 

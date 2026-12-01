@@ -4,13 +4,14 @@ from __future__ import annotations
 from .. import read_sets as reads
 
 import asyncio
+from datetime import date
 from functools import partial
 
 from fastapi import APIRouter, Body, Request
 
 from .. import docs as docs_mod
 from .. import factory as factory_mod
-from .. import factory_api, milestone_summary
+from .. import factory_api, milestone_summary, milestone_targets
 from .. import github_tickets as _gh_tickets
 from .. import linear as _linear
 from ..deps import Deps
@@ -33,7 +34,8 @@ def router(deps: Deps) -> APIRouter:
     _gh_err = partial(gh_err, deps)
 
     # ── milestones (TR-411): each ships something a person can check, its acceptance checks.
-    # A Linear or GitHub project's milestones come from there; their checks stay Tares's ──────
+    # A Linear or GitHub project's milestones come from there; their checks stay Tares's, their
+    # target date is the tracker's (TR-1868) ──────
     def _milestones_out(uid: str) -> list[dict]:
         tickets = _tickets_out(uid)
         raw = store.list_tickets(uid)
@@ -56,6 +58,7 @@ def router(deps: Deps) -> APIRouter:
                            for i, c in enumerate(m["checks"])]
             out.append({**{k: m[k] for k in ("id", "owner", "name", "goal", "checks", "position",
                                               "updated_at")},
+                        "target": m["target"].isoformat() if m["target"] else None,
                         # each check's number, who it is for and its latest result (TR-1017)
                         "check_results": results_out,
                         "tickets": len(live), "done": done,
@@ -68,6 +71,14 @@ def router(deps: Deps) -> APIRouter:
                         "crew_failed": [i + 1 for i in st["crew_failed"]],
                         "person_wrong": [i + 1 for i in st["person_wrong"]]})
         return out
+
+    def _target(body: dict) -> date | None:
+        """The body's `target` as a date, None for null, "" and a body without one; 400 for
+        anything else."""
+        try:
+            return milestone_targets.parse(body.get("target"))
+        except ValueError as e:
+            _err(e)
 
     def _milestone_or_404(uid: str, ref: str) -> dict:
         m = store.get_milestone(uid, ref)
@@ -170,11 +181,13 @@ def router(deps: Deps) -> APIRouter:
 
     @r.post("/api/projects/{uid}/milestones", status_code=201)
     async def create_project_milestone(uid: str, body: dict = Body(...)):
-        """{name, goal?, checks?: [{check, expect}], position?}. A milestone with the same name
-        is changed instead of added twice, keeping the goal and checks the body leaves out. When
-        the project's tickets live in Linear or GitHub, a new milestone is created there through
-        the tickets integration (TR-851), and one that exists only in Tares takes its place; its
-        name and order change there afterwards (`position` is ignored)."""
+        """{name, goal?, checks?: [{check, expect}], position?, target?}. A milestone with the
+        same name is changed instead of added twice, keeping the goal, checks and target the body
+        leaves out. `target` is the day it is due, YYYY-MM-DD; null or "" clears it. When the
+        project's tickets live in Linear or GitHub, a new milestone is created there through the
+        tickets integration (TR-851), and one that exists only in Tares takes its place; its name
+        and order change there afterwards (`position` is ignored), and its date is set there: a
+        body with `target` is refused (409)."""
         await asyncio.to_thread(_project_or_404, uid)
         try:
             name, goal, checks = factory_mod.milestone_ok(body.get("name"), body.get("goal"),
@@ -183,7 +196,16 @@ def router(deps: Deps) -> APIRouter:
             _err(e)
         home = await asyncio.to_thread(store.project_ticket_home, uid)
         cur = await asyncio.to_thread(store.get_milestone, uid, name)
-        if home and (cur is None or cur["owner"] == "tares"):
+        new_there = bool(home) and (cur is None or cur["owner"] == "tares")
+        if "target" in body:    # refused or read before anything is made in a tracker or saved
+            if new_there:
+                _err(ValueError(f"{name} will live in {_home_title(home)}: its date is set in "
+                                f"{_home_title(home)}"), 409)
+            if cur and cur["owner"] != "tares":
+                _err(ValueError(f"{cur['name']} lives in {_home_title(cur['owner'])}: set its "
+                                "date there"), 409)
+        target = _target(body)
+        if new_there:
             cls = integrations_registry.get("tickets", home)
             if cls is None:
                 _err(ValueError(f"this project's milestones live in {_home_title(home)}: add it "
@@ -207,26 +229,32 @@ def router(deps: Deps) -> APIRouter:
         def _write() -> dict:
             pos = body.get("position")
             if cur:
-                fields = {k: v for k, v in (("goal", goal), ("checks", checks)) if k in body}
+                fields = {k: v for k, v in (("goal", goal), ("checks", checks), ("target", target))
+                          if k in body}
                 if pos is not None and cur["owner"] == "tares":
                     fields["position"] = float(pos)
                 store.update_milestone(cur["id"], **fields)
                 mid = cur["id"]
             else:
                 mid = store.create_milestone(uid, name, goal, checks,
-                                             float(pos) if pos is not None else None)
+                                             float(pos) if pos is not None else None,
+                                             target=target)
             return next(m for m in _milestones_out(uid) if m["id"] == mid)
         return await asyncio.to_thread(_write)
 
     @r.put("/api/projects/{uid}/milestones/{ref}")
     def update_project_milestone(uid: str, ref: str, body: dict = Body(...)):
-        """Change a milestone's name, goal, checks or position. A Linear or GitHub milestone only
-        takes goal and checks (its name and order change where it lives)."""
+        """Change a milestone's name, goal, checks, position or target (the day it is due,
+        YYYY-MM-DD; null or "" clears it). A Linear or GitHub milestone only takes goal and checks
+        (its name, order and date change where it lives)."""
         _project_or_404(uid)
         m = _milestone_or_404(uid, ref)
         if m["owner"] != "tares" and ({"name", "position"} & set(body)):
             _err(ValueError(f"{m['name']} lives in {_home_title(m['owner'])}: rename or reorder "
                             "it there"), 409)
+        if m["owner"] != "tares" and "target" in body:
+            _err(ValueError(f"{m['name']} lives in {_home_title(m['owner'])}: set its date there"),
+                 409)
         fields: dict = {}
         try:
             if "name" in body:
@@ -241,6 +269,8 @@ def router(deps: Deps) -> APIRouter:
                 fields["checks"] = factory_mod.checks_ok(body["checks"])
         except docs_mod.DocError as e:
             _err(e)
+        if "target" in body:
+            fields["target"] = _target(body)
         if body.get("position") is not None:
             fields["position"] = float(body["position"])
         if fields:

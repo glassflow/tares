@@ -15,6 +15,12 @@ troubleshooting.
 | Challenger | Not supported on Codex crews in this version. The optional challenger (the second model that checks every commit) does not run on a Codex station, and the setup of a Codex crew does not offer it. If your own crew settings turn it on, `tares factory crew up` warns once that the crew reviewer is the only check before the merge gate, and starts the crew. If your team requires it, `crew up` refuses to start a Codex crew before any station starts, and `tares factory doctor` says the same: the team can use Claude Code to meet the requirement. The reviewer's second look (see Planning and review) is a different feature and does not replace it. |
 | Runtime per crew | A crew keeps the runtime it was started on. A crew whose stations recorded no runtime is on Claude Code. |
 
+`crew up`, each station's start and `tares factory doctor` check the login file. Tares reads one value from it,
+`auth_mode`, and accepts `chatgpt` only. A file without `auth_mode` (one an older Codex wrote, or an access token)
+is read as Codex 0.171.0 reads it: by which of its keys hold a value. No other value of the file is read, shown or
+logged. Any other login stops `crew up` before a station starts and stops a station's start, with the mode that was
+found; the doctor marks it FIX.
+
 ## Setup
 
 1. Install Codex 0.171.0 and sign in: `npm install -g @openai/codex@0.171.0`, then `codex login`. If `codex` is not
@@ -115,10 +121,12 @@ says which.
 
 | What you see | What to do |
 | -- | -- |
+| "a crew on Codex does not run on Windows" | Run the crew on macOS or Linux. On Windows a crew runs on Claude Code: `tares factory runtime claude_code`, before the crew's first `crew up`. |
 | `codex` not found | Install it, or set `CODEX_BIN`. |
 | An older Codex is refused | Install 0.171.0 or newer. |
 | No Codex login | Run `codex login` and sign in with ChatGPT. An API key or a keyring login is not supported. |
 | "your team requires the challenger ..., and no challenger runs on a Codex crew" | The team's crew settings require the challenger, which a Codex crew does not run. Use a crew on Claude Code (see Runtime per crew), or ask whoever sets the team's crew settings to turn it off. |
+| The Codex login "is not a ChatGPT sign-in" | Run `codex login` and sign in with ChatGPT. It replaces the API key or access token in the login file. |
 | "this crew runs on Claude Code, and Tares now gives ... a launch for Codex" | A crew never moves to another runtime. Set the runtime back, or start a Codex crew in a crew home of its own. |
 | A station "cannot reach an MCP server it is started with" | `tares factory doctor`: the Tares address, the crew's key, the endpoint. |
 | A station says Tares does not answer | Tares is up; the station's sandbox has no network. It asks for more, and its rules decide. |

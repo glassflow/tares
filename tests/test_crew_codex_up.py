@@ -392,8 +392,9 @@ ck("with the challenger off nothing is said of it", "challenger" not in ids)
 tares.world["settings"]["challenger"] = True
 by_c, _ = checks(paths)
 tares.world["settings"]["challenger"] = False
-ck("with it on, the doctor says no challenger runs on a Codex station yet (TR-1599), as a warning",
-   "challenger" in by_c and by_c["challenger"].level == "warn" and "no challenger runs on a Codex station" in by_c["challenger"].message,
+ck("with it on, the doctor says no challenger runs on a Codex crew (TR-1599, TR-1853), as a warning",
+   "challenger" in by_c and by_c["challenger"].level == "warn" and "no challenger runs on a Codex crew" in by_c["challenger"].message
+   and "the crew reviewer is the only check before the merge gate" in by_c["challenger"].message,
    by_c.get("challenger"))
 ck("each station: the Codex it runs, its own folder, its guard", all(
    by[f"codex_{s}"].level == "ok" and by[f"codex_home_{s}"].level == "ok" and by[f"codex_guard_{s}"].level == "ok"
