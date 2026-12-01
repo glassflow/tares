@@ -17,13 +17,14 @@ the ticket it works on. When crews share the name, both stay empty: nothing says
 it, and the next assign or session fills them.
 
 Revision ID: 0003_crew_holders
-Revises: 0002_rc1_stores
+Revises: 0003_milestone_target (both began as the third revision; main took 0003_milestone_target first, so
+this one follows it and keeps its id, which the revisions after it name)
 """
 from alembic import op
 import sqlalchemy as sa
 
 revision = "0003_crew_holders"
-down_revision = "0002_rc1_stores"
+down_revision = "0003_milestone_target"
 branch_labels = None
 depends_on = None
 
