@@ -26,6 +26,7 @@ test_codex_record
 test_codex_reviews
 test_codex_round_marks
 test_codex_usage
+test_commit_as
 test_core_single_person
 test_crew_adopt
 test_crew_capabilities
