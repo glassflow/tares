@@ -3,10 +3,12 @@ it (budget.month_status), and what follows from that (budget.run_pass and budget
 
 Covered: the three columns and their revision; what a budget may be; ok, warning and over at their
 boundaries; what counts for a month; usage between two times, from the rows and from the hourly
-totals; one desk question for each crossing, closed when the project is no longer over; a new
-month; failures that leave the rest going; the monthly spend the pass keeps; the Report's budget
-section and Home's rows; and over HTTP who may set a budget, what is refused, and what the project
-page, Home and the Report answer to whom.
+totals, and of some projects alone; one desk question for each crossing, closed when the project is
+no longer over, and when the desk is read for it; a new month; failures that leave the rest going;
+the monthly spend the pass keeps, three past months a pass; what the screens show from it, with no
+reply read; the Report's budget section and Home's rows; over HTTP who may set a budget, what is
+refused, and what the project page, Home and the Report answer to whom; and that the pass and a
+change of a budget run the same statements at 5025 replies as at 25, none on session_lines.
 
 Plain:                python tests/test_project_budget.py
 With the Postgres harness (every Store keeps its state in Postgres):
@@ -34,9 +36,10 @@ scrub_os_environ()
 
 from alembic import command  # noqa: E402
 from alembic.script import ScriptDirectory  # noqa: E402
-from sqlalchemy import inspect, select, update  # noqa: E402
+from sqlalchemy import event, insert, inspect, select, update  # noqa: E402
+from sqlalchemy.engine import Engine  # noqa: E402
 
-from session_helpers import seed_link, seed_station, seed_usage, set_cols  # noqa: E402
+from session_helpers import seed_link, seed_station, seed_usage, set_cols, wait_usage_ready  # noqa: E402
 from tares import budget, report  # noqa: E402
 from tares import claude_usage_hourly as hourly  # noqa: E402
 from tares.factory_projects import Projects  # noqa: E402
@@ -309,16 +312,28 @@ def printed(fn):
 
 
 def queries(s, fn):
-    """The (since, until) of every usage query `fn` makes."""
+    """The (since, until, projects) of every usage query `fn` makes."""
     seen, real = [], s.usage_by_project
 
-    def spy(since=None, until=None):
-        seen.append((since, until))
-        return real(since=since, until=until)
+    def spy(since=None, until=None, projects=None):
+        seen.append((since, until, None if projects is None else sorted(projects)))
+        return real(since=since, until=until, projects=projects)
 
     with mock.patch.object(s, "usage_by_project", spy):
         fn()
     return seen
+
+
+def of(year, month, *ids):
+    """The usage query of one month for the projects `ids`, as `queries` gives it."""
+    start = datetime(year, month, 1, tzinfo=timezone.utc)
+    return start, budget.next_month(start), sorted(ids)
+
+
+def entry(usd, unpriced, final, at=None):
+    """A month as `report.budgets` keeps it; `at` for what was this month when it was read."""
+    out = {"spent_usd": usd, "unpriced": unpriced, "final": final}
+    return out if at is None else {**out, "at": at.isoformat()}
 
 
 def usage_windows():
@@ -373,6 +388,96 @@ def usage_windows():
     bad = wrong()
     ck(f"from the hourly totals, all {len(points) ** 2} windows add exactly their replies",
        not bad, bad[:2])
+
+
+def usage_of_some():
+    print("== usage of some projects alone ==")
+    s = new_store()
+    # the deleted private project's id sorts first, so it would be a linked session's lowest
+    gone, a, b, c = (project(s, u) for u in ("uc_0gone", "uc_a", "uc_b", "uc_c"))
+    h = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+    m, hr = timedelta(minutes=1), timedelta(hours=1)
+    n = []
+
+    def reply(session, cost, stamp=None, at=h):
+        n.append(1)
+        seed_usage(s, session, f"f{len(n)}", project=stamp, replied_at=at, cost_usd=cost,
+                   input_tokens=len(n), output_tokens=2 * len(n))
+
+    reply("lone", 1.0, stamp=a)                       # stamped, linked to nothing
+    seed_station(s, "build", "x-build", role="builder", project=a)
+    seed_link(s, c, "build")
+    reply("build", 2.0)                               # a builder's: its station's project
+    reply("build", 4.0, stamp=b)                      # the stamp wins over the station
+    seed_station(s, "placed", "x-review", role="reviewer", project=b)
+    reply("placed", 8.0)                              # a crew station with a project: that one
+    seed_station(s, "crew", "y-review", role="reviewer")
+    seed_link(s, a, "crew")
+    reply("crew", 16.0)                               # a crew station with none: no project
+    reply("crew", 32.0, stamp=c)
+    seed_link(s, b, "both")
+    seed_link(s, a, "both")
+    reply("both", 64.0)                               # worked in a and b: the lowest, a
+    reply("both", 128.0, stamp=b)
+    seed_link(s, c, "bc")
+    seed_link(s, b, "bc")
+    reply("bc", 256.0)                                # b
+    seed_link(s, gone, "was")
+    seed_link(s, c, "was")
+    reply("was", 512.0)                               # the private one's, and stays so when it goes
+    seed_link(s, gone, "only")
+    reply("only", 1024.0)                             # nobody's
+    reply("old", 2048.0, stamp=gone)
+    seed_station(s, "plain", "mine", role=None)
+    seed_link(s, b, "plain")
+    reply("plain", 4096.0)                            # a station with no role or project: b
+    reply("free", 8192.0)
+    reply("both", None, at=h + 20 * m)                # a, with no price
+    reply("both", 3.0, at=h + 20 * m)
+    reply("bc", 5.0, at=h + 2 * hr + 5 * m)
+    reply("build", 7.0, at=h - SECOND)
+    seed_usage(s, "no-time", "nt", project=c, replied_at=h, cost_usd=9.0)
+    set_cols(s, "session_usage", [session_usage.c.session == "no-time"], replied_at=None)
+    s.set_project_scope(gone, "private")
+    s.delete_project(gone)
+    reply("was", 16384.0)                             # recorded after: no longer through it, c
+
+    sets = [[a], [b], [c], [gone], [a, b], [a, c], [b, c], [gone, a, b, c], ["uc_nobody"],
+            [c, c, "uc_nobody"]]
+    windows = [(None, None), (h, None), (None, h + hr), (h + 10 * m, h + 2 * hr + 10 * m),
+               (h - hr, h + 3 * hr), (h + 10 * m, h + 30 * m)]
+
+    def rows(got):
+        return sorted((tuple(sorted(r.items())) for r in got), key=str)
+
+    def wrong():
+        bad = []
+        for since, until in windows:
+            every = s.usage_by_project(since=since, until=until)
+            for ids in sets:
+                got = rows(s.usage_by_project(since=since, until=until, projects=ids))
+                want = rows([r for r in every if r["project"] in ids])
+                if got != want:
+                    bad.append((str(since), str(until), ids, got, want))
+        return bad
+
+    def cost(uid):
+        return sum(r["cost_usd"] for r in s.usage_by_project(projects=[uid]))
+
+    for built in (False, True):
+        if built:
+            hourly.fill(s)
+        source = "the hourly totals" if built else "the rows"
+        ck(f"from {source}: the totals are {'' if built else 'not '}built", hourly.ready(s) is built)
+        bad = wrong()
+        ck(f"from {source}, {len(sets) * len(windows)} answers for some projects are the whole answer's "
+           "rows for them", not bad, bad[:1])
+        got = {u: cost(u) for u in (a, b, c)}
+        ck(f"from {source}: each reply counts for the one project it counted for before",
+           got == {a: 1.0 + 2 + 64 + 3 + 7, b: 4.0 + 8 + 128 + 256 + 4096 + 5, c: 32.0 + 9 + 16384}, got)
+    with mock.patch.object(s.sessions_db, "read", side_effect=AssertionError("queried")):
+        out, err = printed(lambda: n.append(s.usage_by_project(projects=[])))
+    ck("no project asked about: [] and no query", err is None and n[-1] == [], (err, n[-1]))
 
 
 def the_question():
@@ -643,6 +748,44 @@ def failures():
        (out, err, u.call_count, w.call_count, desk.call_count))
 
 
+def desk_reads():
+    print("== the desk is read only for a question to add or close ==")
+    s = new_store()
+    uid = factory(s, "uc_a", 100)
+    other = factory(s, "uc_b", 100)
+    t = [NOW + timedelta(minutes=5 * i) for i in range(20)]
+
+    def reads(at):
+        with mock.patch.object(s, "list_desk", mock.Mock(wraps=s.list_desk)) as desk:
+            budget.run_pass(s, at)
+        return desk.call_count
+
+    spend(s, uid, 10.0)
+    ck("under budget with nothing marked: not read", reads(t[0]) == 0)
+    spend(s, uid, 100.0)
+    spend(s, other, 100.0)
+    n = reads(t[1])
+    ck("two projects over and not asked: read once for both",
+       n == 1 and states_of(s, uid) == states_of(s, other) == ["open"], (n, states_of(s, uid)))
+    ck("over and asked this month, the question waiting: not read", reads(t[2]) == 0)
+    s.close_desk_item(items(s, uid)[0]["id"], "answered", None, t[3])
+    ck("over and answered: not read", reads(t[4]) == 0)
+    s.set_project_budget(uid, 1000)
+    n = reads(t[5])
+    ck("no longer over, the mark still there: read once, the mark cleared",
+       n == 1 and mark(s, uid) == (None, None), (n, mark(s, uid)))
+    ck("and then not", reads(t[6]) == 0)
+    s.set_project_budget(other, None)
+    n = reads(t[7])
+    ck("a cleared budget with its mark: read once, the item closed",
+       n == 1 and states_of(s, other) == ["withdrawn"], (n, states_of(s, other)))
+    ck("and then not", reads(t[8]) == 0)
+    jan = datetime(2027, 1, 10, tzinfo=timezone.utc)
+    spend(s, uid, 2000.0, at=jan - timedelta(days=2))
+    n = reads(jan)
+    ck("over in a new month: read once", n == 1 and states_of(s, uid)[-1] == "open", (n, states_of(s, uid)))
+
+
 def with_the_report():
     print("== the pass runs with the report's ==")
 
@@ -689,51 +832,66 @@ def kept_spend():
     spend(s, a, None, at=datetime(2026, 11, 21, tzinfo=timezone.utc))
     spend(s, a, 30.0)
     ck("nothing is kept before a pass", budget.saved(s) == {"at": None, "projects": {}}, budget.saved(s))
-    q = queries(s, lambda: budget.run_pass(s, NOW))
+    t = [NOW + timedelta(minutes=5 * i) for i in range(40)]
+    q = queries(s, lambda: budget.run_pass(s, t[0]))
     kept = budget.saved(s)
     months = kept["projects"][a]
+    ck("the first pass keeps this month and the three before it",
+       sorted(months) == ["2026-09", "2026-10", "2026-11", "2026-12"], sorted(months))
+    ck("each with its spend; an ended one that has settled is final, this one says when it was read",
+       months == {"2026-09": entry(0.0, 0, True), "2026-10": entry(10.0, 0, True),
+                  "2026-11": entry(20.0, 1, True), "2026-12": entry(30.0, 0, False, t[0])}, months)
+    ck("with the time of the pass", kept["at"] == t[0].isoformat(), kept["at"])
+    ck("one query for this month and one for each of the three, the newest first, of the budgeted "
+       "project alone", q == [of(2026, 12, a), of(2026, 11, a), of(2026, 10, a), of(2026, 9, a)], q)
+    q = queries(s, lambda: budget.run_pass(s, t[1]))
+    ck("the next pass reads this month and the three before those",
+       q == [of(2026, 12, a), of(2026, 8, a), of(2026, 7, a), of(2026, 6, a)], q)
+    ck("keeping what it had", len(budget.saved(s)["projects"][a]) == 7
+       and budget.saved(s)["projects"][a]["2026-10"] == entry(10.0, 0, True), budget.saved(s)["projects"][a])
+    qs = [queries(s, lambda: budget.run_pass(s, t[i])) for i in range(2, 10)]
+    months = budget.saved(s)["projects"][a]
+    ck("no pass reads more than three past months, until the 25 are there",
+       [len(x) for x in qs] == [4] * 6 + [2, 1], [len(x) for x in qs])
     ck("26 months are kept, this one and the 25 before", len(months) == 26
        and min(months) == "2024-11" and max(months) == "2026-12", sorted(months))
-    entry = lambda usd, un, final: {"spent_usd": usd, "unpriced": un, "final": final}  # noqa: E731
-    ck("each month has its spend, and an ended one that has settled is final",
-       months["2026-10"] == entry(10.0, 0, True) and months["2026-11"] == entry(20.0, 1, True)
-       and months["2026-12"] == entry(30.0, 0, False) and months["2026-09"] == entry(0.0, 0, True),
-       {k: months[k] for k in ("2026-09", "2026-10", "2026-11", "2026-12")})
-    ck("with the time of the pass", kept["at"] == NOW.isoformat(), kept["at"])
-    ck("the first pass makes one usage query a month", len(q) == 26 and len(set(q)) == 26
-       and all(u == budget.next_month(f) and f == budget.month_start(f) for f, u in q), q)
-    q = queries(s, lambda: budget.run_pass(s, NOW + timedelta(minutes=5)))
-    ck("the next one reads this month only", q == [(FIRST, datetime(2027, 1, 1, tzinfo=timezone.utc))], q)
+    ck("the last query of the filling is the oldest month's", qs[-2][-1] == of(2024, 11, a), qs[-2])
+    ck("and then this month only", qs[-1] == [of(2026, 12, a)], qs[-1])
 
     set_cols(s, "session_usage", [session_usage.c.cost_usd.is_(None)], cost_usd=5.0)
-    budget.run_pass(s, NOW + timedelta(minutes=10))
+    budget.run_pass(s, t[10])
     ck("a settled month is not read again by this process",
        budget.saved(s)["projects"][a]["2026-11"] == entry(20.0, 1, True), budget.saved(s)["projects"][a]["2026-11"])
     del s._budget_months_read   # what a restart forgets
-    q = queries(s, lambda: budget.run_pass(s, NOW + timedelta(minutes=15)))
+    q = queries(s, lambda: budget.run_pass(s, t[11]))
     ck("after a restart a month with replies that had no price is read once more",
-       budget.saved(s)["projects"][a]["2026-11"] == entry(25.0, 0, True) and len(q) == 2, (q,
-       budget.saved(s)["projects"][a]["2026-11"]))
+       budget.saved(s)["projects"][a]["2026-11"] == entry(25.0, 0, True)
+       and q == [of(2026, 12, a), of(2026, 11, a)], (q, budget.saved(s)["projects"][a]["2026-11"]))
     del s._budget_months_read
-    q = queries(s, lambda: budget.run_pass(s, NOW + timedelta(minutes=20)))
-    ck("and with all priced, no past month is", len(q) == 1, q)
+    q = queries(s, lambda: budget.run_pass(s, t[12]))
+    ck("and with all priced, no past month is", q == [of(2026, 12, a)], q)
 
     b = factory(s, "uc_b", 7)
     spend(s, b, 3.0, at=datetime(2026, 10, 9, tzinfo=timezone.utc))
-    q = queries(s, lambda: budget.run_pass(s, NOW + timedelta(minutes=25)))
+    q = queries(s, lambda: budget.run_pass(s, t[13]))
     kept = budget.saved(s)["projects"]
-    ck("a project budgeted later has its past months filled once, a query a month",
-       len(q) == 26 and len(kept[b]) == 26 and kept[b]["2026-10"] == entry(3.0, 0, True)
-       and kept[a]["2026-10"] == entry(10.0, 0, True), (len(q), kept[b].get("2026-10")))
-    q = queries(s, lambda: budget.run_pass(s, NOW + timedelta(minutes=30)))
-    ck("and then this month only", len(q) == 1, q)
+    ck("a project budgeted later has its past months filled three a pass, in queries of its own",
+       q == [of(2026, 12, a, b), of(2026, 11, b), of(2026, 10, b), of(2026, 9, b)]
+       and len(kept[b]) == 4 and kept[b]["2026-10"] == entry(3.0, 0, True)
+       and kept[a]["2026-10"] == entry(10.0, 0, True), (q, kept[b]))
+    for i in range(14, 22):
+        budget.run_pass(s, t[i])
+    q = queries(s, lambda: budget.run_pass(s, t[22]))
+    ck("until it has them all, and then this month only",
+       len(budget.saved(s)["projects"][b]) == 26 and q == [of(2026, 12, a, b)],
+       (len(budget.saved(s)["projects"][b]), q))
 
     later = datetime(2027, 1, 10, tzinfo=timezone.utc)
     budget.run_pass(s, later)
     months = budget.saved(s)["projects"][a]
     ck("a month later the oldest is dropped, December is final and January is open",
        len(months) == 26 and min(months) == "2024-12" and months["2026-12"] == entry(30.0, 0, True)
-       and months["2027-01"] == entry(0.0, 0, False), (len(months), min(months), months.get("2026-12")))
+       and months["2027-01"] == entry(0.0, 0, False, later), (len(months), min(months), months.get("2026-12")))
 
     s.set_project_budget(b, None)
     budget.run_pass(s, later + timedelta(minutes=5))
@@ -751,8 +909,30 @@ def kept_spend():
         factory(s, u, 100)
         spend(s, u, 1.0, at=datetime(2026, 10, 5, tzinfo=timezone.utc))
     q = queries(s, lambda: budget.run_pass(s, NOW))
-    ck("one query serves every project that misses a month", len(q) == 26
-       and all(budget.saved(s)["projects"][u]["2026-10"] == entry(1.0, 0, True) for u in ("uc_a", "uc_b")), len(q))
+    both = ("uc_a", "uc_b")
+    ck("one query serves every project that misses a month",
+       q == [of(2026, 12, *both), of(2026, 11, *both), of(2026, 10, *both), of(2026, 9, *both)]
+       and all(budget.saved(s)["projects"][u]["2026-10"] == entry(1.0, 0, True) for u in both), q)
+
+    print("== months with replies that had no price, after a start ==")
+    s = new_store()
+    a = factory(s, "uc_a", 100)
+    for month in (7, 8, 9, 10, 11):
+        spend(s, a, None, at=datetime(2026, month, 5, tzinfo=timezone.utc))
+    for i in range(10):
+        budget.run_pass(s, t[i])
+    q = queries(s, lambda: budget.run_pass(s, t[10]))
+    ck("filled, they are not read again", q == [of(2026, 12, a)], q)
+    del s._budget_months_read
+    with mock.patch.object(s, "set_setting", side_effect=RuntimeError("read only")):
+        printed(lambda: budget.run_pass(s, t[11]))
+    first = queries(s, lambda: budget.run_pass(s, t[12]))
+    ck("after a start the newest three are read, also after a pass that could not keep them",
+       first == [of(2026, 12, a), of(2026, 11, a), of(2026, 10, a), of(2026, 9, a)], first)
+    second = queries(s, lambda: budget.run_pass(s, t[13]))
+    ck("the next pass reads the other two", second == [of(2026, 12, a), of(2026, 8, a), of(2026, 7, a)], second)
+    q = queries(s, lambda: budget.run_pass(s, t[14]))
+    ck("and then each was read once", q == [of(2026, 12, a)], q)
 
     print("== a month that has not settled ==")
     s = new_store()
@@ -764,7 +944,8 @@ def kept_spend():
        budget.saved(s)["projects"][a]["2026-11"])
     spend(s, a, 5.0, at=nov)
     q = queries(s, lambda: budget.run_pass(s, datetime(2026, 12, 7, 23, 59, 59, tzinfo=timezone.utc)))
-    ck("so replies that arrive late are added", len(q) == 2
+    ck("so replies that arrive late are added, in one of the pass's three past months",
+       q == [of(2026, 12, a), of(2026, 11, a), of(2026, 8, a), of(2026, 7, a)]
        and budget.saved(s)["projects"][a]["2026-11"] == entry(25.0, 0, False),
        (q, budget.saved(s)["projects"][a]["2026-11"]))
     budget.run_pass(s, datetime(2026, 12, 8, tzinfo=timezone.utc))
@@ -772,7 +953,7 @@ def kept_spend():
        budget.saved(s)["projects"][a]["2026-11"])
     spend(s, a, 100.0, at=nov)
     q = queries(s, lambda: budget.run_pass(s, datetime(2026, 12, 9, tzinfo=timezone.utc)))
-    ck("and is read no more", len(q) == 1
+    ck("and is read no more", of(2026, 11, a) not in q
        and budget.saved(s)["projects"][a]["2026-11"] == entry(25.0, 0, True), q)
 
     print("== a changed budget is kept at once ==")
@@ -782,18 +963,68 @@ def kept_spend():
     with mock.patch.object(s, "set_setting", side_effect=AssertionError("written")) as w:
         budget.set_budget(s, a, None, NOW)
     ck("clearing what was never kept writes nothing", w.call_count == 0, w.call_count)
-    q = queries(s, lambda: budget.set_budget(s, a, 10, NOW))
-    ck("setting one keeps this month before any pass, with one query",
-       budget.saved(s) == {"at": NOW.isoformat(), "projects": {a: {"2026-12": {
-           "spent_usd": 4.0, "unpriced": 0, "final": False}}}} and len(q) == 1, (budget.saved(s), q))
-    budget.run_pass(s, NOW + timedelta(minutes=5))
-    ck("the pass adds the months before", len(budget.saved(s)["projects"][a]) == 26,
-       len(budget.saved(s)["projects"][a]))
-    budget.set_budget(s, a, 20, NOW + timedelta(minutes=10))
-    ck("a change keeps them", len(budget.saved(s)["projects"][a]) == 26
-       and budget.saved(s)["at"] == (NOW + timedelta(minutes=5)).isoformat(), budget.saved(s)["at"])
-    budget.set_budget(s, a, None, NOW + timedelta(minutes=15))
+    got = []
+    q = queries(s, lambda: got.append(budget.set_budget(s, a, 10, NOW)))
+    ck("setting one keeps this month before any pass, with one query for that project",
+       budget.saved(s) == {"at": NOW.isoformat(), "projects": {a: {"2026-12": entry(4.0, 0, False, NOW)}}}
+       and q == [of(2026, 12, a)], (budget.saved(s), q))
+    ck("and answers it with when it was read", got == [{
+        "month": "2026-12", "budget_usd": 10.0, "spent_usd": 4.0, "left_usd": 6.0, "state": "ok",
+        "unpriced": 0, "at": NOW.isoformat()}], got)
+    budget.run_pass(s, t[1])
+    ck("the pass adds the months before, three at a time", len(budget.saved(s)["projects"][a]) == 4,
+       sorted(budget.saved(s)["projects"][a]))
+    budget.set_budget(s, a, 20, t[2])
+    kept = budget.saved(s)
+    ck("a change keeps them, and reads this month anew", len(kept["projects"][a]) == 4
+       and kept["at"] == t[1].isoformat() and kept["projects"][a]["2026-12"]["at"] == t[2].isoformat(), kept)
+    budget.set_budget(s, a, None, t[3])
     ck("clearing drops them at once", budget.saved(s)["projects"] == {}, budget.saved(s))
+
+
+def screens():
+    print("== what the screens show (kept_status) ==")
+    s = new_store()
+    free = factory(s, "uc_free")
+    with mock.patch.object(s, "get_setting", side_effect=AssertionError("read")) as g:
+        got = budget.kept_status(s, s.list_projects(), now=NOW)
+    ck("with no budget: {} and no setting is read", got == {} and g.call_count == 0, got)
+    a = factory(s, "uc_a", 100)
+    spend(s, a, 90.0)
+    spend(s, a, None)
+
+    def shown(now=NOW):
+        no = AssertionError("usage was read")
+        with mock.patch.object(s, "usage_by_project", side_effect=no) as u:
+            got = budget.kept_status(s, s.list_projects(), now=now)
+        assert u.call_count == 0
+        return got
+
+    got = shown()
+    ck("before a pass nothing is spent and no time is said, and no reply is read", got == {a: {
+        "month": "2026-12", "budget_usd": 100.0, "spent_usd": 0.0, "left_usd": 100.0, "state": "ok",
+        "unpriced": 0, "at": None}}, got)
+    ck("a project with no budget is absent", free not in got, sorted(got))
+    budget.run_pass(s, NOW)
+    got, live = shown(), budget.month_status(s, s.list_projects(), now=NOW)
+    ck("after a pass: month_status's entry and when it was read",
+       got == {a: {**live[a], "at": NOW.isoformat()}} and got[a]["state"] == "warning"
+       and got[a]["unpriced"] == 1, (got, live))
+    spend(s, a, 20.0)
+    ck("replies since the pass wait for the next one", shown() == got, shown())
+    s.set_project_budget(a, 80)
+    now_is = shown()[a]
+    ck("the budget and the state are the current ones, with no pass",
+       (now_is["budget_usd"], now_is["state"], now_is["left_usd"], now_is["spent_usd"], now_is["at"])
+       == (80.0, "over", 0.0, 90.0, NOW.isoformat()), now_is)
+    jan = datetime(2027, 1, 1, tzinfo=timezone.utc)
+    got = shown(jan)[a]
+    ck("a new month nothing is read for yet starts at nothing", got == {
+        "month": "2027-01", "budget_usd": 80.0, "spent_usd": 0.0, "left_usd": 80.0, "state": "ok",
+        "unpriced": 0, "at": None}, got)
+    with mock.patch.object(budget, "now_utc", lambda: NOW):
+        got = budget.kept_status(s, s.list_projects())
+    ck("with no time given it is the current month", got == shown(), got)
 
 
 def report_rows():
@@ -879,15 +1110,22 @@ def home():
                     (secret, 20.0), (draft, 9.0), (plain, 20.0)):
         spend(s, u, cost)
     q = queries(s, lambda: got.extend(budget.home_rows(s, NOW, {secret})))
+    ck("before a pass nothing is known to be spent, so there are none, and no reply is read",
+       got == [] and q == [], (got, q))
+    budget.run_pass(s, NOW)
+    q = queries(s, lambda: got.extend(budget.home_rows(s, NOW, {secret})))
     ck("open factory projects at 80% or more that the caller sees, over first, then by name",
        [r["project"]["id"] for r in got] == [alpha, zeta, beta, draft], got)
-    ck("with one usage query", len(q) == 1, q)
-    ck("a row holds the project and the month's status", got[1] == {
+    ck("from the kept spend, with no usage query", q == [], q)
+    ck("a row holds the project, the month's status and when it was read", got[1] == {
         "project": {"id": zeta, "name": "Zeta", "icon": "\U0001F6D2"}, "month": "2026-12",
-        "budget_usd": 10.0, "spent_usd": 12.0, "left_usd": 0.0, "state": "over", "unpriced": 0}, got[1])
+        "budget_usd": 10.0, "spent_usd": 12.0, "left_usd": 0.0, "state": "over", "unpriced": 0,
+        "at": NOW.isoformat()}, got[1])
     ck("a warning says what is left", (got[2]["state"], got[2]["left_usd"]) == ("warning", 2.0), got[2])
     ck("with nothing hidden the private one shows",
        secret in {r["project"]["id"] for r in budget.home_rows(s, NOW, set())})
+    ck("a new month nothing is read for yet lists none",
+       budget.home_rows(s, datetime(2027, 1, 1, tzinfo=timezone.utc), set()) == [])
 
 
 async def over_http():
@@ -995,9 +1233,12 @@ async def over_http():
         print("== what it answers ==")
         r = await put("ann", team, 100)
         got = r.json()
-        ck("the project and this month's status", r.status_code == 200 and got == {"project": team, "budget": {
-            "month": month, "budget_usd": 100.0, "spent_usd": 90.0, "left_usd": 10.0, "state": "warning",
-            "unpriced": 0}}, got)
+        at = (got.get("budget") or {}).get("at")
+        ck("the project and this month's status, read now", r.status_code == 200 and got == {
+            "project": team, "budget": {
+                "month": month, "budget_usd": 100.0, "spent_usd": 90.0, "left_usd": 10.0,
+                "state": "warning", "unpriced": 0, "at": at}}
+           and isinstance(at, str) and at.startswith(month), got)
         r = await call(keys["cat"], "GET", f"/api/projects/{team}")
         ck("the project's row holds the budget", r.status_code == 200 and r.json()["budget_usd"] == 100.0
            and not {"budget_asked_month", "budget_desk_item"} & set(r.json()), r.text[:400])
@@ -1030,6 +1271,24 @@ async def over_http():
             theirs, other = await budgets(who)
             ck(f"Home shows {who}, who is not on it, nothing of the private project",
                list(theirs) == [team] and "Shop" not in str(other["budgets"]), theirs)
+
+        print("== no page reads a reply ==")
+        seed_usage(store, "http-team-late", "h-late", project=team, replied_at=now_utc(), cost_usd=5.0)
+        factory_home.clear_cache()
+        no = AssertionError("a page read replies for the budget")
+        with mock.patch.object(budget, "month_status", side_effect=no) as live, \
+                mock.patch.object(budget, "_spend", side_effect=no) as spent:
+            d = await page("ann", team)
+            mine, _ = await budgets("ann")
+            r = await call(keys["ann"], "GET", "/api/factory/report")
+        ck("the project page, Home and the Report show the spend the last read kept",
+           d["budget"] == got["budget"] and mine[team]["spent_usd"] == 90.0 and r.status_code == 200
+           and (live.call_count, spent.call_count) == (0, 0),
+           (d["budget"], r.status_code, live.call_count, spent.call_count))
+        budget.run_pass(store)
+        factory_home.clear_cache()
+        d = await page("ann", team)
+        ck("after a pass the page shows the later reply", d["budget"]["spent_usd"] == 95.0, d["budget"])
 
         r = await put("root", team, 100000)
         mine, _ = await budgets("ann")
@@ -1082,7 +1341,7 @@ async def over_http():
            sec["at"] and month in sec["months"] and rows == [
                {"project": shop, "name": "Shop", "month": month, "budget_usd": 50.0, "spent_usd": 90.0,
                 "state": "over", "unpriced": 0},
-               {"project": team, "name": "Team", "month": month, "budget_usd": 10.0, "spent_usd": 90.0,
+               {"project": team, "name": "Team", "month": month, "budget_usd": 10.0, "spent_usd": 95.0,
                 "state": "over", "unpriced": 0}]
            and {x["month"] for x in sec["rows"]} == set(sec["months"]), sec)
         for who in ("cat", "boss"):
@@ -1117,6 +1376,108 @@ async def over_http():
         ck("and the Report an empty section", sec["rows"] == [] and sec["at"] is None, sec)
 
 
+@contextlib.contextmanager
+def statements(threads=("MainThread",)):
+    """Every statement the engine runs, in the block, on a thread whose name starts with one of
+    `threads` (the daemon's own background threads are not the request or the pass measured)."""
+    seen = []
+
+    def note(conn, cursor, statement, *a):
+        if threading.current_thread().name.startswith(threads):
+            seen.append(" ".join(statement.split()))
+
+    event.listen(Engine, "before_cursor_execute", note)
+    try:
+        yield seen
+    finally:
+        event.remove(Engine, "before_cursor_execute", note)
+
+
+def many_replies(s, uid, since: int, upto: int):
+    """Replies `since` to `upto` that count for `uid` or for nobody, in every way one can: stamped,
+    a builder's, a linked session's; over this month and the ones before it."""
+    rows = []
+    for i in range(since, upto):
+        session = ("st-", "bu-", "li-", "no-")[i % 4] + str(i % 97)
+        rows.append({"session": session, "message": f"many-{i}", "model": "claude-opus-5-5",
+                     "project": uid if i % 4 == 0 else None, "cost_usd": 0.001,
+                     "replied_at": now_utc() - timedelta(days=i % 120, minutes=i % 50)})
+    with s.sessions_db.begin() as conn:
+        conn.execute(insert(session_usage), rows)
+    new = {r["session"] for r in rows}
+    for session in sorted(new):
+        if session.startswith("bu-") and not s.session_station(session):
+            seed_station(s, session, session, role="builder", project=uid)
+        if session.startswith("li-") and not s.session_projects(session):
+            seed_link(s, uid, session)
+    with s.sessions_db.begin() as conn:
+        hourly.rebuild(s.sessions_db, conn, sorted(new))
+
+
+async def same_statements():
+    print("== the same statements at 5025 replies as at 25 ==")
+    tmp = tempfile.mkdtemp(prefix="tares-budget-statements-")
+    os.environ["TARES_HOME"] = os.path.join(tmp, "api")
+    os.environ["TARES_AUTH_TOKEN"] = token = "root-token-budget"
+    import httpx
+    from tares.daemon import make_app
+    app = make_app()   # no lifespan: no periodic pass of its own runs beside the one measured
+    s = app.state.store
+    wait_usage_ready(s)
+    uid = factory(s, "uc_counted", 1_000_000)
+    for i in range(1, 10):
+        factory(s, f"uc_quiet{i}")
+
+    def fresh_pass():
+        """A pass with its months to fill: this month and three before it, and the write."""
+        s.set_setting(budget.SETTING, None)
+        s._budget_months_read = set()
+        with statements() as seen:
+            budget.run_pass(s)
+        return seen
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
+                                 headers={"Authorization": f"Bearer {token}"}) as cx:
+        async def put():
+            with statements(("MainThread", "AnyIO", "asyncio")) as seen:
+                r = await cx.put(f"/api/projects/{uid}/budget", json={"budget_usd": 1_000_000})
+            assert r.status_code == 200, (r.status_code, r.text)
+            return seen, r.json()["budget"]
+
+        async def measure():
+            fresh_pass()
+            await put()   # warm up: what a first call alone does is done
+            passed = fresh_pass()
+            changed, status = await put()
+            return passed, changed, status
+
+        many_replies(s, uid, 0, 25)
+        pass_small, put_small, st_small = await measure()
+        many_replies(s, uid, 25, 5025)
+        pass_big, put_big, st_big = await measure()
+        ck("the replies are counted: more of them, more spent",
+           0 < st_small["spent_usd"] < st_big["spent_usd"], (st_small, st_big))
+        for label, small, big in (("the pass", pass_small, pass_big), ("the PUT", put_small, put_big)):
+            ck(f"{label} runs the same {len(small)} statements at 5025 replies as at 25",
+               len(small) > 0 and small == big,
+               (len(small), len(big), [x[:200] for x in set(big) ^ set(small)][:4]))
+            ck(f"{label}: none of them reads session_lines", not any("session_lines" in x for x in big),
+               [x[:200] for x in big if "session_lines" in x])
+            ck(f"{label}: replies are read, from the totals or the rows",
+               any("session_usage" in x for x in big))
+        reading = [x for x in pass_big if "session_usage" in x]
+        ck("the filling pass reads replies in four statements, a month each", len(reading) == 4,
+           [x[:120] for x in reading])
+        for i in range(1, 10):
+            s.set_project_budget(f"uc_quiet{i}", 1_000_000)
+        pass_ten = fresh_pass()
+        put_ten, _ = await put()
+        ck(f"with ten budgeted projects the pass runs as many statements as with one ({len(pass_big)})",
+           len(pass_ten) == len(pass_big), (len(pass_ten), len(pass_big)))
+        ck(f"and so does the PUT of one ({len(put_big)})", len(put_ten) == len(put_big),
+           (len(put_ten), len(put_big)))
+
+
 def down_and_up():
     print("== the revision, down and up ==")
     s = new_store()
@@ -1130,7 +1491,7 @@ def down_and_up():
     with sdb.begin() as conn:
         cfg = sdb._config()
         cfg.attributes["connection"] = conn
-        before = ScriptDirectory.from_config(cfg).get_revision("0007_project_budget").down_revision
+        before = ScriptDirectory.from_config(cfg).get_revision("0004_project_budget").down_revision
         command.downgrade(cfg, before)
     left = columns()
     with sdb.begin() as conn:
@@ -1148,13 +1509,17 @@ if __name__ == "__main__":
     states()
     what_counts()
     usage_windows()
+    usage_of_some()
     the_question()
     new_month()
     failures()
+    desk_reads()
     with_the_report()
     kept_spend()
+    screens()
     report_rows()
     home()
     asyncio.run(over_http())
+    asyncio.run(same_statements())
     print(f"\n{P} passed, {F} failed")
     sys.exit(1 if F else 0)

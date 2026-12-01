@@ -108,6 +108,8 @@ session_usage_hourly = Table(
     Column("unpriced", BigInteger, nullable=False),
 )
 Index("session_usage_hourly_hour", session_usage_hourly.c.hour)
+# a budgeted project's own replies of a month, without reading every project's (TR-1684)
+Index("session_usage_hourly_project_hour", session_usage_hourly.c.project, session_usage_hourly.c.hour)
 
 # How far the fill of `session_usage_hourly` has got (TR-1632): one row, `usage_hourly`. `cursor` is
 # the last session rebuilt (sessions go in order; null before the first chunk), `ready_at` is set

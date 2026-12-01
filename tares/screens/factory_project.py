@@ -8,8 +8,9 @@ first not done, by its `done_at`) with its count line and how many milestones th
 crew answers wait and how many decisions there are (with the first of each), the project's
 documents, and where the tickets live. The full ticket list is the project's Tickets page, which
 `tickets_href` opens. The tickets are read once. `budget` is this month against the project's
-monthly budget (budget.month_status's entry, null with none) and `can_edit_budget` says whether
-the caller may change it (PUT /api/projects/{uid}/budget).
+monthly budget (budget.kept_status's entry, from the spend the budget pass keeps; null with no
+budget) and `can_edit_budget` says whether the caller may change it
+(PUT /api/projects/{uid}/budget).
 
 Three tabs read their own (they are not in the Overview's answer): GET .../{uid}/people, People and
 access (TR-1843); GET .../{uid}/calls, Crew questions: the decisions and the crew answers with their
@@ -632,9 +633,9 @@ def register(app, h: Deps):
         return {"id": p["id"], "name": p["name"], "icon": p.get("icon"),
                 # changing the icon is an edit of the project (PUT /api/projects/{id}): admin
                 "can_edit_icon": h.is_admin(request),
-                # this month against the monthly budget, null with none (budget.py): one query of
-                # the usage totals when there is one
-                "budget": budget_mod.month_status(store, [p], now).get(uid),
+                # this month against the monthly budget, null with none (budget.py): the spend
+                # the budget pass keeps, no usage query
+                "budget": budget_mod.kept_status(store, [p], now).get(uid),
                 # setting it (PUT /api/projects/{id}/budget): an admin, or the project's lead with
                 # a key that writes
                 "can_edit_budget": h.is_admin(request) or bool(

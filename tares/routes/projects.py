@@ -128,8 +128,8 @@ def router(deps: Deps) -> APIRouter:
         """Set, change or clear a software factory project's monthly budget (budget.py):
         {"budget_usd": number or null}, in dollars at API list prices per calendar month in UTC;
         null clears it. For an admin or the project's lead, never a crew station. Answers
-        {"project", "budget"}: this month's status as budget.month_status gives it, null with no
-        budget."""
+        {"project", "budget"}: this month's status as the project page gives it
+        (budget.kept_status), read now; null with no budget."""
         p = _project_or_404(uid)
         if p["kind"] != "software_factory":
             _err(KeyError(f"unknown software factory project {uid!r}"), 404)

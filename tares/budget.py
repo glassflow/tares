@@ -2,20 +2,19 @@
 (TR-1684).
 
 The budget is `projects.budget_usd`: dollars at API list prices (what the replies would cost on the
-API, `session_usage.cost_usd`) for one calendar month in UTC. Nothing stops when it is spent. The
-state is worked out from the budget and the month's replies each time it is asked for, so a changed
-or cleared budget shows at once.
+API, `session_usage.cost_usd`) for one calendar month in UTC. Nothing stops when it is spent.
 
 `run_pass` (every five minutes, with the report's pass) and `set_budget` (at once, for the one
-project set) keep two things up to date:
+project set) read the replies of the budgeted projects and keep two things up to date:
 
 - one non-blocking desk question to the project's lead when the month's spend reaches the budget,
   one for each crossing. `projects.budget_asked_month` and `budget_desk_item` mark it: answered or
   not, nothing is asked again that month while the spend stays at or over the budget. A project
   that is no longer over (a higher budget, none, a new month) has the item closed if it still
   waits, and the mark cleared.
-- each budgeted project's spend by calendar month, in the setting `report.budgets`, which is what
-  the Report reads: it reads no replies for it.
+- each budgeted project's spend by calendar month, in the setting `report.budgets`. It is what
+  Home, the project page (`kept_status`) and the Report show: no page reads a reply. The state is
+  worked out from it and the budget each time, so a changed or cleared budget shows at once.
 """
 from __future__ import annotations
 
@@ -30,6 +29,7 @@ WARN_AT = 0.8   # the share of the budget a warning starts at
 OK, WARNING, OVER = "ok", "warning", "over"
 SETTING = "report.budgets"   # each budgeted project's spend by month, as the last pass read it
 MONTHS_KEPT = 26             # the months a report can ask for: 2 years, widened to whole weeks
+BACKFILL = 3                 # the most months before this one that one pass reads
 SETTLE = timedelta(days=7)   # replies of a month that ended may still arrive this long after it
 ASKER = "Tares budget"       # who the desk question says asked it
 RAISE = "Raise the budget in the project's settings"
@@ -59,11 +59,22 @@ def state_of(spent: float, budget: float) -> str:
             else WARNING if _reached(spent, budget * WARN_AT) else OK)
 
 
-def _spend(store, since: datetime, until: datetime) -> dict[str, tuple[float, int]]:
+def _spend(store, since: datetime, until: datetime, ids) -> dict[str, tuple[float, int]]:
     """{project: (cost of its priced replies, how many have no price)} from `since` up to `until`,
-    for every project with a reply then. One query."""
+    for those of the projects `ids` with a reply then. One query, of what can count for them."""
     return {r["project"]: (r["cost_usd"], r["unpriced_replies"])
-            for r in store.usage_by_project(since=since, until=until) if r["kind"] == "project"}
+            for r in store.usage_by_project(since=since, until=until, projects=ids)}
+
+
+def _budgets(projects) -> dict[str, float]:
+    return {p["id"]: p["budget_usd"] for p in projects if p.get("budget_usd") is not None}
+
+
+def _status(month: str, budget: float, spent: float, unpriced: int) -> dict:
+    state = state_of(spent, budget)
+    return {"month": month, "budget_usd": budget, "spent_usd": spent,
+            "left_usd": 0.0 if state == OVER else budget - spent, "state": state,
+            "unpriced": unpriced}
 
 
 def month_status(store, projects, now: datetime | None = None) -> dict[str, dict]:
@@ -74,19 +85,32 @@ def month_status(store, projects, now: datetime | None = None) -> dict[str, dict
 
     `spent_usd` adds the priced replies of the month that count for the project
     (store.usage_by_project, one query for all of them); `unpriced` counts its replies with no
-    price, which add nothing. `now` (aware; the current time when None) picks the month."""
-    budgets = {p["id"]: p["budget_usd"] for p in projects if p.get("budget_usd") is not None}
+    price, which add nothing. `now` (aware; the current time when None) picks the month. It reads
+    replies, so no page load calls it: they show `kept_status`."""
+    budgets = _budgets(projects)
     if not budgets:
         return {}
     start = month_start(now or now_utc())
-    used = _spend(store, start, next_month(start))
+    used = _spend(store, start, next_month(start), list(budgets))
+    return {uid: _status(f"{start:%Y-%m}", budget, *used.get(uid, (0.0, 0)))
+            for uid, budget in budgets.items()}
+
+
+def kept_status(store, projects, now: datetime | None = None) -> dict[str, dict]:
+    """What the screens show: month_status's entries from the spend kept in `report.budgets` (by
+    the last pass, or the last change of the budget) against the current budget, each with `at`,
+    when its spend was read (ISO). A month nothing has been read for yet shows nothing spent, with
+    `at` None. {} when none of `projects` has a budget. Reads no replies."""
+    budgets = _budgets(projects)
+    if not budgets:
+        return {}
+    month = f"{month_start(now or now_utc()):%Y-%m}"
+    kept = saved(store)["projects"]
     out = {}
     for uid, budget in budgets.items():
-        spent, unpriced = used.get(uid, (0.0, 0))
-        state = state_of(spent, budget)
-        out[uid] = {"month": f"{start:%Y-%m}", "budget_usd": budget, "spent_usd": spent,
-                    "left_usd": 0.0 if state == OVER else budget - spent, "state": state,
-                    "unpriced": unpriced}
+        have = (kept.get(uid) or {}).get(month) or {}
+        out[uid] = {**_status(month, budget, have.get("spent_usd", 0.0), have.get("unpriced", 0)),
+                    "at": have.get("at")}
     return out
 
 
@@ -155,10 +179,19 @@ def _sync_desk(store, project: dict, status: dict | None, open_items: list[dict]
     store.set_project_budget_mark(uid, status["month"], keep["id"])
 
 
-# ── the spend the Report shows ────────────────────────────────────────────────
+def _needs_desk(project: dict, status: dict | None) -> bool:
+    """True when the pass has a question to add (over, and not asked this month) or to close with
+    its mark (no longer over)."""
+    if status is not None and status["state"] == OVER:
+        return project["budget_asked_month"] != status["month"]
+    return bool(project["budget_asked_month"] or project["budget_desk_item"])
+
+
+# ── the spend the screens show ────────────────────────────────────────────────
 def saved(store) -> dict:
     """{"at": the time of the pass that last read it (ISO, None before any), "projects":
-    {id: {"YYYY-MM": {"spent_usd", "unpriced", "final"}}}}"""
+    {id: {"YYYY-MM": {"spent_usd", "unpriced", "final", and for what was this month when it was
+    read "at"}}}}"""
     raw = store.get_setting(SETTING)
     return json.loads(raw) if raw else {"at": None, "projects": {}}
 
@@ -167,45 +200,51 @@ def _save(store, value: dict) -> None:
     store.set_setting(SETTING, json.dumps(value, sort_keys=True, separators=(",", ":")))
 
 
-def _entry(spent: float, unpriced: int, final: bool) -> dict:
-    return {"spent_usd": spent, "unpriced": unpriced, "final": final}
+def _entry(spent: float, unpriced: int, final: bool, at: datetime | None = None) -> dict:
+    out = {"spent_usd": spent, "unpriced": unpriced, "final": final}
+    return out if at is None else {**out, "at": at.isoformat()}
 
 
 def _keep_spend(store, rows: list[dict], status: dict[str, dict], now: datetime) -> None:
     """Keep each budgeted project's months. This month comes from `status` (no query of its own).
-    An earlier month is read once for all the projects that miss it, and again only while it can
-    still change: until SETTLE after it ended, and, when it holds replies with no price, once
-    after a start, which is when a newer price list prices them."""
+    Of the months before it at most BACKFILL are read a pass, the newest first, each in one query
+    for all the projects that need it: a month a project misses, one that can still change (until
+    SETTLE after it ended), and, once after a start, one that holds replies with no price, which
+    is when a newer price list prices them."""
     kept = saved(store)["projects"]
     budgeted = sorted(p["id"] for p in rows if p["budget_usd"] is not None)
     if not budgeted and not kept:
         return
-    start = month_start(now)
+    past, start = [], month_start(now)
     for _ in range(MONTHS_KEPT - 1):
         start = month_start(start - timedelta(days=1))
-    oldest = f"{start:%Y-%m}"   # a month before it is in no report any more, and is dropped
+        past.append(start)   # newest first
+    oldest = f"{past[-1]:%Y-%m}"   # a month before it is in no report any more, and is dropped
     projects = {uid: {k: v for k, v in (kept.get(uid) or {}).items() if k >= oldest}
                 for uid in budgeted}
-    if budgeted:
-        first = not getattr(store, "_budget_months_read", False)
-        while start < month_start(now):
-            key, end = f"{start:%Y-%m}", next_month(start)
-            want = [uid for uid in budgeted
-                    if (have := projects[uid].get(key)) is None or not have["final"]
-                    or (first and have["unpriced"])]
-            if want:
-                used = _spend(store, start, end)
-                for uid in want:
-                    projects[uid][key] = _entry(*used.get(uid, (0.0, 0)), now >= end + SETTLE)
-            start = end
-        store._budget_months_read = True
+    since_start = getattr(store, "_budget_months_read", set())
+    read = []
+    for start in past:
+        if len(read) == BACKFILL:
+            break
+        key, end = f"{start:%Y-%m}", next_month(start)
+        want = [uid for uid in budgeted
+                if (have := projects[uid].get(key)) is None or not have["final"]
+                or (have["unpriced"] and key not in since_start)]
+        if not want:
+            continue
+        used = _spend(store, start, end, want)
+        for uid in want:
+            projects[uid][key] = _entry(*used.get(uid, (0.0, 0)), now >= end + SETTLE)
+        read.append(key)
     for uid, s in status.items():
-        projects[uid][s["month"]] = _entry(s["spent_usd"], s["unpriced"], False)
+        projects[uid][s["month"]] = _entry(s["spent_usd"], s["unpriced"], False, now)
     _save(store, {"at": now.isoformat(), "projects": projects})
+    store._budget_months_read = since_start | set(read)   # only what was kept counts as read
 
 
 def _keep_one(store, uid: str, status: dict | None, now: datetime) -> None:
-    """This month of one project, kept at once (its earlier months come with the next pass); a
+    """This month of one project, kept at once (its earlier months come with the passes); a
     project with no budget leaves the kept spend."""
     kept = saved(store)
     if status is None:
@@ -213,7 +252,7 @@ def _keep_one(store, uid: str, status: dict | None, now: datetime) -> None:
             return
     else:
         kept["projects"].setdefault(uid, {})[status["month"]] = _entry(
-            status["spent_usd"], status["unpriced"], False)
+            status["spent_usd"], status["unpriced"], False, now)
         kept["at"] = kept["at"] or now.isoformat()
     _save(store, kept)
 
@@ -231,9 +270,10 @@ def run_pass(store, now: datetime | None = None) -> None:
     with _LOCK:
         rows = store.budget_projects()
         status = month_status(store, rows, now)
-        if rows:
+        asking = [p for p in rows if _needs_desk(p, status.get(p["id"]))]
+        if asking:
             open_items = store.list_desk("open", None)
-            for p in rows:
+            for p in asking:
                 try:
                     _sync_desk(store, p, status.get(p["id"]), open_items, now)
                 except Exception as e:  # noqa: BLE001 - one project's failure leaves the others
@@ -246,8 +286,8 @@ def run_pass(store, now: datetime | None = None) -> None:
 
 def set_budget(store, uid: str, budget_usd: float | None, now: datetime | None = None) -> dict | None:
     """Set or clear (None) one project's budget, and bring its question and its kept spend up to
-    date at once. Returns this month's status, None with no budget. Raises ValueError for a value
-    that is no budget, and then nothing changes."""
+    date at once. Returns this month's status as kept_status gives it, read now; None with no
+    budget. Raises ValueError for a value that is no budget, and then nothing changes."""
     now = now or now_utc()
     with _LOCK:
         store.set_project_budget(uid, budget_usd)
@@ -262,18 +302,18 @@ def set_budget(store, uid: str, budget_usd: float | None, now: datetime | None =
             _keep_one(store, uid, status, now)
         except Exception as e:  # noqa: BLE001 - the same
             _failed(f"the spend of project {uid}", e)
-    return status
+    return status and {**status, "at": now.isoformat()}
 
 
 # ── what the screens show ─────────────────────────────────────────────────────
 def home_rows(store, now: datetime, hidden) -> list[dict]:
     """The open factory projects not in `hidden` whose spend this month is at 80% of the budget or
-    more: {"project": {id, name, icon}, ...month_status}, those over first, then by name. No
-    replies are read when no such project has a budget."""
+    more: {"project": {id, name, icon}, ...kept_status}, those over first, then by name. Reads no
+    replies."""
     open_ = [p for p in store.budget_projects()
              if p["budget_usd"] is not None and p["kind"] == "software_factory"
              and p["status"] not in ("done", "later") and p["id"] not in hidden]
-    status = month_status(store, open_, now)
+    status = kept_status(store, open_, now)
     out = [{"project": {k: p[k] for k in ("id", "name", "icon")}, **status[p["id"]]}
            for p in open_ if status[p["id"]]["state"] != OK]
     return sorted(out, key=lambda r: (r["state"] != OVER, r["project"]["name"].lower(),
