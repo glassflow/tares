@@ -2,7 +2,7 @@
 """Grants by kind (TR-630): team, project and personal grants as rows. A project grant that names
 a repo someone else owns waits until that owner consents, and one from a person who is neither the
 project's lead nor an admin waits for the lead too (an admin, when the project has no lead). Grants are kept in the
-table alone (TR-1860): the old grants docs became rows in the revision 0004_grants_rows (tests/test_baseline.py), and
+table alone (TR-1860): the old grants docs became rows in the revision 0005_grants_rows (tests/test_baseline.py), and
 read_grants lists only rows. With auth off the one person is `local` and grants work as before.
 
 Run: .venv/bin/python ee/tests/test_grants_teams.py

@@ -177,6 +177,12 @@ export interface CrewAutonomy {
   builders_max: number;
   builders_text: string;
   challenger: boolean;
+  /** What the crews start on (TR-1853): "claude_code" or "codex". A Codex crew has no second check. */
+  runtime?: string;
+  /** The team's value holds the viewer to the second check: on Codex the row has no switch. */
+  challenger_required?: boolean;
+  /** On Codex with the second check on, what that means; null otherwise (the row is hidden on Codex when off). */
+  challenger_note?: string | null;
   pace: boolean;
   pace_text: string;
   now: string;

@@ -34,11 +34,13 @@ from .. import factory as factory_mod
 from .. import morning_status as morning_mod
 from .. import read_sets as reads
 from ..envelope import now_utc
-from ..factory_api import (CREW_SETTING, caller, cell_wide, crew_settings, own_crew_ids, readable_offers,
+from ..integrations import resolve
+from ..factory_api import (CREW_SETTING, caller, cell_wide, crew_settings, own_crew_ids, readable_offers, team_requires,
                            stored_crew_setting)
 from ..factory_home import (_STALE_MINUTES, _count, _dt, _how_far, _minutes, _plan,
                             _resets, crew_member, for_caller, heard_ago, plain_wait)
 from .factory_docs import ago
+from .factory_settings import challenger_note
 from ..deps import Deps
 
 _SHOWN_ROLES = ("orchestrator", "reviewer", "releaser", "builder")
@@ -315,8 +317,24 @@ def register(app, h: Deps):
                    "team_line": (None if me == "local"
                                  else f"The team allows {up_to}. Yours can be stricter, not looser."),
                    "read_only": None if can_change else "Your key can look but not change these."}
+        controls = _autonomy(settings)
+        # A Codex crew has no second check (TR-1853): the row says so, and the team's value can hold the viewer to it
+        try:
+            runtime = resolve.effective("runtime", None, store=store).integration or "claude_code"
+        except Exception:
+            runtime = "claude_code"
+        required = False
+        if kind == "mine":
+            caller_ = h.current_person(request)
+            own = bool(caller_ and caller_.get("id") and caller_.get("id") != "local")
+            try:
+                required = "challenger" in team_requires(store, caller_, own and h.is_system(request))
+            except Exception:
+                required = False
+        controls.update(runtime=runtime, challenger_required=required,
+                        challenger_note=challenger_note(runtime, controls["challenger"], required))
         return {"person": chosen, "whose": kind, **out, "can_change": can_change,
-                **_autonomy(settings), "now": now.isoformat()}
+                **controls, "now": now.isoformat()}
 
     def all_quiet(every: list[dict]) -> bool:
         """Every station of the crew that has not ended is quiet, and one is (TR-1856): read from all of

@@ -20,8 +20,8 @@ table is the only place grants are kept.
 
 A downgrade drops the two indexes only: the documents are not made again.
 
-Revision ID: 0004_grants_rows
-Revises: 0003_crew_holders
+Revision ID: 0005_grants_rows
+Revises: 0004_crew_holders
 """
 import json
 import re
@@ -30,8 +30,8 @@ from datetime import datetime, timezone
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0004_grants_rows"
-down_revision = "0003_crew_holders"
+revision = "0005_grants_rows"
+down_revision = "0004_crew_holders"
 branch_labels = None
 depends_on = None
 

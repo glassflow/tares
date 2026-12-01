@@ -98,10 +98,19 @@ export function AutonomyTabView({ data, error, reload, onChange, problem }: {
                     className="size-8 border-0 bg-transparent p-0 text-lg text-foreground cursor-pointer disabled:cursor-not-allowed">+</button>
           </div>
         </Row>
-        <Row title="Second check" data-testid="row-challenger"
-             text={data.challenger ? "A second model checks every commit before the review. Findings land on the ticket." : "Off. Only the reviewer checks a pull request."}>
-          <Switch aria-label="Second check" checked={data.challenger} disabled={dim} data-testid="toggle-challenger" onCheckedChange={(v) => onChange({ challenger: v })} />
-        </Row>
+        {data.runtime !== "codex" ? (
+          <Row title="Second check" data-testid="row-challenger"
+               text={data.challenger ? "A second model checks every commit before the review. Findings land on the ticket." : "Off. Only the reviewer checks a pull request."}>
+            <Switch aria-label="Second check" checked={data.challenger} disabled={dim} data-testid="toggle-challenger" onCheckedChange={(v) => onChange({ challenger: v })} />
+          </Row>
+        ) : data.challenger_note && (
+          // A Codex crew has no second check (TR-1853): not offered, and said when a setting turns it on
+          <Row title="Second check" data-testid="row-challenger" data-codex="true" text={data.challenger_note}>
+            {!data.challenger_required && (
+              <Switch aria-label="Second check" checked={data.challenger} disabled={dim} data-testid="toggle-challenger" onCheckedChange={(v) => onChange({ challenger: v })} />
+            )}
+          </Row>
+        )}
         <Row title="Pacing" text={data.pace_text} data-testid="row-pace">
           <Switch aria-label="Pacing" checked={data.pace} disabled={dim} data-testid="toggle-pace" onCheckedChange={(v) => onChange({ pace: v })} />
         </Row>
