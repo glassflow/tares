@@ -4,8 +4,10 @@
  * The page has a two-level sidebar (Crew, Models, Team, Workspace, Advanced) in place of the
  * main menu, with a Back link, and shows one item at a time. Each change goes through the route that exists and is read back from the cell:
  * builders at once, the second check, pacing, how far the crew may go (merging on its own asks first),
- * a grant, the edition. A grant shows its words and, for "D79 A", the question it answers. A read key
- * sees the page with every control dimmed and disabled, and no way to switch the edition. Markup in a
+ * a grant. There is no Edition, Budget, Agent tools or Observability item (TR-1823): their old addresses land on
+ * the nearest item, Providers and Usage say what the model is for in 2.0, and station telemetry is set under
+ * Monitoring on Integrations, whose saved headers the plugin's header route returns. A grant shows its words and, for
+ * "D79 A", the question it answers. A read key sees the page with every control dimmed and disabled. Markup in a
  * grant stays text. Each load is one read of the cell. Every state shows only words from words.json
  * (a grant's own words and names are exempt) and none scrolls sideways.
  *
@@ -33,7 +35,7 @@ const SHOTS = process.env.SHOTS_DIR;
 const TOKEN = "e2e-admin-token-settings";
 const SAMPLES = ["busy", "newc", "ro", "rel", "long", "many", "load", "err", "morning", "morningoff", "morningemail", "morningself", "morningblocked", "codex", "codexon", "codexteam"];
 // The tools (GitHub, Linear, Slack, Claude Code) moved to Integrations; their old addresses go there.
-const GROUPS = ["Crew", "Models", "Team", "Workspace", "Advanced"];
+const GROUPS = ["Crew", "Models", "Team", "Workspace"];   // Advanced holds only Areas now, an enterprise item
 
 let pass = 0, fail = 0;
 const ck = (label, cond, detail = "") => {
@@ -81,7 +83,7 @@ const until = async (fn, tries = 40) => {
 
   const env = { ...process.env, TARES_EDITION: "factory", TARES_HOME: home, TARES_PORT: String(PORT), TARES_MCP_PORT: String(PORT + 1),
                 TARES_UI_DIST: dist, TARES_OTLP_GRPC_PORT: "off", TARES_AUTH_TOKEN: TOKEN, PYTHONPATH: REPO };   // the venv installs the main checkout; this runs the code under test
-  for (const k of ["TARES_DB", "TARES_CATALOG", "TARESD_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "TARES_WORKSPACE_URL"]) delete env[k];
+  for (const k of ["TARES_CATALOG", "TARESD_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "TARES_WORKSPACE_URL"]) delete env[k];
   const daemon = spawn(tares, ["up", "--port", String(PORT), "--data-dir", home], { cwd: REPO, stdio: "ignore", env });
   let browser;
   try {
@@ -124,9 +126,20 @@ const until = async (fn, tries = 40) => {
     await page.getByTestId("group-open-models").click();
     await page.getByTestId("pane-providers").waitFor();
     ck("a group opens on its first item, and the other closes", (await groupOpen(page)).join() === "Models" && new URL(page.url()).searchParams.get("tab") === "providers", page.url());
-    await page.getByTestId("nav-budget").click();
-    await page.getByTestId("pane-budget").waitFor();
-    ck("the second level changes the item, in the same group", (await groupOpen(page)).join() === "Models" && (await page.getByTestId("nav-budget").getAttribute("aria-current")) === "page");
+    ck("Models holds Providers only: no Budget, the agents' run budget went with them (TR-1823)",
+      (await page.getByTestId("nav-providers").isVisible()) && (await page.getByTestId("nav-budget").count()) === 0);
+    await page.getByTestId("group-open-team").click();
+    await page.getByTestId("pane-people").waitFor();
+    await page.getByTestId("nav-keys").click();
+    await page.getByTestId("pane-keys").waitFor();
+    ck("the second level changes the item, in the same group", (await groupOpen(page)).join() === "Team" && (await page.getByTestId("nav-keys").getAttribute("aria-current")) === "page");
+    await page.getByTestId("group-open-workspace").click();
+    await page.getByTestId("pane-usage").waitFor();
+    const workspaceItems = await page.getByTestId("group-workspace").locator('[data-testid^="nav-"]').evaluateAll((b) => b.map((x) => x.dataset.testid.slice(4)));
+    ck("Workspace has no Edition item (TR-1823)", !workspaceItems.includes("edition") && workspaceItems.includes("usage"), workspaceItems.join());
+    const allItems = await page.locator('[data-testid="settings-select"] option').evaluateAll((o) => o.map((x) => x.value));
+    ck("no Edition, Budget, Agent tools or Observability anywhere in Settings",
+      !allItems.some((v) => ["edition", "budget", "agent_tools", "tracing", "observability", "agents"].includes(v)) && allItems.includes("providers"), allItems.join());
 
     // Back goes where you came from
     await page.goto(`${BASE}/tickets`, { waitUntil: "load" });
@@ -138,7 +151,8 @@ const until = async (fn, tries = 40) => {
 
     // 2. the tools are on Integrations: each old address opens its section there
     for (const [tab, step, title] of [["github", "github", "Code"], ["linear", "tickets", "Tickets"], ["slack", "notifications", "Notifications"],
-                                      ["claude_code", "runtime", "Runtime"]]) {
+                                      ["claude_code", "runtime", "Runtime"], ["tracing", "monitoring", "Monitoring"],
+                                      ["observability", "monitoring", "Monitoring"]]) {
       await page.goto(`${BASE}/settings?tab=${tab}`, { waitUntil: "load" });
       await page.waitForURL((u) => u.pathname === "/integrations");
       await page.locator(`[data-testid=step-view][data-slot=${step}]`).waitFor();
@@ -333,67 +347,6 @@ const until = async (fn, tries = 40) => {
         await n.ctx.close();
       }
     }
-    // Observability: where agents' traces go (TR-1392). Pictures first, of states set through the
-    // API, so the same steps picture the panel before and after.
-    {
-      const shots = async (tag) => {
-        if (!SHOTS) return;
-        for (const [w, dark] of [[1440, false], [1440, true], [390, false]]) {
-          const n = await newPage(w, { dark });
-          await go(n.page, "observability");
-          await shot(n.page, `tracing-${tag}-${w}${dark ? "-dark" : ""}.png`);
-          await n.ctx.close();
-        }
-      };
-      const before = (await api(TOKEN, "GET", "/api/settings/tracing")).body;
-      await shots("as-found");
-      await api(TOKEN, "PUT", "/api/settings/tracing", { enabled: true, provider: "otlp", endpoint: "https://collector.example:4318", headers: "authorization=Bearer e2e" });
-      await shots("otlp-on");
-      await api(TOKEN, "PUT", "/api/settings/tracing", { enabled: false, provider: "rius", endpoint: "", headers: "", api_key: "" });
-      await go(page, "observability");
-
-      const panel = page.getByTestId("tracing");
-      ck("Observability has one heading of that name", (await page.getByRole("heading", { name: "Observability", exact: true }).count()) === 1);
-      ck("tracing is off and says so", /^Off\. Nothing is sent/.test(await text(page, "tracing-state")), await text(page, "tracing-state"));
-      ck("the switch, the provider and the key each have a visible label",
-        (await panel.getByLabel("Send agent traces").count()) === 1 && (await panel.getByLabel("Where traces go").count()) === 1 && (await panel.getByLabel("Rius API key").count()) === 1);
-      ck("Rius has no key yet, and says what that means", /^No API key yet/.test(await text(page, "tracing-key-state")), await text(page, "tracing-key-state"));
-      ck("Save waits for something to save", await panel.getByRole("button", { name: "Save" }).isDisabled());
-      await checkWords(page, ck, "Observability item");
-
-      await panel.getByLabel("Send agent traces").click();
-      ck("switched on to Rius without a key, it says nothing arrives yet",
-        await until(async () => /^On, but nothing reaches Rius until there is an API key/.test(await text(page, "tracing-state"))), await text(page, "tracing-state"));
-      const key = panel.getByLabel("Rius API key");
-      ck("the switch is free again before typing", await until(async () => !(await panel.getByLabel("Send agent traces").isDisabled())));
-      await key.fill("gf_e2e_1392");
-      await key.press("Enter");
-      ck("Enter saves the key, and tracing reads as on, to Rius",
-        await until(async () => /^On\. Traces go to Rius/.test(await text(page, "tracing-state"))) && /^API key set, saved here/.test(await text(page, "tracing-key-state")), await text(page, "tracing-state"));
-      ck("the key field is empty again: a secret is never shown back", (await key.inputValue()) === "");
-      await panel.getByRole("button", { name: "Clear the saved key" }).click();
-      ck("Clear removes the key", await until(async () => /^No API key yet/.test(await text(page, "tracing-key-state"))) && (await api(TOKEN, "GET", "/api/settings/tracing")).body?.key_stored === false);
-
-      await panel.getByLabel("Where traces go").click();
-      await page.getByRole("option", { name: /Any OpenTelemetry endpoint/ }).click();
-      const ep = panel.getByLabel("Endpoint");
-      await ep.fill("collector:4318");
-      await panel.getByRole("button", { name: "Save" }).click();
-      ck("an endpoint that is not a URL is refused, under the field, as a sentence",
-        await until(async () => (await ep.getAttribute("aria-invalid")) === "true") && (await panel.getByText(/^Endpoint must be an http\(s\) URL/).count()) === 1);
-      await shot(page, "tracing-refused-1440.png");
-      await ep.fill("https://collector.example:4318");
-      ck("typing again clears the error", (await ep.getAttribute("aria-invalid")) !== "true");
-      await ep.press("Enter");
-      ck("saved, tracing goes to that endpoint",
-        await until(async () => /^On\. Traces go to https:\/\/collector\.example:4318/.test(await text(page, "tracing-state"))), await text(page, "tracing-state"));
-      const n = await newPage(390);
-      await go(n.page, "observability");
-      ck("the Observability item fits at 390 px", (await overflow(n.page)) <= 0);
-      await n.ctx.close();
-      await api(TOKEN, "PUT", "/api/settings/tracing", { enabled: before.enabled, provider: "", endpoint: "", headers: "", api_key: "" });
-    }
-
     // 2b. model providers (TR-1392). Pictures first, of states set through the API, so the same
     // steps picture the panel before and after. Every endpoint is a closed port, so discovery fails
     // at once instead of reaching a real provider; the cell ends with none, as it started.
@@ -421,7 +374,10 @@ const until = async (fn, tries = 40) => {
       const row = (id) => panel.locator(`[data-testid="providers-row"][data-id="${id}"]`);
       ck("Providers has one heading of that name", (await page.getByRole("heading", { name: "Providers", exact: true }).count()) === 1);
       ck("a cell with no provider says so, and what waits on one",
-        /^No model provider yet\. Add one: agents cannot be switched on and Ask cannot answer until then\.$/.test(await text(page, "providers-empty")), await text(page, "providers-empty"));
+        /^No model provider yet\. Add one: until then the standup, the milestones and the weekly report come without their summary\.$/.test(await text(page, "providers-empty")), await text(page, "providers-empty"));
+      ck("Providers says what the model is for in 2.0, with no agents or Ask",
+        (await text(page, "providers-what")) === "The default writes the standup summary, the milestone summaries, the weekly report and the setup plan."
+        && !/\bagents?\b|\bAsk\b/.test(await text(page, "pane-providers")), await text(page, "pane-providers"));
       await checkWords(page, ck, "Providers item");
       await panel.getByRole("button", { name: "Add a provider" }).click();
       const form = panel.getByTestId("providers-form");
@@ -449,7 +405,7 @@ const until = async (fn, tries = 40) => {
       ck("the first provider is the default, and its row says it needs no key",
         (await row("ollama").getByTestId("providers-default").count()) === 1 && (await row("ollama").getByTestId("providers-key-state").innerText()).trim() === "Needs no key.",
         await row("ollama").innerText());
-      ck("its models line says why there is no list", /^The endpoint did not answer; is it running and reachable from this daemon\? Agents can still name a model by hand\.$/.test((await row("ollama").getByTestId("providers-models").innerText()).trim()),
+      ck("its models line says why there is no list", /^The endpoint did not answer; is it running and reachable from this daemon\? The summaries wait until it lists a model\.$/.test((await row("ollama").getByTestId("providers-models").innerText()).trim()),
         await row("ollama").getByTestId("providers-models").innerText());
 
       await api(TOKEN, "PUT", "/api/settings/providers/new", { kind: "anthropic", key: "sk-ant-e2e-1392", base_url: "http://127.0.0.1:9" });
@@ -467,8 +423,8 @@ const until = async (fn, tries = 40) => {
 
       await row("ollama").getByRole("button", { name: "Remove" }).click();
       const dialog = page.getByTestId("providers-remove-dialog");
-      ck("Remove asks first, and says where its agents go", await until(async () => (await dialog.count()) === 1)
-        && /Remove Ollama\?/.test(await dialog.innerText()) && /move to the default/.test(await dialog.innerText()), await dialog.innerText().catch(() => ""));
+      ck("Remove asks first, and says the summaries keep the default", await until(async () => (await dialog.count()) === 1)
+        && /Remove Ollama\?/.test(await dialog.innerText()) && /Ollama is removed\. The summaries keep using the default\./.test(await dialog.innerText()), await dialog.innerText().catch(() => ""));
       await page.getByTestId("providers-remove-confirm").click();
       ck("Remove removes it, here and in the daemon", await until(async () => (await row("ollama").count()) === 0 && (await dialog.count()) === 0)
         && !(await api(TOKEN, "GET", "/api/settings/providers")).body?.providers.some((p) => p.id === "ollama"));
@@ -479,6 +435,35 @@ const until = async (fn, tries = 40) => {
       await n.ctx.close();
       await api(TOKEN, "DELETE", "/api/settings/providers/anthropic");
       ck("the cell ends with no provider, as it started", ((await api(TOKEN, "GET", "/api/settings/providers")).body?.providers ?? []).every((p) => !p.configured && !p.stored));
+    }
+
+    // 2b'. station telemetry (TR-1823): the old Observability tab is the Monitoring section of
+    // Integrations. Its OTLP form saves, and what the plugin's header helper fetches when a station
+    // starts (GET /api/factory/monitoring/headers) is what was saved.
+    {
+      ck("monitoring is off on a new cell: the helper gets no headers",
+        JSON.stringify((await api(TOKEN, "GET", "/api/factory/monitoring/headers")).body) === JSON.stringify({ headers: {} }));
+      await integ(page, "monitoring");
+      ck("Monitoring is a section of Integrations", (await page.getByTestId("page-title").innerText()) === "Monitoring"
+        && (await page.getByTestId("rail").getByTestId("step-monitoring").count()) === 1);
+      await page.getByTestId("available-otlp").getByTestId("action-connect").click();
+      await page.getByTestId("setup-form").waitFor();
+      const field = (n) => page.getByTestId(`field-${n}`).locator("input");
+      await field("endpoint").fill("http://127.0.0.1:9/otlp");
+      await field("headers").fill("x-e2e-team=crew-a,x-e2e-key=sekrit-1823");
+      await page.getByTestId("form-save").click();
+      ck("the form saves and closes", await until(async () => (await page.getByTestId("setup-form").count()) === 0), await page.getByTestId("step-view").innerText().catch(() => ""));
+      const got = await until(async () => {
+        const h = (await api(TOKEN, "GET", "/api/factory/monitoring/headers")).body?.headers ?? {};
+        return h["x-e2e-team"] === "crew-a" && h["x-e2e-key"] === "sekrit-1823";
+      });
+      ck("the plugin's header route returns the saved headers", got, JSON.stringify((await api(TOKEN, "GET", "/api/factory/monitoring/headers")).body));
+      ck("the step shows the OTLP endpoint connected", (await page.getByTestId("connected-otlp").count()) === 1);
+      ck("setup's walk still leaves Monitoring out", !(((await api(TOKEN, "GET", "/api/factory/setup")).body?.steps ?? []).some((x) => x.slot === "monitoring")));
+      // back to off, as the cell started
+      await api(TOKEN, "PUT", "/api/factory/integrations/monitoring", { name: "off", settings: {} });
+      ck("switched off, the helper gets no headers again",
+        JSON.stringify((await api(TOKEN, "GET", "/api/factory/monitoring/headers")).body) === JSON.stringify({ headers: {} }));
     }
 
     // 2c. access keys (TR-1392). Pictures first, of states set through the API, so the same steps
@@ -509,7 +494,7 @@ const until = async (fn, tries = 40) => {
       ck("each key says what it can do, in words: read", (await rowText("reader", "keys-can")) === "Can read.", await rowText("reader", "keys-can"));
       ck("each key says what it can do, in words: send data, not ingest", (await rowText("writer", "keys-can")) === "Can send data.", await rowText("writer", "keys-can"));
       ck("a key nobody used says so, and when it was made", /^Never used\. Made (just now|\d+ \w+ ago)\.$/.test(await rowText("writer", "keys-used")), await rowText("writer", "keys-used"));
-      ck("a project key names its project, not its id", !!pname && (await rowText("px-reader", "keys-can")) === `Can read ${pname} and record findings in it.`, `${await rowText("px-reader", "keys-can")} / ${pname}`);
+      ck("a project key names its project, not its id", !!pname && (await rowText("px-reader", "keys-can")) === `Can read ${pname} only.`, `${await rowText("px-reader", "keys-can")} / ${pname}`);
       ck("each key says whose it is", /^Belongs to /.test(await rowText("writer", "keys-person")), await rowText("writer", "keys-person"));
       ck("a revoked key is hidden until asked for", (await row("old-ci").count()) === 0 && (await text(page, "keys-revoked-toggle")) === "Show 1 revoked key", await text(page, "keys-revoked-toggle"));
       await page.getByTestId("keys-revoked-toggle").click();
@@ -682,39 +667,39 @@ const until = async (fn, tries = 40) => {
     await settle(page);
     ck("and shows first, given today", /close stale pull requests/.test(await grants.first().innerText()) && /given today/.test(await grants.first().innerText()), await grants.first().innerText());
 
-    // 8. the edition
-    await go(page, "edition");
-    ck("the edition is Software Factory, with the note", /Software Factory/.test(await text(page, "row-edition")) && /Switching changes the screens, not your data/.test(await text(page, "row-edition")));
-    ck("an admin is offered the switch to AI SRE", (await text(page, "edition-sre")) === "Switch to AI SRE");
-    await page.getByTestId("edition-sre").click();
-    const ed = page.getByTestId("confirm-edition");
-    await ed.waitFor();
-    ck("the switch asks first, with the note", /Switch to AI SRE\?/.test(await ed.innerText()) && /not your data/.test(await ed.innerText()));
-    await checkWords(page, ck, "confirm edition");
-    await shot(page, "live-confirm-edition-1440.png");
-    await ed.getByRole("button", { name: "Cancel" }).click();
-    ck("Cancel leaves the edition alone", (await api(TOKEN, "GET", "/api/settings/edition")).body.edition === "factory");
-    await page.getByTestId("edition-sre").click();
-    await ed.waitFor();
-    await ed.getByRole("button", { name: "Switch to AI SRE" }).click();
-    ck("confirming switches the cell", await until(async () => (await api(TOKEN, "GET", "/api/settings/edition")).body.edition === "sre"));
-    await settle(page);
-    await api(TOKEN, "PUT", "/api/settings/edition", { edition: "factory" });
+    // 8. the edition, the budget and the agents' tabs are gone (TR-1823): not in the page's data either
+    {
+      const body = (await api(TOKEN, "GET", "/api/factory/settings")).body;
+      ck("the page's data has no edition block and no budget line", !("edition" in body) && !("budget_text" in (body.models ?? {})), JSON.stringify(Object.keys(body)));
+      ck("the edition switch is gone from the cell", (await api(TOKEN, "GET", "/api/settings/edition")).status === 404);
+    }
 
-    // 9. Advanced has its own place in the sidebar
-    await go(page, "agent_tools");
-    ck("Advanced is open and lists its items", (await groupOpen(page)).join() === "Advanced" && (await page.getByTestId("nav-observability").isVisible()));
-    for (const [id, href] of [["connections", "/sources"], ["explore", "/explore"], ["resources", "/resources"], ["connect", "/connect"], ["reads", "/reads"]]) {
-      await go(page, "agent_tools");
-      await page.getByTestId(`nav-${id}`).click();
-      await page.waitForURL((u) => u.pathname === href);
-      ck(`${id} reaches ${href}`, new URL(page.url()).pathname === href, page.url());
+    // 9. Usage: the spend is split the way 2.0 meters it, summaries and, when a cell has some, agent runs from before
+    {
+      await go(page, "usage");
+      ck("Usage renders, with model spend", (await page.getByTestId("pane-usage").getByRole("heading", { name: "Model spend" }).count()) === 1);
+      ck("a cell that spent nothing says the meter starts with the first summary or setup plan",
+        /Nothing spent yet; the meter starts counting with the first summary or setup plan\./.test(await text(page, "pane-usage")), await text(page, "pane-usage"));
+      const bucket = (cost, calls) => ({ calls, input_tokens: 1000, output_tokens: 200, cost_usd: cost, uncosted_calls: 0 });
+      const fake = { window_days: 30, total: bucket(3.5, 12), days: [{ day: "2026-11-28", ...bucket(0.5, 2) }],
+                     by_surface: { ask: bucket(1.25, 1200), agent: bucket(2.25, 1) }, by_provider: {} };
+      await page.route("**/api/usage/model*", (r) => r.fulfill({ json: fake }));
+      await go(page, "usage");
+      const spend = await text(page, "pane-usage");
+      ck("summaries and agents before 2.0 are named, with their calls", /summaries and setup plans \$1\.25 over 1,200 model calls/.test(spend)
+        && /agents before 2\.0 \$2\.25 over 1 model call\b/.test(spend) && !/\bAsk\b/.test(spend), spend);
+      await page.route("**/api/usage/model*", (r) => r.fulfill({ json: { ...fake, by_surface: { ask: bucket(1.25, 1200) } } }));
+      await go(page, "usage");
+      ck("with no old agent spend, only the summaries", !/agents before/.test(await text(page, "pane-usage")), await text(page, "pane-usage"));
+      await checkWords(page, ck, "Usage item");
+      await page.unroute("**/api/usage/model*");
     }
 
     // 10. the old addresses still land on the right item
     for (const [address, id] of [["/settings#crew", "crew"], ["/settings#models", "providers"], ["/settings?tab=anthropic", "providers"],
-                                 ["/settings?tab=agents", "budget"], ["/settings?tab=access", "keys"], ["/settings/advanced?tab=observability", "observability"],
-                                 ["/settings/advanced", "agent_tools"]]) {
+                                 ["/settings?tab=agents", "providers"], ["/settings?tab=budget", "providers"],
+                                 ["/settings?tab=edition", "usage"], ["/settings#edition", "usage"], ["/settings?tab=workspace", "usage"],
+                                 ["/settings?tab=access", "keys"], ["/settings/advanced", "crew"]]) {
       await page.goto(`${BASE}${address}`, { waitUntil: "load" });
       await page.getByTestId(`pane-${id}`).waitFor();
       ck(`${address} lands on ${id}`, new URL(page.url()).pathname === "/settings", page.url());
@@ -773,13 +758,13 @@ const until = async (fn, tries = 40) => {
     }
 
     // 12b. a mid-size window: a wide table scrolls inside its card, not the page; a focused select
-    // keeps one chevron; a checkbox sits apart from its label
+    // keeps one chevron
     {
       const n = await newPage(1000);
       const p = n.page;
-      for (const tab of ["keys", "providers", "observability"]) {
+      for (const tab of ["keys", "providers"]) {
         await go(p, tab);
-        await p.locator(`[data-testid="pane-${tab}"] ${tab === "observability" ? '[data-testid="tracing-state"]' : tab === "github" ? '[data-testid="github-row"]' : tab === "providers" ? '[data-testid="providers"]' : '[data-testid="keys"]'}`).first().waitFor();
+        await p.locator(`[data-testid="pane-${tab}"] ${tab === "github" ? '[data-testid="github-row"]' : tab === "providers" ? '[data-testid="providers"]' : '[data-testid="keys"]'}`).first().waitFor();
         ck(`1000: ${tab} does not scroll sideways`, (await overflow(p)) <= 0, `${await overflow(p)}px`);
       }
       // Observability's select was the last native one in a pane (TR-1392 moved it to the kit);
@@ -794,11 +779,6 @@ const until = async (fn, tries = 40) => {
         ck("a focused select draws its chevron once", rep === "no-repeat", rep);
         await m.ctx.close();
       }
-      await go(p, "agent_tools");
-      const box = p.locator('[data-testid="pane-agent_tools"] label.field input[type=checkbox]').first();
-      await box.waitFor();
-      const gap = await box.evaluate((e) => Math.round(e.nextElementSibling.getBoundingClientRect().left - e.getBoundingClientRect().right));
-      ck("the Agent tools checkbox sits apart from its label", gap >= 8, `${gap}px`);
       await n.ctx.close();
     }
 
@@ -922,10 +902,10 @@ const until = async (fn, tries = 40) => {
 import sys, os
 sys.path.insert(0, os.getcwd())
 from tares.store import Store
-s = Store(os.path.join(sys.argv[1], "tares.duckdb"))
+s = Store(sys.argv[1])
 s.create_person("Alex", "alex@example.com")
 s.create_person("Kim", "kim@example.com")
-s.con.close()
+s.close()
 `, home2], { cwd: REPO, encoding: "utf8", env: { ...env, TARES_HOME: home2 } });
       const cloudEnv = { ...env, TARES_HOME: home2, TARES_PORT: String(PORT2), TARES_MCP_PORT: String(PORT2 + 1),
                          TARES_WORKSPACE_API_URL: `http://127.0.0.1:${FAKE_PORT}/api/workspaces/demo` };

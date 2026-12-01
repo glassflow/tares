@@ -12,7 +12,7 @@ def ck(l, c, d=""):
     global P, F; P += 1 if c else 0; F += 0 if c else 1
     print(("  ok   " if c else "  FAIL ") + l + ("" if c else f"  {d}"))
 
-DB, DPORT, MPORT, TOKEN = "/tmp/mcp_auth.duckdb", "8805", "8806", "tok-xyz"
+DB, DPORT, MPORT, TOKEN = "/tmp/mcp_auth", "8805", "8806", "tok-xyz"
 
 
 async def _wait(url, ok=lambda r: r.status_code == 200):
@@ -32,7 +32,7 @@ async def main():
     base = {**clean_env(), "TARES_OTLP_GRPC_PORT": "off", "TARES_AUTH_TOKEN": TOKEN}
     daemon = subprocess.Popen(
         [sys.executable, "-c", "from tares.cli import run_daemon; run_daemon()"],
-        env={**base, "TARES_DB": DB, "TARES_CATALOG": "/tmp/none_ma.yaml", "TARES_PORT": DPORT},
+        env={**base, "TARES_HOME": DB, "TARES_CATALOG": "/tmp/none_ma.yaml", "TARES_PORT": DPORT},
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     mcpsrv = subprocess.Popen(
         [sys.executable, "-c", "from tares.cli import run_mcp; run_mcp()"],
@@ -64,9 +64,10 @@ async def main():
                 await s.initialize()
                 ck("MCP with token: initialized", True)
                 names = {t.name for t in (await s.list_tools()).tools}
-                ck("tools listed with token", "read" in names and "list_connectors" in names, str(sorted(names)))
-                res = await s.call_tool("list_connectors", {})
-                ck("token forwarded to taresd (call succeeds)", "postgres" in res.content[0].text, res.content[0].text[:80])
+                ck("tools listed with token", "list_projects" in names and "list_tickets" in names, str(sorted(names)))
+                res = await s.call_tool("list_projects", {})
+                ck("token forwarded to taresd (call succeeds)", res.content[0].text.strip().startswith("["),
+                   res.content[0].text[:80])
     finally:
         for proc in (mcpsrv, daemon):
             proc.send_signal(signal.SIGTERM)

@@ -23,7 +23,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "claude-plugin", "scripts"))
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-desk-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-desk"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -122,9 +122,6 @@ async def main():
     async with app.router.lifespan_context(app):
         shop = json.loads(await m.create_project("Shop", "Sell things"))["id"]
         blog = json.loads(await m.create_project("Blog", "Write"))["id"]
-        async with mk() as cx:
-            await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                "poll": "10s", "config": {"push": True}, "project": shop})
         for t in ("Catalog", "Payments", "Checkout"):
             await m.write_ticket(t, project="Shop")
         await m.write_ticket("Post", project="Blog")
@@ -331,7 +328,7 @@ async def main():
             st = next(p for p in (plist.get("projects", []) if isinstance(plist, dict) else plist)
                       if p["id"] == blog)
         ck("off the crew's work list", [p["name"] for p in ps["projects"]] == ["Shop"], ps["projects"])
-        ck("listed as finished", [p["name"] for p in ps["finished"]] == ["Blog"], ps.get("finished"))
+        ck("and no finished list: the crew never read it (TR-1846)", "finished" not in ps, sorted(ps))
         ck("the project is done", st["status"] == "done", st)
         bad = await mf.finish_project("Blog", d8["label"])
         ck("finishing twice is refused", "already finished" in bad, bad)

@@ -17,7 +17,7 @@ scrub_os_environ()
 
 TMP = tempfile.mkdtemp(prefix="tares-licence-cloud-")
 ROOT = "root-token-licence-cloud"
-os.environ["TARES_DB"] = os.path.join(TMP, "t.duckdb")
+os.environ["TARES_HOME"] = os.path.join(TMP, "t")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = ROOT
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -67,7 +67,7 @@ def main():
     L._set_root_keys_for_tests({kit.kid_of(root_pub): root_pub})
     app = make_app()
     store = app.state.store
-    h = app.state.host
+    h = app.state.deps
     H = {"Authorization": f"Bearer {ROOT}"}
 
     print("== the words ==")

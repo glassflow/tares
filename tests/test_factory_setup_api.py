@@ -40,7 +40,7 @@ from _env import scrub_os_environ
 scrub_os_environ()
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-setup-api-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-factory-setup"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -228,7 +228,7 @@ async def main():
             ck("an admin reads it", r.status_code == 200, r.text[:300])
             body = r.json()
             ck("nothing was written by the read", snapshot(store) == before)
-            ck("the top-level keys", sorted(body) == ["edition", "exit_label", "licence", "onboarding", "progress", "steps",
+            ck("the top-level keys", sorted(body) == ["edition", "exit_label", "integrations_only", "licence", "onboarding", "progress", "steps",
                                                  "terminal", "title", "tools"],
                sorted(body))
             ck("title and exit label", body["title"] == "Set up your factory" and body["exit_label"] == "Exit setup")
@@ -320,7 +320,7 @@ async def main():
             licensed[0] = True
             for uid, nm in (("pr1", "orders-api"), ("pr2", "billing-service"), ("pr3", "storefront"),
                             ("pr4", "warehouse-sync"), ("pr5", "mobile-app")):
-                store.create_project(uid, "custom", nm, {})
+                store.create_project(uid, nm)
                 store.set_project_kind(uid, "software_factory")
             store.set_choice("tickets", "linear", {"api_key": SECRETS["linear"]}, "Dana Whitfield")
             store.set_choice("tickets", "github", {"repo": "northwind/orders-api"}, "Dana Whitfield", default=False)
@@ -645,7 +645,7 @@ async def main():
             store.set_choice("tickets", "linear", {}, "Dana Whitfield")
             for i in range(40):
                 uid = f"many{i}"
-                store.create_project(uid, "custom", long_name + str(i) if i % 2 else f"storefront-{i}", {})
+                store.create_project(uid, long_name + str(i) if i % 2 else f"storefront-{i}")
                 store.set_project_kind(uid, "software_factory")
                 store.set_project_choice(uid, "tickets", "linear", {}, "Dana Whitfield")
             r = await get()
@@ -711,6 +711,11 @@ async def main():
             b = (await get()).json()
             slots = [x["slot"] for x in b["steps"]]
             ck("monitoring is left out until it is tested", "monitoring" not in slots and "monitoring" in HIDDEN, slots)
+            more = b.get("integrations_only") or []
+            ck("Integrations still gets monitoring, with its forms (TR-1823)",
+               [x["slot"] for x in more] == ["monitoring"]
+               and {a["id"] for a in more[0]["available"]} | {c["id"] for c in more[0]["connected"]} >= {"rius", "otlp"},
+               [(x["slot"], [a["id"] for a in x["available"]], [c["id"] for c in x["connected"]]) for x in more])
             ck("memory and guardrails stay while they offer a choice",
                all(x in slots for x in ("memory", "guardrails")) and set(HIDE_WITHOUT) == {"memory", "guardrails"}, slots)
             ck("the count is out of the steps shown, and the crew, GitHub and the terminal",

@@ -19,6 +19,8 @@ one per ticket, each with its ticket; and its notes. It opens any of them.
 """
 from __future__ import annotations
 
+from .. import read_sets as reads
+
 import re
 from datetime import datetime, time, timezone
 
@@ -28,6 +30,7 @@ from .. import docs as docs_mod
 from .. import factory as factory_mod
 from ..envelope import now_utc
 from ..factory_home import _dt, plain_ago
+from ..deps import Deps
 
 # the documents the page shows, in reading order, and the word for each
 SHOWN = ("spec", "plan", "agents", "memory")
@@ -97,7 +100,8 @@ def blocks(body: str) -> list[dict]:
     return out
 
 
-def register(app, store, h, ctx):
+def register(app, h: Deps):
+    store = h.store
     def roles() -> dict[str, str]:
         """{station name: role} of the crew's sessions."""
         try:
@@ -222,6 +226,7 @@ def register(app, store, h, ctx):
                 "empty": empty, "lines": rows, "add": add}
 
     @app.get("/api/factory/docs")
+    @reads.route(reads.OPEN)
     def list_docs():
         """The page in one call: the documents, grouped (the two shared ones, each open project's
         own, then the finished projects'), and in `doc` the first shared one, open. `empty` is
@@ -231,6 +236,7 @@ def register(app, store, h, ctx):
         return out
 
     @app.get("/api/factory/docs/{doc_id}")
+    @reads.route(reads.OPEN)
     def get_doc(doc_id: str):
         """The same page with `doc` set to this one (404 for a document the page does not show)."""
         out = listing()
@@ -277,6 +283,7 @@ def register(app, store, h, ctx):
                 "total": sum(len(g["docs"]) for g in groups)}
 
     @app.get("/api/factory/projects/{uid}/docs")
+    @reads.route(reads.PROJECT, "uid")
     def project_docs_page(uid: str, doc: str | None = None):
         """A project's own docs page in one call: its documents, grouped, and in `doc` the one
         asked for (else the first), open. 404 for a document that is not this project's."""

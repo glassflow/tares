@@ -1,4 +1,4 @@
-"""The session store's engine: SQLite beside the DuckDB file, or the cell's state Postgres.
+"""The session store's engine: SQLite in the data directory, or the cell's Postgres.
 
 Locally (no TARES_STATE_DSN) the store is `tares.sqlite` in the data directory, in WAL mode (it was
 `sessions.sqlite` before TR-1480, and a start renames the old file, with its -wal and -shm files). Each
@@ -50,9 +50,29 @@ def pg_url(dsn: str) -> str:
     return dsn
 
 
+DEFAULT_POOL = (10, 10)
+
+
+def pool_size(raw: str | None = None) -> tuple[int, int]:
+    """(pool size, overflow) from TARES_DB_POOL ("size,overflow", default 10,10). A value that is not
+    two numbers of at least 0 (size at least 1) gives the default."""
+    raw = os.environ.get("TARES_DB_POOL", "") if raw is None else raw
+    try:
+        size, overflow = (int(x) for x in raw.split(","))
+    except ValueError:
+        return DEFAULT_POOL
+    return (size, overflow) if size >= 1 and overflow >= 0 else DEFAULT_POOL
+
+
 def make_engine(data_dir: str, state_dsn: str | None = None) -> Engine:
     if state_dsn:
-        pool = dict(pool_size=2, max_overflow=2, pool_pre_ping=True)
+        # No ping before each checkout (TR-1829): it was one more round trip for every read. A
+        # connection that PgBouncer or Postgres closed is found by the statement that uses it instead:
+        # `SessionStore.read()` runs its block again once on a fresh connection, and a write fails
+        # as it would if the drop landed mid-transaction. `pool_recycle` replaces a connection older
+        # than 5 minutes before it is used, so an idle one is rarely the dropped one.
+        size, overflow = pool_size()
+        pool = dict(pool_size=size, max_overflow=overflow, pool_pre_ping=False, pool_recycle=300)
         if "://" not in state_dsn:
             # a libpq keyword DSN ("host=h dbname=d"), which PgState takes too: not a URL, so the
             # driver connects with the string itself

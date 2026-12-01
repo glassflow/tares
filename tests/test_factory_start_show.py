@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-start-show-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-start-show"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -89,7 +89,7 @@ async def main():
     from tares.daemon import make_app
     app = make_app()
     store = app.state.store
-    factory_api.register(FastAPI(), store, SimpleNamespace(cc_source=lambda: "claude_code"))
+    factory_api.register(FastAPI(), SimpleNamespace(store=store, cc_source=lambda: "claude_code"))
     mk = lambda token=TOKEN: httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://t",
         headers={"Authorization": f"Bearer {token}"} if token else {})
@@ -101,7 +101,7 @@ async def main():
             kb = (await cx.post("/api/keys", json={"name": "key-b", "scopes": ["read"]})).json()["secret"]
         async with mk(ka) as ax, mk(kb) as bx:
             async def block(c):
-                fh._cache.clear()
+                fh.clear_cache()
                 return (await c.get("/api/home")).json()["start"]
 
             a = await block(ax)

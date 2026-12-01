@@ -38,7 +38,7 @@ os.environ.update(
     HOME=str(SCRATCH / "home"), USERPROFILE=str(SCRATCH / "home"),
     PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring",
     ANTHROPIC_API_KEY=FAKE_MODEL_KEY, TARES_HOME=str(SCRATCH / "tares-home"),
-    TARES_DB=str(SCRATCH / "cell.duckdb"), TARES_CATALOG=str(SCRATCH / "none.yaml"),
+    TARES_CATALOG=str(SCRATCH / "none.yaml"),
     TARES_OTLP_GRPC_PORT="off", TARES_AUTH_TOKEN="root-token-runtime-codex",
 )
 (SCRATCH / "home").mkdir()
@@ -234,7 +234,7 @@ async def main():
     store = app.state.store
     hdr = {"Authorization": f"Bearer {ROOT_TOKEN}"}
     async with app.router.lifespan_context(app):
-        store.create_project("p1", "custom", "alpha", {}, lead_person_id=None)
+        store.create_project("p1", "alpha", lead_person_id=None)
         store.set_setting("crew_settings", json.dumps({"autonomy": "L3-review"}))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", headers=hdr) as root:
             print("d. the route")

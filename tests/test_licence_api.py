@@ -9,7 +9,7 @@ Three daemons that trust the test root (licence_testkit.daemon_argv), auth on:
   B  TARES_LICENSE not a valid key: it still wins over a valid stored key, with valid false and its reason.
   C  TARES_LICENSE a valid key: it wins over a stored key, and PUT says env_in_use.
 In this process: the desk warnings with a frozen clock (30, 7, 0 days, over seats, a renewal), the order
-of env and setting in resolve(), ee_allowed(), and Host.licence_required answering 402 with exactly
+of env and setting in resolve(), ee_allowed(), and Deps.licence_required answering 402 with exactly
 {code, message, url}.
 
 Run: python tests/test_licence_api.py
@@ -27,12 +27,11 @@ TMP = tempfile.mkdtemp(prefix="tares-licence-api-")
 
 
 def cell_db(name):
-    """A folder of its own for each cell: the settings live in tares.sqlite beside the database."""
-    os.makedirs(os.path.join(TMP, name), exist_ok=True)
-    return os.path.join(TMP, name, name + ".duckdb")
+    """A data directory of its own for each cell."""
+    return os.path.join(TMP, name)
 
 
-os.environ["TARES_DB"] = cell_db("inproc")
+os.environ["TARES_HOME"] = cell_db("inproc")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
 
@@ -86,7 +85,7 @@ def H(tok):
 def start(name, **env):
     port = free_port()
     log = open(os.path.join(TMP, name + ".log"), "w")
-    e = {**clean_env(), "TARES_DB": cell_db(name), "TARES_PORT": port,
+    e = {**clean_env(), "TARES_HOME": cell_db(name), "TARES_PORT": port,
          "TARES_OTLP_GRPC_PORT": "off", "TARES_AUTH_TOKEN": AUTH,
          "TARES_CATALOG": os.path.join(TMP, "none.yaml")}
     e.update(env)
@@ -265,7 +264,7 @@ def in_process():
     L._set_root_keys_for_tests({kit.kid_of(root_pub): root_pub})
     app = make_app()
     store = app.state.store
-    h = app.state.host
+    h = app.state.deps
 
     print("== env and setting, in this process ==")
     L._cache = None

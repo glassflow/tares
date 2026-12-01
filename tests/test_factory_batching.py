@@ -25,7 +25,7 @@ from _env import scrub_os_environ  # noqa: E402
 
 scrub_os_environ()
 _tmp = tempfile.mkdtemp(prefix="test-factory-batching-")
-os.environ["TARES_DB"] = os.path.join(_tmp, "t.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_tmp, "t")
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
 for var in ("TARES_AUTH_TOKEN", "TARES_CATALOG", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
             "OPENAI_API_KEY"):
@@ -100,48 +100,18 @@ def hit(statement) -> None:
         c[0] += 1
 
 
-class CountingCon:
-    """Stands in for the DuckDB connection and counts execute and executemany (a DuckDB
-    connection's own execute cannot be patched)."""
-
-    def __init__(self, con):
-        self._con = con
-
-    def execute(self, *a, **kw):
-        hit(a[0] if a else "")
-        return self._con.execute(*a, **kw)
-
-    def executemany(self, *a, **kw):
-        hit(a[0] if a else "")
-        return self._con.executemany(*a, **kw)
-
-    def __getattr__(self, name):
-        return getattr(self._con, name)
-
-
-def install_counters(store) -> None:
-    """Hook the session store's engine and the old connections (DuckDB, or the state Postgres)."""
+def install_counters(store):
+    """Hook the session store's engine, where every read and write goes."""
     event.listen(store.sessions_db.engine, "before_cursor_execute",
                  lambda conn, cursor, statement, *a: hit(statement))
-    shared = store.sc is store.con
-    store.con = CountingCon(store.con)
-    if shared:
-        store.sc = store.con          # one connection, counted once per call
-        return
-    for name in ("execute", "executemany"):
-        real = getattr(store.sc, name)
 
-        def counted(*a, _real=real, **kw):
-            hit(a[0] if a else "")
-            return _real(*a, **kw)
-        setattr(store.sc, name, counted)
 
 
 def build(store, name: str, n: int) -> str:
     """A factory project with `n` tickets: milestones, dependencies, working docs (one not
     included in the project), stages and PRs, and review rounds with findings fixed later."""
     uid = f"uc_{name}"
-    store.create_project(uid, "custom", name, {"objects": []})
+    store.create_project(uid, name)
     store.set_project_kind(uid, "software_factory")
     ms = [store.create_milestone(uid, f"M{i}. Milestone {i}", goal=f"goal {i}") for i in (1, 2, 3)]
     outside = store.create_doc(None, "working", "A doc the project does not include", "body")
@@ -212,14 +182,14 @@ async def main():
     small, big = build(store, "small", 10), build(store, "big", 30)
     # a milestone whose only other ticket is done: its ticket in review blocks it
     solo = "uc_solo"
-    store.create_project(solo, "custom", "solo", {"objects": []})
+    store.create_project(solo, "solo")
     store.set_project_kind(solo, "software_factory")
     m = store.create_milestone(solo, "M1. Last one", goal="g")
     store.create_ticket(solo, "tares", "Done already", status="done", milestone=m)
     store.update_ticket(store.create_ticket(solo, "tares", "Last open", milestone=m), stage="review")
     store.update_ticket(store.create_ticket(solo, "tares", "No milestone"), stage="review")
     # a project that is not a software factory: no progress, same card as before
-    store.create_project("uc_plain", "custom", "plain", {"objects": []})
+    store.create_project("uc_plain", "plain")
     from tares.store import now_utc
     t0 = now_utc()
     for uid, name in ((small, "small"), (big, "big"), (solo, "solo")):
@@ -291,7 +261,7 @@ async def main():
         golden(normalize(out), "projects.json")
         # a factory project costs the list no more queries than any other project
         _, q0 = await get("/api/projects")
-        store.create_project("uc_plain2", "custom", "plain2", {"objects": []})
+        store.create_project("uc_plain2", "plain2")
         _, q1 = await get("/api/projects")
         build(store, "more", 12)
         _, q2 = await get("/api/projects")

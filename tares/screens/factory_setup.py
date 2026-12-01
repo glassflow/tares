@@ -48,11 +48,11 @@ from fastapi import Body, HTTPException, Request
 from .. import licence
 from .. import linear as linear_mod
 from .. import github_credentials
-from .. import request_memo
 from ..factory_api import caller
 from ..factory_store import PROJECT_SLOTS, FactoryStore
 from ..integrations import registry, resolve
 from ..integrations.registry import SLOTS
+from ..deps import Deps
 
 STEPS = {
     "tickets": ("Tickets", "Where the crew's tickets live and where their status is kept."),
@@ -73,8 +73,10 @@ KEEP_PREFIX = "setup_kept:"
 # Steps left out of setup while there is nothing to choose: one integration connected and none
 # installed to connect. They come back on their own once a second integration is installed.
 HIDE_WITHOUT_CHOICE = ("memory", "guardrails")
-# Steps left out of setup for now, whatever they offer. Monitoring (Rius, OTLP) is not tested end to
-# end yet: take it out of this tuple once it is. Hiding the step changes nothing about tracing.
+# Steps left out of setup's walk for now, whatever they offer. Monitoring (Rius, OTLP) is not tested
+# end to end yet: take it out of this tuple once it is. Integrations still shows them (the body's
+# `integrations_only`): Monitoring there is where station telemetry is set (TR-1823), and it counts
+# nothing towards setup's progress.
 HIDDEN_STEPS = ("monitoring",)
 # Installed, and not offered in setup. Codex is offered since a Codex crew works end to end (TR-1600); a crew
 # that runs keeps its runtime whatever the step says (the description below).
@@ -256,7 +258,8 @@ def _plural(n: int, one: str, many: str) -> str:
     return one if n == 1 else many
 
 
-def register(app, store, h, ctx):
+def register(app, h: Deps):
+    store = h.store
     def safe(fn, default):
         try:
             return fn()
@@ -631,7 +634,7 @@ def register(app, store, h, ctx):
         import asyncio
         guard(request)
         named = github_credentials.credential_name(credential)
-        creds = safe(store.list_github_credentials, []) or []
+        creds = (await asyncio.to_thread(safe, store.list_github_credentials, [])) or []
         dotcom = [c for c in creds if not c.get("api_url")]
         if named:
             creds = [c for c in creds if c["name"] == named]
@@ -691,7 +694,7 @@ def register(app, store, h, ctx):
         blocks: the crew's choices and GitHub (`onboarding`) and the terminal commands
         (`terminal`). The home itself is not built (TR-1634)."""
         from .. import factory_home
-        o, start = factory_home.setup_state(store, getattr(ctx, "fx", None), request)
+        o, start = factory_home.setup_state(store, getattr(h, "fx", None), request)
         terminal = [st for st in start if st.get("where") == "terminal"]
         return {"onboarding": o, "terminal": terminal,
                 "set": [bool((o.get("choices") or {}).get("chosen")),
@@ -734,7 +737,6 @@ def register(app, store, h, ctx):
         return shown([step_of(slot, i + 1, lic, allowed) for i, slot in enumerate(STEPS)])
 
     @app.get("/api/factory/setup/progress")
-    @request_memo.page
     def get_setup_progress(request: Request):
         """How far the factory is set up: the count the console's Setup menu entry shows, and how many
         factory projects the cell has (the console opens on Setup while it has none and setup is not done)."""
@@ -743,7 +745,6 @@ def register(app, store, h, ctx):
         return {**progress_of(all_steps(), around(request)), "projects": projects}
 
     @app.get("/api/factory/setup")
-    @request_memo.page
     def get_setup(request: Request):
         guard(request)
         st = licence.current(store)         # ee_allowed() is False until the first check
@@ -751,7 +752,8 @@ def register(app, store, h, ctx):
         ended = bool(st.get("valid") and st.get("expired"))
         state = "ended" if ended else "valid" if st.get("valid") else "none"
         lic = {"state": state, "ended_on": _day(st.get("expires")) if ended else ""}
-        steps = shown([step_of(slot, i + 1, lic, allowed) for i, slot in enumerate(STEPS)])
+        every = [step_of(slot, i + 1, lic, allowed) for i, slot in enumerate(STEPS)]
+        steps = shown(every)
         extra = around(request)
         return {
             "title": "Set up your factory", "exit_label": "Exit setup",
@@ -764,4 +766,5 @@ def register(app, store, h, ctx):
             "progress": progress_of(steps, extra),
             "onboarding": extra["onboarding"], "terminal": extra["terminal"],
             "tools": tool_lines(),
-            "steps": steps}
+            "steps": steps,
+            "integrations_only": [st for st in every if st["slot"] in HIDDEN_STEPS]}

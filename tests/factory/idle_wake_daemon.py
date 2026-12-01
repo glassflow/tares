@@ -25,7 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
 TMP = tempfile.mkdtemp(prefix="tares-idle-wake-daemon-")
-os.environ["TARES_DB"] = os.path.join(TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
 os.environ.pop("TARES_AUTH_TOKEN", None)
@@ -156,8 +156,6 @@ async def main() -> int:
             show("open_question", answered=len(await answered()),
                  open=len((await api("GET", "/api/desk?state=open"))["desk"]))
 
-            await api("POST", "/api/sources", {"name": "claude_code", "connector": "claude_code", "poll": "10s",
-                                               "config": {"push": True}})
             await user_says("Keep it, please")
             await api("POST", "/api/desk/D1/answer", {"words": "Keep it, please", "choice": "keep it"})
             show("answered", answered=len(await answered()))

@@ -7,9 +7,9 @@
  * waits for you on it, three cards (pull requests, milestones, decisions), the few tickets moving now
  * (at most 3, with a link to all of them). Milestones has a compact row per milestone with its counts,
  * Calls the calls the crew made (Keep or Overturn), Decisions your decisions, Settings the icon, the
- * plan, the repos and Delete; the sidebar opens the command for a builder's session. A button
- * that opens another page uses the address the cell sends. Close asks first. A project with every
- * ticket merged says "Ready to close" and can be closed from the header or from the Waiting list.
+ * plan, the repos and Delete; no page offers the command for a builder's session (TR-1837). A button
+ * that opens another page uses the address the cell sends. Close is on Settings and asks first; it closes
+ * the project whatever its tickets say, and nothing on the page asks to close it (TR-1832).
  * An old ticket or doc link, a project that is not a factory project and an address with no project
  * show today's project page. Every state shows only words from words.json and none scrolls
  * sideways at 390 px.
@@ -97,8 +97,34 @@ async function waitFor(url, tries = 100) {
       ck(words, (await p.getByTestId("project-icon").innerText()).trim() === emoji);
     };
 
-    // ── 1. project-y at 1440: the rich page ─────────────────────────────────────────────────────
+    // ── 0. an open project page asks for its answer again every 30 seconds (TR-1841) ─────────────
     const y = ids["project-y"];
+    {
+      const { ctx: c0, page: p0 } = await newPage(1440);
+      await p0.clock.install();
+      let reads = 0;
+      p0.on("request", (r) => { if (new URL(r.url()).pathname === `/api/factory/projects/${y}`) reads += 1; });
+      await open(p0, y);
+      await p0.waitForLoadState("networkidle");
+      const first = reads;
+      const goal = (await p0.getByTestId("project-goal").innerText()).trim();
+      const put = (g) => p0.request.put(`${BASE}/api/projects/${y}`, { data: { goal: g } });
+      ck("the goal can be changed on the cell for the check", (await put("A goal changed on the cell.")).ok());
+      await p0.clock.runFor(29_000);
+      await p0.waitForTimeout(300);
+      const at29 = reads;
+      const still = (await p0.getByTestId("project-goal").innerText()).trim();
+      await p0.clock.runFor(1_500);
+      await p0.getByText("A goal changed on the cell.").waitFor({ timeout: 5000 }).catch(() => {});
+      ck("no second read before 30 seconds, one at 30 seconds, and the change shows then",
+         first === 1 && at29 === 1 && reads === 2 && still === goal
+         && (await p0.getByTestId("project-goal").innerText()).trim() === "A goal changed on the cell.",
+         JSON.stringify({ first, at29, reads, still }));
+      ck("the goal is put back", (await put(goal)).ok());
+      await c0.close();
+    }
+
+    // ── 1. project-y at 1440: the rich page ─────────────────────────────────────────────────────
     const { ctx, page } = await newPage(1440);
     const T = (id) => page.getByTestId(id);
     const one = expectOneCall(page, `/api/factory/projects/${y}`);
@@ -106,12 +132,12 @@ async function waitFor(url, tries = 100) {
     await one(ck, "project-y");
     ck("the project sidebar names the project", (await T("project-name").innerText()).trim() === "project-y");
     ck("the page's heading is Overview", (await txt(T("page-title"))) === "Overview");
-    ck("the chip says Waiting for you", (await raw(T("project-chip"))) === "Waiting for you");
+    ck("an open project has no state tag (TR-1831)", (await T("project-chip").count()) === 0);
     ck("the goal is shown", (await txt(T("project-goal"))).startsWith("Publish 1,000 answers"));
     // the project's pages hide the main menu, as Settings does; Back is the way out (Projects on a fresh load)
     ck("the main menu is hidden and Back leads to Projects", (await page.getByTestId("edition-menu").count()) === 0
        && (await T("project-back").getAttribute("href")) === "/projects" && (await txt(T("project-back"))) === "Back");
-    ck("no Close button while tickets are open", (await T("project-close").count()) === 0);
+    ck("no Close button on Overview: closing is on Settings (TR-1832)", (await T("project-close").count()) === 0);
     const steps = T("project-steps").locator("li");
     ck("four stages, Build is the current one, Spec is done",
        (await steps.count()) === 4 && (await steps.nth(1).getAttribute("aria-current")) === "step" &&
@@ -137,7 +163,8 @@ async function waitFor(url, tries = 100) {
        && (await T("waiting-row").first().getAttribute("data-kind")) !== "milestone_to_check", await T("waiting-row").first().getAttribute("data-kind"));
     ck("all four show: nothing that waits is behind a button here", (await T("waiting-row").count()) === 4 && (await T("waiting-more").count()) === 0,
        String(await T("waiting-row").count()));
-    ck("nothing here opens Home, so there is no note about arrows", !(await txt(T("waiting"))).includes("Buttons with an arrow"));
+    ck("the PR's Merge is done on Home, so the note about arrows shows",
+       (await txt(T("waiting"))).includes("Buttons with an arrow"), await txt(T("waiting")));
     const row = (kind) => T("waiting-row").and(page.locator(`[data-kind=${kind}]`));
     ck("a question: Answer opens the desk of this project", (await row("question").getByRole("link", { name: "Answer" }).getAttribute("href")) === `/projects/${y}#desk-D1`);
     ck("a permission: Answer opens the request, and the command is code",
@@ -145,11 +172,14 @@ async function waitFor(url, tries = 100) {
        && (await row("permission").locator("code[data-words-exempt]").innerText()) === "gh pr merge 13 --squash");
     ck("a permission: Allow is done here, a button with no arrow (TR-1074)", (await row("permission").getByTestId("waiting-allow").count()) === 1
        && !(await txt(row("permission").getByTestId("waiting-allow"))).includes("↗"));
-    ck("calls to confirm: Read them opens the project's calls page",
-       (await row("calls_to_confirm").getByRole("link", { name: "Read them" }).getAttribute("href")) === `/projects/${y}/calls`);
-    ck("calls to confirm: each call on its own line", (await row("calls_to_confirm").getByTestId("detail-lines").locator("li").count()) === 2);
+    const batch = T("waiting-row").filter({ hasText: "2 crew answers to confirm" });
+    ck("the crew's answers, as their desk question: Change some opens the project's calls page (TR-1832)",
+       (await batch.getByRole("link", { name: "Change some" }).getAttribute("href")) === `/projects/${y}/calls`);
+    ck("the crew's answers: each call on its own line", (await batch.getByTestId("detail-lines").locator("li").count()) === 2);
     ck("Keep both is done here: a button, no arrow, no trip to Home",
-       (await row("calls_to_confirm").getByTestId("waiting-keep").count()) === 1 && !(await txt(row("calls_to_confirm").getByTestId("waiting-keep"))).includes("↗"));
+       (await batch.getByTestId("waiting-keep").count()) === 1 && !(await txt(batch.getByTestId("waiting-keep"))).includes("↗"));
+    ck("the merge the queue asks for is one row with the PR, not a question of its own",
+       !(await txt(T("waiting"))).includes("Merge PR #13"), await txt(T("waiting")));
     await checkWords(page, ck, "project-y waiting, three shown");
 
     ck("1 PR to review: Review opens the reviews of this project",
@@ -184,8 +214,21 @@ async function waitFor(url, tries = 100) {
     await shot(page, "live-building-1440.png");
 
     // milestones: their own page, compact, with counts and a link, no tickets listed
-    await T("project-page-milestones").click();
-    await T("milestones").waitFor();
+    {
+      const asked = [];
+      const seen = (r) => { const u = new URL(r.url()).pathname; if (u.startsWith("/api/")) asked.push(u); };
+      page.on("request", seen);
+      await T("project-page-milestones").click();
+      await T("milestones").waitFor();
+      page.off("request", seen);
+      ck("Milestones reads its own milestones, checks and states (TR-1839)", asked.includes(`/api/factory/projects/${y}/milestones`), JSON.stringify(asked));
+      const ov = await (await page.request.get(`${BASE}/api/factory/projects/${y}`)).json();
+      const own = (await (await page.request.get(`${BASE}/api/factory/projects/${y}/milestones`)).json()).milestones;
+      const now = own.find((m) => !m.done) ?? own[own.length - 1];
+      ck("the Overview's answer has the current milestone and the total only, matching the tab's read",
+         !("milestones" in ov) && ov.milestones_total === own.length && ov.milestones_now.id === now.id
+         && ov.milestones_now.counts.label === now.counts.label, JSON.stringify(ov.milestones_now));
+    }
     ck("Milestones opens at its own address, in the project's frame", new URL(page.url()).pathname === `/projects/${y}/milestones`
        && (await T("project-page-milestones").getAttribute("aria-current")) === "page" && (await txt(T("page-title"))) === "Milestones", page.url());
     const mrows = T("milestone-row");
@@ -204,7 +247,23 @@ async function waitFor(url, tries = 100) {
     await checkWords(page, ck, "project-y milestones page");
 
     // calls: the Answered by the crew tab of Crew questions; keep removes, change needs words
-    await open(page, y, "", "calls");
+    {
+      const asked = [];
+      const seen = (r) => { const u = new URL(r.url()).pathname; if (u.startsWith("/api/")) asked.push(u); };
+      page.on("request", seen);
+      await open(page, y, "", "calls");
+      page.off("request", seen);
+      ck("Crew questions reads its own decisions and crew answers (TR-1844)", asked.includes(`/api/factory/projects/${y}/calls`), JSON.stringify(asked));
+      const ov = await (await page.request.get(`${BASE}/api/factory/projects/${y}`)).json();
+      const own = await (await page.request.get(`${BASE}/api/factory/projects/${y}/calls`)).json();
+      ck("the Overview's answer has the counts and the first open question only, matching the tab's read",
+         !("decisions" in ov) && !("calls" in ov) && !("calls_past" in ov) && ov.calls_open === own.calls.length
+         && ov.calls_first === own.calls[0].question && ov.decisions_total === own.decisions.length
+         && ov.decisions_first === own.decisions[0].answer, JSON.stringify([ov.calls_open, ov.calls_first, ov.decisions_total]));
+      const span = T("project-page-decisions").getByTestId("project-page-count");
+      ck("the sidebar counts the decisions and the open crew answers, as before",
+         Number(await span.innerText()) === own.decisions.length + own.calls.length, await span.innerText());
+    }
     await checkPaper(page, ck, "calls page");
     await shot(page, "calls-1440.png");
     ck("Answered by the crew is the first tab of Crew questions", JSON.stringify(await T("decision-tabs").locator("a").evaluateAll((as) => as.map((a) => a.dataset.testid))) === JSON.stringify(["tab-calls", "tab-decisions"]));
@@ -244,7 +303,7 @@ async function waitFor(url, tries = 100) {
        JSON.parse(kept[kept.length - 1].body).state === "kept" && (await txt(T("calls-empty"))) === "Nothing to confirm. When the crew decides something without you, it shows here.");
     await page.unroute(`**/api/projects/${y}/assumptions/A2/state`);
 
-    // decisions, docs, terminal
+    // decisions, docs
     await T("tab-decisions").click();
     await T("decisions-page").waitFor();
     ck("decisions: all five, newest first", (await T("decision-row").count()) === 5
@@ -288,18 +347,8 @@ async function waitFor(url, tries = 100) {
        && await T("project-doc-picker-button").evaluate((e) => e === document.activeElement));
     await checkWords(page, ck, "project-y docs page");
     await open(page, y);
-    ck("Work on it yourself sits in the project sidebar", (await T("project-nav").getByTestId("terminal-open").count()) === 1);
-    await T("terminal-open").click();
-    await T("terminal").waitFor();
-    ck("it opens the commands that open each builder's session",
-       (await T("command-text").first().innerText()) === "tares factory crew attach project-y-build-m2" && (await T("command").count()) === 2
-       && (await txt(T("terminal"))).includes("Open the builder's session"));
-    await checkWords(page, ck, "project-y terminal");
-    await T("command-copy").first().click();
-    await page.waitForFunction(() => document.querySelector("[data-testid=command-copy]").textContent.trim() === "Copied");
-    ck("Copy puts the command on the clipboard and says Copied",
-       (await page.evaluate(() => navigator.clipboard.readText())) === "tares factory crew attach project-y-build-m2");
-    await T("terminal-done").click();
+    ck("no Work on it yourself in the sidebar, though builders work on the project (TR-1837)",
+       (await T("project-nav").getByTestId("terminal-open").count()) === 0 && !(await txt(T("project-nav"))).includes("Work on it yourself"));
 
     // the other pages: each is one click from the sidebar, has its own address and keeps the frame
     for (const [k, sub, words] of [["tickets", "tickets", "Tickets"], ["prs", "github", "Pull requests"], ["people", "people", "People and access"], ["settings", "settings", "Settings"]]) {
@@ -314,16 +363,36 @@ async function waitFor(url, tries = 100) {
     }
     await open(page, y, "", "tickets");
     await T("tickets-count").waitFor();
-    ck("Tickets is kept to this project: no Project filter, every ticket of it",
-       (await T("f-project").count()) === 0 && (await T("f-milestone").isDisabled()) === false && /^11 tickets/.test(await txt(T("tickets-count"))), await txt(T("tickets-count")));
+    // the open tickets first (TR-1850): 9 of its 11, the two merged ones under State
+    ck("Tickets is kept to this project: no Project filter, its open tickets",
+       (await T("f-project").count()) === 0 && (await T("f-milestone").isDisabled()) === false && /^9 open tickets/.test(await txt(T("tickets-count"))), await txt(T("tickets-count")));
     await open(page, y, "", "settings");
     ck("Settings: Read the plan opens the project's docs", (await T("read-plan").getAttribute("href")) === `/projects/${y}/docs`);
     ck("Settings: the tickets live in Tares, and the repo handed over is named",
        (await txt(T("settings-tickets"))).includes("The tickets live in Tares.") && JSON.stringify(await T("repo-name").allInnerTexts()) === JSON.stringify(["example-org/docs-site"]));
     ck("Settings: a project the crew works on cannot be kept for later", (await T("later-not-now").count()) === 1 && (await T("project-later").count()) === 0);
     ck("Settings ends with Delete", (await T("delete-project").count()) === 1);
-    await open(page, y, "", "people");
-    ck("People and access: the people and the secrets, side by side", (await T("project-people").count()) === 1 && (await T("project-secrets").count()) === 1);
+    {
+      const asked = [];
+      const seen = (r) => { const u = new URL(r.url()).pathname; if (u.startsWith("/api/")) asked.push(u); };
+      page.on("request", seen);
+      await open(page, y, "", "people");
+      await T("project-people").waitFor();
+      await T("project-secrets").waitFor();
+      page.off("request", seen);
+      ck("People and access: the people and the secrets, side by side", (await T("project-people").count()) === 1 && (await T("project-secrets").count()) === 1);
+      ck("People and access reads its own people and secrets (TR-1843)",
+         asked.includes(`/api/factory/projects/${y}/people`) && asked.includes(`/api/projects/${y}/secrets`), JSON.stringify(asked));
+      const ov = await (await page.request.get(`${BASE}/api/factory/projects/${y}`)).json();
+      const pe = (await (await page.request.get(`${BASE}/api/factory/projects/${y}/people`)).json()).people;
+      const listed = (pe.lead ? 1 : 0) + pe.members.length;   // the page lists the ticket holders too
+      ck("the Overview's answer has no people and no secrets, only the sidebar's count",
+         !("people" in ov) && !("secrets" in ov) && typeof ov.people_count === "number", Object.keys(ov).join(","));
+      const span = T("project-page-people").getByTestId("project-page-count");
+      const count = (await span.count()) ? Number(await span.innerText()) : 0;
+      ck("the sidebar counts the lead and the added members", count === ov.people_count && ov.people_count <= listed,
+         `${count} ${ov.people_count} ${listed}`);
+    }
 
     // TR-1318: every link inside the console on the project's pages opens a page, never "This page does not exist"
     {
@@ -370,7 +439,8 @@ async function waitFor(url, tries = 100) {
     {
       const kid = ids["project-k"];
       await open(page, kid);
-      ck("the Waiting list has the milestone item", (await T("waiting-row").and(page.locator("[data-kind=milestone_to_check]")).count()) === 1);
+      ck("the Waiting list has no milestone item: the orchestrator brings it to the person (TR-1835)",
+         (await T("waiting-row").and(page.locator("[data-kind=milestone_to_check]")).count()) === 0);
       await open(page, kid, "", "milestones");
       const row = page.locator('[data-testid="milestone-row"][data-ms="M1"]');
       ck("project-k: the merged milestone says it has checks for you", (await txt(row.getByTestId("milestone-needs"))) === "2 checks for you to try");
@@ -390,7 +460,7 @@ async function waitFor(url, tries = 100) {
          && ((await row.locator('[data-testid="milestone-check"][data-for="person"]').nth(1).getByTestId("check-state").textContent()) || "").includes("Home lists one more than Reviews"));
       await shot(page, "live-milestone-checks-1440.png");
       await open(page, kid);
-      ck("and the item leaves the Waiting list", (await T("waiting-row").and(page.locator("[data-kind=milestone_to_check]")).count()) === 0);
+      ck("and the Waiting list still has no milestone item", (await T("waiting-row").and(page.locator("[data-kind=milestone_to_check]")).count()) === 0);
     }
 
     // ── 1c. a check that is a command is set as one, a sentence stays as it is (TR-1082) ─────────
@@ -438,7 +508,7 @@ async function waitFor(url, tries = 100) {
       await open(p, zid, "", "milestones");
       const block = p.locator('[data-testid="milestone-row"][data-ms="M1"]').getByTestId("milestone-summary");
       const read = () => p.evaluate(async ([id]) => {
-        const d = await (await fetch(`/api/factory/projects/${id}`)).json();
+        const d = await (await fetch(`/api/factory/projects/${id}/milestones`)).json();   // the tab's own read (TR-1839)
         return (await fetch(`/api/projects/${id}/milestones/${d.milestones[0].id}/summary`)).json();
       }, [zid]);
       await block.getByTestId("summary-text").waitFor();
@@ -517,25 +587,23 @@ async function waitFor(url, tries = 100) {
       await c.close();
     }
 
-    // ── 2. project-z: ready to close ────────────────────────────────────────────────────────────
+    // ── 2. project-z: every ticket merged, closed from its Settings (TR-1832) ──────────────────────
     const z = ids["project-z"];
     await open(page, z);
-    ck("project-z says Ready to close, in the chip and the header button",
-       (await raw(T("project-chip"))) === "Ready to close" && (await T("project-close").count()) === 1);
+    ck("project-z, every ticket merged and still open, has no tag and no Close on Overview",
+       (await T("project-chip").count()) === 0 && (await T("project-close").count()) === 0);
     ck("every stage is at Done", (await steps.nth(3).getAttribute("aria-current")) === "step");
-    const ready = T("waiting-row").and(page.locator("[data-kind=signoff]"));
-    ck("the Waiting list asks to close the project, in its own words",
-       (await raw(ready)).includes("Close the project?") && (await txt(ready)).includes("All 3 tickets are merged") && (await txt(ready)).includes("Close the project when you have checked the result."), await txt(ready));
-    // the cell's own row (a Close button and an Open project link to this very page): one Close, no self link
-    ck("the Ready to close row has one Close button and no link to this page",
-       (await ready.count()) === 1 && (await ready.getByTestId("waiting-close").count()) === 1
-       && (await ready.getByRole("link").count()) === 0 && !(await txt(ready)).includes("Open project"), await txt(ready));
-    ck("no separate milestone item: a project ready to close folds them into Ready to close (TR-1017)",
-       (await T("waiting-row").and(page.locator("[data-kind=milestone_to_check]")).count()) === 0);
-    ck("Waiting counts the one", (await txt(T("waiting-count"))) === "1 thing", await txt(T("waiting-count")));
+    ck("nothing on the Waiting list asks to close it", (await T("waiting-row").and(page.locator("[data-kind=signoff]")).count()) === 0
+       && !(await txt(T("factory-project"))).includes("Close the project?"));
     ck("with no builder at work there is no Work on it yourself", (await T("terminal-open").count()) === 0);
-    await checkWords(page, ck, "project-z ready");
+    await checkWords(page, ck, "project-z all merged");
     await shot(page, "live-ready-1440.png");
+    await open(page, z, "", "settings");
+    const closePart = T("close-project");
+    ck("Settings has Close project beside Delete project",
+       (await closePart.getByTestId("project-close").count()) === 1 && (await T("delete-project").count()) === 1
+       && (await txt(T("close-project-text"))) === "It moves to Done, whatever its tickets say. Handing it to the crew again opens it.",
+       await txt(closePart));
     const finishPosts = [];
     page.on("request", (req) => { if (req.method() === "POST" && req.url().endsWith("/finish")) finishPosts.push(req.postData()); });
     await T("project-close").click();
@@ -549,10 +617,10 @@ async function waitFor(url, tries = 100) {
     await dialog.waitFor({ state: "hidden" });
     ck("Cancel closes nothing", finishPosts.length === 0);
     await page.route(`**/api/projects/${z}/finish`, (r) => r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: SERVER_WORDS }) }));
-    await ready.getByTestId("waiting-close").click();
+    await T("project-close").click();
     await dialog.getByTestId("close-confirm").click();
     await T("close-error").waitFor();
-    ck("a refusal shows the cell's sentence under the heading and the project stays open",
+    ck("a refusal shows the cell's sentence and the project stays open",
        (await txt(T("close-error"))) === `The project was not closed. ${SERVER_WORDS}` && (await T("project-close").count()) === 1 && (await dialog.count()) === 0, await txt(T("close-error")));
     await checkWords(page, ck, "close refused");
     await shot(page, "live-closeerr-1440.png");
@@ -562,16 +630,21 @@ async function waitFor(url, tries = 100) {
     await dialog.getByTestId("close-confirm").click();
     await page.getByText("project-z is closed. It moved to Done.").first().waitFor();
     await settle(page);
-    ck("Close sends one finish, with words", finishPosts.length === 1 && JSON.parse(finishPosts[0]).words === "Closed from the project page", JSON.stringify(finishPosts));
-    ck("the page now says Done, with no Close and an empty Waiting list",
-       (await raw(T("project-chip"))) === "Done" && (await T("project-close").count()) === 0 && (await txt(T("waiting-empty"))) === "Nothing waits for you in this project.");
+    ck("Close sends one finish, with words, whatever the tickets say",
+       finishPosts.length === 1 && JSON.parse(finishPosts[0]).words === "Closed from the project page"
+       && JSON.parse(finishPosts[0]).with_open_tickets === true, JSON.stringify(finishPosts));
+    ck("Settings now says it is closed, with no Close button", (await T("project-close").count()) === 0
+       && (await txt(T("close-project-text"))).startsWith("It is closed and listed under Done."), await txt(T("close-project-text")));
+    await open(page, z);
+    ck("the page now says Done, with an empty Waiting list",
+       (await raw(T("project-chip"))) === "Done" && (await txt(T("waiting-empty"))) === "Nothing waits for you in this project.");
     ck("a finished project has every stage done", (await steps.evaluateAll((l) => l.every((x) => x.textContent.trim().startsWith("✓")))));
     await checkWords(page, ck, "project-z finished");
     await shot(page, "live-finished-1440.png");
 
     // ── 3. the other shapes ─────────────────────────────────────────────────────────────────────
     await open(page, ids["project-x"]);
-    ck("project-x is Not started, at the Spec stage", (await raw(T("project-chip"))) === "Not started" && (await steps.nth(0).getAttribute("aria-current")) === "step");
+    ck("project-x, specced and not started, is open: no tag, at the Spec stage", (await T("project-chip").count()) === 0 && (await steps.nth(0).getAttribute("aria-current")) === "step");
     ck("no tickets, no milestones, with the sentences for it",
        (await txt(T("moving-empty"))) === "No tickets yet. They show here once the crew has planned the build."
        && (await txt(T("summary-milestones").getByTestId("summary-big"))) === "None yet" && (await txt(T("summary-prs").getByTestId("summary-big"))) === "None yet");
@@ -586,7 +659,7 @@ async function waitFor(url, tries = 100) {
     await open(page, ids["project-p"], "", "milestones");
     ck("a project with no milestones has no filter for them", (await txt(T("milestones-empty"))).startsWith("No milestones yet.") && (await page.locator("select, [role=combobox]").count()) === 0);
     await open(page, ids["project-d"]);
-    ck("a finished project (closed before) says Done and has no Close", (await raw(T("project-chip"))) === "Done" && (await T("project-close").count()) === 0);
+    ck("a finished project (closed before) says Done", (await raw(T("project-chip"))) === "Done" && (await T("project-close").count()) === 0);
     ck("and says nothing is moving, all tickets merged", (await txt(T("moving-empty"))) === "Nothing is moving. All 2 tickets are merged.", await txt(T("moving-empty")));
 
     // an old ticket or doc link, a project that is not a factory project and an address with no
@@ -699,21 +772,28 @@ async function waitFor(url, tries = 100) {
                && (await txt(q("moving-more"))).startsWith("4 more tickets are moving.") && (await txt(q("summary-milestones"))).includes("All 3 milestones"),
                `${await txt(q("moving-more"))} | ${await txt(q("summary-milestones"))}`);
             ck("building: the tracker link opens the tracker", (await q("tracker-link").getAttribute("href")) === "https://example.com/tickets" && (await txt(q("tracker-link"))).startsWith("Tickets in GitHub"));
-            ck("building: no Close button", (await q("project-close").count()) === 0);
+            ck("building: no Close button on Overview", (await q("project-close").count()) === 0);
           } else if (name === "spec") {
-            ck("spec: Not started at the Spec stage, with no tickets", (await raw(q("project-chip"))) === "Not started" && (await q("moving-empty").count()) === 1 && (await q("terminal-open").count()) === 0);
+            ck("spec: a draft at the Spec stage, with no tickets", (await raw(q("project-chip"))) === "Draft" && (await q("moving-empty").count()) === 1 && (await q("terminal-open").count()) === 0);
           } else if (name === "ready" || name === "dialog" || name === "fail") {
-            ck(`${name}: Ready to close, with the Close button`, (await raw(q("project-chip"))) === "Ready to close" && (await q("project-close").count()) === 1
-               && (await raw(q("waiting-row").and(p.locator("[data-kind=signoff]")))).includes("Close the project?"));
+            ck(`${name}: no tag, nothing on Overview asks to close it`, (await q("project-chip").count()) === 0
+               && (await q("project-close").count()) === 0 && (await q("waiting-row").and(p.locator("[data-kind=signoff]")).count()) === 0);
+            // Close is on Settings (TR-1832): the same sample, there
+            await p.goto(`${BASE}/projects/uc_sample/settings?sample=${name}`, { waitUntil: "load" });
+            await q("settings-page").waitFor();
+            await settle(p);
+            ck(`${name} settings: no sideways scroll`, (await overflow(p)) <= 0, String(await overflow(p)));
+            await checkWords(p, ck, `${name} settings`);
             if (name === "ready") {
               await q("project-close").click();
               await q("close-confirm").click();
               await p.getByText("project-z is closed. It moved to Done.").first().waitFor();
-              ck("ready: Close moves the sample to Done", (await raw(q("project-chip"))) === "Done" && (await q("project-close").count()) === 0);
+              ck("ready: Close moves the sample to Done", (await q("project-close").count()) === 0
+                 && (await txt(q("close-project-text"))).startsWith("It is closed"));
             } else if (name === "dialog") {
               ck("dialog: asks to close project-z", (await p.getByRole("dialog").innerText()).includes("Close project-z?"));
             } else {
-              ck("fail: the refusal is under the heading", (await txt(q("close-error"))) === `The project was not closed. ${SERVER_WORDS}`);
+              ck("fail: the refusal is shown", (await txt(q("close-error"))) === `The project was not closed. ${SERVER_WORDS}`);
               await q("project-close").click();
               await q("close-confirm").click();
               await q("close-error").waitFor();
@@ -729,13 +809,10 @@ async function waitFor(url, tries = 100) {
             ck("long: nothing pushes out of its card", await p.evaluate(() => [...document.querySelectorAll("[data-testid=factory-project] *")]
               .every((e) => e.closest("details:not([open])") || e.scrollWidth <= e.clientWidth + 1 || getComputedStyle(e).display === "inline" || e.tagName === "CODE")));
           } else if (name === "many") {
-            ck("many: five waiting (three shown), three of eighteen moving, six milestones",
-               (await txt(q("waiting-count"))) === "5 things" && (await q("moving-row").count()) === 3 && (await txt(q("moving-more"))).startsWith("15 more tickets are moving.")
+            ck("many: four waiting, three of eighteen moving, six milestones",
+               (await txt(q("waiting-count"))) === "4 things" && (await q("moving-row").count()) === 3 && (await txt(q("moving-more"))).startsWith("15 more tickets are moving.")
                && (await txt(q("summary-milestones"))).includes("All 6 milestones"), `${await txt(q("moving-more"))} | ${await txt(q("summary-milestones"))}`);
-            await q("terminal-open").click();
-            await q("terminal").waitFor();
-            ck("many: three commands in Work on it yourself", (await q("command").count()) === 3);
-            await q("terminal-done").click();
+            ck("many: no Work on it yourself (TR-1837)", (await q("terminal-open").count()) === 0);
           } else if (name === "team") {
             ck("team: Waiting for others is one line, the list behind Show", (await txt(q("waiting-others-line"))).startsWith("Waiting for others: 1 thing.") && (await q("waiting-others").count()) === 0);
             await q("waiting-others-toggle").click();

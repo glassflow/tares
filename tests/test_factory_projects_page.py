@@ -1,9 +1,11 @@
-"""The factory Projects list (TR-733): GET /api/factory/projects.
+"""The factory Projects list (TR-733, TR-1831): GET /api/factory/projects.
 
-Every software-factory project is one row, from one read: the state of each in words, the counts of
-each state, a Close that is offered only for a project whose tickets are all merged, a finished
-project included as Done, the cell's other projects left out, the list sorted by what needs you,
-and the tickets read in one query whatever the number of projects.
+Every software-factory project is one row, from the project's own rows: its status (Draft, Open,
+Later, Done), its repos from the hand-over, when it last moved or was closed, its lead and members,
+and its tickets counted in one grouped statement. The cell's other projects are left out. The list
+is sorted Draft, Open, Later, Done, newest first within each. Nothing on it reads the waiting list,
+the crew's stations or a ticket row, and the route runs the same statements however many projects
+and tickets the cell has.
 
 Run: .venv/bin/python tests/test_factory_projects_page.py
 """
@@ -18,16 +20,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-projects-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-projects"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
 os.environ["TARES_EDITION"] = "factory"
 
 import httpx
+from sqlalchemy import event
 
 from tares import factory_home as fh
-from tares import words
 from tares.screens import factory_projects as fp
 
 P = F = 0
@@ -61,9 +63,19 @@ def units():
             fp.plain_date("2026-06-01T12:00:00Z", datetime.fromisoformat(new_year))]
     ck("plain_date: the UTC day and year, whatever zone the time arrives in",
        said == ["20 Oct", "20 Oct", "31 Dec", "1 Jun"], said)
-    ck("the order: waiting on you, building, not started, ready to close, later, done",
-       sorted(fp.ORDER, key=fp.ORDER.get) == ["waiting_on_you", "building", "not_started",
-                                              "ready_to_close", "later", "done"], fp.ORDER)
+    ck("the order: draft, open, later, done", sorted(fp.ORDER, key=fp.ORDER.get) == ["draft", "open", "later", "done"])
+    ck("the state is the project's own status",
+       [fp.state_of({"status": s}) for s in ("draft", "active", None, "later", "done")]
+       == ["draft", "open", "open", "later", "done"])
+    t1, t2 = datetime(2026, 10, 1, tzinfo=timezone.utc), datetime(2026, 10, 5, tzinfo=timezone.utc)
+    ck("an open project moved when its newest ticket did, or its own row, whichever is later",
+       fp.when_of({"status": "active", "updated_at": t1}, t2, None) == t2
+       and fp.when_of({"status": "active", "updated_at": t2}, t1, None) == t2
+       and fp.when_of({"status": "active"}, None, None) is None)
+    ck("a finished project reads its close: the hand-over's finish, else its own update, never a ticket",
+       fp.when_of({"status": "done", "updated_at": t1}, t2, {"finished": {"at": "2026-10-03T00:00:00Z"}})
+       == datetime(2026, 10, 3, tzinfo=timezone.utc)
+       and fp.when_of({"status": "done", "updated_at": t1}, t2, None) == t1)
 
 
 async def main():
@@ -73,7 +85,12 @@ async def main():
     mk = lambda token=TOKEN: httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://t",
         headers={"Authorization": f"Bearer {token}"} if token else {})
-    user_text = ("name", "goal", "repos", "repo_names")
+
+    statements = []
+
+    @event.listens_for(store.sessions_db.engine, "before_cursor_execute")
+    def _count(conn, cursor, sql, params, context, many):
+        statements.append(sql)
 
     async with app.router.lifespan_context(app):
         async with mk() as cx:
@@ -81,29 +98,31 @@ async def main():
             r = await cx.get("/api/factory/projects")
             a = r.json()
             ck("the list answers, empty", r.status_code == 200 and a["projects"] == []
-               and a["counts"] == {"all": 0, "building": 0, "waiting_on_you": 0, "not_started": 0,
-                                   "ready_to_close": 0, "later": 0, "done": 0} and "now" in a, r.text)
+               and a["counts"] == {"all": 0, "draft": 0, "open": 0, "later": 0, "done": 0} and "now" in a, r.text)
+            ck("a cell of one person has no team part", "team" not in a, sorted(a))
 
-            async def make(name, goal, kind="software_factory"):
+            async def make(name, goal, kind="software_factory", status="active"):
                 r = await cx.post("/api/projects", json={"template": "custom", "name": name, "objects": [],
                                                          "goal": goal, **({"kind": kind} if kind else {})})
                 assert r.status_code < 300, r.text
+                uid = r.json()["id"]
+                if status != "draft":
+                    store.update_project(uid, status=status)
                 time.sleep(0.02)   # a later project is newer
-                return r.json()["id"]
+                return uid
 
             async def stage(uid, n, stg):
                 r = await cx.post(f"/api/projects/{uid}/tickets/T{n}/stage", json={"stage": stg})
                 assert r.status_code == 200, r.text
                 time.sleep(0.02)
 
-            async def hand(uid, repo):
+            async def hand(uid, *repos):
                 r = await cx.post(f"/api/projects/{uid}/handover",
-                                  json={"repos": [{"path": "/w/" + repo.split("/")[1], "name": repo}]})
+                                  json={"repos": [{"path": "/w/" + x.split("/")[1], "name": x} for x in repos]})
                 assert r.status_code == 200, r.text
 
             def tickets(uid, n):
-                for i in range(n):
-                    store.create_ticket(uid, "test", f"Task {i + 1}")
+                return [store.create_ticket(uid, "test", f"Task {i + 1}") for i in range(n)]
 
             # oldest first, so the newest activity is the project made last
             pnot = await make("project-n", "Not a factory project", kind=None)
@@ -120,162 +139,129 @@ async def main():
             await stage(pdone_a, 2, "merged")
             r = await cx.post(f"/api/projects/{pdone_a}/finish", json={"words": "done"})
             assert r.status_code == 200, r.text
-            pnew1 = await make("project-y", "Move the blog")
-            tickets(pnew1, 3)
-            pnew2 = await make("project-v", "Start something else")
-            tickets(pnew2, 1)
-            pbuild1 = await make("project-b1", "Ship the docs site")
-            tickets(pbuild1, 4)
-            await hand(pbuild1, "example-org/docs-site")
-            await stage(pbuild1, 1, "merged")
-            await stage(pbuild1, 2, "doing")
-            pbuild2 = await make("project-b2", "Tidy the styles")
-            tickets(pbuild2, 2)
-            await hand(pbuild2, "example-org/service-a")
-            await stage(pbuild2, 1, "merged")
-            await stage(pbuild2, 2, "doing")
-            pwait = await make("project-w", "Wait for an answer")
-            tickets(pwait, 2)
-            await hand(pwait, "example-org/service-b")
-            await stage(pwait, 1, "merged")
-            r = await cx.post("/api/desk", json={"question": "Which gateway?", "recommendation": "a",
-                                                 "why": "w", "project": "project-w"},
-                              headers={"X-Tares-Station": "crew-orchestrator", "X-Tares-Role": "orchestrator"})
-            ck("a question waits on project-w", r.status_code < 300, r.text)
-            pready = await make("project-z", "Everything merged")
-            tickets(pready, 2)
-            await hand(pready, "example-org/service-a")
-            await stage(pready, 1, "merged")
-            await stage(pready, 2, "merged")
-
-            print("== one read ==")
-            calls = {"tickets_by_project": 0, "list_tickets": 0}
-            real_by, real_list = store.tickets_by_project, store.list_tickets
-
-            def counted_by(*a, **k):
-                calls["tickets_by_project"] += 1
-                return real_by(*a, **k)
-
-            def counted_list(*a, **k):
-                calls["list_tickets"] += 1
-                return real_list(*a, **k)
-
-            async def counted_get():
-                calls.update(tickets_by_project=0, list_tickets=0)
-                store.tickets_by_project, store.list_tickets = counted_by, counted_list
-                try:
-                    return await cx.get("/api/factory/projects")
-                finally:
-                    store.tickets_by_project, store.list_tickets = real_by, real_list
-
-            saved = list(fh.WAITING_BUILDERS)
-            fh.WAITING_BUILDERS.clear()   # the waiting readers have their own reads
-            r = await counted_get()
-            fh.WAITING_BUILDERS[:] = saved
-            ck("the page's own read of tickets is one query for all projects, none one by one",
-               r.status_code == 200 and calls == {"tickets_by_project": 1, "list_tickets": 0}, calls)
-            r = await counted_get()
-            a = r.json()
-            ck("one call answers", r.status_code == 200, r.text)
-            before = dict(calls)
-            for i in range(20):
-                uid = f"uc_more{i:02d}"
-                store.create_project(uid, "custom", f"more-{i:02d}", {}, goal="Another")
-                store.set_project_kind(uid, "software_factory")
-                tickets(uid, 3)
-            r = await counted_get()
-            ck("20 more projects cost the same number of queries", r.status_code == 200
-               and calls == before and len(r.json()["projects"]) == 28, (before, calls))
-            for i in range(20):
-                store.update_project(f"uc_more{i:02d}", status="done")
-                store.set_project_kind(f"uc_more{i:02d}", None)
-            r = await cx.get("/api/factory/projects")
-            a = r.json()
-            by = {p["name"]: p for p in a["projects"]}
-            names = [p["name"] for p in a["projects"]]
+            plater = await make("project-l", "Kept for later", status="later")
+            tickets(plater, 1)
+            pdraft = await make("project-s", "Being specced", status="draft")
+            tickets(pdraft, 2)
+            pquiet = await make("project-q", "Nothing yet")
+            pbusy = await make("project-b", "Ship the docs site")
+            ids = tickets(pbusy, 6)
+            await hand(pbusy, "example-org/docs-site", "example-org/service-a")
+            await stage(pbusy, 1, "merged")
+            await stage(pbusy, 2, "doing")
+            # done with no merge, canceled, and a pull request merged while the stage lags
+            store.update_ticket(ids[2], status="done")
+            store.update_ticket(ids[3], status="canceled")
+            store.update_ticket(ids[4], pr={"repo": "example-org/docs-site", "number": 7, "merged": True})
 
             print("== which projects ==")
+            a = (await cx.get("/api/factory/projects")).json()
+            by = {p["name"]: p for p in a["projects"]}
+            names = [p["name"] for p in a["projects"]]
             ck("a project of another kind is left out, the finished ones are in",
-               "project-n" not in by and {"project-d", "project-e"} <= set(by) and len(by) == 8, names)
-            ck("the cell's Default project is left out too",
-               all(p["name"] != "Default" for p in a["projects"]), names)
-            ck("every key of a row", all(set(p) == {"id", "name", "icon", "goal", "state", "state_label", "milestone",
-               "tickets", "repos", "builders", "last_activity_at", "last_activity", "meta", "can_close",
-               "repo_names"} for p in a["projects"]), sorted(a["projects"][0]))
+               "project-n" not in by and {"project-d", "project-e"} <= set(by) and len(by) == 6, names)
+            ck("every key of a row", all(set(p) == {"id", "name", "icon", "goal", "state", "state_label", "tickets",
+               "repo_names", "last_activity_at", "meta"} for p in a["projects"]),
+               sorted(a["projects"][0]))
             ck("the answer's keys", set(a) == {"projects", "counts", "now"}, sorted(a))
 
-            print("== the state of each ==")
+            print("== the state of each, from its own status ==")
             states = {n: p["state"] for n, p in by.items()}
             ck("each project's state", states == {
-                "project-w": "waiting_on_you", "project-b1": "building", "project-b2": "building",
-                "project-y": "not_started", "project-v": "not_started", "project-z": "ready_to_close",
+                "project-s": "draft", "project-b": "open", "project-q": "open", "project-l": "later",
                 "project-d": "done", "project-e": "done"}, states)
-            ck("the state in words", {n: p["state_label"] for n, p in by.items()} == {
-                "project-w": "Waiting for you", "project-b1": "Building", "project-b2": "Building",
-                "project-y": "Not started", "project-v": "Not started", "project-z": "Ready to close",
-                "project-d": "Done", "project-e": "Done"}, {n: p["state_label"] for n, p in by.items()})
+            ck("a tag on a draft, later and done row; an open one has none",
+               {n: p["state_label"] for n, p in by.items()} == {
+                   "project-s": "Draft", "project-b": "", "project-q": "", "project-l": "Later",
+                   "project-d": "Done", "project-e": "Done"}, {n: p["state_label"] for n, p in by.items()})
             ck("the counts are by state and add up", a["counts"] == {
-                "all": 8, "building": 2, "waiting_on_you": 1, "not_started": 2, "ready_to_close": 1,
-                "later": 0, "done": 2}, a["counts"])
-            ck("tickets merged and total", by["project-b1"]["tickets"]["merged"] == 1
-               and by["project-b1"]["tickets"]["total"] == 4 and by["project-z"]["tickets"]["merged"] == 2
-               and by["project-z"]["tickets"]["total"] == 2, by["project-b1"])
-
-            print("== close ==")
-            ck("only the fully merged project can be closed",
-               [n for n, p in by.items() if p["can_close"]] == ["project-z"],
-               [n for n, p in by.items() if p["can_close"]])
-            ck("a finished project cannot be closed again",
-               by["project-d"]["can_close"] is False and by["project-e"]["can_close"] is False)
+                "all": 6, "draft": 1, "open": 2, "later": 1, "done": 2}, a["counts"])
+            ck("draft, open, later, done; newest first within each", names == [
+                "project-s", "project-b", "project-q", "project-l", "project-d", "project-e"], names)
 
             print("== a row in words ==")
+            b = by["project-b"]
+            ck("the bar's counts: a merge (also by its pull request), a close, the canceled left out",
+               b["tickets"] == {"merged": 2, "closed": 1, "total": 5, "label": "2 merged, 1 closed of 5"}, b["tickets"])
+            ck("no ticket yet", by["project-q"]["tickets"] == {"merged": 0, "closed": 0, "total": 0,
+                                                              "label": "No tickets yet"}, by["project-q"]["tickets"])
+            ck("the repos from the hand-over, in full", b["repo_names"] == ["example-org/docs-site", "example-org/service-a"]
+               and by["project-q"]["repo_names"] == [], b["repo_names"])
+            ck("an open, a later and a draft row say how long ago they moved",
+               b["meta"] == "Active just now" and by["project-l"]["meta"] == "Active just now"
+               and by["project-s"]["meta"] == "Active just now", [b["meta"], by["project-l"]["meta"]])
             d, e = by["project-d"], by["project-e"]
             days = done_days(started)
-            ck("a finished project says when, from the day it was finished",
-               d["milestone"] in days and e["milestone"] in days
-               and d["meta"] == "" and d["repo_names"] == ["example-org/service-a"], (days, d, e))
-            b1 = by["project-b1"]
-            ck("a building row: repo kept apart, no builders working, how long ago",
-               b1["repo_names"] == ["example-org/docs-site"] and b1["repos"] == ["docs-site"]
-               and b1["meta"] == "No builders working · Active just now"
-               and b1["goal"] == "Ship the docs site", b1)
-            ck("a not started row says it was written, with no builders yet",
-               by["project-y"]["meta"] == "No builders yet · Written just now", by["project-y"]["meta"])
-            z = by["project-z"]
-            ck("a ready row says merged, with its milestone line",
-               z["meta"] == "No builders working · Merged just now" and z["milestone"] == "All milestones done"
-               and z["goal"] == "Everything merged", z)
-            ck("a project with something waiting is ready for you, not building",
-               by["project-w"]["state"] == "waiting_on_you"
-               and by["project-w"]["meta"].startswith("No builders working · Active"), by["project-w"]["meta"])
-            clean = words.offenders_in(a, user_text)
-            ck("no forbidden word or dash outside the person's own names", clean == [], clean)
+            ck("a finished project says when it was closed", d["meta"] in days and e["meta"] in days
+               and d["repo_names"] == ["example-org/service-a"], (days, d, e))
 
-            print("== the order ==")
-            ck("waiting on you, building, not started, ready to close, then done",
-               [p["state"] for p in a["projects"]] == ["waiting_on_you", "building", "building", "not_started",
-                                                      "not_started", "ready_to_close", "done", "done"],
-               [p["state"] for p in a["projects"]])
-            ck("newest activity first within a state", names == [
-                "project-w", "project-b2", "project-b1", "project-v", "project-y", "project-z",
-                "project-d", "project-e"], names)
+            print("== activity ==")
+            older = (datetime.now(timezone.utc) - timedelta(days=3))
+            from tares.session_store.tables import tickets as tt, projects as pt
+            from sqlalchemy import update
+            with store.sessions_db.begin() as conn:
+                conn.execute(update(pt).where(pt.c.id.in_([pbusy, pquiet])).values(updated_at=older))
+                conn.execute(update(tt).where(tt.c.project == pbusy).values(updated_at=older))
+            store.update_ticket(ids[5], stage_reason="touched")   # the newest ticket change moves it
+            a = (await cx.get("/api/factory/projects")).json()
+            by = {p["name"]: p for p in a["projects"]}
+            ck("a ticket change counts as the project's activity", by["project-b"]["meta"] == "Active just now"
+               and by["project-q"]["meta"] == "Active 3 days ago", [by["project-b"]["meta"], by["project-q"]["meta"]])
+            ck("and the newest moves first", [p["name"] for p in a["projects"] if p["state"] == "open"]
+               == ["project-b", "project-q"])
+            when = by["project-d"]["meta"]
+            store.update_ticket(store.list_tickets(pdone_a)[0]["id"], stage_reason="touched after the close")
+            a = (await cx.get("/api/factory/projects")).json()
+            ck("a ticket touched after the close does not move a finished project",
+               {p["name"]: p for p in a["projects"]}["project-d"]["meta"] == when)
 
-            print("== closing moves it to done ==")
-            r = await cx.post(f"/api/projects/{pready}/finish", json={"words": "Closed from the Projects list"})
-            ck("the close goes through the route that exists", r.status_code == 200, r.text)
-            a2 = (await cx.get("/api/factory/projects")).json()
-            by2 = {p["name"]: p for p in a2["projects"]}
-            ck("project-z is done now, last in its state's place",
-               by2["project-z"]["state"] == "done" and by2["project-z"]["can_close"] is False
-               and by2["project-z"]["milestone"] in done_days(started), by2["project-z"])
-            ck("the counts follow", a2["counts"]["ready_to_close"] == 0 and a2["counts"]["done"] == 3
-               and a2["counts"]["all"] == 8, a2["counts"])
-            r = await cx.post(f"/api/projects/{pready}/finish", json={"words": "again"})
-            ck("closing again is a 409 with a sentence", r.status_code == 409 and "already finished" in r.text,
-               (r.status_code, r.text))
-            r = await cx.post(f"/api/projects/{pbuild1}/finish", json={"words": "too soon"})
-            ck("closing a project with open tickets is a 409 with a sentence",
-               r.status_code == 409 and "open tickets" in r.text, (r.status_code, r.text))
+            print("== what it reads ==")
+            saved = list(fh.WAITING_BUILDERS)
+
+            def no_builder(*a, **k):
+                raise AssertionError("the Projects list built a waiting list")
+            fh.WAITING_BUILDERS[:] = [no_builder]
+            real = (store.tickets_by_project, store.list_tickets)
+
+            def no_rows(*a, **k):
+                raise AssertionError("the Projects list read ticket rows")
+            store.tickets_by_project = store.list_tickets = no_rows
+            fx = app.state.deps.fx
+            real_stations = fx.stations
+            fx.stations = no_rows
+            try:
+                statements.clear()
+                r = await cx.get("/api/factory/projects")
+                small = list(statements)
+                ck("no waiting list, no ticket rows and no stations read", r.status_code == 200, r.text[:300])
+                for i in range(20):
+                    uid = f"uc_more{i:02d}"
+                    store.create_project(uid, f"more-{i:02d}", goal="Another")
+                    store.set_project_kind(uid, "software_factory")
+                    for _ in range(5):
+                        store.create_ticket(uid, "test", "More")
+                    if i % 2:
+                        store.update_project(uid, status="done")
+                statements.clear()
+                r = await cx.get("/api/factory/projects")
+                ck("20 more projects and 100 more tickets: the same statements",
+                   r.status_code == 200 and len(r.json()["projects"]) == 26 and len(statements) == len(small),
+                   (len(small), len(statements)))
+            finally:
+                fh.WAITING_BUILDERS[:] = saved
+                store.tickets_by_project, store.list_tickets = real
+                fx.stations = real_stations
+
+            print("== a cell of more than one person ==")
+            kim = store.create_person("Kim", email="kim@example.org")
+            store.set_project_lead(pbusy, kim["id"])
+            a = (await cx.get("/api/factory/projects")).json()
+            row = next(p for p in a["projects"] if p["id"] == pbusy)
+            ck("the team part comes, with no line while no private project is hidden",
+               a.get("team") == {}, a.get("team"))
+            ck("each row says who leads it, who is on it and its scope",
+               row["lead"] == {"id": kim["id"], "name": "Kim"} and row["members"] == [] and row["scope"] == "team"
+               and all({"lead", "members", "scope"} <= set(p) for p in a["projects"]), row)
 
             print("== the token ==")
             ck("the list is behind the token", (await mk(None).get("/api/factory/projects")).status_code == 401)

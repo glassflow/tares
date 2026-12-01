@@ -20,12 +20,27 @@ credential came from. Blank key on an update keeps the stored one.
 """
 from __future__ import annotations
 
+import asyncio
+
 import json
 import os
 import re
 from urllib.parse import urlsplit
 
 from .config import API_BASE
+
+# The cell's default model on Anthropic (TARES_MODEL, or TARES_AGENT_MODEL, its old name), and the
+# Anthropic models offered when a provider lists none.
+MODEL_ENV, MODEL_ENV_OLD = "TARES_MODEL", "TARES_AGENT_MODEL"
+
+
+def _model_env() -> str:
+    return os.getenv(MODEL_ENV, "").strip() or os.getenv(MODEL_ENV_OLD, "").strip()
+
+
+MODEL = _model_env() or "claude-sonnet-4-6"
+AGENT_MODELS = list(dict.fromkeys(
+    [MODEL, "claude-opus-5", "claude-sonnet-5", "claude-haiku-4-5-20251001"]))
 from .models import AnthropicProvider, OpenAIProvider, Provider
 
 KINDS = ("anthropic", "openai", "openai_compatible")
@@ -220,7 +235,6 @@ def list_providers(store) -> dict:
 
 def models_for(entry: dict) -> list[str]:
     if entry["kind"] == "anthropic":
-        from .builtin_agents import AGENT_MODELS
         return list(entry.get("models") or AGENT_MODELS)
     if entry["kind"] == "openai":
         return list(entry.get("models") or OPENAI_MODELS)
@@ -311,7 +325,7 @@ async def discover_models(entry: dict, timeout: float = 8.0) -> list[str]:
 async def refresh_models(store, provider_id: str) -> dict:
     """Discover and store the model list of one OpenAI-format entry. A failure keeps the last
     list and records the error on the entry, so the console can say what went wrong."""
-    entries = _stored(store)
+    entries = await asyncio.to_thread(_stored, store)     # the store off the event loop (TR-1829)
     current = next((e for e in entries if e["id"] == provider_id), None)
     if current is None:
         if provider_id == "anthropic":
@@ -327,7 +341,7 @@ async def refresh_models(store, provider_id: str) -> dict:
             raise KeyError(f"unknown provider {provider_id!r}")
         entries.append(current)
     if provider_id == "anthropic":
-        live = entry(store, "anthropic") or {}
+        live = await asyncio.to_thread(entry, store, "anthropic") or {}
         if not live.get("headers"):
             raise ValueError("no Anthropic key configured yet")
         probe = {"kind": "anthropic", "headers": live["headers"], "base_url": live.get("base_url")}
@@ -348,7 +362,7 @@ async def refresh_models(store, provider_id: str) -> dict:
         current["models_error"] = f"{type(e).__name__}: {e}"[:300]
     from datetime import datetime, timezone
     current["models_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    _save(store, entries)
+    await asyncio.to_thread(_save, store, entries)
     return {"models": current.get("models") or [], "error": current.get("models_error") or ""}
 
 
@@ -460,7 +474,7 @@ async def discover_env_entries(store) -> None:
     not been read yet (the platform's entry, an OpenAI key from the env). A console-saved entry
     is read when it is saved; an environment one has no such moment, and without this the picker
     stays empty until someone presses refresh. Failures are recorded on the entry, never raised."""
-    for e in _entries(store):
+    for e in await asyncio.to_thread(_entries, store):   # the settings off the event loop (TR-1829)
         if e.get("stored") or e["kind"] == "anthropic" or e.get("models_at"):
             continue
         if not _configured(e):
@@ -479,16 +493,15 @@ def entry(store, provider_id: str) -> dict | None:
 
 
 def default_model_for(store, provider_id: str | None) -> str:
-    """The model an agent runs on when it names none: TARES_AGENT_MODEL on Anthropic (and on the
+    """The model a summary runs on: TARES_MODEL (or TARES_AGENT_MODEL) on Anthropic (and on the
     cell default, when the variable is set on purpose); on OpenAI the first of OPENAI_MODELS the
     key can use; on xAI XAI_MODELS["default"]; else the first model the provider lists. Empty when a router lists nothing yet:
     the agent must then name one."""
-    from .builtin_agents import MODEL
     pid = provider_id or default_id(store)
     e = entry(store, pid) if pid else None
     if e is None or e["kind"] == "anthropic":
         return MODEL
-    if os.getenv("TARES_AGENT_MODEL", "").strip() and pid == default_id(store):
+    if _model_env() and pid == default_id(store):
         return MODEL
     models = models_for(e)
     if e["kind"] == "openai":
@@ -512,21 +525,3 @@ def small_model_for(store, provider_id: str | None) -> str:
 
 def _is_xai(e: dict) -> bool:
     return e.get("kind") == "openai_compatible" and "api.x.ai" in (e.get("base_url") or "")
-
-
-def resolve_for_agent(store, agent: dict) -> tuple[Provider | None, str, str | None, str]:
-    """(provider, credential origin, provider id, note) for one agent. The agent's own provider
-    when it names one that is configured; else the cell default, with a note saying why, so a
-    template that names a provider this cell lacks still runs instead of failing (TR-302)."""
-    want = (agent.get("provider") or "").strip()
-    if want:
-        e = entry(store, want)
-        if e is not None and _configured(e):
-            return build(e), e.get("source") or "", want, ""
-        why = ("is not configured" if e is not None else "does not exist")
-    pid = default_id(store)
-    if not pid:
-        return None, "", None, ""
-    e = entry(store, pid)
-    note = f"provider {want!r} {why}; ran on the default ({pid})" if want else ""
-    return build(e), e.get("source") or "", pid, note

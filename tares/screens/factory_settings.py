@@ -1,17 +1,18 @@
 """The factory Settings page (TR-738): GET /api/factory/settings.
 
 One read gives the whole page: the tools the crew works with, how far it may go and what it was
-allowed, the model and budget, the keys, the edition and the links to everything else. Nothing is
+allowed, the default model provider, the keys and the links to everything else. Nothing is
 stored here. Each part reads what the cell already keeps (the crew's settings, the grants
 documents, the connections, the keys) and words it for people, so every string is shown as it is.
 The words of a grant are the person's own and are exempt from the word check; a grant that only
 says "D79 A" carries the question of that desk decision beside it.
 
 A change goes through the routes that exist: PUT /api/crew/settings with the one field changed,
-POST /api/grants, PUT /api/settings/edition. `can_change` is false for a read key; those routes
+POST /api/grants. `can_change` is false for a read key; those routes
 refuse it anyway, and the page dims its controls.
 """
 from __future__ import annotations
+
 
 import json
 import os
@@ -20,21 +21,19 @@ from datetime import datetime, timezone
 
 from fastapi import Body, Request
 
-from .. import edition as edition_mod
 from .. import linear as linear_mod
 from .. import providers as providers_mod
-from .. import builtin_agents
 from .. import factory_tools
 from ..envelope import now_utc
 from ..integrations import resolve
 from ..factory_home import _count, _dt, _how_far, for_caller, plain_ago
 from .factory_docs import ago
+from ..deps import Deps
 
 GRANT_LINE = re.compile(r'^\s*-\s+"(.*)"\s+\((\d{4}-\d{2}-\d{2})\)\s*$')
 DESK_ANSWER = re.compile(r"^(D\d+)(?:\s+\S{1,20})?$")
 MAX_GRANTS = 200
 REPORTING_DAYS = 7
-OTHER = {"factory": "sre", "sre": "factory", "platform": "factory"}
 
 
 def _text(v) -> str:
@@ -74,7 +73,8 @@ def challenger_note(runtime: str, on: bool, required: bool) -> str | None:
             "Turn it off, or keep it for a crew on Claude Code.")
 
 
-def register(app, store, h, ctx):
+def register(app, h: Deps):
+    store = h.store
     def safe(fn, default):
         try:
             return fn()
@@ -99,8 +99,10 @@ def register(app, store, h, ctx):
             if d.get("label") and d["label"] not in questions and d.get("project") not in hidden:
                 questions[d["label"]] = _text(d.get("question"))
         out = []
+        bodies = safe(store.grant_doc_bodies, {}) or {}     # one read for every grants doc (TR-1828)
         for doc_id, project in docs:
-            body = (safe(lambda: store.get_doc(None, doc_id), None) or {}).get("body") or ""
+            body = bodies[doc_id] if doc_id in bodies else (
+                safe(lambda: store.get_doc(None, doc_id), None) or {}).get("body") or ""
             lines = [m for m in (GRANT_LINE.match(x) for x in str(body).splitlines()) if m]
             for i, m in reversed(list(enumerate(lines))):   # newest line of a document first
                 words, day = m.group(1), m.group(2)
@@ -123,20 +125,13 @@ def register(app, store, h, ctx):
             g.pop("_sort", None)
         return out[:MAX_GRANTS], len(out)
 
-    # ── models and budget ────────────────────────────────────────────────────
+    # ── the default model provider (what is spent is on Usage, /api/usage/model) ──
     def models() -> dict:
         listing = safe(lambda: providers_mod.list_providers(store), {}) or {}
         default = next((p for p in listing.get("providers") or []
                         if p.get("id") == listing.get("default") and p.get("configured")), None)
-        spent = ((safe(store.model_usage_summary, {}) or {}).get("total") or {}).get("cost_usd")
-        cap = safe(lambda: builtin_agents.daily_cap(store)[0], None)
-        limit = f"Each agent may start up to {_count(cap, 'time')} a day." if cap else ""
-        if isinstance(spent, (int, float)) and spent >= 0.005:
-            budget = f"${spent:,.2f} spent so far. {limit}".strip()
-        else:
-            budget = f"No budget set. {limit}".strip()
         return {"default_provider": _text(default["name"]) if default else "Not chosen yet",
-                "chosen": default is not None, "budget_text": budget}
+                "chosen": default is not None}
 
     # ── the page ─────────────────────────────────────────────────────────────
     @app.get("/api/factory/settings")
@@ -144,14 +139,13 @@ def register(app, store, h, ctx):
         now = now_utc()
         scopes = getattr(request.state, "scopes", None)
         can_change = scopes is None or "admin" in scopes
-        fx = for_caller(ctx.fx, request)
+        fx = for_caller(h.fx, request)
         s = safe(fx.settings, {}) or {}
         how = _how_far(s)
         builders = s.get("builders_max")
         builders = builders if isinstance(builders, int) and 1 <= builders <= 20 else 3
         pace = safe(fx.pace, {}) or {}
         given, total = grants(now)
-        value, _ = edition_mod.edition(store)
         hidden = h.hidden_ids()   # a private project's keys are not counted for a non-member
         keys = [k for k in safe(store.list_api_keys, []) or []
                 if not k.get("revoked_at") and k.get("project") not in hidden]
@@ -164,7 +158,7 @@ def register(app, store, h, ctx):
         challenger = bool(s.get("challenger"))
         return {
             "can_change": can_change,
-            "morning": safe(ctx.morning.page, None),
+            "morning": safe(h.morning.page, None),
             "tools": factory_tools.tools(store, now, h.hidden_ids()),
             "crew": {
                 "how_far": {"value": how["autonomy"], "releases": how["releases"],
@@ -180,20 +174,11 @@ def register(app, store, h, ctx):
                 "pace_text": pace_text(pace),
                 "grants": given, "grants_total": total,
             },
-            "models": safe(models, {"default_provider": "Not chosen yet", "chosen": False,
-                                    "budget_text": "No budget set."}),
+            "models": safe(models, {"default_provider": "Not chosen yet", "chosen": False}),
             "people": {"keys": {"count": len(keys),
                                 "text": ("No access keys yet" if not keys
                                          else _count(len(keys), "access key"))},
                        "cloud_team_href": team or None},
-            "edition": {"value": value, "label": edition_mod.NAMES[value],
-                        "can_switch": can_change,
-                        "options": [{"value": e, "label": edition_mod.NAMES[e]}
-                                    for e in edition_mod.EDITIONS if e != value],
-                        "other": {"value": OTHER[value],
-                                  "label": edition_mod.NAMES[OTHER[value]]},
-                        "note": ("Switching changes the screens, not your data. What only the "
-                                 "other edition shows stays reachable under Settings, Advanced.")},
         }
 
     # ── Morning status (TR-825): an admin's, like every other change here ────
@@ -203,7 +188,7 @@ def register(app, store, h, ctx):
         here. 400 with what is wrong when the time, the zone or the destinations do not hold."""
         h.require_admin(request)
         try:
-            return ctx.morning.save(body)
+            return h.morning.save(body)
         except ValueError as e:
             h.err(e)
 
@@ -212,6 +197,6 @@ def register(app, store, h, ctx):
         """One report now, on the saved settings; today's scheduled one still goes."""
         h.require_admin(request)
         try:
-            return await ctx.morning.send_now()
+            return await h.morning.send_now()
         except ValueError as e:
             h.err(e)

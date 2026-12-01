@@ -23,3 +23,16 @@ targetRules = ["generic-api-key"]
 paths = [
   '''(^|/)ui/paper/VENDORED\.json$''',
 ]
+
+# scripts/tests/fixtures holds the migration test's made-up 1.61.0 cell (TR-1821): its API key secret is
+# the fixed test value tares-fixture-api-secret-0001, which generic-api-key reads as a key. Only that
+# rule, only that value, only under that folder, so a real token placed there still fails CI.
+[[allowlists]]
+description = "the migration test fixture's made-up API secret"
+targetRules = ["generic-api-key"]
+paths = [
+  '''(^|/)scripts/tests/fixtures/''',
+]
+regexes = [
+  '''tares-fixture-api-secret-\d+''',
+]

@@ -13,8 +13,9 @@ until the lead adds the person (or they hold a ticket of the project once it is 
 make them a member of a project later made private either; the row stays and counts again if the
 project goes back to team.
 
-`GET /api/factory/projects/{uid}` says in `people` which of the two the console shows: `can_join`
-(a team project this caller is not on and may join) or `ask_lead` (a private one they are not on).
+`GET /api/factory/projects/{uid}/people` (the People and access tab's own read, TR-1843) says in
+`people` which of the two the console shows: `can_join` (a team project this caller is not on and may
+join) or `ask_lead` (a private one they are not on). The Overview's answer carries `can_join` too.
 
 In process, no ports: the licence is stored through PUT /api/licence.
 
@@ -32,7 +33,7 @@ import licensed   # scrubs the machine's TARES_* settings and puts the repo and 
 licensed.install_test_root()
 
 _TMP = tempfile.mkdtemp(prefix="tares-project-self-join-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-project-self-join"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -45,6 +46,7 @@ from sqlalchemy import select
 
 from tares.session_store.tables import project_members as members_t
 from tares.store import Store
+from tares import factory_home
 
 # under the Postgres harness the data file's connection and the session store are one schema, so
 # there is no second project_members table to look at
@@ -69,7 +71,7 @@ def own_folder(name):
     """A database path in a folder of its own: the session store is a file beside it, so two cells in
     one folder would share their people, keys and members."""
     os.makedirs(os.path.join(_TMP, name))
-    return os.path.join(_TMP, name, "api.duckdb")
+    return os.path.join(_TMP, name, "api")
 
 
 async def licensed_cell():
@@ -114,13 +116,16 @@ async def licensed_cell():
                 return r.text[:200]
 
         async def flags(who, uid):
-            r = await call(who, "GET", f"/api/factory/projects/{uid}")
+            r = await call(who, "GET", f"/api/factory/projects/{uid}/people")
             assert r.status_code == 200, (who, r.status_code, r.text[:200])
             p = r.json()["people"]
+            ov = (await call(who, "GET", f"/api/factory/projects/{uid}")).json()
+            assert ov["can_join"] == p["can_join"], (who, ov["can_join"], p["can_join"])   # the Overview's Join
             return p["can_join"], p["ask_lead"]
 
-        async def home_members(who, uid):
-            r = await call(who, "GET", "/api/home?projects=team")
+        async def listed_members(who, uid):
+            """The members the Projects list names for the project (Home lists no project, TR-1831)."""
+            r = await call(who, "GET", "/api/factory/projects")
             assert r.status_code == 200, (who, r.status_code, r.text[:200])
             return [m["id"] for p in r.json()["projects"] if p.get("id") == uid for m in p["members"]]
 
@@ -131,19 +136,6 @@ async def licensed_cell():
             with store.sessions_db.read() as conn:
                 return [tuple(r) for r in conn.execute(select(members_t.c.person_id, members_t.c.reason)
                         .where(members_t.c.project == uid).order_by(members_t.c.person_id))]
-
-        stale = (team, ids["reader"], "manual")
-        if not HARNESS:
-            # a cell from before the move still has DuckDB's table, which nothing may read or write
-            store.sc.execute("CREATE TABLE project_members (project VARCHAR, person_id VARCHAR, "
-                             "added_by VARCHAR, added_at TIMESTAMP, reason VARCHAR, "
-                             "PRIMARY KEY (project, person_id))")
-            store.sc.execute("INSERT INTO project_members (project, person_id, reason) VALUES (?, ?, ?)",
-                             list(stale))
-
-        def left_behind():
-            return [tuple(r) for r in store.sc.execute(
-                "SELECT project, person_id, reason FROM project_members").fetchall()]
 
         print("== a team project ==")
         ck("someone not on it is offered to join", await flags("kim", team) == (True, False),
@@ -176,13 +168,13 @@ async def licensed_cell():
         ck("nobody was added by any of those", rows(team) == [], str(rows(team)))
 
         print("== a member joins a team project ==")
-        before = await home_members("kim", team)   # Home keeps this answer for a few seconds
-        ck("Home lists nobody beside the lead yet", before == [], str(before))
+        before = await listed_members("kim", team)
+        ck("Projects lists nobody beside the lead yet", before == [], str(before))
         r = await call("kim", "POST", join)
         ck("join answers 200 with the project", r.status_code == 200 and r.json().get("id") == team,
            f"{r.status_code} {r.text[:200]}")
-        after = await home_members("kim", team)
-        ck("and their next read of Home lists them", after == [ids["kim"]], str(after))
+        after = await listed_members("kim", team)
+        ck("and their next read of Projects lists them", after == [ids["kim"]], str(after))
         ck("the project answer lists them", ids["kim"] in [m["id"] for m in r.json().get("members", [])],
            str(r.json().get("members")))
         first = rows(team)
@@ -191,12 +183,10 @@ async def licensed_cell():
         ck("and are offered nothing now", await flags("kim", team) == (False, False))
         ck("the row is in the session store's table", landed(team) == [(ids["kim"], "self")],
            str(landed(team)))
-        if not HARNESS:
-            ck("the table left in the data file is not written", left_behind() == [stale], str(left_behind()))
-            ck("nor read: a person only in it is not on the project",
-               not store.is_project_member(team, ids["reader"])
-               and store.members_by_project([team])[team][0]["person_id"] == ids["kim"]
-               and len(store.members_by_project([team])[team]) == 1, str(rows(team)))
+        ck("a person who is not a member is not on the project",
+           not store.is_project_member(team, ids["reader"])
+           and store.members_by_project([team])[team][0]["person_id"] == ids["kim"]
+           and len(store.members_by_project([team])[team]) == 1, str(rows(team)))
         r = await call("kim", "POST", join)
         ck("joining again answers 200", r.status_code == 200, f"{r.status_code} {r.text[:200]}")
         ck("and changes nothing", rows(team) == first, str(rows(team)))
@@ -236,7 +226,7 @@ async def licensed_cell():
             return {m["person_id"]: (m["reason"], m["added_by"]) for m in store.list_project_members(uid)}
 
         async def page(who, uid):
-            r = await call(who, "GET", f"/api/factory/projects/{uid}")
+            r = await call(who, "GET", f"/api/factory/projects/{uid}/people")
             assert r.status_code == 200, (who, r.status_code, r.text[:200])
             return r.json()
 
@@ -269,8 +259,10 @@ async def licensed_cell():
         ck("their station gets no value either", r.status_code == 403 and VALUE not in r.text,
            f"{r.status_code} {r.text[:200]}")
         d = await page("ana", comet)
-        ck("the page has no secrets for them", d.get("secrets") is None and "CELL_KEY" not in str(d),
-           str(d.get("secrets")))
+        sec = await call("ana", "GET", base)
+        ck("the page has no secrets for them: the tab's secrets read is refused (TR-1843)",
+           sec.status_code == 403 and "CELL_KEY" not in str(d) and "CELL_KEY" not in sec.text,
+           f"{sec.status_code} {sec.text[:200]}")
         ck("and marks them as joined", await joined_mark(comet, ids["ana"]) == [True])
         r = await call("ana", "POST", f"/api/projects/{comet}/tickets",
                        {"title": "Mine", "assignee": ids["ana"]})
@@ -294,10 +286,10 @@ async def licensed_cell():
         r = await call("ana", "DELETE", f"{base}/SECOND_KEY")
         ck("and delete one", r.status_code == 200 and [n for n, _ in stored()] == ["CELL_KEY"],
            f"{r.status_code} {r.text[:200]}")
-        d = await page("ana", comet)
+        sec = await call("ana", "GET", base)
         ck("the page has them, and no joined mark",
-           d.get("secrets") is not None and await joined_mark(comet, ids["ana"]) == [False],
-           str(d.get("secrets")))
+           sec.status_code == 200 and [x["name"] for x in sec.json()["secrets"]] == ["CELL_KEY"]
+           and await joined_mark(comet, ids["ana"]) == [False], f"{sec.status_code} {sec.text[:200]}")
         was = reasons(comet)
         r = await call("ana", "POST", f"/api/projects/{comet}/join")
         ck("joining once added changes nothing", r.status_code == 200 and reasons(comet) == was,
@@ -321,6 +313,7 @@ async def licensed_cell():
         async def outsider(label):
             for what, path in (("the project", f"/api/projects/{comet}"),
                                ("its page", f"/api/factory/projects/{comet}"),
+                               ("its people", f"/api/factory/projects/{comet}/people"),
                                ("its tickets", f"/api/projects/{comet}/tickets"),
                                ("its secrets", base)):
                 r = await call("kim_admin", "GET", path)
@@ -411,9 +404,6 @@ async def licensed_cell():
         print("== a joiner's project step ==")
         r = await call("root", "PUT", "/api/crew/settings", {"autonomy": "L3-review"})
         assert r.status_code == 200, r.text
-        r = await call("root", "POST", "/api/sources", {
-            "name": "claude_code", "connector": "claude_code", "poll": "10s", "config": {"push": True}})
-        assert r.status_code < 300, r.text
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
         lines = "".join(json.dumps(
             {"type": "session_station", "sessionId": f"s-lee-{role}", "cwd": "/w/crew", "timestamp": now,
@@ -429,8 +419,6 @@ async def licensed_cell():
             assert r.status_code == 200, (r.status_code, r.text[:200])
             return {s["key"]: s["done"] for s in r.json()["start"]["steps"]}.get("project")
 
-        from tares import factory_home
-        factory_home.clear_cache()
         first_read = await project_step()   # Home keeps this answer for a few seconds
         ck("someone joining a factory, on no project: the step is open", first_read is False,
            str(first_read))
@@ -461,7 +449,7 @@ async def open_cell():
     project page of a private project someone is not on can be read."""
     from tares import daemon
     daemon.AUTH_TOKEN = ""
-    daemon.DB_PATH = own_folder("open")
+    daemon.DATA_DIR = own_folder("open")
     app = daemon.make_app()
 
     async def call(method, path, body=None):
@@ -484,8 +472,10 @@ async def open_cell():
         store.remove_project_member(uid, "local")   # the one who handed it over stays on it
 
         async def flags():
-            r = await call("GET", f"/api/factory/projects/{uid}")
+            r = await call("GET", f"/api/factory/projects/{uid}/people")
             assert r.status_code == 200, (r.status_code, r.text[:200])
+            ov = (await call("GET", f"/api/factory/projects/{uid}")).json()
+            assert ov["can_join"] == r.json()["people"]["can_join"], (ov["can_join"], r.json()["people"])
             return r.json()["people"]["can_join"], r.json()["people"]["ask_lead"]
 
         print("== auth off ==")
@@ -499,13 +489,12 @@ async def open_cell():
         r = await call("POST", f"/api/projects/{uid}/join")
         ck("the person `local` joins a team project", r.status_code == 200
            and store.is_project_member(uid, "local"), f"{r.status_code} {r.text[:200]}")
-        block = (await call("GET", f"/api/factory/projects/{uid}")).json()
+        block = (await call("GET", f"/api/factory/projects/{uid}/people")).json()
         mine = [m for m in block["people"]["members"] if m["id"] == "local"]
         ck("the page does not mark `local` as waiting for the lead", len(mine) == 1
            and "joined" not in mine[0], str(block["people"]["members"]))
-        ck("`local` has the project's secrets", block["secrets"] is not None
-           and (await call("GET", f"/api/projects/{uid}/secrets")).status_code == 200,
-           str(block["secrets"]))
+        sec = await call("GET", f"/api/projects/{uid}/secrets")
+        ck("`local` has the project's secrets", sec.status_code == 200, f"{sec.status_code} {sec.text[:200]}")
 
 
 async def single_cell():
@@ -513,7 +502,7 @@ async def single_cell():
     project's secrets however they came to be on it, so the page doesn't mark them as waiting."""
     from tares import daemon
     daemon.AUTH_TOKEN = TOKEN
-    daemon.DB_PATH = own_folder("single")
+    daemon.DATA_DIR = own_folder("single")
     app = daemon.make_app()
     root = {"Authorization": f"Bearer {TOKEN}"}
 
@@ -538,7 +527,7 @@ async def single_cell():
            and app.state.store.is_project_member(uid, "local"), f"{r.status_code} {r.text[:200]}")
         r = await call(mine, "GET", f"/api/projects/{uid}/secrets")
         ck("and has its secrets with that key", r.status_code == 200, f"{r.status_code} {r.text[:200]}")
-        people = (await call(mine, "GET", f"/api/factory/projects/{uid}")).json()["people"]
+        people = (await call(mine, "GET", f"/api/factory/projects/{uid}/people")).json()["people"]
         row = [m for m in people["members"] if m["id"] == "local"]
         ck("and the page does not mark them as waiting for the lead",
            len(row) == 1 and "joined" not in row[0], str(people["members"]))

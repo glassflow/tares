@@ -2,7 +2,7 @@
 
 One read: the tools (connected or not, worded), the crew's settings as the page shows them, the
 grants with their words, dates and, for a desk answer like "D1 A", the decision's question, the
-model and budget, the keys, the edition, the links under Advanced; a read key is refused the page (403), an
+default model provider, the keys; a read key is refused the page (403), an
 admin key still gets it; changes go through the routes that exist and read back; no forbidden word in
 anything but a person's own grant words.
 
@@ -19,7 +19,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 _TMP = tempfile.mkdtemp(prefix="tares-factory-settings-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-settings"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -115,18 +115,12 @@ async def main():
                and c["challenger"] is False and c["pace"] is False
                and c["pace_text"].startswith("Pacing is off."), c)
             ck("no grants", c["grants"] == [] and c["grants_total"] == 0, c["grants"])
-            ck("a model not chosen yet and no budget",
-               a["models"]["default_provider"] == "Not chosen yet" and a["models"]["chosen"] is False
-               and a["models"]["budget_text"].startswith("No budget set."), a["models"])
+            ck("a model not chosen yet, and no budget line: spend is on Usage (TR-1823)",
+               a["models"] == {"default_provider": "Not chosen yet", "chosen": False}, a["models"])
             ck("no access keys yet, no cloud team link",
                a["people"]["keys"]["text"] == "No access keys yet" and a["people"]["keys"]["count"] == 0
                and a["people"]["cloud_team_href"] is None, a["people"])
-            e = a["edition"]
-            ck("the edition: factory, can be switched, the other ones offered, with the note",
-               e["value"] == "factory" and e["label"] == "Software Factory" and e["can_switch"] is True
-               and [o["value"] for o in e["options"]] == ["sre", "platform"]
-               and e["other"] == {"value": "sre", "label": "AI SRE"}
-               and e["note"].startswith("Switching changes the screens, not your data."), e)
+            ck("no edition block: Settings has no Edition item (TR-1823)", "edition" not in a, list(a))
 
             print("== changes go through the routes that exist ==")
             r = await cx.put("/api/crew/settings", json={"builders_max": 4})
@@ -194,8 +188,6 @@ async def main():
             t = (await cx.get("/api/factory/settings")).json()["tools"]
             ck("GitHub connected with a token says as whom",
                t[0]["connected"] is True and t[0]["detail"] == "Connected as example-org", t[0])
-            r = await cx.post("/api/sources", json={"name": "claude-code", "type": "ingest",
-                                                    "connector": "claude_code", "config": {}})
             ts = datetime.now(timezone.utc) - timedelta(minutes=2)
             await cx.post("/ingest/claude_code", headers={"Content-Type": "application/x-ndjson"},
                           content=json.dumps({"type": "user", "sessionId": "s1", "cwd": "/w",
@@ -207,16 +199,17 @@ async def main():
                cc["connected"] is True and cc["detail"].startswith("Reporting: last session "), cc)
             clean("the tools", t)
 
-            print("== keys, models, edition ==")
+            print("== keys, models ==")
             k = (await cx.post("/api/keys", json={"name": "reader", "scopes": ["read"]})).json()
             await cx.post("/api/keys", json={"name": "writer", "scopes": ["ingest"]})
             a = (await cx.get("/api/factory/settings")).json()
             ck("keys are counted", a["people"]["keys"] == {"count": 2, "text": "2 access keys"}, a["people"])
+            ck("each tool's place is its section of Integrations (TR-1823)",
+               [t["href"] for t in a["tools"]] == ["/integrations?step=github", "/integrations?step=tickets",
+                                                    "/integrations?step=notifications", "/integrations?step=runtime"],
+               [t["href"] for t in a["tools"]])
             r = await cx.put("/api/settings/edition", json={"edition": "sre"})
-            a = (await cx.get("/api/factory/settings")).json()
-            ck("the edition follows a switch", r.status_code == 200 and a["edition"]["value"] == "sre"
-               and a["edition"]["label"] == "AI SRE" and a["edition"]["other"]["value"] == "factory", a["edition"])
-            await cx.put("/api/settings/edition", json={"edition": "factory"})
+            ck("the edition switch is gone", r.status_code in (404, 405), r.status_code)
             clean("the whole page", a)
 
             print("== a factory whose crews start on Codex (TR-1853) ==")
@@ -269,8 +262,6 @@ async def main():
                 ck("and gets nothing of it", "tools" not in r.text and "people" not in r.text, r.text[:200])
                 ck("its writes are refused",
                    (await rx.put("/api/crew/settings", json={"builders_max": 5})).status_code == 403)
-                ck("including the edition",
-                   (await rx.put("/api/settings/edition", json={"edition": "sre"})).status_code == 403)
             async with mk(adm["secret"]) as ax:
                 r = await ax.get("/api/factory/settings")
                 ck("an admin key still gets the page and may change it",

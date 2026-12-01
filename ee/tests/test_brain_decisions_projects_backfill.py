@@ -31,7 +31,7 @@ licensed.install_test_root()
 
 TMP = tempfile.mkdtemp(prefix="tares-brain-backfill-")
 ROOT = "root-token-" + "brain-backfill"
-os.environ["TARES_DB"] = os.path.join(TMP, "t.duckdb")
+os.environ["TARES_HOME"] = os.path.join(TMP, "t")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
 os.environ["TARES_AUTH_TOKEN"] = ROOT
@@ -126,7 +126,7 @@ async def main():
         ck("the real loop is running", dec is not None and dec.task is not None and not dec.task.done())
 
         def project(pid, repos, scope="team"):
-            store.create_project(pid, "factory", "Name of " + pid, {})
+            store.create_project(pid, "Name of " + pid)
             store.set_handover(pid, [{"path": "/work/" + r.split("/")[-1], "name": r} for r in repos], None, "t", now_utc())
             if scope != "team":
                 store.set_project_scope(pid, scope)
