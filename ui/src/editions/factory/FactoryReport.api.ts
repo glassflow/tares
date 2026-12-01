@@ -165,7 +165,7 @@ export interface OutsideCommit {
 
 /** `sections.outside_queue` (tares/main_commits.py `report`). `rows` are the newest of the `total`
  *  commits; the CSV of all of them is its own request, `outsideQueueCsv`. */
-export interface OutsideData { repos: OutsideRepo[]; total: number; rows: OutsideCommit[] }
+export interface OutsideData { repos: OutsideRepo[]; total: number; rows: OutsideCommit[]; csv_limit: number }
 
 /** A decision a person made. `name` is its project's, `answer` the choice picked, else their words,
  *  `tickets` the labels it was recorded with. */

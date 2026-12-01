@@ -40,7 +40,8 @@ HORIZON = timedelta(weeks=26)   # how far back a repository's first read goes
 PAGE_CAP = 50                   # the pages of 100 commits one read of a repository may take
 EVERY = 900                     # seconds between two passes
 FIRST_AFTER = 60                # and from the daemon's start to the first
-LISTED = 100                    # the Report lists this many, newest first; the CSV has all
+LISTED = 100                    # the Report lists this many, newest first
+CSV_CAP = 10_000                # the CSV holds this many, newest first; past it, a last line says so
 KINDS = ("queue", "pr", "push")
 SAMPLE_SETTING = "report_demo_seed"     # the demo seed's marker: how far it got, and its projects
 KIND_WORDS = {"pr": "Pull request merged outside the queue", "push": "Direct push"}
@@ -482,14 +483,15 @@ def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date]) -
             **{k: sum(counts[key, w, k] for w in seen) if seen else None for k in KINDS},
             "weeks": by_week})
     total = sum(n for (_, _, kind), n in counts.items() if kind != "queue")
-    return {"repos": repos, "total": total, "rows": rows}
+    return {"repos": repos, "total": total, "rows": rows, "csv_limit": CSV_CAP}
 
 
 def csv_text(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
-             cell: Callable) -> str:
-    """Every commit of kind pr or push that `report` counts for the same arguments, newest first,
-    as CSV, each value through `cell`. Two statements however many there are: the lists of the
-    projects, and the commits."""
+             cell: Callable, cap: int = CSV_CAP) -> str:
+    """The commits of kind pr or push that `report` counts for the same arguments, newest first,
+    as CSV, each value through `cell`: at most `cap`, cut in the statement (it asks for one more, to
+    know there are more), and when there are more a last line says the file stops there. Two
+    statements however many there are: the lists of the projects, and the commits."""
     listed = _listed(store.handovers_by_project(ids))
     keys = sorted(listed)
     out = io.StringIO()
@@ -502,10 +504,12 @@ def csv_text(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
             commits = conn.execute(
                 select(c.c.repo, c.c.sha, c.c.at, c.c.author, c.c.subject, c.c.pr, c.c.kind)
                 .select_from(shown).where(*wanted, c.c.kind != "queue")
-                .order_by(c.c.at.desc(), c.c.repo, c.c.sha)).mappings()
-            for x in commits:
+                .order_by(c.c.at.desc(), c.c.repo, c.c.sha).limit(cap + 1)).mappings().all()
+            for x in commits[:cap]:
                 write([cell(v) for v in (
                     x["at"].isoformat(), listed[x["repo"]][0], x["sha"],
                     x["author"] or "not recorded", x["subject"], KIND_WORDS[x["kind"]],
                     x["pr"] or "none")])
+            if len(commits) > cap:
+                write([f"truncated: the newest {cap} commits are in this file, choose a shorter range for the rest"])
     return out.getvalue()

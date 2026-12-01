@@ -44,7 +44,7 @@ os.environ.update({"TARES_HOME": os.path.join(HOME, "import"),
 
 import httpx
 
-from tares import daemon, merge_ledger, merge_queue, report
+from tares import daemon, main_commits, merge_ledger, merge_queue, report
 from tares import factory as factory_mod
 from session_helpers import seed_station, seed_usage
 from sqlalchemy import update
@@ -230,7 +230,7 @@ async def scopes():
                "Reviewed commit,Merged commit,Review rounds,Approver"], merges)
         outside = built.get("outside_queue") or {}
         ck("with no repository: none listed and no commit outside the queue, and no file in the page",
-           outside == {"repos": [], "total": 0, "rows": []}, outside)
+           outside == {"repos": [], "total": 0, "rows": [], "csv_limit": main_commits.CSV_CAP}, outside)
         r = await csv_get(root)
         ck("whose file, asked for on its own, is the header alone",
            r.status_code == 200 and r.headers["content-type"].startswith("text/csv")

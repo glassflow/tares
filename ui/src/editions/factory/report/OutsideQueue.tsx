@@ -145,7 +145,7 @@ export function OutsideQueue({ data }: { data: ReportData }) {
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <p className={NOTE} data-testid="outside-shown">
                   {d.total > d.rows.length
-                    ? `Showing the newest ${formatCount(d.rows.length)} of ${formatCount(d.total)} commits. The CSV holds all of them.`
+                    ? `Showing the newest ${formatCount(d.rows.length)} of ${formatCount(d.total)} commits. The CSV holds ${d.total > d.csv_limit ? `the newest ${formatCount(d.csv_limit)}` : "all of them"}.`
                     : `${formatCount(d.total)} ${d.total === 1 ? "commit" : "commits"} outside the merge queue in these weeks, newest first.`}
                 </p>
                 <Button variant="secondary" data-testid="outside-csv" disabled={saving} onClick={save}>

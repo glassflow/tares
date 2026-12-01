@@ -1234,6 +1234,17 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          `${await line("example-org/web", "[data-error]")} / ${await total()}`);
       eq("outside: when there are more than the page lists, it says so", await said_("outside-shown"),
          "Showing the newest 3 of 1,234 commits. The CSV holds all of them.");
+      await page.unroute(/\/api\/factory\/report\?/);
+      await page.route(/\/api\/factory\/report\?/, async (r) => {
+        const res = await r.fetch();
+        const body = await res.json();
+        const d = body.sections.outside_queue;
+        if (d) { d.total = 12345; d.csv_limit = 10000; d.rows = d.rows.map((c) => ({ ...c, url: null })); }
+        await r.fulfill({ response: res, json: body });
+      });
+      await view("/report?range=4w");
+      eq("outside: past what the CSV holds, it says the CSV has the newest of them", await said_("outside-shown"),
+         "Showing the newest 3 of 12,345 commits. The CSV holds the newest 10,000.");
       eq("outside: a commit with no known address is not a link",
          [await commits.locator("[data-sha] a").count(), (await column("[data-sha]"))[0]], [0, "ccc0001"]);
       await ctx.close();

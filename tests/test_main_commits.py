@@ -637,8 +637,20 @@ def report_read():
        got["total"] == 153 and len(got["rows"]) == 100 and len(listing) == 1,
        (got["total"], len(got["rows"]), len(listing)))
     text = main_commits.csv_text(s, mine, ["uc_a"], weeks, report._csv_cell)
-    ck("and the CSV has every one",
-       len(list(csv.reader(io.StringIO(text)))) == 154, len(text.splitlines()))
+    ck("and the CSV has every one while they fit its cap",
+       len(list(csv.reader(io.StringIO(text)))) == 154 and got["csv_limit"] == main_commits.CSV_CAP,
+       len(text.splitlines()))
+    with statements(s, "SELECT") as asked:
+        text = main_commits.csv_text(s, mine, ["uc_a"], weeks, report._csv_cell, cap=120)
+    rows = list(csv.reader(io.StringIO(text)))
+    cut = [q for q in asked if "main_commits" in q and "LIMIT" in q]
+    ck("past its cap the CSV is cut in the statement, the newest first, and its last line says so",
+       len(cut) == 1 and len(rows) == 1 + 120 + 1 and rows[-1][0].startswith("truncated: the newest 120")
+       and len(rows[-1]) == 1 and rows[1][2] == got["rows"][0]["sha"], (len(cut), len(rows), rows[-1]))
+    exact = list(csv.reader(io.StringIO(main_commits.csv_text(
+        s, mine, ["uc_a"], weeks, report._csv_cell, cap=153))))
+    ck("a file of exactly the cap says nothing of truncation",
+       len(exact) == 154 and not exact[-1][0].startswith("truncated"), len(exact))
 
     # the reads have failed since the second week: what came after is not known to be empty
     with s.sessions_db.begin() as conn:
