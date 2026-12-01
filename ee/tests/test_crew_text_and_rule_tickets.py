@@ -156,7 +156,7 @@ async def check_offers(app, world, when, wanted, ids):
         for name, path, params, key in (
                 ("the open offers", "/api/rule-proposals", {}, "proposals"),
                 ("the offers of every state", "/api/rule-proposals", {"state": ""}, "proposals"),
-                ("the Crew page", "/api/factory/crew", {}, "rule_proposals")):
+                ("the Crew page's Rules tab", "/api/factory/crew/rules", {}, "rule_proposals")):
             r = await reads.get(app, world, who, path, **params)
             if r.status_code != 200:
                 ck("rules", f"{at}: {name} refuses this key and names no ticket",

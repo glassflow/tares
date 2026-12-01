@@ -61,7 +61,10 @@ async def main():
         return r.json()
 
     async def page(who):
-        return await send(who, "GET", "/api/factory/crew")
+        # every crew, each opened, as the page shows them (TR-1856): the builders of all of them
+        tab = await send(who, "GET", "/api/factory/crew?person=all")
+        opened = [await send(who, "GET", f"/api/factory/crew/{c['id']}") for c in tab["crews"]]
+        return {**tab, "opened": opened, "builders": [g for o in opened for g in o["builders"]]}
 
     async with app.router.lifespan_context(app):
         for who in ("alex", "kim"):

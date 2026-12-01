@@ -361,8 +361,8 @@ async def main():
            "Merging after review is fine" in txt and "Deploy to staging without asking" in txt, txt)
         async with mk() as cx:
             crew = (await cx.get("/api/crew")).json()
-        ck("the crew page carries settings and grants",
-           crew["settings"]["release_profile"] == "kind" and "Merging after review" in crew["grants"], crew["settings"])
+        ck("the crew page carries the settings, and no grants text (TR-1860: GET /api/grants has the rows)",
+           crew["settings"]["release_profile"] == "kind" and "grants" not in crew, crew["settings"])
 
         print("== the hand-over ==")
         out = await mf.hand_over(project="Shop", repo="/w/shop")
