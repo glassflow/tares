@@ -230,10 +230,19 @@ export function FactorySettingsView({ page, tab, problem, onCrew, onGrant, onMor
                         className="size-8 border-0 bg-transparent p-0 text-lg text-foreground cursor-pointer disabled:cursor-not-allowed">+</button>
               </div>
             </Row>
-            <Row title="Second check" data-testid="row-challenger"
-                 text={crew.challenger ? "A second model checks every commit before the review. Findings land on the ticket." : "Off. Only the reviewer checks a pull request."}>
-              <Toggle label="Second check" on={crew.challenger} disabled={dim} testid="toggle-challenger" onChange={(v) => void onCrew({ challenger: v })} />
-            </Row>
+            {crew.runtime !== "codex" ? (
+              <Row title="Second check" data-testid="row-challenger"
+                   text={crew.challenger ? "A second model checks every commit before the review. Findings land on the ticket." : "Off. Only the reviewer checks a pull request."}>
+                <Toggle label="Second check" on={crew.challenger} disabled={dim} testid="toggle-challenger" onChange={(v) => void onCrew({ challenger: v })} />
+              </Row>
+            ) : crew.challenger_note && (
+              // A Codex crew has no second check (TR-1853): not offered, and said when a setting turns it on
+              <Row title="Second check" data-testid="row-challenger" data-codex="true" text={crew.challenger_note}>
+                {!crew.challenger_required && (
+                  <Toggle label="Second check" on={crew.challenger} disabled={dim} testid="toggle-challenger" onChange={(v) => void onCrew({ challenger: v })} />
+                )}
+              </Row>
+            )}
             <Row title="Pacing" text={crew.pace_text} data-testid="row-pace">
               <Toggle label="Pacing" on={crew.pace} disabled={dim} testid="toggle-pace" onChange={(v) => void onCrew({ pace: v })} />
             </Row>
