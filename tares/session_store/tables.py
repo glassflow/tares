@@ -1255,7 +1255,7 @@ brain_calls = Table(
 standup_sends = Table(
     "standup_sends", metadata,
     Column("id", Text, primary_key=True),
-    Column("sent_at", UTCDateTime),
+    Column("sent_at", UTCDateTime, nullable=False),
     Column("trigger", Text),
     Column("person_id", Text),
     Column("since", UTCDateTime),

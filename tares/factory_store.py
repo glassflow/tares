@@ -3168,7 +3168,9 @@ class FactoryStore:
     # ── every morning status that went out (TR-1858) ──────────────────────────
     def add_standup_send(self, row: dict) -> None:
         """Keep one send: {id, sent_at, trigger, person_id, since, until, slack_channel, email_to,
-        failures, text, reason}. No row is changed or deleted afterwards."""
+        failures, text, reason}. No row is changed or deleted afterwards. ValueError without `sent_at`."""
+        if row.get("sent_at") is None:
+            raise ValueError("a standup sent needs the time it went")
         t = standup_sends_table
         with self._swrite, self.sessions_db.begin() as conn:
             conn.execute(insert(t).values(
