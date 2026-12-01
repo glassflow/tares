@@ -3954,7 +3954,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         rows = repo_rows(uid, ho.get("repos") or [])
         return {"repos": [r for r in rows if r["path"] or r["name"]]}
 
-    paragraphs = report_week.Paragraphs(store, h.record_model_usage)
+    # looked up when a model call is recorded, so a Deps without it (a test's) still registers
+    paragraphs = report_week.Paragraphs(store, lambda *a, **kw: h.record_model_usage(*a, **kw))
 
     def report_page(request: Request, scope: str, from_: str | None, to: str | None,
                     paragraph) -> dict:
