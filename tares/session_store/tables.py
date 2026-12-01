@@ -474,6 +474,8 @@ Index("project_members_person_id", project_members.c.person_id)
 
 # Projects (store.py create_project, TR-1610). `linear` and `github_issues` are JSON the Store
 # parses, so they are `JSONText`. `kind` is `software_factory` for a project the factory works in.
+# `budget_usd` is the monthly budget (budget.py), NULL for none; `budget_asked_month` ("YYYY-MM")
+# and `budget_desk_item` record the desk question the budget raised, so it is asked once.
 projects = Table(
     "projects", metadata,
     Column("id", Text, primary_key=True),
@@ -488,6 +490,9 @@ projects = Table(
     Column("lead_person_id", Text),
     Column("scope", Text),
     Column("icon", Text),
+    Column("budget_usd", Double),
+    Column("budget_asked_month", Text),
+    Column("budget_desk_item", Text),
 )
 
 # The docs a project includes (store.py use_doc, remove_doc): a doc of the cell (`docs.id`) can be

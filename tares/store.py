@@ -12,6 +12,7 @@ from collections.abc import Mapping
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -474,13 +475,14 @@ class Store(FactoryStore, ClaudeUsageStore):
     def _project_row(r) -> dict:
         return {"id": r["id"], "name": r["name"], "status": r["status"], "created_at": r["created_at"],
                 "updated_at": r["updated_at"], "goal": r["goal"], "kind": r["kind"],
-                "lead_person_id": r["lead_person_id"], "scope": r["scope"] or "team", "icon": r["icon"]}
+                "lead_person_id": r["lead_person_id"], "scope": r["scope"] or "team", "icon": r["icon"],
+                "budget_usd": r["budget_usd"]}
 
     @staticmethod
     def _project_cols():
         t = projects_table
         return (t.c.id, t.c.name, t.c.status, t.c.created_at, t.c.updated_at, t.c.goal, t.c.kind,
-                t.c.lead_person_id, t.c.scope, t.c.icon)
+                t.c.lead_person_id, t.c.scope, t.c.icon, t.c.budget_usd)
 
     def _projects(self) -> list[dict]:
         """Every project's row, oldest first, from the request's `projects` set."""
@@ -591,6 +593,23 @@ class Store(FactoryStore, ClaudeUsageStore):
         with self._swrite, self.sessions_db.begin() as conn:
             conn.execute(update(projects_table).where(projects_table.c.id == uid).values(
                 icon=icon or None))
+
+    def set_project_budget(self, uid: str, budget_usd: float | None) -> None:
+        """Set a project's monthly budget in dollars (budget.py), or clear it with None. A budget
+        is a finite number above 0. Not `updated_at`, as for the icon."""
+        if budget_usd is not None:
+            wrong = ValueError("a budget is a number of dollars above 0, or null to clear it")
+            if isinstance(budget_usd, bool) or not isinstance(budget_usd, (int, float)):
+                raise wrong
+            try:
+                budget_usd = float(budget_usd)
+            except OverflowError:   # a whole number too long for a float
+                raise wrong from None
+            if not (math.isfinite(budget_usd) and budget_usd > 0):
+                raise wrong
+        with self._swrite, self.sessions_db.begin() as conn:
+            conn.execute(update(projects_table).where(projects_table.c.id == uid).values(
+                budget_usd=budget_usd))
 
     def set_project_scope(self, uid: str, scope: str) -> None:
         if scope not in ("team", "private"):

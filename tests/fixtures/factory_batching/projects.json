@@ -1,6 +1,7 @@
 {
  "projects": [
   {
+   "budget_usd": null,
    "default": false,
    "goal": null,
    "icon": null,
@@ -26,6 +27,7 @@
    "status": "active"
   },
   {
+   "budget_usd": null,
    "default": false,
    "goal": null,
    "icon": null,
@@ -51,6 +53,7 @@
    "status": "active"
   },
   {
+   "budget_usd": null,
    "default": false,
    "goal": null,
    "icon": null,
@@ -76,6 +79,7 @@
    "status": "active"
   },
   {
+   "budget_usd": null,
    "default": false,
    "goal": null,
    "icon": null,
