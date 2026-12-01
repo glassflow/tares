@@ -84,40 +84,46 @@ KIT = LS.make_kit(SCRATCH)
 _n = [0]
 STARTED: list = []
 
-TOKENS = {"id_token": "eyJhbGciOiJub25lIn0.eyJzdWIiOiJTRUNSRVRJRCJ9.SECRETIDTOKEN", "access_token": "fake-access-SECRETACCESS",
-          "refresh_token": "fake-refresh-SECRETREFRESH", "account_id": "acct-SECRETACCOUNT"}
+# Every made-up value below holds this word, and nothing the product says does. The values are put together at run
+# time, so the repository's secret scan (gitleaks) does not take this file for one that holds real keys.
+SECRET = "SECRET"
+TOKENS = {"id_token": f"fake-id-token-{SECRET}ID", "access_token": f"fake-access-{SECRET}ACCESS",
+          "refresh_token": f"fake-refresh-{SECRET}REFRESH", "account_id": f"acct-{SECRET}ACCOUNT"}
 # name: (the file's text, accepted, the mode's name a refusal says or "", the words of what was found)
 FIXTURES = {
     "chatgpt": (json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "tokens": TOKENS,
                             "last_refresh": "2026-11-30T10:00:00Z"}), True, "", ""),
-    "chatgpt with an exchanged key": (json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": "sk-test-SECRETEXCHANGED",
+    "chatgpt with an exchanged key": (json.dumps({"auth_mode": "chatgpt", "OPENAI_API_KEY": f"sk-test-{SECRET}EXCHANGED",
                                                   "tokens": TOKENS}), True, "", ""),
     "chatgpt with no auth_mode": (json.dumps({"OPENAI_API_KEY": None, "tokens": TOKENS}), True, "", ""),
-    "api key": (json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": "sk-test-SECRET123"}), False, "apikey",
+    "api key": (json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": f"sk-test-{SECRET}123"}), False, "apikey",
                 "its auth_mode is apikey"),
-    "api key with no auth_mode": (json.dumps({"OPENAI_API_KEY": "sk-test-SECRET456"}), False, "apikey",
+    "api key with no auth_mode": (json.dumps({"OPENAI_API_KEY": f"sk-test-{SECRET}456"}), False, "apikey",
                                   "names no auth_mode, and Codex reads it as apikey"),
-    "old sign-in with a key and no auth_mode": (json.dumps({"OPENAI_API_KEY": "sk-test-SECRETOLD", "tokens": TOKENS}),
+    "old sign-in with a key and no auth_mode": (json.dumps({"OPENAI_API_KEY": f"sk-test-{SECRET}OLD", "tokens": TOKENS}),
                                                 False, "apikey", "Codex reads it as apikey"),
-    "access token": (json.dumps({"OPENAI_API_KEY": None, "personal_access_token": "at-test-SECRETPAT"}), False,
+    "access token": (json.dumps({"OPENAI_API_KEY": None, "personal_access_token": f"at-test-{SECRET}PAT"}), False,
                      "personalAccessToken", "Codex reads it as personalAccessToken"),
     "agent identity": (json.dumps({"auth_mode": "agentIdentity", "OPENAI_API_KEY": None,
-                                   "agent_identity": "eyJhbGciOiJub25lIn0.e30.SECRETAGENTJWT"}), False, "agentIdentity",
+                                   "agent_identity": f"fake-agent-jwt-{SECRET}AGENT"}), False, "agentIdentity",
                        "its auth_mode is agentIdentity"),
     "unknown mode": (json.dumps({"auth_mode": "chatgptNext", "tokens": TOKENS}), False, "chatgptNext",
                      "which Codex 0.171.0 does not know"),
     "a mode in other letters": (json.dumps({"auth_mode": "ChatGPT", "tokens": TOKENS}), False, "ChatGPT",
                                 "does not know"),
-    "a value as the mode": (json.dumps({"auth_mode": "sk-test-SECRETMODE"}), False, "", "is not a mode's name"),
-    "a number as the mode": (json.dumps({"auth_mode": 7, "OPENAI_API_KEY": "sk-test-SECRETNUMBER"}), False, "",
+    "a value as the mode": (json.dumps({"auth_mode": f"sk-test-{SECRET}MODE"}), False, "", "is not a mode's name"),
+    "a number as the mode": (json.dumps({"auth_mode": 7, "OPENAI_API_KEY": f"sk-test-{SECRET}NUMBER"}), False, "",
                              "is not a mode's name"),
-    "invalid JSON": ('{"auth_mode": "apikey", "OPENAI_API_KEY": "sk-test-SECRETBADJSON"', False, "", "is not valid JSON"),
-    "not UTF-8": (b'\xff\xfe{"OPENAI_API_KEY": "sk-test-SECRETBYTES"}', False, "", "is not valid JSON"),
-    "not an object": ('["sk-test-SECRETARRAY"]', False, "", "is not a JSON object"),
+    "invalid JSON": (json.dumps({"auth_mode": "apikey", "OPENAI_API_KEY": f"sk-test-{SECRET}BADJSON"})[:-1], False, "",
+                     "is not valid JSON"),
+    "not UTF-8": (b"\xff\xfe" + json.dumps({"OPENAI_API_KEY": f"sk-test-{SECRET}BYTES"}).encode(), False, "",
+                  "is not valid JSON"),
+    "not an object": (json.dumps([f"sk-test-{SECRET}ARRAY"]), False, "", "is not a JSON object"),
 }
 # every fake value of the fixtures: each holds the word SECRET
 SECRETS = sorted({m for text, *_ in FIXTURES.values()
-                  for m in re.findall(r"[\w.-]*SECRET\w*", text.decode("utf-8", "replace") if isinstance(text, bytes) else text)})
+                  for m in re.findall(rf"[\w.-]*{SECRET}\w*", text.decode("utf-8", "replace") if isinstance(text, bytes) else text)})
+assert len(SECRETS) >= 15, SECRETS   # each fixture's values are looked for below
 
 
 def ck(label, cond, detail=""):
