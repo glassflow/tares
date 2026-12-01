@@ -57,6 +57,10 @@ Two limits of the check. "runs on" is allowed as a phrase, so "3 runs on main" p
 - Building blocks (connections, rules, agents, the catalog) are only under Settings, Advanced.
 - Avoid the verb "run": "try its checks", "the check happened".
 
+## Project health
+
+The Report says how a project is doing in one of three states: "on track", "slipping" or "stuck".
+
 ## Marking text the list does not apply to
 
 - `data-words-exempt` on the element holding raw tool output, raw log rows, or a document body that a
