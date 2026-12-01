@@ -2,14 +2,16 @@
  * Browser e2e for TR-736, TR-1856 and TR-1859: the factory Crew page (/crew).
  *
  * Tabs, each read only while it is open, under one person dropdown (the reader's crews by default, in the
- * address as ?person=) that the Crew and Autonomy tabs follow and the Rules tab hides. Crew: a line per
+ * address as ?person=) that the Crew, Autonomy and Grants tabs follow and the Rules tab hides. Crew: a line per
  * crew, and an opened crew's members by role (the one you talk to, the reviewer, the releaser, the
  * builders on the crew now by project), what each is doing, how heard from, how full its memory is; the
  * Claude plan and the standup. Autonomy (?tab=autonomy): who merges, releases, builders at once, the
  * second check and pacing, the reader's own changed here, another person's read only, All crews the
  * team's ceiling an admin changes; Settings no longer has How it works. A quiet member says
  * what it was last doing and may be marked ended. Rules the crew proposes (?tab=rules): accept or reject
- * from here, and where an accepted rule goes. "Show what it did" opens a member's lines, its terminal
+ * from here, and where an accepted rule goes. Grants (?tab=grants, TR-1860; ?tab=allowed opens it too): what the
+ * crew may do without asking again, the reader's own added and revoked here, All crews titled the team's, a page
+ * at a time with Show more. "Show what it did" opens a member's lines, its terminal
  * command and a way to ask for a new memory reading; those are read only when the fold is opened. No
  * station name shows outside the fold. No finished builder is read or shown.
  * Raw HTML in a line or a rule is shown as text. Pacing shows as a sentence. At 390 px nothing scrolls
@@ -103,11 +105,12 @@ async function waitFor(url, tries = 100) {
     await page.getByTestId("crew-builders").waitFor();
     await settle(page);
     await one(ck, "/crew");
-    ck("the Crew tab never reads the rules", !pageCalls.includes("/api/factory/crew/rules"), pageCalls.join(", "));
+    ck("the Crew tab never reads the rules or the grants", !pageCalls.includes("/api/factory/crew/rules")
+       && !pageCalls.includes("/api/factory/crew/grants"), pageCalls.join(", "));
     ck("the page has its heading", await page.getByRole("heading", { name: "Crew", exact: true }).isVisible());
-    ck("three tabs, Crew the current one, Autonomy second, and the Rules tab counts the open ones",
+    ck("four tabs, Crew the current one, Autonomy second, Grants third, and the Rules tab counts the open ones",
        (await page.getByTestId("crew-tab-crew").getAttribute("aria-current")) === "page"
-       && /^Crew\s+Autonomy\s+Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tabs").innerText()).trim()),
+       && /^Crew\s+Autonomy\s+Grants\s+Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tabs").innerText()).trim()),
        await page.getByTestId("crew-tabs").innerText());
     ck("the person dropdown sits above the tabs",
        await page.evaluate(() => !!(document.querySelector("[data-testid=crew-person-filter]").compareDocumentPosition(
@@ -700,6 +703,100 @@ async function waitFor(url, tries = 100) {
         }
         await checkWords(p, ck, `sample autonomy ${label}`);
         await shot(p, `crew-autonomy-${label.replace(/ /g, "-")}-1440.png`);
+      }
+      await c.close();
+    }
+
+    // 14. the Grants tab (TR-1860): its own read and the dropdown's; the reader's own added and revoked here;
+    // All crews is the team's; ?tab=allowed opens it
+    {
+      const add = await api("/api/grants", { method: "POST", body: JSON.stringify({ words: "Builders may rebase <b>factory/*</b> branches", scope: "all" }) });
+      ck("set up: a grant for every project", add.status === 201, String(add.status));
+      const { ctx: c, page: p } = await newPage(1440);
+      const calls = [];
+      p.on("request", (r) => { const u = new URL(r.url()); if (/^\/api\/factory\/crew/.test(u.pathname)) calls.push(u.pathname); });
+      const reads = expectOneCall(p, "/api/factory/crew/grants", ["/api/factory/crew/people"]);
+      await p.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
+      await p.getByTestId("crew-grants").waitFor();
+      await reads(ck, "/crew?tab=grants");
+      ck("the Grants tab reads no crew, session or rule", !calls.some((x) => !["/api/factory/crew/grants", "/api/factory/crew/people"].includes(x)), calls.join(", "));
+      ck("Grants is the current tab, under the dropdown on Your crews, titled What you allowed",
+         (await p.getByTestId("crew-tab-grants").getAttribute("aria-current")) === "page"
+         && /Your crews \(1\)/.test(await p.getByTestId("crew-person").innerText())
+         && (await p.getByTestId("crew-grants-title").innerText()) === "What you allowed");
+      const g = p.getByTestId("grant");
+      ck("the grant shows its words in quotes, where it holds and when, markup as text",
+         (await g.count()) === 1 && /“Builders may rebase <b>factory\/\*<\/b> branches”/.test(await g.innerText())
+         && /For every project, given today/.test(await g.innerText()) && (await g.locator("b").count()) === 0, await g.innerText());
+      await checkWords(p, ck, "live grants");
+      await shot(p, "live-grants-1440.png");
+      await p.getByTestId("grant-add").click();
+      const gd = p.getByTestId("grant-dialog");
+      await gd.locator("textarea").fill("Builders may delete merged factory branches");
+      await gd.getByRole("button", { name: "Add grant" }).click();
+      await gd.waitFor({ state: "hidden" });
+      await p.waitForFunction(() => document.querySelectorAll("[data-testid=grant]").length === 2);
+      ck("Add a grant adds one, newest first", /delete merged factory branches/.test(await g.first().innerText()));
+      await g.first().getByTestId("grant-revoke").click();
+      await p.getByTestId("grant-revoke-dialog").waitFor();
+      await p.getByTestId("grant-revoke-yes").click();
+      await p.waitForFunction(() => document.querySelectorAll("[data-testid=grant]").length === 1);
+      const left = await (await api("/api/grants")).json();
+      ck("Revoke ends it on the cell", !left.grants.some((x) => /delete merged factory branches/.test(x.words)), JSON.stringify(left.grants.map((x) => x.words)));
+      await p.getByTestId("crew-person").click();
+      await p.getByRole("option", { name: "All crews (1)" }).click();
+      await p.waitForURL(/\?tab=grants&person=all$/);
+      await p.waitForFunction(() => document.querySelector("[data-testid=crew-grants-title]")?.textContent === "What the team allowed");
+      ck("All crews keeps the tab and is the team's", true);
+      await p.getByTestId("crew-tab-crew").click();
+      await p.getByTestId("crew-of-person").first().waitFor();
+      ck("the Crew tab keeps the choice", new URL(p.url()).search === "?person=all", p.url());
+      await p.goto(`${BASE}/crew?tab=allowed`, { waitUntil: "load" });
+      await p.getByTestId("crew-grants").waitFor();
+      ck("?tab=allowed opens the Grants tab", (await p.getByTestId("crew-tab-grants").getAttribute("aria-current")) === "page");
+      await c.close();
+      const { ctx: c2, page: p2 } = await newPage(390);
+      await p2.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
+      await p2.getByTestId("crew-grants").waitFor();
+      ck("390: the Grants tab does not scroll sideways", (await overflow(p2)) <= 0, `${await overflow(p2)}px`);
+      await shot(p2, "live-grants-390.png");
+      await c2.close();
+    }
+
+    // 15. the Grants tab's samples: nothing allowed, long words, a second page, loading, failed
+    {
+      const { ctx: c, page: p } = await newPage(1440, true);
+      for (const name of ["busy", "none", "long", "many", "load", "err"]) {
+        await p.goto(`${BASE}/crew?sample=${name}&tab=grants`, { waitUntil: "load" });
+        if (name === "load") {
+          await p.getByTestId("crew-grants-loading").waitFor();
+          ck("sample load: the tab shows it is loading", true);
+          continue;
+        }
+        if (name === "err") {
+          await p.getByText("The grants did not load.").waitFor();
+          ck("sample err: the tab says it did not load, with Retry", (await p.getByRole("button", { name: "Retry" }).count()) >= 1);
+          continue;
+        }
+        await p.getByTestId("crew-grants").waitFor();
+        const g = p.getByTestId("grant");
+        if (name === "busy") {
+          const d79 = g.filter({ hasText: "D79 A" });
+          ck("sample busy: a grant that only says D79 A shows the question it answers",
+             /Answer to: Which branch should the next wave of pull requests target\?/.test(await d79.innerText()), await d79.innerText());
+          ck("sample busy: a grant that waits says for whom", /In project-x, waiting for Kim/.test(await p.getByTestId("grants").innerText()));
+          ck("sample busy: Revoke only where the reader may", (await p.getByTestId("grant-revoke").count()) === 4, `${await p.getByTestId("grant-revoke").count()}`);
+        }
+        if (name === "none") ck("sample none: nothing allowed yet", /Nothing allowed yet\. The crew asks when it needs something\./.test(await p.getByTestId("grants").innerText()));
+        if (name === "long") ck("sample long: very long words wrap and markup stays text", (await overflow(p)) <= 0 && (await g.first().locator("b, img").count()) === 0);
+        if (name === "many") {
+          ck("sample many: the first page, and how many there are", (await g.count()) === 7 && /Showing the newest 7 of 12\./.test(await p.getByTestId("grants-more").innerText()));
+          await p.getByTestId("grants-show-more").click();
+          await p.waitForFunction(() => document.querySelectorAll("[data-testid=grant]").length === 12);
+          ck("sample many: Show more reads the next page", (await p.getByTestId("grants-more").count()) === 0);
+        }
+        await checkWords(p, ck, `sample grants ${name}`);
+        await shot(p, `crew-grants-${name}-1440.png`);
       }
       await c.close();
     }

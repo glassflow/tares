@@ -3,7 +3,7 @@
 // and so do the items Tares 2.0 dropped (Edition, Budget, the agents' tabs), on the nearest item left.
 
 export type SettingId =
-  | "allowed" | "morning"
+  | "morning"
   | "github" | "linear" | "slack" | "claude_code"
   | "providers"
   | "people" | "keys"
@@ -14,7 +14,7 @@ export interface SettingItem { id: string; label: string; to?: string }
 export interface SettingGroup { id: string; label: string; items: SettingItem[] }
 
 export const SETTING_GROUPS: SettingGroup[] = [
-  { id: "crew", label: "Crew", items: [{ id: "allowed", label: "What you allowed" }, { id: "morning", label: "Morning status" }] },
+  { id: "crew", label: "Crew", items: [{ id: "morning", label: "Morning status" }] },
   { id: "models", label: "Models", items: [{ id: "providers", label: "Providers" }] },
   { id: "team", label: "Team", items: [{ id: "people", label: "People" }, { id: "keys", label: "Access keys" }] },
   { id: "workspace", label: "Workspace", items: [
@@ -25,7 +25,7 @@ export const SETTING_GROUPS: SettingGroup[] = [
   ] },
 ];
 
-export const FIRST_SETTING: SettingId = "allowed";
+export const FIRST_SETTING: SettingId = "morning";
 
 // Budget and the agents' run budget went with the agents: what is spent is on Usage, and the
 // model itself on Providers. The edition is fixed: its old address opens Workspace.
@@ -37,9 +37,14 @@ const OLD_SECTIONS: Record<string, SettingId> = {
   models: "providers", people: "people", edition: "general", advanced: "areas",
 };
 
-/** How it works moved to the Crew page's Autonomy tab (TR-1859): `?tab=crew` and `#crew` open it there. */
-export function movedToCrew(search: string, hash: string): boolean {
-  return new URLSearchParams(search).get("tab") === "crew" || (!new URLSearchParams(search).get("tab") && hash === "#crew");
+/** The items that moved to the Crew page, and where they open there: How it works is the Autonomy tab
+ *  (TR-1859: `?tab=crew` and `#crew`), What you allowed the Grants tab (TR-1860: `?tab=allowed`). Null for
+ *  any other address. */
+export function movedToCrew(search: string, hash: string): string | null {
+  const tab = new URLSearchParams(search).get("tab");
+  if (tab === "crew" || (!tab && hash === "#crew")) return "/crew?tab=autonomy";
+  if (tab === "allowed") return "/crew?tab=grants";
+  return null;
 }
 
 /** Workspace's first item is General on Tares Cloud and Usage on a self-hosted cell: an address of

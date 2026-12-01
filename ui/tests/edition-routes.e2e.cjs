@@ -126,7 +126,7 @@ function loadSample(env) {
       await shot(page, "advanced-factory-1440.png");
 
       await go(page, e, "/settings");
-      await page.getByTestId("pane-allowed").waitFor();
+      await page.getByTestId("pane-morning").waitFor();
       ck("factory: /settings is the Settings page with its own sidebar", where(page) === "/settings" && (await page.getByTestId("settings-nav").count()) === 1);
       await go(page, e, "/reviews");
       ck("factory: /reviews opens the Reviews page", where(page) === "/reviews"

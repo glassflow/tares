@@ -11,14 +11,14 @@ import { AccessPanel, PeopleBlock, TerseSettings, useAccessData } from "../setti
 import WorkspaceSettings, { TeamPanel } from "../settings/WorkspacePanels";
 import { ProvidersPanel } from "../settings/ProvidersPanel";
 import { ApiKeysPanel } from "../settings/ApiKeysPanel";
-import { Banner, Button, Collapse, Dialog, EmptyState, LoadingBlocks, StatusDot, Textarea } from "../../components/edition";
+import { Banner, Button, Collapse, LoadingBlocks, StatusDot } from "../../components/edition";
 import { cn } from "../../lib/utils";
 import { SettingsRefused, useSettingsRefused } from "../AdminOnly";
 import { usePagePolling } from "../usePagePolling";
 import { useSample } from "../sample";
 import {
-  addGrant, factorySettings, saveMorning, sendMorningNow,
-  type MorningResult, type MorningStatus, type SettingsGrant, type SettingsPage, type SettingsTool,
+  factorySettings, saveMorning, sendMorningNow,
+  type MorningResult, type MorningStatus, type SettingsPage, type SettingsTool,
 } from "./FactorySettings.api";
 import { isSample, SAMPLE_PEOPLE, sampleLoad } from "./settingsSamples";
 import { MORNING_OFF, MorningStatusPane } from "./MorningStatus";
@@ -29,15 +29,11 @@ import { placeBeforeSettings } from "../settingsBack";
 // Settings has a sidebar of two levels and shows one item at a time. The crew's items and the tools'
 // status come from one read of the page's data; a change goes through the route that already exists
 // and the page reads again. The other items are the console's own panels, without their introductions.
-// How it works moved to the Crew page's Autonomy tab (TR-1859): its old address opens that tab.
+// How it works moved to the Crew page's Autonomy tab (TR-1859), What you allowed to its Grants tab
+// (TR-1860): their old addresses open those tabs.
 
 const POLL_MS = 30_000;
-const MAX_GRANT = 400;
 const SAVE_FAILED = "That change was not saved. Try again in a moment.";
-
-function Card({ dim, className, ...props }: { dim?: boolean } & React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("border border-border bg-card", dim && "opacity-50", className)} {...props} />;
-}
 
 function Heading({ title, why, children }: { title: string; why?: string; children?: React.ReactNode }) {
   return (
@@ -51,54 +47,12 @@ function Heading({ title, why, children }: { title: string; why?: string; childr
   );
 }
 
-function GrantRow({ g }: { g: SettingsGrant }) {
-  return (
-    <div className="border-b border-border px-4 py-3 last:border-b-0 [overflow-wrap:anywhere]" data-testid="grant">
-      <div><span data-user-text data-testid="grant-text">{`“${g.text}”`}</span></div>
-      {g.question && (
-        <div className="mt-1 text-[13px]" data-testid="grant-question">Answer to: <span data-user-text>{g.question}</span></div>
-      )}
-      <div className="mt-1 text-xs text-muted-foreground" data-user-text data-testid="grant-meta">{[g.scope_text, g.state_text].filter(Boolean).join(", ")}</div>
-    </div>
-  );
-}
-
-function GrantDialog({ open, onOpenChange, onAdd }: { open: boolean; onOpenChange: (o: boolean) => void; onAdd: (words: string) => Promise<string | null> }) {
-  const [words, setWords] = React.useState("");
-  const [error, setError] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const w = words.trim();
-    if (!w) { setError("Write what the crew may do first."); return; }
-    setBusy(true);
-    const failed = await onAdd(w);
-    setBusy(false);
-    if (failed) setError(failed);
-    else { setWords(""); setError(""); onOpenChange(false); }
-  };
-  return (
-    <Dialog open={open} onOpenChange={(o) => { onOpenChange(o); if (!o) setError(""); }} data-testid="grant-dialog"
-            title="Add a grant" description="Say what the crew may do without asking again. It applies to every project."
-            footer={<>
-              <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
-              <Button type="submit" form="grant-form" busy={busy} data-testid="grant-save">Add grant</Button>
-            </>}>
-      <form id="grant-form" onSubmit={submit}>
-        <Textarea label="What the crew may do" value={words} maxLength={MAX_GRANT} rows={4} error={error || undefined}
-                  hint={`Up to ${MAX_GRANT} characters.`} onChange={(e) => { setWords(e.target.value); if (error) setError(""); }} data-testid="grant-input" />
-      </form>
-    </Dialog>
-  );
-}
-
 export interface ViewProps {
   page: SettingsPage;
   /** The sidebar item shown. */
   tab: SettingId;
   /** What a change that was not saved says; empty when there is none. */
   problem?: string;
-  onGrant: (words: string) => Promise<string | null>;
   /** Saves Morning status; answers what went wrong, or null. */
   onMorning?: (m: MorningStatus) => Promise<string | null>;
   /** Sends one report on the saved settings; null when nothing was sent (a sample). */
@@ -152,11 +106,10 @@ function KeysPane() {
   );
 }
 
-export function FactorySettingsView({ page, tab, problem, onGrant, onMorning, onMorningSend, morningPeople = null }: ViewProps) {
-  const { crew, tools } = page;
+export function FactorySettingsView({ page, tab, problem, onMorning, onMorningSend, morningPeople = null }: ViewProps) {
+  const { tools } = page;
   const cloud = useCloud();
   const dim = !page.can_change;
-  const [grantOpen, setGrantOpen] = React.useState(false);
   const workspaceApiUrl = cloud.health?.workspace_api_url || undefined;
 
   return (
@@ -164,21 +117,6 @@ export function FactorySettingsView({ page, tab, problem, onGrant, onMorning, on
       <Collapse>{dim && <Banner tone="warn" data-testid="read-only">You can look but not change anything here. Ask an admin.</Banner>}</Collapse>
       <Collapse>{problem && <Banner tone="error" data-testid="problem">{problem}</Banner>}</Collapse>
 
-      {tab === "allowed" && (
-        <>
-          <Heading title="What you allowed" why="What the crew may do without asking again.">
-            <Button variant="primary" disabled={dim} data-ctl data-testid="grant-add" onClick={() => setGrantOpen(true)}>Add a grant</Button>
-          </Heading>
-          <Card dim={dim} data-testid="grants">
-            {crew.grants.length === 0 ? (
-              <EmptyState className="p-4" data-testid="grants-empty">Nothing allowed yet. The crew asks when it needs something.</EmptyState>
-            ) : crew.grants.map((g) => <GrantRow key={g.id} g={g} />)}
-            {crew.grants_total > crew.grants.length && (
-              <div className="border-t border-border px-4 py-2.5 text-xs text-muted-foreground">Showing the newest {crew.grants.length} of {crew.grants_total}.</div>
-            )}
-          </Card>
-        </>
-      )}
 
       {tab === "morning" && (
         <MorningStatusPane value={page.morning ?? MORNING_OFF} dim={dim}
@@ -197,7 +135,6 @@ export function FactorySettingsView({ page, tab, problem, onGrant, onMorning, on
       {tab === "licence" && <LicencePanel />}
       {tab === "areas" && <EePage slot="page.settings.areas" />}
 
-      <GrantDialog open={grantOpen} onOpenChange={setGrantOpen} onAdd={onGrant} />
     </div>
   );
 }
@@ -215,8 +152,8 @@ function SettingsBack() {
 }
 
 /** The two levels: every group by name, the open group's items under it. Narrow, one select. */
-function SettingsNav({ groups, tab, onPick, tools, grants }: {
-  groups: SettingGroup[]; tab: SettingId; onPick: (id: string) => void; tools?: SettingsTool[]; grants?: number;
+function SettingsNav({ groups, tab, onPick, tools }: {
+  groups: SettingGroup[]; tab: SettingId; onPick: (id: string) => void; tools?: SettingsTool[];
 }) {
   const navigate = useNavigate();
   const go = (id: string) => {
@@ -261,7 +198,6 @@ function SettingsNav({ groups, tab, onPick, tools, grants }: {
                       <>
                         <span>{i.label}</span>
                         {t && <StatusDot tone={t.connected ? "ready" : "quiet"} data-testid="nav-dot" data-on={t.connected} />}
-                        {i.id === "allowed" && grants ? <span className="font-mono text-xs text-muted-foreground" data-testid="nav-grants">{grants}</span> : null}
                       </>
                     );
                     const cls = cn(NAV_ITEM, on ? "bg-muted font-semibold text-foreground" : "bg-transparent font-normal text-muted-foreground");
@@ -301,11 +237,12 @@ function SettingsPage() {
     q.set("step", toIntegrations);
     navigate(`/integrations?${q}`, { replace: true });
   }, [toIntegrations, navigate, loc.search]);
-  // How it works is the Crew page's Autonomy tab now (TR-1859): its old addresses go there
-  const toAutonomy = movedToCrew(loc.search, loc.hash);
+  // How it works is the Crew page's Autonomy tab now (TR-1859), and What you allowed its Grants tab
+  // (TR-1860): their old addresses go there
+  const toCrew = movedToCrew(loc.search, loc.hash);
   React.useEffect(() => {
-    if (toAutonomy) navigate("/crew?tab=autonomy", { replace: true });
-  }, [toAutonomy, navigate]);
+    if (toCrew) navigate(toCrew, { replace: true });
+  }, [toCrew, navigate]);
   const { data, error, reload } = usePagePolling<SettingsPage>(() => (sample ? sampleLoad(sample) : factorySettings()), POLL_MS);
 
   // What a cell has decides what the sidebar lists: Tares Cloud has General, a self-hosted cell has
@@ -349,10 +286,6 @@ function SettingsPage() {
   };
 
   const failed = (e: unknown) => (e instanceof ApiError && e.status === 403 ? "Only an admin can change this." : SAVE_FAILED);
-  const onGrant = async (words: string) => {
-    if (sample) return null;
-    try { await addGrant(words); reload(); return null; } catch (e) { return e instanceof ApiError && e.status !== 403 && e.message ? e.message : failed(e); }
-  };
   const onMorning = async (m: MorningStatus) => {
     if (sample) return null;
     try { await saveMorning(m); reload(); return null; } catch (e) { return e instanceof ApiError && e.status !== 403 && e.message ? e.message : failed(e); }
@@ -378,7 +311,7 @@ function SettingsPage() {
 
   return (
     <div className="flex min-w-0 flex-col gap-4 md:flex-row md:items-start md:gap-10" data-testid="factory-settings">
-      <SettingsNav groups={groups} tab={tab} onPick={pick} tools={page?.tools} grants={page?.crew.grants_total} />
+      <SettingsNav groups={groups} tab={tab} onPick={pick} tools={page?.tools} />
       <div className="min-w-0 max-w-[900px] flex-1">
         {cloudBack && cloudBack.item === tab && (
           <div className={"alert" + (cloudBack.kind ? ` ${cloudBack.kind}` : "")} role={cloudBack.kind === "error" ? "alert" : "status"}>
@@ -395,7 +328,6 @@ function SettingsPage() {
         {page && !waiting && (
           <TerseSettings.Provider value={true}>
             <FactorySettingsView page={page} tab={tab}
-                                 onGrant={onGrant}
                                  onMorning={onMorning} onMorningSend={onMorningSend} morningPeople={sample ? SAMPLE_PEOPLE : people} />
           </TerseSettings.Provider>
         )}

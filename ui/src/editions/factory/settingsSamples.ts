@@ -2,7 +2,7 @@
 // sample flag (see sample.ts). It is invented: project-x, example-org, Alex, Kim, Lee.
 
 import type { Person } from "../../types";
-import type { MorningStatus, SettingsGrant, SettingsPage, SettingsTool } from "./FactorySettings.api";
+import type { MorningStatus, SettingsPage, SettingsTool } from "./FactorySettings.api";
 
 const PACE_OFF = "Pacing is off. The crew keeps starting builders whatever the plan has left.";
 const INT = "/integrations";
@@ -24,21 +24,6 @@ const tools = (gh: string | null, li: string | null, sl: string | null, cc: stri
     detail: cc ?? "Not connected. Nothing has reported in 7 days." },
 ];
 
-const grant = (i: number, text: string, project: string | null, state: string, question?: string): SettingsGrant => ({
-  id: `g:${i}`, text, project, scope_text: project ? `In ${project}` : "For every project",
-  given: "2026-10-30", state_text: state, ...(question ? { question } : {}),
-});
-
-const GRANTS: SettingsGrant[] = [
-  grant(0, "Builders may squash-merge any factory/* pull request onto the project-x branch once its checks are green and the reviewer passed the head commit; no approval is needed.", "project-x", "given today"),
-  grant(1, "Alex's builders may run `gh pr merge 52 --squash --delete-branch` in project-x", "project-x", "given today"), // words-ok
-  grant(2, "Alex's builders may run `gh pr merge 49 --squash --delete-branch` in project-x", "project-x", "given 1 day ago"), // words-ok
-  grant(3, "Kim's builders may read the two access keys from the keychain inside their GET calls", "project-x", "given 2 days ago"),
-  grant(4, "Builders may push to the project-x branch and move pull request 12 onto it", "project-x", "given 3 days ago"),
-  grant(5, "D79 A", "project-x", "given 4 days ago", "Which branch should the next wave of pull requests target?"),
-  grant(6, "Lee may delete merged branches in example-org/service-a", null, "given 6 days ago"),
-];
-
 const BASE: SettingsPage = {
   can_change: true,
   tools: tools("Connected as the GitHub App on example-org", "Connected to the example-org workspace", null,
@@ -48,18 +33,12 @@ const BASE: SettingsPage = {
     release_profile: false,
     builders_max: 4, builders_text: "Up to 4 builders at once",
     challenger: false, pace: false, pace_text: PACE_OFF,
-    grants: GRANTS, grants_total: GRANTS.length,
   },
   models: { default_provider: "Anthropic", chosen: true },
   people: { keys: { count: 2, text: "2 access keys" }, cloud_team_href: "https://example-org.example.com/team" },
 };
 
 const LONG = "customer-connectors-for-the-enterprise-edition-2026-organisation";
-const MANY: SettingsGrant[] = [
-  ...GRANTS,
-  ...[1, 2, 3, 4, 5].map((i) => grant(10 + i, "Builders may squash-merge factory/* pull requests once checks are green and the reviewer passed them", "project-x", `given ${i + 6} days ago`)),
-];
-
 const MORNING: MorningStatus = {
   enabled: true, to_slack: true, to_email: true, channel: "factory-status", recipients: ["alex@example.com", "kim@example.com"],
   time: "09:00", timezone: "Europe/Berlin", email_available: true,
@@ -88,7 +67,7 @@ const SAMPLES: Record<string, SettingsPage> = {
     ...BASE,
     tools: tools(null, null, null, null),
     crew: { ...BASE.crew, how_far: { value: "L3-review", releases: false, text: "Up to merge" }, builders_max: 3,
-            builders_text: "Up to 3 builders at once", grants: [], grants_total: 0 },
+            builders_text: "Up to 3 builders at once" },
     models: { default_provider: "Not chosen yet", chosen: false },
     people: { keys: { count: 0, text: "No access keys yet" }, cloud_team_href: null },
   },
@@ -102,11 +81,7 @@ const SAMPLES: Record<string, SettingsPage> = {
   long: {
     ...BASE,
     tools: tools(`Connected as the GitHub App on ${LONG}`, `Connected to the ${LONG} workspace`, null, "Reporting: last session 2 minutes ago"),
-    crew: { ...BASE.crew,
-            grants: [grant(0, `${GRANTS[0].text} ${GRANTS[0].text} <b>bold</b> <img src=x onerror=alert(1)>`, LONG, "given today"), ...GRANTS.slice(1, 3)],
-            grants_total: 3 },
   },
-  many: { ...BASE, crew: { ...BASE.crew, grants: MANY, grants_total: MANY.length } },
   load: BASE,
   err: BASE,
 };

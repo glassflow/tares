@@ -3,13 +3,14 @@
  *
  * The page has a two-level sidebar (Crew, Models, Team, Workspace, Advanced) in place of the
  * main menu, with a Back link, and shows one item at a time. Each change goes through the route that exists and is read back from the cell:
- * a grant. How it works moved to the Crew page's Autonomy tab (TR-1859): its old addresses open that tab,
+ * How it works moved to the Crew page's Autonomy tab (TR-1859): its old addresses open that tab,
  * and its controls are checked there as the cell's own credential sees them (builders at once, the second
  * check, pacing, how far the crew may go, merging on its own asking first). There is no Edition, Budget, Agent tools or Observability item (TR-1823): their old addresses land on
  * the nearest item, Providers and Usage say what the model is for in 2.0, and station telemetry is set under
- * Monitoring on Integrations, whose saved headers the plugin's header route returns. A grant shows its words and, for
- * "D79 A", the question it answers. A read key sees the page with every control dimmed and disabled. Markup in a
- * grant stays text. Each load is one read of the cell. Every state shows only words from words.json
+ * Monitoring on Integrations, whose saved headers the plugin's header route returns. What you allowed moved to the
+ * Crew page's Grants tab (TR-1860): its old address opens that tab, and the seeded grants are checked there: a grant
+ * shows its words and, for "D79 A", the question it answers, markup in it stays text, Revoke asks first, and Add a
+ * grant reaches the cell. A read key sees the page with every control dimmed and disabled. Each load is one read of the cell. Every state shows only words from words.json
  * (a grant's own words and names are exempt) and none scrolls sideways.
  *
  * Seeds a scratch factory cell (tests/seed-factory-settings.py, invented names), then runs the real
@@ -34,7 +35,7 @@ const PORT = Number(process.env.TARES_E2E_PORT || 8855);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS_DIR;
 const TOKEN = "e2e-admin-token-settings";
-const SAMPLES = ["busy", "newc", "ro", "rel", "long", "many", "load", "err", "morning", "morningoff", "morningemail", "morningself", "morningblocked"];
+const SAMPLES = ["busy", "newc", "ro", "rel", "long", "load", "err", "morning", "morningoff", "morningemail", "morningself", "morningblocked"];
 // The tools (GitHub, Linear, Slack, Claude Code) moved to Integrations; their old addresses go there.
 const GROUPS = ["Crew", "Models", "Team", "Workspace"];   // Advanced holds only Areas now, an enterprise item
 
@@ -112,20 +113,20 @@ const until = async (fn, tries = 40) => {
 
     // 1. the page loads in one call, on the first item, with the sidebar in place of the main menu
     const { ctx, page } = await newPage(1440);
-    const one = expectOneCall(page, "/api/factory/settings");
+    const one = expectOneCall(page, "/api/factory/settings", ["/api/people"]);   // the first item, Morning status, lists the people it can email
     await page.goto(`${BASE}/settings`, { waitUntil: "load" });
-    await page.getByTestId("pane-allowed").waitFor();
+    await page.getByTestId("pane-morning").waitFor();
     await settle(page);
     await one(ck, "/settings");
     ck("the page has its heading", await page.getByRole("heading", { name: "Settings", exact: true }).isVisible());
     const heads = await page.locator('[data-testid^="group-open-"]').evaluateAll((b) => b.map((x) => x.textContent.trim()));
     ck("the groups are in order", heads.filter((h) => GROUPS.includes(h)).join() === GROUPS.join(), heads.join());
     ck("only the group of the item shown is open", (await groupOpen(page)).join() === "Crew", (await groupOpen(page)).join());
-    ck("the first level opens to the second, on What you allowed: How it works moved to the Crew page (TR-1859)",
-       (await page.getByTestId("nav-allowed").getAttribute("aria-current")) === "page" && (await page.getByTestId("nav-morning").isVisible())
-       && (await page.getByTestId("nav-crew").count()) === 0 && (await page.getByTestId("nav-github").count()) === 0);
+    ck("the first level opens to the second, on Morning status: How it works and What you allowed moved to the Crew page (TR-1859, TR-1860)",
+       (await page.getByTestId("nav-morning").getAttribute("aria-current")) === "page"
+       && (await page.getByTestId("nav-crew").count()) === 0 && (await page.getByTestId("nav-allowed").count()) === 0
+       && (await page.getByTestId("nav-github").count()) === 0);
     ck("the main menu is hidden in Settings", (await page.locator('nav[aria-label="Main"]').count()) === 0);
-    ck("What you allowed says how many", (await text(page, "nav-grants")) === "10", await text(page, "nav-grants"));
     await page.getByTestId("group-open-models").click();
     await page.getByTestId("pane-providers").waitFor();
     ck("a group opens on its first item, and the other closes", (await groupOpen(page)).join() === "Models" && new URL(page.url()).searchParams.get("tab") === "providers", page.url());
@@ -629,8 +630,13 @@ const until = async (fn, tries = 40) => {
     ck("going back to up to merge needs no confirmation", await until(async () => (await crew()).autonomy === "L3-review") && (await page.getByTestId("confirm-ship").count()) === 0);
     await settle(page);
 
-    // 7. what you allowed
-    await go(page, "allowed");
+    // 7. what you allowed: the Crew page's Grants tab (TR-1860), which its old address opens
+    await page.goto(`${BASE}/settings?tab=allowed`, { waitUntil: "load" });
+    await page.getByTestId("crew-grants").waitFor();
+    await settle(page);
+    ck("/settings?tab=allowed opens the Crew page's Grants tab", new URL(page.url()).pathname === "/crew"
+       && new URL(page.url()).searchParams.get("tab") === "grants", page.url());
+    ck("the tab is titled What you allowed, as the cell's own credential sees it", (await text(page, "crew-grants-title")) === "What you allowed");
     const grants = page.getByTestId("grant");
     ck("all 10 grants are shown", (await grants.count()) === 10 && (await page.getByTestId("grants-more").count()) === 0, `${await grants.count()}`);
     const first = await grants.first().innerText();
@@ -640,7 +646,7 @@ const until = async (fn, tries = 40) => {
     ck("a project grant names the project", /In project-x, given today/.test(await grants.filter({ hasText: "Kim's builders" }).innerText()));
     const hostile = grants.filter({ hasText: "Lee may push" });
     ck("markup in a grant stays text", (await hostile.locator("b, img").count()) === 0 && (await hostile.innerText()).includes("<b>bold</b>") && (await hostile.innerText()).includes("<img src=x onerror=alert(1)>"));
-    ck("a grant has no Revoke, there is no route for it", (await page.getByRole("button", { name: /revoke/i }).count()) === 0);
+    ck("an admin may revoke each one", (await page.getByTestId("grant-revoke").count()) === 10, `${await page.getByTestId("grant-revoke").count()}`);
     ck("the long grants do not widen the page", (await overflow(page)) <= 0);
     await checkWords(page, ck, "all grants");
     await shot(page, "live-grants-1440.png");
@@ -655,9 +661,23 @@ const until = async (fn, tries = 40) => {
     await gd.locator("textarea").fill("Alex may close stale pull requests in example-org/service-a");
     await gd.getByRole("button", { name: "Add grant" }).click();
     await gd.waitFor({ state: "hidden" });
-    ck("an added grant reaches the cell", await until(async () => JSON.stringify((await api(TOKEN, "GET", "/api/factory/settings")).body.crew.grants.map((g) => g.text)).includes("close stale pull requests")));
+    ck("an added grant reaches the cell", await until(async () => JSON.stringify((await api(TOKEN, "GET", "/api/factory/crew/grants")).body.grants.map((g) => g.text)).includes("close stale pull requests")));
     await settle(page);
     ck("and shows first, given today", /close stale pull requests/.test(await grants.first().innerText()) && /given today/.test(await grants.first().innerText()), await grants.first().innerText());
+    await grants.first().getByTestId("grant-revoke").click();
+    const rd = page.getByTestId("grant-revoke-dialog");
+    await rd.waitFor();
+    ck("Revoke asks first, quoting the grant", /Revoke this grant\?/.test(await rd.innerText()) && /close stale pull requests/.test(await rd.innerText()));
+    await checkWords(page, ck, "revoke dialog");
+    await rd.getByRole("button", { name: "Keep it" }).click();
+    await rd.waitFor({ state: "hidden" });
+    ck("Keep it revokes nothing", (await grants.count()) === 11);
+    await grants.first().getByTestId("grant-revoke").click();
+    await rd.getByTestId("grant-revoke-yes").click();
+    await rd.waitFor({ state: "hidden" });
+    ck("Revoke revokes it on the cell", await until(async () => !JSON.stringify((await api(TOKEN, "GET", "/api/factory/crew/grants")).body.grants.map((g) => g.text)).includes("close stale pull requests")));
+    await settle(page);
+    ck("and the tab drops it", (await grants.count()) === 10, `${await grants.count()}`);
 
     // 8. the edition, the budget and the agents' tabs are gone (TR-1823): not in the page's data either
     {
@@ -697,7 +717,7 @@ const until = async (fn, tries = 40) => {
     for (const [address, id] of [["/settings#models", "providers"], ["/settings?tab=anthropic", "providers"],
                                  ["/settings?tab=agents", "providers"], ["/settings?tab=budget", "providers"],
                                  ["/settings?tab=edition", "usage"], ["/settings#edition", "usage"], ["/settings?tab=workspace", "usage"],
-                                 ["/settings?tab=access", "keys"], ["/settings/advanced", "allowed"]]) {
+                                 ["/settings?tab=access", "keys"], ["/settings/advanced", "morning"]]) {
       await page.goto(`${BASE}${address}`, { waitUntil: "load" });
       await page.getByTestId(`pane-${id}`).waitFor();
       ck(`${address} lands on ${id}`, new URL(page.url()).pathname === "/settings", page.url());
@@ -743,8 +763,13 @@ const until = async (fn, tries = 40) => {
     {
       const n = await newPage(390);
       const p = n.page;
-      await go(p, "allowed");
-      ck("390: the page does not scroll sideways, grants open", (await overflow(p)) <= 0, `${await overflow(p)}px`);
+      await go(p, "morning");
+      ck("390: the page does not scroll sideways, Morning status open", (await overflow(p)) <= 0, `${await overflow(p)}px`);
+      await p.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
+      await p.getByTestId("crew-grants").waitFor();
+      await settle(p);
+      ck("390: the Grants tab does not scroll sideways", (await overflow(p)) <= 0, `${await overflow(p)}px`);
+      await go(p, "morning");
       ck("390: no menu button, and Back is there", (await p.getByTestId("menu-button").count()) === 0 && (await p.getByTestId("settings-back").first().isVisible()));
       await p.getByTestId("settings-select").selectOption("keys");
       await p.getByTestId("pane-keys").waitFor();
@@ -783,10 +808,10 @@ const until = async (fn, tries = 40) => {
     // 13. without the sample flag the sample address changes nothing
     {
       const n = await newPage(1440);
-      await n.page.goto(`${BASE}/settings?sample=newc&tab=allowed`, { waitUntil: "load" });
-      await n.page.getByTestId("pane-allowed").waitFor();
+      await n.page.goto(`${BASE}/settings?sample=newc&tab=keys`, { waitUntil: "load" });
+      await n.page.getByTestId("pane-keys").waitFor();
       await settle(n.page);
-      ck("?sample=newc without the flag shows the cell's own settings", (await n.page.getByTestId("grant").count()) >= 10);
+      ck("?sample=newc without the flag shows the cell's own settings", /writer/.test(await text(n.page, "pane-keys")));
       await n.ctx.close();
     }
 
@@ -961,7 +986,7 @@ s.close()
         const tag = `sample ${name} at ${width}`;
         let reads = 0;
         p.on("request", (r) => { if (r.url().includes("/api/factory/settings")) reads++; });
-        const pane = name.startsWith("morning") ? "morning" : "allowed";
+        const pane = "morning";
         await p.goto(`${BASE}/settings?sample=${name}&tab=${pane}`, { waitUntil: "load" });
         if (name === "load") await p.getByTestId("settings-loading").waitFor();
         else if (name === "err") await p.getByText("Settings did not load.").waitFor();
@@ -972,11 +997,8 @@ s.close()
         if (name === "load") ck(`${tag}: it is the loading state, no item`, panes === 0 && (await p.getByTestId("settings-loading").isVisible()));
         else if (name === "err") ck(`${tag}: it says settings did not load and offers Retry`, /Settings did not load\./.test(body) && (await p.getByRole("button", { name: "Retry" }).count()) === 1 && panes === 0, body);
         else ck(`${tag}: one item is shown`, panes === 1, `${panes}`);
-        if (name === "busy") ck(`${tag}: all 7 grants`, (await p.getByTestId("grant").count()) === 7);
-        if (name === "newc") ck(`${tag}: nothing allowed yet`, /Nothing allowed yet\. The crew asks when it needs something\./.test(body), body);
-        if (name === "ro") ck(`${tag}: read only, every control disabled`, (await p.getByTestId("read-only").count()) === 1 && (await p.getByTestId("pane-allowed").locator("button:not([disabled])").count()) === 0);
-        if (name === "long") ck(`${tag}: very long names wrap and markup stays text`, (await overflow(p)) <= 0 && (await p.getByTestId("grant").first().locator("b, img").count()) === 0);
-        if (name === "many") ck(`${tag}: all 12 grants`, (await p.getByTestId("grant").count()) === 12);
+        if (name === "ro") ck(`${tag}: read only`, (await p.getByTestId("read-only").count()) === 1);
+        ck(`${tag}: no grant on Settings (TR-1860)`, (await p.getByTestId("grant").count()) === 0);
         ck(`${tag}: no sideways scroll`, (await overflow(p)) <= 0, `${await overflow(p)}px`);
         await checkWords(p, ck, tag);
         ck(`${tag}: a sample makes no read of the cell`, reads === 0, `${reads} calls`);

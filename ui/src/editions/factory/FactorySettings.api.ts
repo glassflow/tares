@@ -1,5 +1,5 @@
 // The body of GET /api/factory/settings on a factory cell (tares/screens/factory_settings.py).
-// Every string is worded for people and shown as it is. The words of a grant are the person's own.
+// Every string is worded for people and shown as it is. The grants are the Crew page's Grants tab (TR-1860).
 // A change goes through the routes that already exist, one field at a time.
 
 import { request } from "../../api";
@@ -14,17 +14,6 @@ export interface SettingsTool {
   href: string;
 }
 
-/** One thing the crew was allowed. `question` is set when the words only answer a desk question. */
-export interface SettingsGrant {
-  id: string;
-  text: string;
-  project: string | null;
-  scope_text: string;
-  given: string;
-  state_text: string;
-  question?: string;
-}
-
 export type Autonomy = "L3-review" | "L4-ship";
 
 export interface SettingsCrew {
@@ -35,8 +24,6 @@ export interface SettingsCrew {
   challenger: boolean;
   pace: boolean;
   pace_text: string;
-  grants: SettingsGrant[];
-  grants_total: number;
 }
 
 export interface MorningStatus {
@@ -74,9 +61,6 @@ export type CrewChange = Partial<{ autonomy: Autonomy; releaser: boolean; challe
 
 export const changeCrew = (change: CrewChange) =>
   request<unknown>("/api/crew/settings", { method: "PUT", body: JSON.stringify(change) });
-
-export const addGrant = (words: string) =>
-  request<unknown>("/api/grants", { method: "POST", body: JSON.stringify({ words, scope: "all" }) });
 
 export const saveMorning = (m: MorningStatus) =>
   request<MorningStatus>("/api/factory/settings/morning", { method: "PUT", body: JSON.stringify(m) });

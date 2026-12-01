@@ -13,6 +13,7 @@ import {
 } from "./FactoryCrew.api";
 import { Conversation } from "./CrewConversation";
 import { AutonomyTabLoad } from "./CrewAutonomy";
+import { GrantsTabLoad } from "./FactoryCrewGrants";
 import { CrewPersonPicker } from "./CrewPerson";
 import { InlineIcon } from "./ProjectIcon";
 import { ChevronDown, ChevronRight } from "../../components/icons";
@@ -20,9 +21,10 @@ import { isSample, sampleDetail, sampleLoad, sampleOpened, sampleRules, sampleTo
 
 // The factory Crew page (TR-1856, TR-1859), in tabs, each read only while it is open. Above them, whose
 // crews (CrewPerson.tsx: the reader's by default, another person's or every crew, kept in the address as
-// ?person=), which the Crew and Autonomy tabs follow. Crew: a line per crew, and an opened crew's members,
+// ?person=), which the Crew, Autonomy and Grants tabs follow. Crew: a line per crew, and an opened crew's members,
 // each crew read on its own when it is opened; the Claude plan and the standup beside them. Autonomy
-// (?tab=autonomy, CrewAutonomy.tsx): the chosen person's crew settings, or the team's ceiling. Rules the
+// (?tab=autonomy, CrewAutonomy.tsx): the chosen person's crew settings, or the team's ceiling. Grants
+// (?tab=grants, FactoryCrewGrants.tsx, TR-1860): what the crew may do without asking again. Rules the
 // crew proposes (?tab=rules): the open rule proposals and where an accepted rule goes. FactoryCrewView is pure: it draws what it is
 // given and asks `actions` for the rest. Every string from the cell is drawn as text.
 
@@ -430,9 +432,9 @@ function Plan({ plan }: { plan: CrewPage["plan"] }) {
   );
 }
 
-export type CrewTab = "crew" | "autonomy" | "rules";
+export type CrewTab = "crew" | "autonomy" | "grants" | "rules";
 /** The tabs that follow the person dropdown above them. */
-const BY_PERSON: CrewTab[] = ["crew", "autonomy"];
+const BY_PERSON: CrewTab[] = ["crew", "autonomy", "grants"];
 
 /** The tabs, each its own address; the Rules tab's count from whichever read is there. The tabs that
  *  follow the person dropdown keep its choice. */
@@ -441,6 +443,7 @@ function CrewTabs({ on, rules, person }: { on: CrewTab; rules: number | undefine
   const tabs = [
     { key: "crew", label: "Crew", n: undefined, to: `/crew${keep ? `?${keep}` : ""}` },
     { key: "autonomy", label: "Autonomy", n: undefined, to: `/crew?tab=autonomy${keep ? `&${keep}` : ""}` },
+    { key: "grants", label: "Grants", n: undefined, to: `/crew?tab=grants${keep ? `&${keep}` : ""}` },
     { key: "rules", label: "Rules the crew proposes", n: rules, to: "/crew?tab=rules" },
   ] as const;
   return (
@@ -578,7 +581,8 @@ export default function FactoryCrew() {
   const sample = isSample(named) ? named : null;
   const [params, setParams] = useSearchParams();
   const asked = params.get("tab");
-  const tab: CrewTab = asked === "rules" || asked === "autonomy" ? asked : "crew";
+  // `allowed` is the Grants tab's other address (Settings, What you allowed, TR-1860)
+  const tab: CrewTab = asked === "rules" || asked === "autonomy" || asked === "grants" ? asked : asked === "allowed" ? "grants" : "crew";
   const person = params.get("person") ?? "";
   const [count, setCount] = React.useState<number>();
   // a new choice keeps the tab: the tabs below the dropdown all follow it
@@ -589,6 +593,7 @@ export default function FactoryCrew() {
                      picker={<CrewPersonPicker sample={sample} person={person} onPerson={onPerson} />}>
       {tab === "rules" ? <RulesTabLoad sample={sample} onCount={setCount} actions={actions} />
         : tab === "autonomy" ? <AutonomyTabLoad key={person} sample={sample} person={person} />
+        : tab === "grants" ? <GrantsTabLoad key={person} sample={sample} person={person} />
         : <CrewTabLoad key={person} sample={sample} person={person} onCount={setCount} actions={actions} />}
     </FactoryCrewView>
   );
