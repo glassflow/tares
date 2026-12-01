@@ -6,6 +6,8 @@ a station runs them; a fake Tares takes the shipper's posts, which are then hand
 Covered:
  - the text a row keeps: which token shapes and passwords are taken out, which ids, paths and names
    stay, project secrets, NULs, and the cut that comes last;
+ - the crew guard's spool: no crew home or name, broken lines, its size cap, and how much waits for
+   a cell that does not take it;
  - a hook check that says no writes one scrubbed row and the same refusal no second one; an allowed
    pass writes nothing; a warn-only check is stored as a warning; a check that does not answer is a
    refusal; a store that cannot be written never breaks the check;
@@ -173,6 +175,62 @@ def patterns():
        len(got) <= 200 and "gh" + "p_" not in got, got)
     got = guardrail_log.clean("word " * 100)
     ck("a long text is cut to 200 and says so", len(got) == 200 and got.endswith("..."), (len(got), got[-10:]))
+
+
+# ── the spool's edges ─────────────────────────────────────────────────────────
+def spool_edges():
+    print("== the spool's edges ==")
+    spec = __import__("importlib.util").util.spec_from_file_location("guard_spool_under_test", GUARD)
+    guard = __import__("importlib.util").util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    home = tempfile.mkdtemp(prefix="spool-", dir=_TMP)
+    folder = os.path.join(home, guard.SPOOL)
+    ck("no crew home, no name or a name that is a path: no spool",
+       [guard.spool_file(h, n) for h, n in (("", "a"), (home, ""), (home, "../a"), (home, ".a"))]
+       == [""] * 4)
+    for env in ({}, {"FACTORY_HOME": home}, {"FACTORY_HOME": os.path.join(home, "gone"),
+                                             "FACTORY_STATION": "a"}):
+        guard.spool_event(env, "denial", "deploy", "Bash", "make up")
+    ck("and nothing is written", os.listdir(home) == [], os.listdir(home))
+    sent: list = []
+
+    def take(entries):
+        sent.extend(entries)
+        return True
+
+    guard.drain_spool(home, "a", take)
+    ck("with no spool, nothing is sent", sent == [], sent)
+    os.makedirs(folder)
+    path = guard.spool_file(home, "a")
+    with open(path, "w") as f:
+        f.write('\nnot json\n[1]\nnull\n{"rule": "deploy"}\n{"rule": "cut')
+    guard.drain_spool(home, "a", take)
+    ck("empty, broken and non-object lines are left out and the spool is removed",
+       sent == [{"rule": "deploy"}] and os.listdir(folder) == [], (sent, os.listdir(folder)))
+    env = {"FACTORY_HOME": home, "FACTORY_STATION": "a"}
+
+    def fill():
+        for _ in range(guard.SPOOL_LIMIT // 500):
+            guard.spool_event(env, "denial", "deploy", "Bash", "word " * 200)
+
+    fill()
+    full = os.path.getsize(path)
+    guard.spool_event(env, "denial", "deploy", "Bash", "word " * 200)
+    ck("a full spool takes no more",
+       guard.SPOOL_LIMIT - 1000 < full <= guard.SPOOL_LIMIT and os.path.getsize(path) == full,
+       (full, os.path.getsize(path)))
+    guard.drain_spool(home, "a", lambda entries: False)
+    guard.spool_event(env, "denial", "deploy", "Bash", "word " * 200)
+    held = sorted(os.listdir(folder))
+    ck("a spool the cell did not take is kept, and a new one starts",
+       len(held) == 2 and held[0] == "a.jsonl" and held[1].endswith(".sending"), held)
+    # what waits is just under a whole spool, so one more is claimed; after that none is
+    guard.drain_spool(home, "a", lambda entries: False)
+    guard.spool_event(env, "denial", "deploy", "Bash", "word " * 200)
+    guard.drain_spool(home, "a", lambda entries: False)
+    held = sorted(os.listdir(folder))
+    ck("while a whole spool's worth waits, no more is claimed",
+       len(held) == 3 and held[0] == "a.jsonl", held)
 
 
 # ── a connected guardrail check ───────────────────────────────────────────────
@@ -602,6 +660,7 @@ async def report_and_delete():
 
 async def main():
     patterns()
+    spool_edges()
     await hook_checks()
     await crew_guard()
     await codex_station()
