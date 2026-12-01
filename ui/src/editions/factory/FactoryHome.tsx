@@ -34,7 +34,8 @@ import { ItemIcon } from "./ProjectIcon";
 import { actionName, GroupHead, groupWaiting, OlderFold, QuestionChoices, topItem } from "./waitingGroups";
 import YourTeam from "./YourTeam";
 
-// The factory home: what waits for the person, the crew, the Claude plan and the connected tools.
+// The factory home: what waits for the person, the crew and the connected tools. The Claude plan is the
+// Crew page's, per person (TR-1857).
 // The projects are one click away, on Projects; Home keeps to what needs the person (TR-1275). FactoryHomeView is pure: it draws the HomeData it is given. The default export
 // shows a sample while the sample flag is on and the live page (GET /api/home, every 15 seconds)
 // otherwise; the buttons that do something are handled there, never in the view.
@@ -304,33 +305,6 @@ function CrewCard({ data }: { data: HomeData }) {
   );
 }
 
-function PlanCard({ data }: { data: HomeData }) {
-  const { plan } = data;
-  return (
-    <section aria-label={plan.title} className="min-w-0">
-      <SectionHead title={plan.title} />
-      {plan.known ? (
-        <div>
-          {plan.limits.map((l) => (
-            <div key={l.kind} className="mb-3 last:mb-0">
-              <div className="flex flex-wrap justify-between gap-x-3 text-xs">
-                <span>{l.label}</span>
-                <span className="text-muted-foreground">{l.text}</span>
-              </div>
-              <ProgressBar value={l.pct} aria-label={l.label} className={cn("mt-1 h-1", INK_FILL)} />
-            </div>
-          ))}
-          {plan.share_text && (
-            <div className={cn(MUTED, "mt-3 border-t border-border pt-3")} data-user-text>{plan.share_text}</div>
-          )}
-        </div>
-      ) : (
-        <p className="m-0 text-sm text-muted-foreground">Plan use shows once the crew reports it.</p>
-      )}
-    </section>
-  );
-}
-
 function TopBar({ name, headline }: { name: string; headline?: React.ReactNode }) {
   const hello = greetingWord(new Date().getHours()) + (name ? `, ${name}` : "");
   return (
@@ -399,9 +373,7 @@ export function FactoryHomeView({ data, onAction, rows, notice, panels, focus, f
         </div>
         <aside className={RIGHT}>
           <CrewCard data={data} />
-          {isTeam(data) && <Slot name="home.teamCrews" crews={data.crews ?? []} quiet={data.crews_quiet ?? []} />}
           {isTeam(data) && <Slot name="home.reposYouOwn" areas={data.areas ?? []} />}
-          <PlanCard data={data} />
         </aside>
       </div>
     </div>
@@ -419,7 +391,6 @@ export function FactoryHomeLoading() {
         </div>
         <aside className={RIGHT}>
           <section className="min-w-0"><SectionHead title="Your crew" /><SkeletonRows count={3} className={FLUSH_ROWS} /></section>
-          <section className="min-w-0"><SectionHead title="Claude plan" /><SkeletonRows count={2} className={FLUSH_ROWS} /></section>
         </aside>
       </div>
     </div>

@@ -93,10 +93,16 @@ export interface CrewLimit {
   text: string;
 }
 
+/** One person's Claude plan (TR-1857): the person whose crews the tab shows. */
 export interface CrewPlan {
+  person: string;
+  /** "Your Claude plan" or "Kim's Claude plan". */
+  title: string;
   known: boolean;
   limits: CrewLimit[];
-  share_text: string | null;
+  /** "No Claude plan reading from this crew yet." while that person's crews have sent none, else null. */
+  empty_text: string | null;
+  /** What that person's crews spent over 7 days, the largest first. */
   by_project: { name: string; share_text: string; cost_text: string }[];
 }
 
@@ -133,9 +139,10 @@ export interface CrewPage {
   crews: CrewLine[];
   /** How many rule proposals are open, for the Rules tab's name. */
   rules_open: number;
-  /** A sentence while the plan's limits press on the crew, else null. */
+  /** A sentence while that person's plan presses on their crews, else null. */
   pacing: string | null;
-  plan: CrewPlan;
+  /** Null under All crews when the crews belong to more than one person, and for a person with no crew. */
+  plan: CrewPlan | null;
   now: string;
 }
 

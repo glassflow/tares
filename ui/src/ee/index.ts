@@ -5,7 +5,7 @@ import { PeopleAdd, PersonTeamLines } from "./people/FactoryPeopleTeam";
 import { KeyPersonCell, KeyPersonPick, PeoplePanel } from "./people/SettingsPeople";
 import TeamActions from "./home/actions";
 import { HOME_SAMPLES_EE } from "./home/samples";
-import { CrewLimit, ReposYouOwn, TeamCrews } from "./home/Side";
+import { CrewLimit, ReposYouOwn } from "./home/Side";
 import { WaitingForYou, YouAreWaitingOn } from "./home/Waiting";
 import { HiddenLine, LeadLine, PrivateLock } from "./projects/Projects";
 import { PROJECTS_SAMPLES_EE } from "./projects/samples";
@@ -26,7 +26,6 @@ export function register(registerSlot: RegisterSlot, registerSamples: RegisterSa
   registerSlot("home.waitingOn", YouAreWaitingOn);
   registerSlot("home.teamActions", TeamActions);
   registerSlot("home.crewLimit", CrewLimit);
-  registerSlot("home.teamCrews", TeamCrews);
   registerSlot("home.reposYouOwn", ReposYouOwn);
   registerSamples("home", HOME_SAMPLES_EE);
   registerSamples("projects", PROJECTS_SAMPLES_EE);

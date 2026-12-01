@@ -5,7 +5,7 @@
  * address as ?person=) that the Crew, Autonomy and Grants tabs follow and the Rules tab hides. Crew: a line per
  * crew, and an opened crew's members by role (the one you talk to, the reviewer, the releaser, the
  * builders on the crew now by project), what each is doing, how heard from, how full its memory is; the
- * Claude plan, and no standup line (TR-1858). Autonomy (?tab=autonomy): who merges, releases, builders at once, the
+ * reader's Claude plan (TR-1857: the person chosen's, none under All crews of several people), and no standup line (TR-1858). Autonomy (?tab=autonomy): who merges, releases, builders at once, the
  * second check and pacing, the reader's own changed here, another person's read only, All crews the
  * team's ceiling an admin changes; Settings no longer has How it works. A quiet member says
  * what it was last doing and may be marked ended. Rules the crew proposes (?tab=rules): accept or reject
@@ -41,7 +41,7 @@ const { checkWords, expectOneCall } = require("./words.cjs");
 const PORT = Number(process.env.TARES_E2E_PORT || 8851);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS_DIR;
-const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err"];
+const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "noreading", "none", "many", "long", "team", "load", "err"];
 
 let pass = 0, fail = 0;
 const ck = (label, cond, detail = "") => {
@@ -118,7 +118,7 @@ async function waitFor(url, tries = 100) {
        await page.evaluate(() => !!(document.querySelector("[data-testid=crew-person-filter]").compareDocumentPosition(
          document.querySelector("[data-testid=crew-tabs]")) & Node.DOCUMENT_POSITION_FOLLOWING)));
     ck("the sections, in order, no Autonomy box and no standup line", JSON.stringify(await heads(page)) === JSON.stringify(["Orchestrator", "Reviewer", "Releaser", "Builders",
-       "Claude plan"]), JSON.stringify(await heads(page)));
+       "Your Claude plan"]), JSON.stringify(await heads(page)));
     ck("a line says whose crews it shows, and the dropdown is set to the reader's",
        (await page.getByTestId("crew-person-line").innerText()).trim() === "It shows only your crews."
        && /Your crews \(1\)/.test(await page.getByTestId("crew-person").innerText()), await page.getByTestId("crew-person-filter").innerText());
@@ -509,6 +509,12 @@ async function waitFor(url, tries = 100) {
           await shot(p, `crew-fold-open-${width}.png`);
         }
         if (name === "l3") ck(`${tag}: a Releaser and a reviewer waiting for you`, /Releaser/.test(text) && /Waiting for you/.test(text), text);
+        if (name === "noreading") {
+          const plan = await p.getByTestId("crew-plan").innerText();
+          ck(`${tag}: no reading yet: the heading, the line and the week, no limits (TR-1857)`,
+             /^Your Claude plan/.test(plan.trim()) && (await p.getByTestId("crew-plan-empty").innerText()).trim() === "No Claude plan reading from this crew yet."
+             && !/% used/.test(plan) && /project-x\s+100%, \$3 at API prices/.test(plan), plan);
+        }
         if (name === "pace") ck(`${tag}: the pacing banner and no switch`, (await p.getByTestId("crew-pacing").isVisible()) && (await p.getByRole("switch").count()) === 0);
         if (name === "quiet") {
           ck(`${tag}: everybody is not heard from and says what it last did`,
@@ -523,6 +529,7 @@ async function waitFor(url, tries = 100) {
            && (await p.getByTestId("crew-person-line").innerText()).trim() === "It shows only your crews.", JSON.stringify(await heads(p)));
         if (name === "team") {
           const crews = p.getByTestId("crew-of-person");
+          ck(`${tag}: All crews of more than one person: no Claude plan section (TR-1857)`, (await p.getByTestId("crew-plan").count()) === 0);
           ck(`${tag}: every crew, with the dropdown on All crews and its line (TR-1856)`,
              (await p.getByTestId("crew-person-line").innerText()).trim() === "Every crew on the cell."
              && /All crews \(3\)/.test(await p.getByTestId("crew-person").innerText()));

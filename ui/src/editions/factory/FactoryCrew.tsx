@@ -8,7 +8,7 @@ import { usePagePolling } from "../usePagePolling";
 import { useSample } from "../sample";
 import {
   crewMember, crewToolOutput, decideRule, factoryCrew, factoryCrewOpened, factoryCrewRules, markEnded, readMemoryAgain,
-  type ConvoItem, type CrewBuilders, type CrewLine, type CrewMember, type CrewOpened, type CrewPage, type CrewProposal,
+  type ConvoItem, type CrewBuilders, type CrewLine, type CrewMember, type CrewOpened, type CrewPage, type CrewPlan, type CrewProposal,
   type CrewRules, type MemberDetail,
 } from "./FactoryCrew.api";
 import { Conversation } from "./CrewConversation";
@@ -24,7 +24,7 @@ import { isSample, sampleDetail, sampleLoad, sampleOpened, sampleRules, sampleTo
 // The factory Crew page (TR-1856, TR-1859), in tabs, each read only while it is open. Above them, whose
 // crews (CrewPerson.tsx: the reader's by default, another person's or every crew, kept in the address as
 // ?person=), which the Crew, Autonomy and Grants tabs follow. Crew: a line per crew, and an opened crew's members,
-// each crew read on its own when it is opened; the Claude plan beside them. Autonomy
+// each crew read on its own when it is opened; the chosen person's Claude plan beside them (TR-1857). Autonomy
 // (?tab=autonomy, CrewAutonomy.tsx): the chosen person's crew settings, or the team's ceiling. Grants
 // (?tab=grants, FactoryCrewGrants.tsx, TR-1860): what the crew may do without asking again. Rules the
 // crew proposes (?tab=rules): the open rule proposals and where an accepted rule goes. Standup (?tab=standup,
@@ -409,12 +409,14 @@ function Proposals({ data, actions, reload }: { data: CrewRules; actions: CrewAc
   );
 }
 
-function Plan({ plan }: { plan: CrewPage["plan"] }) {
-  if (!plan?.known || !(plan.limits ?? []).length) return null;
+function Plan({ plan }: { plan: CrewPlan }) {
   return (
     <section data-testid="crew-plan">
-      <SectionHead title="Claude plan" />
+      <SectionHead title={plan.title} />
       <div className={CARD}>
+        {plan.empty_text && (
+          <div className="border-b border-border px-4 py-3 text-[13px] text-muted-foreground" data-testid="crew-plan-empty">{plan.empty_text}</div>
+        )}
         {plan.limits.map((l) => (
           <div key={l.kind} className="border-b border-border px-4 py-3">
             <div className="mb-1.5 flex justify-between gap-3 text-[13px]"><span>{l.label}</span><span>{l.text}</span></div>
@@ -493,7 +495,7 @@ export function CrewTabView({ data, error, reload, actions }: {
                 : data.mine || data.person === "all" ? <NotStarted />
                 : <div className={cn(CARD, "px-4 py-5 text-muted-foreground")} data-testid="crew-none-shown">No crew of theirs has reported yet.</div>}
             </div>
-            {data.crews_total > 0 && data.plan?.known && (data.plan.limits ?? []).length > 0 && (
+            {data.plan && (
               <div className="grid min-w-0 flex-[1_1_300px] gap-6"><Plan plan={data.plan} /></div>
             )}
           </div>

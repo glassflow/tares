@@ -9,7 +9,7 @@ import type {
 } from "./FactoryCrew.api";
 
 // the morning samples are the Standup tab's (standupSamples.ts); the other tabs show "busy" for them
-export const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err",
+export const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "noreading", "none", "many", "long", "team", "load", "err",
   "morningoff", "morningemail", "morningself", "morningblocked"] as const;
 export const isSample = (s: string | null): s is string => !!s && (SAMPLES as readonly string[]).includes(s);
 
@@ -53,7 +53,7 @@ const Y = (): CrewMember[] => [
 const group = (name: string, members: CrewMember[]): CrewBuilders => ({ project: { id: name, name }, members });
 
 const PLAN: CrewPlan = {
-  known: true, share_text: null,
+  person: "local", title: "Your Claude plan", known: true, empty_text: null,
   limits: [
     { kind: "session", label: "Current 5 hours", pct: 1, resets: "21:50", resets_at: null, text: "1% used, resets 21:50" },
     { kind: "weekly_all", label: "This week", pct: 11, resets: "Friday", resets_at: null, text: "11% used, resets Friday" },
@@ -99,10 +99,7 @@ const MANY = () => ["project-a", "project-b", "project-c", "project-d"].map((p, 
   member({ state: "working", doing: `Ticket title number ${i * 2 + 2}`, heard: "1 minute ago", mem: 50 + i * 10 }),
 ]));
 
-const NONE = page({
-  crews_total: 0, crews: [], rules_open: 0,
-  plan: { known: false, limits: [], share_text: null, by_project: [] },
-});
+const NONE = page({ crews_total: 0, crews: [], rules_open: 0, plan: null });
 
 let current = "busy";
 
@@ -122,10 +119,18 @@ export function sampleLoad(name: string): Promise<CrewPage> {
         ] },
       }));
     case "quiet": return Promise.resolve(page({ crews: [line({ last_active: "Last active 2 hours ago" })], rules_open: 0 }));
+    case "noreading":
+      // a crew that has sent no plan reading yet: the heading and a line, then what it spent (TR-1857)
+      return Promise.resolve(page({
+        rules_open: 0,
+        plan: { ...PLAN, known: false, limits: [], empty_text: "No Claude plan reading from this crew yet.",
+                by_project: [{ name: "project-x", share_text: "100%", cost_text: "$3 at API prices" }] },
+      }));
     case "team":
       // two people's crews with the same station names (TR-1223): the caller's runs, Adam's ended
+      // every crew, of two people: no Claude plan section (TR-1857)
       return Promise.resolve(page({
-        person: "all", mine: false, crews_total: 3,
+        person: "all", mine: false, crews_total: 3, plan: null,
         crews: [
           line({ id: "c1", person: { id: "p1", name: "Ashish" }, machine: "ashish-mbp", machine_shown: true, name: "ashish-mbp" }),
           line({ id: "c2", person: { id: "p2", name: "Adam" }, machine: "adam-mbp", mine: false, ended: true, last_active: "Last active 1 hour ago" }),
