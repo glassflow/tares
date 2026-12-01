@@ -860,6 +860,45 @@ async function waitFor(url, tries = 100) {
          && (await p.getByTestId("standup-sends-older").count()) === 0, calls.join(", "));
       const ids = await rows.evaluateAll((a) => a.map((x) => x.querySelector("[data-testid=standup-send-when]").textContent));
       ck("newest first, all the way down", JSON.stringify(ids) === JSON.stringify([...ids].sort().reverse()), ids.join(" | "));
+      // the older pages stay through a poll and a return to the tab; a new standup starts the list again, and an
+      // older page that answers after that is dropped (TR-1858 review)
+      const isFirst = (r) => new URL(r.url()).pathname === "/api/factory/crew/standup/sends" && !new URL(r.url()).search;
+      const poll = async () => {
+        const got = p.waitForResponse(isFirst);
+        await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await got;
+        await p.waitForTimeout(250);
+      };
+      await poll();
+      ck("a poll, or coming back to the tab, keeps the older pages", (await rows.count()) === 24
+         && (await p.getByTestId("standup-sends-older").count()) === 0, `${await rows.count()}`);
+      const addSend = (id, hoursAgo) => execFileSync(python, ["-c", `
+import sys, os
+from datetime import datetime, timedelta, timezone
+sys.path.insert(0, os.getcwd())
+from tares.store import Store
+s = Store(sys.argv[1])
+s.add_standup_send({"id": sys.argv[2], "sent_at": datetime.now(timezone.utc) - timedelta(hours=float(sys.argv[3])), "trigger": "timer",
+                    "slack_channel": "C0E2E", "text": "Nothing is waiting on anyone."})
+s.close()
+`, home, id, String(hoursAgo)], { cwd: REPO, encoding: "utf8" });
+      addSend("e2e-standup-new", 1);
+      await poll();
+      ck("a new standup starts the list again on its first page", (await rows.count()) === 20
+         && (await p.getByTestId("standup-sends-older").count()) === 1, `${await rows.count()}`);
+      let held;
+      await p.route("**/api/factory/crew/standup/sends?before=*", (r) => { held = r; });
+      await p.getByTestId("standup-sends-older").click();
+      for (let i = 0; i < 50 && !held; i++) await p.waitForTimeout(50);
+      addSend("e2e-standup-newer", 0.5);
+      await poll();
+      await held.continue();
+      await p.waitForTimeout(500);
+      await p.unroute("**/api/factory/crew/standup/sends?before=*");
+      ck("an older page that answers after the list started again is dropped", (await rows.count()) === 20
+         && /^\d{4}/.test(await rows.first().getByTestId("standup-send-when").innerText())
+         && (await p.getByTestId("standup-sends-older").count()) === 1 && !(await p.getByTestId("standup-sends-older").isDisabled()),
+         `${await rows.count()}`);
       await c.close();
       const { ctx: c2, page: p2 } = await newPage(390);
       await p2.goto(`${BASE}/crew?tab=standup`, { waitUntil: "load" });
