@@ -156,7 +156,8 @@ SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", 
                  "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project"}
 
 # The routes read on a cell with a model, so the Report's weekly paragraph reads its kept text: the
-# model is a stand-in, and the paragraph is written once before the route is counted.
+# model is a stand-in, and the paragraph is written once before the route is counted. The write itself runs
+# in the background, off the request, so its statements are not counted here: the request only reads the kept text.
 WITH_MODEL = {"report", "report_plain", "report_mine", "report_rewrite"}
 
 # The Crew page's reads of session_stations (TR-1856), measured with EXPLAIN ANALYZE (ee/tests/pg_rows.py):
