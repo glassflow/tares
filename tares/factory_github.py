@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from datetime import datetime
 from urllib.parse import quote
 
@@ -47,6 +48,66 @@ def note_rate(api: str, resp) -> None:
 def rate_low() -> dict[str, int]:
     """The API bases whose remaining calls are below RATE_FLOOR."""
     return {a: n for a, n in rate_remaining.items() if n < RATE_FLOOR}
+
+
+# API (its base, or its GraphQL URL) -> the monotonic time until which GitHub asked to be left
+# alone (TR-1679). A background reader asks held() before it calls and hands every answer to
+# note_limit().
+holds: dict[str, float] = {}
+LIMIT_WAIT = 60          # seconds, for an answer that names no wait
+LIMIT_WAIT_MOST = 3600   # no answer holds an API longer
+
+
+def hold(api: str, wait: float | None = None) -> None:
+    """Leave `api` alone for `wait` seconds (LIMIT_WAIT with none). Never shortens a hold."""
+    secs = min(max(LIMIT_WAIT if wait is None else wait, 1), LIMIT_WAIT_MOST)
+    holds[api] = max(holds.get(api, 0.0), time.monotonic() + secs)
+
+
+def held(api: str) -> bool:
+    """True while GitHub's rate limit holds `api`."""
+    return time.monotonic() < holds.get(api, 0.0)
+
+
+def _number(raw) -> float | None:
+    try:
+        return float(str(raw).strip())
+    except ValueError:
+        return None
+
+
+def note_limit(api: str, resp) -> bool:
+    """True when this answer says to wait, which holds `api`: a 429; a 403 with `retry-after`,
+    with no calls left or with GitHub's rate limit message; or GraphQL's 200 with a RATE_LIMITED
+    error. The wait is `retry-after`, else the time to `x-ratelimit-reset` when no call is left,
+    else LIMIT_WAIT."""
+    status, headers = resp.status_code, resp.headers
+    graphql = api.endswith("/graphql") or headers.get("x-ratelimit-resource") == "graphql"
+    body: dict = {}
+    if status in (403, 429) or (status == 200 and graphql):
+        try:
+            got = resp.json()
+            body = got if isinstance(got, dict) else {}
+        except ValueError:
+            pass
+    spent = str(headers.get("x-ratelimit-remaining") or "").strip() == "0"
+    after = headers.get("retry-after")
+    if status == 200:
+        errors = body.get("errors")
+        limited = any(isinstance(e, dict) and (e.get("type") in ("RATE_LIMITED", "RATE_LIMIT")
+                                               or e.get("code") == "graphql_rate_limit")
+                      for e in (errors if isinstance(errors, list) else []))
+    else:
+        limited = status == 429 or (status == 403 and bool(
+            after or spent or "rate limit" in str(body.get("message") or "").lower()))
+    if not limited:
+        return False
+    wait = _number(after)
+    if wait is None and spent:
+        reset = _number(headers.get("x-ratelimit-reset"))
+        wait = None if reset is None else reset - time.time()
+    hold(api, wait)
+    return True
 
 
 def parse_pr(ref: str) -> tuple[str, int] | None:
