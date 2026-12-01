@@ -5,6 +5,13 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-01
+
+A store first built by 2.0.0-rc.1 gets the pull request column and the tickets index that rc.2 added, so its project pages, Reviews and merge queue work again on 2.0.
+
+### Fixed
+- A store first built by 2.0.0-rc.1 opened every project page, its GitHub tab and the Reviews page with an error after an upgrade, and its merge queue stopped: it had no `pull_requests.in_review_since`. rc.2 had added that column, and the index `tickets_project_updated_at`, by editing the first revision in place, and a store already stamped with it got neither. The new revision `0002_rc1_stores` adds whichever is missing on the first start, and fills the column from each ticket's last move to review. A store built by rc.2 or later is not changed. `scripts/migrate_to_2.py` now stamps its output with the newest revision.
+
 ## [2.0.0] - 2026-11-30
 
 Tares 2.0: the factory only. The platform, AI SRE, agents, Ask and DuckDB are gone; one store on SQLite or Postgres from a single baseline; every page and the crew's check-in read only what they show, so a cell with thousands of tickets answers as fast as one with ten. A 1.61.0 cell moves once with `scripts/migrate_to_2.py`, or in Tares Cloud with the control plane's move call. No change since 2.0.0-rc.2; the changes are listed under 2.0.0-rc.1 and 2.0.0-rc.2.
