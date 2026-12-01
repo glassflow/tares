@@ -15,7 +15,7 @@ import uuid
 from datetime import date, timedelta
 
 from sqlalchemy import (Integer, Text, and_, bindparam, case, cast, delete, false, func, insert,
-                        literal, null, or_, select, true, type_coerce, union, union_all, update)
+                        literal, null, or_, select, true, tuple_, type_coerce, union, union_all, update)
 from sqlalchemy import literal_column
 from sqlalchemy import text as sql_text
 
@@ -167,6 +167,7 @@ BOUNCE_REASON_KEPT = 2000
 MERGE_QUEUE_BY = "merge-queue"
 PR_UNANSWERED = "GitHub did not answer for"     # starts the error of a pull request it did not answer
 IN_CHUNK = 500      # most values in one IN list: a first pass names every pull request at once
+NAMED_PAGE = 1000   # most rows one read of the rounds or the queue returns: a first pass pages through
 
 # ── the sets of the small factory tables (TR-1828): each read whole, once per request ──
 reads.define("crews", lambda scope: select(crews_table).order_by(
@@ -4243,17 +4244,38 @@ class FactoryStore:
         """Make the row of each pull request a review round or the merge queue names and the table
         does not hold, in its project and with no ticket: with no `since`, every one named (history
         from before the table, read once per start), else those of the rounds recorded and the queue
-        rows changed from `since` on, by their indexes. Returns the rows made."""
+        rows changed from `since` on, by their indexes. Each read of the rounds and the queue is a page
+        of NAMED_PAGE rows (keyset, in SQL). Returns the rows made."""
         from .factory_github import parse_pr
         p, r, q = prs_table, reviews_table, queue_table
-        rounds = select(r.c.pr, r.c.project).where(r.c.pr.is_not(None)).distinct()
-        queued = select(q.c.repo, q.c.pr, q.c.project_uid).distinct()
+        rounds = (select(r.c.pr, r.c.project)
+                  .where(r.c.pr.is_not(None), r.c.project.is_not(None)).distinct())
+        queued = (select(q.c.repo, q.c.pr, q.c.project_uid)
+                  .where(q.c.repo.is_not(None), q.c.pr.is_not(None), q.c.project_uid.is_not(None))
+                  .distinct())
         if since is not None:
             rounds = rounds.where(r.c.reviewed_at >= since)
             queued = queued.where(q.c.updated_at >= since)
+
+        def paged(conn, stmt, *keys):
+            """Every row of `stmt`, NAMED_PAGE at a time, in the order of `keys` (the selected
+            columns, so the last row of a page is where the next one starts): a read never
+            returns more than a page, however many pull requests the history names."""
+            last = None
+            while True:
+                page = stmt.order_by(*keys).limit(NAMED_PAGE)
+                if last is not None:
+                    page = page.where(tuple_(*keys) > tuple_(*last))
+                got = conn.execute(page).all()
+                yield from got
+                if len(got) < NAMED_PAGE:
+                    return
+                last = tuple(got[-1])
+
         with self.sessions_db.read() as conn:
-            named = [(parse_pr(x.pr), x.project) for x in conn.execute(rounds)]
-            named += [((x.repo, x.pr), x.project_uid) for x in conn.execute(queued)]
+            named = [(parse_pr(x.pr), x.project) for x in paged(conn, rounds, r.c.pr, r.c.project)]
+            named += [((x.repo, x.pr), x.project_uid)
+                      for x in paged(conn, queued, q.c.repo, q.c.pr, q.c.project_uid)]
         found = []
         for ref, project in named:
             if not ref or not project:

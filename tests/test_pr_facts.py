@@ -418,6 +418,9 @@ async def limited():
            made == 1200 and bool(row(store, 1)) and bool(row(store, 1200)), made)
         ck("no statement carries more than 500 values in an IN list",
            most <= 502, most)
+        named = [t for t, _ in seen if t.startswith("SELECT") and re.search(r"FROM (reviews|merge_queue) ", t)]
+        ck("the first pass reads the rounds and the queue a page at a time, each read with a LIMIT",
+           len(named) == 3 and all(" LIMIT " in t for t in named), named)
         ck("a second pass makes none", store.pr_facts_rows() == 0)
 
 
