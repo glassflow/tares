@@ -74,9 +74,7 @@ export interface TimeData {
   /** As of the cell's last pass, whatever the range; null before the first one. */
   stuck: null | {
     at: string;
-    /** `kind`, on a question of no project: how Home files it, "permission" (a request to run a command)
-     *  or "question", so a link names Home's row. Older passes leave it out: read as "question". */
-    questions: StuckList<StuckRow & { text: string; kind?: "question" | "permission" }>;
+    questions: StuckList<StuckRow & { text: string }>;
     tickets: StuckList<StuckRow & { title: string; stage: Stage }>;
   };
 }
