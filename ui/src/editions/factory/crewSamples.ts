@@ -8,7 +8,7 @@ import type {
   CrewRules, MemberDetail, MemberState,
 } from "./FactoryCrew.api";
 
-export const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err"] as const;
+export const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err", "codex", "codexon", "codexteam"] as const;
 export const isSample = (s: string | null): s is string => !!s && (SAMPLES as readonly string[]).includes(s);
 
 const NOW = "2026-11-02T10:00:00+00:00";
@@ -186,6 +186,17 @@ const autonomy = (a: Partial<CrewAutonomy>): CrewAutonomy => ({
 export function sampleAutonomy(name: string, person: string): Promise<CrewAutonomy> {
   if (name === "load") return new Promise(() => undefined);
   if (name === "err") return Promise.reject(new Error("sample failure"));
+  // a factory whose crews start on Codex has no second check (TR-1853)
+  if (name === "codex") return Promise.resolve(autonomy({ runtime: "codex", challenger_note: null }));
+  if (name === "codexon") {
+    return Promise.resolve(autonomy({ runtime: "codex", challenger: true,
+      challenger_note: "On, but a Codex crew has no second check: the crew's reviewer is the only check before the merge gate. Turn it off, or keep it for a crew on Claude Code." }));
+  }
+  if (name === "codexteam") {
+    return Promise.resolve(autonomy({ runtime: "codex", challenger: true, challenger_required: true,
+      team_line: "The team allows up to merge. Yours can be stricter, not looser.",
+      challenger_note: "Your team requires a second check of every commit, and a Codex crew has none, so yours does not start on Codex. Your team can use Claude Code to meet the requirement." }));
+  }
   if (name === "l3") {
     return Promise.resolve(autonomy({
       how_far: { value: "L3-review", releases: true }, release_profile: true,

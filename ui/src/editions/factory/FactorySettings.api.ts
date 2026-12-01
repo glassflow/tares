@@ -33,6 +33,13 @@ export interface SettingsCrew {
   builders_max: number;
   builders_text: string;
   challenger: boolean;
+  /** What a new crew starts on: "claude_code" or "codex". No second check happens on a Codex crew (TR-1853). */
+  runtime: string;
+  /** The team's value holds the caller to the second check: their own cannot turn it off. */
+  challenger_required: boolean;
+  /** On Codex: what the second check being on means, worded; null when it is off (the row is not shown) and on
+   *  Claude Code, where the row says it itself. */
+  challenger_note: string | null;
   pace: boolean;
   pace_text: string;
   grants: SettingsGrant[];

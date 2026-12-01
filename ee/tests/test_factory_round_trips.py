@@ -165,10 +165,10 @@ ENTRIES_PER_STATION = 3
 # The tables a Crew page read may name, and nothing else (TR-1859): the person dropdown reads the crews and
 # the people; the Autonomy tab chooses its person by the dropdown's rule (the same crews and people) and
 # reads the settings (the cell's default and the chosen person's own); the caller's key is every route's.
+# TR-1853: and the factory's runtime choice, for the Second check row on a factory whose crews start on Codex.
+_AUTONOMY = {"api_keys", "crews", "people", "settings", "integration_choices", "integration_connections"}
 ONLY_TABLES = {"crew_people": {"api_keys", "crews", "people"},
-               "crew_autonomy": {"api_keys", "crews", "people", "settings"},
-               "crew_autonomy_person": {"api_keys", "crews", "people", "settings"},
-               "crew_autonomy_team": {"api_keys", "crews", "people", "settings"}}
+               "crew_autonomy": _AUTONOMY, "crew_autonomy_person": _AUTONOMY, "crew_autonomy_team": _AUTONOMY}
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
 _IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
@@ -204,8 +204,10 @@ REPEATS: dict = {
     "report": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
     "report_plain": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
     "report_mine": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
-    "crew_member": {"session_lines": (2, "how many lines the session has, and the page of them")},
-    "crew_tool": {"session_lines": (2, "how many lines the session has, and the page of them")},
+    "crew_member": {"session_lines": (2, "how many lines the session has, and the page of them"),
+                    "sessions": (2, "the crew's newest sessions with their lines (TR-1856: the station found by its crew's index), and the session's own line count before its page")},
+    "crew_tool": {"session_lines": (2, "how many lines the session has, and the page of them"),
+                  "sessions": (2, "the crew's newest sessions with their lines (TR-1856: the station found by its crew's index), and the session's own line count before its tool call")},
     "settings_usage_model": {"model_usage": (5, "five sums: in all, by surface, by key, by provider and by day")},
     "crew_my_work": {"tickets": (2, "the person's open tickets, then the tickets they depend on, by id (TR-1847)")},
     "crew_brief": {"tickets": (2, "the project's tickets, and the tickets of the pull request's repo (a rule-2 miss the report names)"),
@@ -260,13 +262,15 @@ BUDGET: dict = {
     "crew_open": (9, 9),
     "crew_rules": (4, 4),
     # TR-1859: the person dropdown above the tabs reads the crews and people; the Autonomy tab the same,
-    # to choose its person by the dropdown's rule, and the settings
+    # to choose its person by the dropdown's rule, the settings, and (TR-1853) the runtime choice in one
     "crew_people": (3, 3),
-    "crew_autonomy": (4, 4),
-    "crew_autonomy_person": (4, 4),
-    "crew_autonomy_team": (4, 4),
-    "crew_member": (11, 13),
-    "crew_tool": (10, 12),
+    "crew_autonomy": (5, 5),
+    "crew_autonomy_person": (5, 5),
+    "crew_autonomy_team": (5, 5),
+    # TR-1856 (review): with the crew's id the station is found through that crew's newest sessions, one
+    # row per station name, in two statements, instead of the roll-up of every session of the cell in one
+    "crew_member": (12, 14),
+    "crew_tool": (11, 13),
     "docs": (5, 5),
     "doc": (6, 6),
     "people": (5, 5),

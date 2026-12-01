@@ -26,6 +26,13 @@ class LooserThanTeam(CrewError):
         self.setting = setting
 
 
+class TeamRequiresChallengerError(CrewError):
+    """The team requires the challenger, and no challenger runs on a crew on Codex (TR-1853): `crew up` starts no
+    station of it."""
+
+    code = "team_requires_challenger"
+
+
 class CrewHomeUntrusted(CrewError):
     """Claude Code has not trusted the crew home. `folder` is the home as the system writes it, so a caller can
     open Claude Code there."""

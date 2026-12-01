@@ -157,6 +157,12 @@ async def main():
                 for t in t}
         ck("each ticket names the crew and the session of the builder that holds it",
            sorted(t["holder_session"] for t in held.values()) == ["a-b", "d-b"], held)
+        t1 = next(t["id"] for t in held.values() if t["holder_session"] == "a-b")
+        before = store.ticket_holder(t1)
+        async with mk() as cx:   # the console, with no crew and no machine of the orchestrator's
+            r = await cx.post(f"/api/projects/{uid}/tickets/T1/assign", json={"holder": "proj-build-m1"})
+        ck("a console reassign to the same builder keeps the crew and session the ticket names (review of TR-1856)",
+           r.status_code == 200 and store.ticket_holder(t1) == before and before[1] == "a-b", (r.text[:200], before))
 
         page = await get("ashish", "/api/factory/crew")
         ck("the page opens on the caller's crews", page["person"] == pid["ashish"] and page["mine"] is True
@@ -350,6 +356,20 @@ async def main():
         ck("a person with no name has sentences of their own",
            (nameless["title"], nameless["lead"], nameless["read_only"])
            == ("Their autonomy", "These apply to all their crews.", "Only they can change these."), nameless)
+
+        # Adam's crew on a second machine: its orchestrator's newest session linked Proj (Ashish sees it), then
+        # Vault (he does not): it worked in a project he sees, so it stays, with nothing of Vault (review)
+        await push("adam", [st_line("e-o", "crew-orchestrator", "orchestrator", "adam-box", ago=15),
+                            say("e-o", "crew-orchestrator", "handing out work", 2), state("e-o", "working", 2)])
+        store.link_session(uid, "e-o", None)
+        store.link_session("uc_vault", "e-o", None)
+        box = next(c["id"] for c in store.list_crews() if c["machine"] == "adam-box")
+        boxed = await get("ashish", f"/api/factory/crew/{box}")
+        ck("an orchestrator whose newest session also worked in a private project stays listed, naming none of it",
+           boxed["talk_to"] is not None and boxed["summary"] != "Not started"
+           and "Vault" not in json.dumps(boxed) and "uc_vault" not in json.dumps(boxed), boxed)
+        mine_box = await get("adam", f"/api/factory/crew/{box}")
+        ck("its own person, on the project, sees it the same", mine_box["talk_to"] is not None, mine_box["summary"])
 
     print(f"{P} passed, {F} failed")
     return F

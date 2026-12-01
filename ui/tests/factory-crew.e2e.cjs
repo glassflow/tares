@@ -37,7 +37,7 @@ const { checkWords, expectOneCall } = require("./words.cjs");
 const PORT = Number(process.env.TARES_E2E_PORT || 8851);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS_DIR;
-const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err"];
+const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err", "codex", "codexon", "codexteam"];
 
 let pass = 0, fail = 0;
 const ck = (label, cond, detail = "") => {
@@ -688,7 +688,7 @@ async function waitFor(url, tries = 100) {
     {
       const { ctx: c, page: p } = await newPage(1440, true);
       for (const [q, label] of [["team&person=p2", "another person"], ["team&person=all", "the team"], ["team&person=p1", "held by the team"],
-                                ["l3", "L3"], ["load", "loading"], ["err", "failed"]]) {
+                                ["l3", "L3"], ["codex", "codex"], ["codexon", "codexon"], ["codexteam", "codexteam"], ["load", "loading"], ["err", "failed"]]) {
         await p.goto(`${BASE}/crew?sample=${q}&tab=autonomy`, { waitUntil: "load" });
         if (label === "loading") {
           await p.getByTestId("crew-autonomy-loading").waitFor();
@@ -715,6 +715,10 @@ async function waitFor(url, tries = 100) {
              && (await p.getByTestId("toggle-challenger").isDisabled()) && !(await p.getByTestId("toggle-pace").isDisabled())
              && /The team requires you to approve each merge\./.test(text) && /The team requires the second check\./.test(text), text);
         }
+        // a factory whose crews start on Codex has no second check (TR-1853), moved here from Settings
+        if (label === "codex") ck("sample: on Codex with it off, no Second check row", (await p.getByTestId("row-challenger").count()) === 0 && (await p.getByTestId("row-pace").count()) === 1);
+        if (label === "codexon") ck("sample: on Codex and on, the row warns and keeps its switch to turn it off", /reviewer is the only check before the merge gate/.test(await p.getByTestId("row-challenger").innerText()) && (await p.getByTestId("toggle-challenger").getAttribute("aria-checked")) === "true");
+        if (label === "codexteam") ck("sample: the team requires it on Codex: the row says so, with no switch", /^Second check\s+Your team requires a second check/.test((await p.getByTestId("row-challenger").innerText()).trim()) && (await p.getByTestId("toggle-challenger").count()) === 0, await p.getByTestId("row-challenger").innerText());
         if (label === "the team") ck("sample: All crews is the team's ceiling", (await p.getByTestId("crew-autonomy-title").innerText()) === "The team's ceiling", text);
         if (label === "L3") {
           ck("sample: a release profile shows the Releases switch with its words",

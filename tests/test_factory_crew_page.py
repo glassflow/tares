@@ -244,8 +244,9 @@ async def main():
                           headers=MACHINE)
             assert (await cx.post(f"/api/projects/{px}/tickets/T2/stage", json={"stage": "doing"},
                                   headers=sh)).status_code == 200
-            await cx.post(f"/api/projects/{px}/tickets/T3/assign", json={"holder": "project-x-build-m2"},
-                          headers=MACHINE)
+            # an assign that names no machine (an older plugin, the console) is taken to come from this
+            # machine; a cell with no licence keeps no machine anyway, so it finds the crew (review of TR-1856)
+            await cx.post(f"/api/projects/{px}/tickets/T3/assign", json={"holder": "project-x-build-m2"})
             assert (await cx.post(f"/api/projects/{px}/tickets/T3/stage", json={"stage": "doing"},
                                   headers={"X-Tares-Station": "project-x-build-m2",
                                            "X-Tares-Role": "builder"})).status_code == 200
@@ -368,6 +369,17 @@ async def main():
             r2 = await cx.put("/api/crew/settings/team", json={"autonomy": "L9"})
             ck("the team route refuses the kit, which stays the cell credential's, and a bad value",
                r.status_code == 403 and "kit" in r.json()["detail"] and r2.status_code == 400, (r.text, r2.text))
+            r = await cx.put("/api/factory/integrations/runtime", json={"name": "codex"})
+            r2 = await cx.put("/api/crew/settings", json={"challenger": True})
+            au = (await cx.get("/api/factory/crew/autonomy")).json()
+            ck("on a factory whose crews start on Codex the Second check row says none happens (TR-1853)",
+               r.status_code == 200 and r2.status_code == 200 and au["runtime"] == "codex" and au["challenger"] is True
+               and au["challenger_required"] is False
+               and "a Codex crew has no second check" in (au["challenger_note"] or ""), au)
+            await cx.put("/api/crew/settings", json={"challenger": False})
+            await cx.put("/api/factory/integrations/runtime", json={"name": "claude_code"})
+            au = (await cx.get("/api/factory/crew/autonomy")).json()
+            ck("and on Claude Code the row words itself", au["runtime"] == "claude_code" and au["challenger_note"] is None, au)
             await ingest(cx, [plan_line(86, 61)])
             a = await page(cx)
             ck("pacing on with the window at 86%: the sentence names it and when it ends",

@@ -675,6 +675,9 @@ milestones = Table(
     # when every ticket of the milestone that is not canceled was merged or closed; cleared when
     # that stops being true. Kept by the ticket writes that can change it (TR-1839)
     Column("done_at", UTCDateTime),
+    # the day the milestone is due, empty when nobody set one (milestone_targets.py, TR-1868): set
+    # in Tares for a Tares milestone, read from the tracker for one in Linear or GitHub
+    Column("target", Date),
 )
 Index("milestones_project_position", milestones.c.project, milestones.c.position)
 

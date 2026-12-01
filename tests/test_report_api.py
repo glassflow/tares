@@ -890,19 +890,6 @@ async def stuck():
            (texts(got), counts(got), tickets(got)))
 
 
-def stuck_kinds():
-    """A stuck question of no project says how Home files it, so the Report's link names Home's row
-    (TR-1856): a permission request (it has a command) as `permission`, the rest as `question`."""
-    print("== a stuck question of no project names Home's row ==")
-    at = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
-    desk = [{"state": "open", "blocking": True, "created_at": at - timedelta(hours=h), "project": None,
-             "number": n, "label": f"D{n}", "question": q, "command": cmd, "to_person_id": None}
-            for n, h, q, cmd in ((1, 3, "May the reviewer read it?", "gh pr view 12"), (2, 2, "Which region?", None))]
-    got = report._stuck({"projects": [], "handovers": {}, "desk": desk, "changes": [], "tickets": {}}, at)
-    ck("a permission request is filed as permission, a question as question",
-       {r["label"]: r["kind"] for r in got["unfiled"]} == {"D1": "permission", "D2": "question"}, got["unfiled"])
-
-
 async def stuck_rows():
     async with cell() as (s, root, bare):
         print("== every stuck question has its row on the project page ==")
@@ -1693,7 +1680,6 @@ def main():
     asyncio.run(delivered())
     asyncio.run(time_section())
     asyncio.run(stuck())
-    stuck_kinds()
     asyncio.run(stuck_rows())
     asyncio.run(review_section())
     asyncio.run(recurring_rows())

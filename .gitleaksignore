@@ -5,3 +5,7 @@
 88d4f0d3da4a39b17dbe802443d2abe33d1b9667:tests/test_login_keyring.py:generic-api-key:197
 # A made-up host named auth in a test that checks a secret word in a host does not hold a variable (the line carries gitleaks:allow now; this commit still holds it).
 2d75e8d2c4d48743d6281994f9f9f752bb8a9b0e:tests/test_crew_launch_lean.py:generic-api-key:278
+# Made-up Codex logins in the login test (TR-1854): a JWT-shaped id_token and an sk-test key. The test builds them at
+# run time now; this commit still holds them.
+1a3b64092a714fd6b83f93889794b6df8acad3c5:tests/test_crew_codex_login.py:jwt:87
+1a3b64092a714fd6b83f93889794b6df8acad3c5:tests/test_crew_codex_login.py:generic-api-key:98

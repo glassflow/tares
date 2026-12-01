@@ -30,10 +30,12 @@ from .. import read_sets as reads
 from .. import standup as standup_mod
 from ..envelope import now_utc
 from ..factory_api import (CREW_SETTING, caller, cell_wide, crew_settings, own_crew_ids, project_progress,
-                           readable_offers, stored_crew_setting)
+                           readable_offers, stored_crew_setting, team_requires)
+from ..integrations import resolve
 from ..factory_home import (_STALE_MINUTES, _count, _dt, _how_far, _minutes, _plan,
                             _resets, crew_member, for_caller, heard_ago, plain_wait)
 from .factory_docs import ago
+from .factory_settings import challenger_note
 from ..deps import Deps
 
 _SHOWN_ROLES = ("orchestrator", "reviewer", "releaser", "builder")
@@ -317,8 +319,22 @@ def register(app, h: Deps):
                    "team_line": (None if me == "local"
                                  else f"The team allows {up_to}. Yours can be stricter, not looser."),
                    "read_only": None if can_change else "Your key can look but not change these."}
+        controls = _autonomy(settings)
+        # A Codex crew has no second check (TR-1853): the row says so, and the team's value can hold the reader
+        # to it, as Settings, How it works said
+        try:
+            runtime = resolve.effective("runtime", None, store=store).integration or "claude_code"
+        except Exception:   # noqa: BLE001 - a factory with no runtime choice runs on Claude Code
+            runtime = "claude_code"
+        required = False
+        if kind == "mine":
+            caller_ = h.current_person(request)
+            own = bool(caller_ and caller_.get("id") and caller_.get("id") != "local")
+            required = "challenger" in team_requires(store, caller_, own and h.is_system(request))
+        controls.update(runtime=runtime, challenger_required=required,
+                        challenger_note=challenger_note(runtime, controls["challenger"], required))
         return {"person": chosen, "whose": kind, **out, "can_change": can_change, "locked": locked,
-                **_autonomy(settings), "now": now.isoformat()}
+                **controls, "now": now.isoformat()}
 
     def all_quiet(every: list[dict]) -> bool:
         """Every station of the crew that has not ended is quiet, and one is (TR-1856): read from all of
@@ -420,8 +436,6 @@ def register(app, h: Deps):
             else:
                 summary = f"Running, last heard {heard}" if heard else "Running"
         releaser = None if settings.get("releaser") is False else first("releaser")
-        members = [m for m in (first("orchestrator"), first("reviewer"), releaser) if m] + [
-            m for g in groups_list for m in g["members"]]
         quiet = all_quiet(read["all"])
         return {"id": crew["id"], "ended": crew.get("ended_at") is not None, "summary": summary,
                 "talk_to": first("orchestrator"), "reviewer": first("reviewer"), "releaser": releaser,
@@ -458,7 +472,9 @@ def register(app, h: Deps):
         name, mine, machine_shown, ended, last_active, last_seen}, from the crews table alone: the running
         ones first, then those whose stations all ended (`ended`), each newest activity first.
         `last_active` is "Last active 3 hours ago"; `machine_shown` is true when that person has more than
-        one crew. What a crew's members do is read when it is opened: GET /api/factory/crew/{crew_id}.
+        one crew. A line reads no station, so a crew whose stations all worked only in projects the caller
+        cannot see keeps its line (name, person, machine, last active, never a project); opened, it shows
+        only the members the caller may see. What a crew's members do is read when it is opened: GET /api/factory/crew/{crew_id}.
         `rules_open` counts the open rule proposals (the Rules tab's own read is GET
         /api/factory/crew/rules). `pacing` is a sentence while the plan presses on the crew, else null;
         `standup` is null when nothing moved. `crew=<id>` (a link to one crew, such as Home's "Open in
@@ -504,8 +520,10 @@ def register(app, h: Deps):
         forbids, each a sentence or null: `merge_on_its_own` (the team has each merge approved) and
         `second_check_off` (the team requires the second check). The controls: `how_far` {value,
         releases}, `release_profile`, `releases_text`, `builders_max`, `builders_text`, `challenger`,
-        `pace`, `pace_text`. Reads the crews and people (the dropdown's rule) and the settings; never a
-        session or the plan."""
+        `pace`, `pace_text`, and for the Second check row on a factory whose crews start on Codex (TR-1853)
+        `runtime`, `challenger_required` (the team's value holds the caller to it) and `challenger_note` (what
+        it being on means there, or null). Reads the crews and people (the dropdown's rule), the settings and
+        the factory's runtime choice; never a session or the plan."""
         return build_autonomy(request, person, crew)
 
     @app.get("/api/factory/crew/{crew_id}")
@@ -519,10 +537,11 @@ def register(app, h: Deps):
         usage_text, stopped, can_end}; a quiet member's `state_text` says what it was last doing ("Not
         heard from in 1 week, last seen working") and `can_end` is true when the caller may mark it ended
         (the crew's own person or an admin). `summary` says whether the crew runs; `all_quiet` is true
-        when every member not ended is quiet, `can_end` when the caller may then end the crew, and
-        Each station is read from its newest
-        session alone, one row per station name. 404 for a crew the cell does not have."""
-        crew = next((c for c in store.list_crews() if c["id"] == crew_id), None)
+        when every station of the crew that has not ended is quiet, those hidden from the caller and the
+        helpers included, and `can_end` when the caller may then mark the crew ended (POST
+        /api/factory/crew/{crew_id}/end). Each station is read from its newest session alone, one row per
+        station name. 404 for a crew the cell does not have."""
+        crew = store.get_crew(crew_id)
         if crew is None:
             raise HTTPException(404, "no such crew")
         return build_crew(request, crew)
@@ -538,10 +557,10 @@ def register(app, h: Deps):
         why = factory_mod.may(caller(request), "end_station")   # the role check POST /api/crew/{name}/end runs
         if why:
             raise HTTPException(403, why)
-        crew = next((c for c in store.list_crews() if c["id"] == crew_id), None)
+        crew = store.get_crew(crew_id)
         if crew is None:
             raise HTTPException(404, "no such crew")
-        fx.may_end(request, crew)
+        fx.may_end(request, crew, "this crew belongs to another person: only its owner or an admin marks it ended")
         every = fx.crew_stations(crew, whole=True)["all"]
         if not all_quiet(every):
             raise HTTPException(409, "a station of this crew is still running: only a crew whose stations "
@@ -551,7 +570,7 @@ def register(app, h: Deps):
             if x["state"] != "ended" and x["session"]:
                 store.set_session_state(x["session"], "ended", "marked ended", at, force=True)
         factory_home.clear_cache()   # Home shows it ended on the next read
-        crew = next((c for c in store.list_crews() if c["id"] == crew_id), crew)
+        crew = store.get_crew(crew_id) or crew
         return build_crew(request, crew)
 
     @app.get("/api/factory/crew/{crew_id}/{station}/sessions")
