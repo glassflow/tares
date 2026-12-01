@@ -3,13 +3,14 @@ the Report figures made from them (report.pr_figures).
 
 Checked here, with a fake reader: which pull requests get a row and which are due (a new one once,
 an open one again after 15 minutes, a closed one once after it closed, a failed one after an hour),
-that a pass is bounded, and what is written (the facts, the merge commit, the files, never an older
+that a pass is bounded, that a later pass reads no more on a larger store, and what is written (the facts, the merge commit, the files, never an older
 fact over a newer one). With a fake GitHub behind factory_github's transport: the GraphQL reader's
 batches of 40, its pages of files, what a rate limit and a repository nobody can read look like.
 Then the Report's pull request figures and its last-read line, from the table with no GitHub call,
 and the daemon's loop. GitHub is never called.
 
-Run: python tests/test_pr_facts.py [section ...]   (rows due bounded written reader figures loop)
+Run: python tests/test_pr_facts.py [section ...]
+(rows due bounded reads written reader figures loop)
 """
 import asyncio
 import contextlib
@@ -37,9 +38,9 @@ os.environ.update({"TARES_HOME": os.path.join(HOME, "import"),
                    "TARES_PR_SYNC_SECONDS": "off"})      # the daemon's own loops stay out of the way
 
 import httpx
-from sqlalchemy import insert, select, update
+from sqlalchemy import event, insert, select, update
 
-from tares import daemon, factory_github, pr_facts, report
+from tares import daemon, factory_github, factory_store, pr_facts, report
 from tares.session_store.tables import pull_request_files, pull_requests
 
 P = F = 0
@@ -359,6 +360,104 @@ async def bounded():
             second = await hub.asked(store)
             ck("the next pass takes the rest", sorted(first + second) == sorted(never + old),
                (len(first), len(second)))
+
+
+# ── what a pass reads ─────────────────────────────────────────────────────────
+@contextlib.contextmanager
+def statements(store):
+    """The statements the store runs, as (text, parameters), in order."""
+    seen = []
+
+    def on(conn, cursor, statement, parameters, context, executemany):
+        seen.append((" ".join(statement.split()), parameters))
+
+    event.listen(store.sessions_db.engine, "before_cursor_execute", on)
+    try:
+        yield seen
+    finally:
+        event.remove(store.sessions_db.engine, "before_cursor_execute", on)
+
+
+async def reads():
+    print("== what a pass reads ==")
+    seen_by_size, old_rows = {}, {}
+    for size in (2, 120):
+        async with cell() as (store, _):
+            uid = project(store, "uc_reads")
+            hub = Hub()
+            with Clock(T0 - DAY):
+                for n in range(1, size + 1):
+                    tid = store.create_ticket(uid, "tares", f"t{n}", repo=REPO)
+                    store.update_ticket(tid, pr={"url": f"https://github.com/{REPO}/pull/{n}",
+                                                 "number": n, "repo": REPO, "state": "closed",
+                                                 "merged": True})
+                    store.add_review(uid, tid, f"https://github.com/{REPO}/pull/{n}", "a" * 40, "pass",
+                                     "ran", None, "crew-reviewer", [], {}, lambda text: "bug", T0 - DAY)
+                    store.merge_queue_add(REPO, "main", n, "a" * 40, tid, uid, state="merged")
+                    hub.prs[REPO, n] = facts("merged")
+            queue = factory_store.queue_table
+            with store.sessions_db.begin() as conn:     # written a day ago
+                conn.execute(update(queue).values(updated_at=T0 - DAY))
+            with Clock():
+                await pr_facts.refresh(store, reader=hub)
+                one = store.create_ticket(uid, "tares", "new", repo=REPO)
+                store.update_ticket(one, pr={"url": f"https://github.com/{REPO}/pull/900", "number": 900,
+                                             "repo": REPO, "state": "open"})
+                hub.prs[REPO, 900] = facts()
+                with statements(store) as seen:
+                    await pr_facts.refresh(store, reader=hub, since=T0 - HOUR)
+            seen_by_size[size] = seen
+            old_rows[size] = hub.calls[-1][1]
+    small, grown = seen_by_size[2], seen_by_size[120]
+    ck("a later pass runs the same statements on a larger store",
+       [s for s, _ in small] == [s for s, _ in grown],
+       (len(small), len(grown), [s[:90] for s, _ in grown]))
+    ck("it takes only the pull request that is due", old_rows == {2: [900], 120: [900]}, old_rows)
+    selects = [(s, p) for s, p in grown if s.upper().startswith("SELECT")]
+    rounds = [s for s, _ in selects if re.search(r"FROM reviews\b", s)]
+    queued = [s for s, _ in selects if re.search(r"FROM merge_queue\b", s)]
+    linked = [(s, p) for s, p in selects if re.search(r"FROM tickets\b", s)]
+    ck("it reads the review rounds written since the last pass, not all of them",
+       rounds and all("reviews.reviewed_at >=" in s for s in rounds), rounds)
+    ck("it reads the merge queue rows changed since the last pass, not all of them",
+       queued and all("merge_queue.updated_at >=" in s for s in queued), queued)
+    ck("it asks the tickets only about the pull requests that are due",
+       linked and all("tickets.pr_number IN" in s and "tickets.pr_repo IN" in s
+                      and len(p) < 10 for s, p in linked), linked)
+
+    async with cell() as (store, _):
+        uid = project(store, "uc_since")
+        tid = store.create_ticket(uid, "tares", "t", repo=REPO)
+
+        def named(n, at):
+            store.add_review(uid, tid, f"https://github.com/{REPO}/pull/{n}", "a" * 40, "pass", "ran",
+                             None, "crew-reviewer", [], {}, lambda text: "bug", at)
+
+        named(21, T0 - DAY)
+        named(22, T0 - MIN)
+        store.merge_queue_add(REPO, "main", 23, "a" * 40, tid, uid)
+        queue = factory_store.queue_table
+        with store.sessions_db.begin() as conn:
+            conn.execute(update(queue).where(queue.c.pr == 23).values(updated_at=T0 - DAY))
+        store.merge_queue_add(REPO, "main", 24, "a" * 40, tid, uid)
+        with store.sessions_db.begin() as conn:
+            conn.execute(update(queue).where(queue.c.pr == 24).values(updated_at=T0 - MIN))
+        with Clock(), statements(store) as seen:
+            await pr_facts.refresh(store, reader=Hub(), since=T0 - HOUR)
+        looked = [s for s, _ in seen if s.startswith("SELECT projects.id FROM projects")]
+        held = [s for s, _ in seen
+                if s.startswith("SELECT pull_requests.repo, pull_requests.number FROM pull_requests")]
+        ck("to make them it looks up only the projects and pull requests they name",
+           looked and held and all("projects.id IN" in s for s in looked)
+           and all("pull_requests.number IN" in s and "pull_requests.repo IN" in s for s in held),
+           [s for s, _ in seen])
+        later = [bool(row(store, n)) for n in (21, 22, 23, 24)]
+        ck("a later pass makes the rows of what was written since the last one",
+           later == [False, True, False, True], later)
+        with Clock():
+            await pr_facts.refresh(store, reader=Hub())
+        every = [bool(row(store, n)) for n in (21, 22, 23, 24)]
+        ck("the first pass after a start makes every row that is missing", every == [True] * 4, every)
 
 
 # ── what is written ───────────────────────────────────────────────────────────
@@ -895,10 +994,11 @@ async def figures():
 async def loop():
     print("== the loop ==")
     real, most = pr_facts.refresh, pr_facts.WAKE_MOST
-    passes = []
+    passes, given = [], []
 
-    async def counted(store, reader=None):
+    async def counted(store, reader=None, since=None):
         passes.append(1)
+        given.append((since, pr_facts.now_utc()))
         if len(passes) == 1:
             raise RuntimeError("a pass that fails")
 
@@ -906,6 +1006,7 @@ async def loop():
 
     async def runs(every, want, wait=5.0):
         passes.clear()
+        given.clear()
         os.environ["TARES_PR_SYNC_SECONDS"] = every
         stop = asyncio.Event()
         task = asyncio.create_task(pr_facts.run(None, stop))
@@ -925,6 +1026,10 @@ async def loop():
        off == [(0, True, False)] * 3, off)
     n, _, died = await runs("0.01", 3)
     ck("the loop makes pass after pass and lives through one that fails", n >= 3 and not died, (n, died))
+    ck("it looks at every row until a pass has worked", [s for s, _ in given[:2]] == [None, None], given)
+    third, before = given[2][0], given[1][1]
+    ck("then only from a little before the last pass that worked",
+       third is not None and abs(before - pr_facts.OPEN_AFTER - third) < MIN, (third, before))
     pr_facts.WAKE_MOST = 0.01
     n, _, _ = await runs("100000", 2)
     ck("a long interval still wakes often enough", n >= 2, n)
@@ -936,7 +1041,7 @@ async def loop():
 
 
 async def main():
-    for section in (rows, due, bounded, written, reader, figures, loop):
+    for section in (rows, due, bounded, reads, written, reader, figures, loop):
         if sys.argv[1:] and section.__name__ not in sys.argv[1:]:
             continue
         try:

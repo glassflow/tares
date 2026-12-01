@@ -2,7 +2,8 @@
 them without asking GitHub.
 
 `refresh` is one pass. It makes the row of a pull request that a review round or the merge queue
-names and the table does not hold, takes the rows that are due (an open one every 15 minutes, a
+names and the table does not hold (on the first pass after a start every one named, then those of the
+rounds and queue rows written since the last pass), takes the rows that are due (an open one every 15 minutes, a
 closed one once after it closed, a failed one after an hour; store.pr_facts_due), asks the reader
 for up to BATCH of one repository at a time and writes what came back: the facts, the merge commit
 and the files. `read_batch` is the reader the daemon uses, GitHub's GraphQL API. A rate limit stops
@@ -294,10 +295,10 @@ def _write(store, repo: str, numbers: list[int], got: dict, read_at) -> None:
         store.pr_facts_failed(repo, of, error, read_at)
 
 
-async def refresh(store, reader=read_batch) -> None:
+async def refresh(store, reader=read_batch, since=None) -> None:
     """One pass over the pull requests that are due, at most PASS_MOST of them, a repository's
     together. `reader(store, repo, numbers)` answers {number: facts or {"error": why}}."""
-    await asyncio.to_thread(store.pr_facts_rows)
+    await asyncio.to_thread(store.pr_facts_rows, since)
     now = now_utc()
     due = await asyncio.to_thread(store.pr_facts_due, now - OPEN_AFTER, now - RETRY_AFTER,
                                   MERGE_COMMIT_LATE)
@@ -323,18 +324,22 @@ async def refresh(store, reader=read_batch) -> None:
 async def run(store, stop: asyncio.Event) -> None:
     """The daemon's loop: a pass every TARES_PR_SYNC_SECONDS (120) and at least every WAKE_MOST
     seconds, so a closed pull request is read within minutes. "off" turns it off, as it does the
-    pull request sync. The first pass waits one interval. It never stops on an error."""
+    pull request sync. The first pass waits one interval. It never stops on an error. Each pass
+    looks for new rows from OPEN_AFTER before the last one that worked, the first at all of them."""
     every = os.getenv("TARES_PR_SYNC_SECONDS", "120").strip().lower()
     if every in ("off", "0", "none"):
         return
+    since = None                                # every round and queue row, once
     while not stop.is_set():
         try:
             await asyncio.wait_for(stop.wait(), timeout=min(float(every), WAKE_MOST))
             return
         except asyncio.TimeoutError:
             pass
+        began = now_utc()
         try:
-            await refresh(store)
+            await refresh(store, since=since)
+            since = began - OPEN_AFTER          # a margin for a write that was slow to commit
         except asyncio.CancelledError:
             raise
         except Exception as e:

@@ -766,6 +766,7 @@ reviews = Table(
     Column("person_id", Text),
 )
 Index("reviews_project_ticket_round", reviews.c.project, reviews.c.ticket, reviews.c.round)
+Index("reviews_reviewed_at", reviews.c.reviewed_at)       # the facts pass reads the new rounds
 
 review_findings = Table(
     "review_findings", metadata,
@@ -1145,6 +1146,7 @@ merge_queue = Table(
 )
 Index("idx_merge_queue_repo", merge_queue.c.repo, merge_queue.c.base)
 Index("merge_queue_project_uid_state", merge_queue.c.project_uid, merge_queue.c.state)
+Index("merge_queue_updated_at", merge_queue.c.updated_at)  # the facts pass reads the changed rows
 
 # How a project's pull requests are merged: squash, merge or rebase. No row means squash.
 project_merge_method = Table(

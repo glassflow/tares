@@ -3845,26 +3845,41 @@ class FactoryStore:
     # What pr_facts.py reads and writes: a pull request's merge commit, when it was read or tried
     # and why a try failed, and its files. What a card shows goes through _pr_write, by the rule of
     # every other writer: only as new as the row's `synced_at`.
-    def pr_facts_rows(self) -> int:
+    def pr_facts_rows(self, since=None) -> int:
         """Make the row of each pull request a review round or the merge queue names and the table
-        does not hold (history from before the table), in its project and with no ticket. Returns
-        the rows made."""
+        does not hold, in its project and with no ticket: with no `since`, every one named (history
+        from before the table, read once per start), else those of the rounds recorded and the queue
+        rows changed from `since` on, by their indexes. Returns the rows made."""
         from .factory_github import parse_pr
         p, r, q = prs_table, reviews_table, queue_table
+        rounds = select(r.c.pr, r.c.project).where(r.c.pr.is_not(None)).distinct()
+        queued = select(q.c.repo, q.c.pr, q.c.project_uid).distinct()
+        if since is not None:
+            rounds = rounds.where(r.c.reviewed_at >= since)
+            queued = queued.where(q.c.updated_at >= since)
         with self.sessions_db.read() as conn:
-            have = {(x.repo, x.number) for x in conn.execute(select(p.c.repo, p.c.number))}
-            live = set(conn.execute(select(projects_table.c.id)).scalars())
-            named = [(parse_pr(x.pr), x.project) for x in conn.execute(
-                select(r.c.pr, r.c.project).where(r.c.pr.is_not(None)).distinct())]
-            named += [((x.repo, x.pr), x.project_uid) for x in conn.execute(
-                select(q.c.repo, q.c.pr, q.c.project_uid).distinct())]
-        now, new = now_utc(), {}
+            named = [(parse_pr(x.pr), x.project) for x in conn.execute(rounds)]
+            named += [((x.repo, x.pr), x.project_uid) for x in conn.execute(queued)]
+        found = []
         for ref, project in named:
-            if not ref or project not in live:
+            if not ref or not project:
                 continue
             key, n = pr_columns({"repo": ref[0], "number": ref[1]})
-            if key is not None and n is not None and (key, n) not in have:
-                new.setdefault((key, n), {"repo": key, "number": n, "repo_name": str(ref[0]),
+            if key is not None and n is not None:
+                found.append((key, n, str(ref[0]), project))
+        if not found:
+            return 0
+        projects = projects_table.c.id
+        with self.sessions_db.read() as conn:       # only the projects and rows these name
+            live = set(conn.execute(select(projects).where(
+                projects.in_(sorted({x[3] for x in found})))).scalars())
+            have = {(x.repo, x.number) for x in conn.execute(select(p.c.repo, p.c.number).where(
+                p.c.repo.in_(sorted({x[0] for x in found})),
+                p.c.number.in_(sorted({x[1] for x in found}))))}
+        now, new = now_utc(), {}
+        for key, n, name, project in found:
+            if project in live and (key, n) not in have:
+                new.setdefault((key, n), {"repo": key, "number": n, "repo_name": name,
                                           "project": project, "state": "open", "updated_at": now})
         if new:
             with self._swrite, self.sessions_db.begin() as conn:
@@ -3879,7 +3894,8 @@ class FactoryStore:
         it was last read before `open_before`. A closed or merged one is due once: never read, or
         read before it closed. It is also due when its row still lacks the time it closed, or, for
         up to `late` after the merge, the merge commit. A read that failed is due again when it
-        was before `retry_before`. Repos a sample project made up are left out."""
+        was before `retry_before`. Repos a sample project made up are left out, told by the
+        tickets that link the pull requests due."""
         p, t = prs_table, tickets_table
         unfinished = or_(p.c.state.is_(None), p.c.state == "open")
         old = p.c.facts_at < open_before
@@ -3903,7 +3919,9 @@ class FactoryStore:
             if not rows:
                 return []
             marked = conn.execute(select(t.c.pr_repo, cast(t.c.pr, Text).label("pr")).where(
-                t.c.pr_repo.is_not(None), cast(t.c.pr, Text).like('%"sample"%'))).all()
+                t.c.pr_repo.in_(sorted({r.repo for r in rows})),    # the tickets_pr index
+                t.c.pr_number.in_(sorted({r.number for r in rows})),
+                cast(t.c.pr, Text).like('%"sample"%'))).all()
         sample = set()
         for x in marked:
             try:
