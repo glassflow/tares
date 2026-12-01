@@ -177,6 +177,14 @@ async def main():
         ck("choosing a person shows only that person's crews",
            adams["person"] == pid["adam"] and [c["person"]["name"] for c in adams["crews"]] == ["Adam"], adams["crews"])
         mine_id, theirs_id = line["id"], adams["crews"][0]["id"]
+        # Home's "Open in Crew" links /crew?member=<station>&crew=<id> (review of TR-1856)
+        linked = await get("bo", "/api/factory/crew", crew=theirs_id, member="proj-build-m1")
+        ck("a link to Adam's crew opens it for Bo: Adam's crews chosen, and that crew to open",
+           linked["person"] == pid["adam"] and linked["open_crew"] == theirs_id
+           and [c["id"] for c in linked["crews"]] == [theirs_id], linked)
+        plain = await get("bo", "/api/factory/crew")
+        ck("without the link Bo's page opens on every crew, none to open", plain["person"] == "all"
+           and plain["open_crew"] is None, (plain["person"], plain["open_crew"]))
         mine = await get("ashish", f"/api/factory/crew/{mine_id}")
         theirs = await get("ashish", f"/api/factory/crew/{theirs_id}")
         ck("Ashish's crew runs: its own orchestrator is working",
@@ -243,6 +251,9 @@ async def main():
             codes = [(await cx.post("/api/crew/crew-orchestrator/end", params=p)).status_code
                      for p in ({"crew": local_crew}, {})]
             codes.append((await cx.post(f"/api/factory/crew/{local_crew}/end")).status_code)
+        linked = await get("ashish", "/api/factory/crew", crew=local_crew)
+        ck("a link to the cell's own crew, whose person is not listed, opens every crew and that one",
+           linked["person"] == "all" and linked["open_crew"] == local_crew, (linked["person"], linked["open_crew"]))
         ck("an ingest key with no person ends nothing of local's crew: 403 on each end route",
            codes == [403, 403, 403] and (store.session_state("l-o") or {}).get("state") == "working", codes)
 

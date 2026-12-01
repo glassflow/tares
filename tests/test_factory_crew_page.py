@@ -183,7 +183,7 @@ async def main():
             r = await cx.get("/api/factory/crew")
             a = r.json()
             ck("the page answers", r.status_code == 200, r.text)
-            ck("every key of the shape", set(a) == {"person", "people", "crews_total", "crews", "rules_open",
+            ck("every key of the shape", set(a) == {"person", "people", "crews_total", "crews", "open_crew", "rules_open",
                "how_far", "pacing", "plan", "standup", "now"}, sorted(a))
             ck("no crew yet: the cell's own person is the viewer, with none, and the page shows all crews",
                a["crews"] == [] and a["crews_total"] == 0 and a["person"] == "all"
@@ -461,6 +461,10 @@ async def holes():
             assert r.status_code < 300, r.text
             w = await opened(cx)
             ck("once the helper ended, the crew may be marked ended again", w["can_end"] is True, w)
+            r = await cx.post(f"/api/factory/crew/{w['id']}/end",
+                              headers={"X-Tares-Station": "crew-orchestrator-lint", "X-Tares-Role": "builder"})
+            ck("a builder's station may not mark the crew ended, as it may not end a station (review of TR-1856)",
+               r.status_code == 403 and fc_state(store, "o1") != "ended", (r.status_code, r.text))
             r = await cx.post(f"/api/factory/crew/{w['id']}/end")
             ck("Mark crew as ended is one POST that answers with the opened crew", r.status_code == 200
                and r.json()["id"] == w["id"] and r.json()["ended"] is True, r.text[:300])
@@ -677,7 +681,33 @@ async def codex_members():
             ck("the page is still free of forbidden words", words.offenders_in(a, ("name", "doing", "text")) == [])
 
 
+def ended_mark():
+    """A crew's ended mark (TR-1856): its last station's newest session ending sets it; a late `idle` of
+    an older session of that station leaves it (review of TR-1856); the newest session working again
+    clears it."""
+    from tares.store import Store
+    print("== the crew's ended mark ==")
+    st = Store(tempfile.mkdtemp(prefix="tares-ended-mark-"))
+    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    cid = st.resolve_crew("k", "local", "mac", t0)
+    mark = lambda: next(c["ended_at"] for c in st.list_crews() if c["id"] == cid)
+    st.set_session_station("o1", "k-orchestrator", "orchestrator", "", None, t0, cid)
+    st.set_session_state("o1", "working", None, t0 + timedelta(minutes=1))
+    st.set_session_station("o2", "k-orchestrator", "orchestrator", "", None, t0 + timedelta(hours=1), cid)
+    st.set_session_state("o2", "ended", None, t0 + timedelta(hours=1, minutes=1))
+    ck("its only station's newest session ended: the crew is marked ended, then",
+       mark() == t0 + timedelta(hours=1, minutes=1), mark())
+    st.set_session_state("o1", "idle", None, t0 + timedelta(hours=2))
+    ck("a late idle of the station's older session leaves the crew ended", mark() is not None, mark())
+    st.set_session_station("o1", "k-orchestrator", "orchestrator", "", None, t0 + timedelta(hours=2), cid)
+    ck("and so does that older session reporting its station again", mark() is not None, mark())
+    st.set_session_state("o2", "working", None, t0 + timedelta(hours=3), force=True)
+    ck("the newest session working again clears it", mark() is None, mark())
+    st.close()
+
+
 units()
+ended_mark()
 asyncio.run(main())
 asyncio.run(codex_members())
 asyncio.run(holes())

@@ -26,7 +26,7 @@ from .. import factory as factory_mod
 from .. import read_sets as reads
 from .. import standup as standup_mod
 from ..envelope import now_utc
-from ..factory_api import own_crew_ids, project_progress, readable_offers
+from ..factory_api import caller, own_crew_ids, project_progress, readable_offers
 from ..factory_home import (_STALE_MINUTES, _count, _dt, _how_far, _minutes, _plan,
                             _resets, crew_member, for_caller, heard_ago, plain_wait)
 from .factory_docs import ago
@@ -181,7 +181,7 @@ def register(app, h: Deps):
             return store.open_rule_count()
         return len(readable_offers(h, store.list_rule_proposals("open"), hidden, store.list_projects()))
 
-    def build(request, person: str = "") -> dict:
+    def build(request, person: str = "", crew: str = "") -> dict:
         """The Crew tab (TR-1856): the people with crews, the chosen person's crew lines, and the crew's
         settings, plan and standup. It reads `crews` and `people`, never a session of a crew line."""
         now = now_utc()
@@ -200,8 +200,13 @@ def register(app, h: Deps):
         people += sorted(others, key=lambda x: (str(x["name"] or "~").lower(), str(x["id"])))
         asked = (person or "").strip()
         listed = {x["id"] for x in people}
+        opened = next((c for c in crews if c["id"] == (crew or "").strip()), None)
         if asked == "all" or (asked and asked in listed):
             chosen = asked
+        elif opened is not None:
+            # a link to one crew (Home's "Open in Crew"): its person's crews, else every crew when that
+            # person is not listed (the cell's own `local`, for anyone else)
+            chosen = opened["person_id"] if opened["person_id"] in listed else "all"
         else:
             chosen = me if me and by_person.get(me) else "all"
         picked = crews if chosen == "all" else by_person.get(chosen, [])
@@ -218,7 +223,9 @@ def register(app, h: Deps):
         for lim in plan["limits"]:
             lim["text"] = f"{lim['pct']}% used" + (f", resets {lim['resets']}" if lim["resets"] else "")
         plan["by_project"] = by_project(names, week)
+        shown = {c["id"] for c in lines}
         return {"person": chosen, "people": people, "crews_total": len(crews), "crews": lines,
+                "open_crew": opened["id"] if opened is not None and opened["id"] in shown else None,
                 "rules_open": rules_open(hidden), "how_far": _how(settings),
                 "pacing": _pacing(fx_.pace(), now), "plan": plan, "standup": standup(now, hidden),
                 "now": now.isoformat()}
@@ -353,7 +360,7 @@ def register(app, h: Deps):
 
     @app.get("/api/factory/crew")
     @reads.route(reads.OPEN)
-    def get_crew_page(request: Request, person: str = ""):
+    def get_crew_page(request: Request, person: str = "", crew: str = ""):
         """The Crew tab of the Crew page (TR-1856). `people` is whose crews it can show: the caller first
         ({id, name null, crews, you true}) when the caller has a person (`local` with auth off or for the
         cell's own credential), then every other person with a crew by name ({id, name, crews, you false});
@@ -366,8 +373,11 @@ def register(app, h: Deps):
         one crew. What a crew's members do is read when it is opened: GET /api/factory/crew/{crew_id}.
         `rules_open` counts the open rule proposals (the Rules tab's own read is GET
         /api/factory/crew/rules). `pacing` is a sentence while the plan presses on the crew, else null;
-        `standup` is null when nothing moved. Read afresh on every call (TR-1828)."""
-        return build(request, person)
+        `standup` is null when nothing moved. `crew=<id>` (a link to one crew, such as Home's "Open in
+        Crew") chooses that crew's person when `person` names none, every crew when that person is not
+        listed, and gives the crew back as `open_crew`, for the page to open; else `open_crew` is null.
+        Read afresh on every call (TR-1828)."""
+        return build(request, person, crew)
 
     @app.get("/api/factory/crew/rules")
     @reads.route(reads.OPEN)
@@ -390,7 +400,7 @@ def register(app, h: Deps):
         heard from in 1 week, last seen working") and `can_end` is true when the caller may mark it ended
         (the crew's own person or an admin). `summary` says whether the crew runs; `all_quiet` is true
         when every member not ended is quiet, `can_end` when the caller may then end the crew, and
-        `to_end` the stations whose newest session that ends. Each station is read from its newest
+        Each station is read from its newest
         session alone, one row per station name. 404 for a crew the cell does not have."""
         crew = next((c for c in store.list_crews() if c["id"] == crew_id), None)
         if crew is None:
@@ -405,6 +415,9 @@ def register(app, h: Deps):
         station still runs), and only for the crew's own person or an admin (the system credential too);
         a key with no person is refused. A session that is still alive turns its row back with its next
         line. Answers the opened crew, as GET /api/factory/crew/{crew_id} does."""
+        why = factory_mod.may(caller(request), "end_station")   # the role check POST /api/crew/{name}/end runs
+        if why:
+            raise HTTPException(403, why)
         crew = next((c for c in store.list_crews() if c["id"] == crew_id), None)
         if crew is None:
             raise HTTPException(404, "no such crew")
