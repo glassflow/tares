@@ -816,6 +816,26 @@ world["updated"] = S + 200   # it recorded D1's answer itself (its last activity
 s = fl_scan()
 ck("an answer it recorded itself is still no news to it on the first look", "dk:d1" not in
    [p["key"] for p in s["pending"]], str(s))
+# TR-1879 with TR-1861: its own permission request (an item with a command that names it), answered with a reply
+# after its turn and before the first look, is pending too; another station's permission request is not (its grant
+# restarts that station). Seen in the pre-merge Codex run of TR-1790.
+fl_reset()
+OWN = {"desk": FL_DESK["desk"][:2] + [
+    {"id": "dp", "label": "DP", "command": "tares factory outcome exec-1 not-done", "station": "crew-orchestrator",
+     "closed_at": iso(S + 182)},
+    {"id": "db", "label": "DB", "command": "git push origin factory/T1", "station": "crew-builder-s1",
+     "closed_at": iso(S + 190)}]}
+s = fl_scan(desk=OWN)
+ck("first look: its own permission request answered after its turn is pending, another station's is not",
+   [p["key"] for p in s["pending"]][:1] == ["dk:dp"] and "dk:db" not in {p["key"] for p in s["pending"]}
+   and s["baseline"]["desk"] == iso(S + 100), str(s))
+p = fl_plan(desk=OWN)
+ck("...and the plan wakes the orchestrator for it at once", p and p["work"] and p["keys"][:1] == ["dk:dp"], str(p))
+fl_reset()
+world["updated"] = S + 200   # a grant's restart made it active after the request closed
+s = fl_scan(desk=OWN)
+ck("...but not once it was active after the request closed (its grant restarted it)", "dk:dp" not in
+   [p["key"] for p in s["pending"]], str(s))
 fl_reset(started=False)
 s = fl_scan()
 ck("a station row with no start recorded (older) keeps the old first look: nothing pending, the newest answer",
