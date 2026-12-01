@@ -17,7 +17,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 _TMP = tempfile.mkdtemp(prefix="tares-linear-scope-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-linear-scope"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -170,8 +170,12 @@ async def main():
 
         print("== old console words are gone ==")
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        text = open(os.path.join(here, "ui", "src", "components", "LinearSettings.tsx")).read().lower()
-        ck("Settings no longer says Tares only reads", "never writes" not in text
+        text = ""                                  # every console file: the Linear copy may sit in any
+        for root, _, files in os.walk(os.path.join(here, "ui", "src")):
+            for f in files:
+                if f.endswith((".ts", ".tsx")):
+                    text += open(os.path.join(root, f), encoding="utf-8").read().lower()
+        ck("the console no longer says Tares only reads Linear", bool(text) and "never writes" not in text
            and "only reads" not in text and "read access is enough" not in text)
         await cx.aclose()
 

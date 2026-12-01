@@ -169,33 +169,34 @@ function cleanEnv(extra) {
       ck(`${tag("board")}: no horizontal scroll`, (await overflow(page)) <= 0 && (await inside(page)), `${await overflow(page)}px over`);
       ck(`${tag("board")}: the board is the layout and the address stays clean`, (await page.getByTestId("tickets-body").getAttribute("data-layout")) === "board"
          && new URL(page.url()).search === "");
-      ck(`${tag("board")}: the sentence under the title`, (await text(page.getByTestId("tickets-sub"))) === "34 tickets in 4 projects", await text(page.getByTestId("tickets-sub")));
+      ck(`${tag("board")}: the sentence under the title`, (await text(page.getByTestId("tickets-sub"))) === "39 tickets in 4 projects", await text(page.getByTestId("tickets-sub")));
       ck(`${tag("board")}: the canceled ticket is hidden, said with a Show link`, /^1 canceled ticket is hidden\.\s*Show$/.test(await text(page.getByTestId("canceled-hint"))));
       ck(`${tag("board")}: a layout switch with List, Board, Swimlanes`, (await texts(page.getByRole("group", { name: "Layout" }).getByRole("button"))).join("|") === "List|Board|Swimlanes");
       ck(`${tag("board")}: Milestone waits for a project`, await page.getByTestId("f-milestone").isDisabled());
       ck(`${tag("board")}: no sort on the board`, (await page.getByTestId("f-sort").count()) === 0);
 
       if (!narrow) {
-        ck(`${tag("board")}: six columns in order`, (await page.getByTestId("board-col").evaluateAll((c) => c.map((x) => x.dataset.state))).join(",")
-           === "to_do,in_progress,in_review,changes_asked,blocked,merged");
-        ck(`${tag("board")}: the counts on the column heads`, (await texts(page.getByTestId("col-count"))).join(",") === "16,2,1,1,1,13", (await texts(page.getByTestId("col-count"))).join(","));
-        ck(`${tag("board")}: 8 cards of the 16 to do, and the line says so`, (await col("to_do").getByTestId("ticket-card").count()) === 8
-           && (await text(col("to_do").getByTestId("cell-showing"))) === "Showing 8 of 16");
+        // the open tickets only (TR-1850): no Merged column until State asks for it
+        ck(`${tag("board")}: five columns in order, no Merged`, (await page.getByTestId("board-col").evaluateAll((c) => c.map((x) => x.dataset.state))).join(",")
+           === "to_do,in_progress,in_review,changes_asked,blocked");
+        ck(`${tag("board")}: the counts on the column heads`, (await texts(page.getByTestId("col-count"))).join(",") === "21,2,1,1,1", (await texts(page.getByTestId("col-count"))).join(","));
+        ck(`${tag("board")}: 8 cards of the 21 to do, and the line says so`, (await col("to_do").getByTestId("ticket-card").count()) === 8
+           && (await text(col("to_do").getByTestId("cell-showing"))) === "Showing 8 of 21");
         await col("to_do").getByTestId("cell-more").click();
-        ck(`${tag("board")}: Show 8 more shows the rest`, (await col("to_do").getByTestId("ticket-card").count()) === 16
-           && (await col("to_do").getByTestId("cell-more").count()) === 0);
+        ck(`${tag("board")}: Show 8 more shows 8 more`, (await col("to_do").getByTestId("ticket-card").count()) === 16
+           && (await col("to_do").getByTestId("cell-more").count()) === 1);
         ck(`${tag("board")}: a card waiting on another is queued after it, not blocked`, (await text(col("blocked").getByTestId("ticket-card"))).includes("Queued after T13")
            && (await col("blocked").getByTestId("ticket-card").getAttribute("data-turn")) === "queued", await text(col("blocked").getByTestId("ticket-card")));
         ck(`${tag("board")}: a card in progress with a pull request says so`, /PR 113 open/.test(await text(col("in_progress").getByTestId("ticket-card").first()))
            || /PR 21 open/.test(await text(col("in_progress").getByTestId("ticket-card").first())));
       } else {
-        ck(`${tag("board")}: six state tabs and no columns`, (await page.getByTestId("state-tab").count()) === 6 && (await page.getByTestId("board-col").count()) === 0);
+        ck(`${tag("board")}: five state tabs, no Merged, and no columns`, (await page.getByTestId("state-tab").count()) === 5 && (await page.getByTestId("board-col").count()) === 0);
         ck(`${tag("board")}: each tab carries its count`, (await texts(page.getByTestId("state-tab"))).join("|")
-           === "To do 16|In progress 2|In review 1|Changes asked 1|Blocked 1|Merged 13", (await texts(page.getByTestId("state-tab"))).join("|"));
+           === "To do 21|In progress 2|In review 1|Changes asked 1|Blocked 1", (await texts(page.getByTestId("state-tab"))).join("|"));
         ck(`${tag("board")}: one state at a time, In progress first`, (await tab("in_progress").getAttribute("aria-selected")) === "true"
            && (await cards.count()) === 2);
         await tab("to_do").click();
-        ck(`${tag("board")}: To do shows 8 of 16`, (await cards.count()) === 8 && (await text(page.getByTestId("cell-showing"))) === "Showing 8 of 16");
+        ck(`${tag("board")}: To do shows 8 of 21`, (await cards.count()) === 8 && (await text(page.getByTestId("cell-showing"))) === "Showing 8 of 21");
         await page.getByTestId("cell-more").click();
         ck(`${tag("board")}: Show 8 more shows 16`, (await cards.count()) === 16);
         ck(`${tag("board")}: no horizontal scroll with the tabs`, (await overflow(page)) <= 0 && (await inside(page)));
@@ -231,7 +232,13 @@ function cleanEnv(extra) {
       await openLive();
       await page.getByTestId("layout-list").click();
       await settle();
-      ck(`${tag("layout")}: List is asked for in the address, and the list shows`, query(page).layout === "list" && (await rows.count()) === 25);
+      ck(`${tag("layout")}: List is asked for in the address, and the list shows 25 of the 26 open tickets`, query(page).layout === "list" && (await rows.count()) === 25
+         && /^Showing 25 of 26 open tickets\./.test(await text(page.getByTestId("tickets-count-line"))), await text(page.getByTestId("tickets-count-line")));
+      await page.getByTestId("list-more").click();
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="ticket-row"]').length === 26);
+      ck(`${tag("list")}: Show more appends the last one, then the button is gone`, (await rows.count()) === 26 && (await page.getByTestId("list-more").count()) === 0);
+      ck(`${tag("list")}: no ticket twice, and none merged`, new Set(await rows.evaluateAll((r) => r.map((x) => `${x.getAttribute("href")}`))).size === 26
+         && (await rows.evaluateAll((r) => r.filter((x) => x.dataset.state === "merged").length)) === 0);
       await shot(page, "live-list", width);
       await checkWords(page, ck, tag("list"));
       ck(`${tag("list")}: no horizontal scroll`, (await overflow(page)) <= 0 && (await inside(page)), `${await overflow(page)}px over`);
@@ -251,18 +258,18 @@ function cleanEnv(extra) {
       // list: paging, sorting, filters
       await page.evaluate(() => window.localStorage.removeItem("tares-tickets-layout"));
       await openLive(`?project=${X}`);
-      ck(`${tag("list")}: a project filter opens the List with 25 of 30`, (await rows.count()) === 25
-         && /^30 tickets match, showing 25\.?/.test(await text(page.getByTestId("tickets-count-line"))), await text(page.getByTestId("tickets-count-line")));
+      ck(`${tag("list")}: a project filter opens the List with its 18 open tickets`, (await rows.count()) === 18
+         && /^18 tickets match\./.test(await text(page.getByTestId("tickets-count-line"))) && (await page.getByTestId("list-more").count()) === 0,
+         await text(page.getByTestId("tickets-count-line")));
       ck(`${tag("list")}: the sentence under the title for a filter`, (await text(page.getByTestId("tickets-sub"))) === "Every ticket of every project the crew holds");
-      ck(`${tag("list")}: newest change first`, (await rows.first().getAttribute("data-ref")) === "T1", await rows.first().getAttribute("data-ref"));
+      ck(`${tag("list")}: newest change first, the merged T1 to T12 left out`, (await rows.first().getAttribute("data-ref")) === "T13", await rows.first().getAttribute("data-ref"));
       ck(`${tag("list")}: Milestone is open now, with the project's three`, !(await page.getByTestId("f-milestone").isDisabled())
          && (await opts(page, "f-milestone")).length === 4);
-      ck(`${tag("list")}: the State menu carries counts`, /^All states\|Moving now \(3\)\|In progress \(1\)\|In review \(1\)\|Changes asked \(1\)\|Blocked \(1\)\|To do \(14\)\|Merged \(12\)\|Canceled \(1\)$/
+      ck(`${tag("list")}: the State menu carries counts`, /^Open tickets\|Moving now \(3\)\|In progress \(1\)\|In review \(1\)\|Changes asked \(1\)\|Blocked \(1\)\|To do \(14\)\|Merged \(12\)\|Canceled \(1\)$/
          .test((await opts(page, "f-state")).map((o) => o.t).join("|")), (await opts(page, "f-state")).map((o) => o.t).join("|"));
-      await page.getByTestId("list-more").click();
-      await page.waitForFunction(() => document.querySelectorAll('[data-testid="ticket-row"]').length === 30);
-      ck(`${tag("list")}: Show more appends the last 5, then the button is gone`, (await rows.count()) === 30 && (await page.getByTestId("list-more").count()) === 0);
-      ck(`${tag("list")}: no ticket twice`, new Set(await rows.evaluateAll((r) => r.map((x) => x.dataset.ref))).size === 30);
+      await openLive(`?project=${X}&state=merged`);
+      ck(`${tag("list")}: Merged under State shows the merged tickets`, (await rows.count()) === 12
+         && (await rows.evaluateAll((r) => r.every((x) => x.dataset.state === "merged"))), await text(page.getByTestId("tickets-count-line")));
       await shot(page, "live-list-project", width);
 
       // a row: words and one link
@@ -286,7 +293,7 @@ function cleanEnv(extra) {
          `${query(page).sort} ${await rows.first().getAttribute("data-ref")}`);
       await pick(page, "f-sort", "ref");
       await settle();
-      ck(`${tag("sort")}: by ref`, query(page).sort === "ref" && (await rows.first().getAttribute("data-ref")) === "T1" && (await rows.nth(1).getAttribute("data-ref")) === "T2");
+      ck(`${tag("sort")}: by ref`, query(page).sort === "ref" && (await rows.first().getAttribute("data-ref")) === "T13" && (await rows.nth(1).getAttribute("data-ref")) === "T14");
 
       // search
       await openLive(`?layout=list`);
@@ -365,7 +372,7 @@ function cleanEnv(extra) {
       ck(`${tag("lanes")}: the Group by menu stands where Sort stood`, (await page.getByTestId("f-group").count()) === 1 && (await page.getByTestId("f-sort").count()) === 0);
       if (!narrow) {
         const lx = page.locator('[data-testid="lane"][data-lane="project-x"]');
-        ck(`${tag("lanes")}: the lane names its tickets and how many move`, (await text(lx.getByTestId("lane-sub"))) === "30 tickets, 3 moving", await text(lx.getByTestId("lane-sub")));
+        ck(`${tag("lanes")}: the lane names its tickets and how many move`, (await text(lx.getByTestId("lane-sub"))) === "18 tickets, 3 moving", await text(lx.getByTestId("lane-sub")));
         ck(`${tag("lanes")}: 5 cards of the 14 to do in a cell`, (await lx.locator('[data-cell$="to_do"] [data-testid="ticket-card"]').count()) === 5
            && (await text(lx.locator('[data-cell$="to_do"] [data-testid="cell-showing"]'))) === "Showing 5 of 14");
         await lx.locator('[data-cell$="to_do"] [data-testid="cell-more"]').click();
@@ -376,7 +383,7 @@ function cleanEnv(extra) {
         await lx.getByTestId("lane-toggle").click();
         ck(`${tag("lanes")}: and opens again`, (await lx.getByTestId("ticket-card").count()) > 0);
       } else {
-        ck(`${tag("lanes")}: the state tabs, the lanes of the chosen state`, (await page.getByTestId("state-tab").count()) === 6 && (await tab("in_progress").getAttribute("aria-selected")) === "true");
+        ck(`${tag("lanes")}: the state tabs, the lanes of the chosen state`, (await page.getByTestId("state-tab").count()) === 5 && (await tab("in_progress").getAttribute("aria-selected")) === "true");
         ck(`${tag("lanes")}: In progress has a lane in project-x and one in project-y`, (await lanes.count()) === 2 && (await cards.count()) === 2);
         await lanes.first().getByTestId("lane-toggle").click();
         ck(`${tag("lanes")}: a lane folds`, (await lanes.first().getByTestId("ticket-card").count()) === 0);
@@ -392,16 +399,17 @@ function cleanEnv(extra) {
       await pick(page, "f-group", "milestone");
       await settle();
       const byMs = await page.getByTestId("lane").evaluateAll((l) => l.map((x) => x.dataset.lane));
-      ck(`${tag("group")}: by milestone, in order, project by project${narrow ? " (the lanes of To do)" : ""}`, query(page).group === "milestone"
-         && (narrow || byMs.indexOf("project-x, M1 1. Foundations") >= 0 && byMs.indexOf("project-x, M1 1. Foundations") < byMs.indexOf("project-x, M2 Speed"))
+      ck(`${tag("group")}: by milestone, in order, project by project${narrow ? " (the lanes of To do)" : ""}, none for a milestone with no open ticket`, query(page).group === "milestone"
+         // M1's tickets are all merged, so the open tickets (TR-1850) draw no lane for it
+         && !byMs.includes("project-x, M1 1. Foundations")
          && byMs.indexOf("project-x, M2 Speed") < byMs.indexOf("project-x, M3 Launch") && byMs.includes("project-y, M1 Faster lists")
          && byMs.includes("project-<i>m</i>, no milestone"), byMs.join("|"));
       await shot(page, "live-lanes-milestone", width);
       await pick(page, "f-group", "who");
       await settle();
       const byWho = await page.getByTestId("lane").evaluateAll((l) => l.map((x) => x.dataset.lane));
-      ck(`${tag("group")}: by who: ${narrow ? "the To do tickets wait for no one yet" : "Builder for M1, Builder for M2, Reviewer, Lead, Not picked up yet, then the finished"}`, query(page).group === "who"
-         && byWho.join("|") === (narrow ? "Not picked up yet" : "Builder for M1|Builder for M2|Reviewer|Lead|Not picked up yet|Finished"), byWho.join("|"));
+      ck(`${tag("group")}: by who: ${narrow ? "the To do tickets wait for no one yet" : "Builder for M1, Builder for M2, Reviewer, Lead, Not picked up yet (no finished ticket is open)"}`, query(page).group === "who"
+         && byWho.join("|") === (narrow ? "Not picked up yet" : "Builder for M1|Builder for M2|Reviewer|Lead|Not picked up yet"), byWho.join("|"));
       await checkWords(page, ck, tag("lanes by who"));
       await shot(page, "live-lanes-who", width);
       await pick(page, "f-group", "project");
@@ -450,7 +458,7 @@ function cleanEnv(extra) {
         const cell = narrow ? page.locator('[data-cell="b|to_do"]') : col("to_do");
         const link = cell.getByTestId("cell-list");
         ck(`${tag("short read")}: nothing loaded, so no Show more`, (await cell.getByTestId("cell-more").count()) === 0);
-        ck(`${tag("short read")}: a link to the List for that state`, (await text(link)) === "See all 16 in the List"
+        ck(`${tag("short read")}: a link to the List for that state`, (await text(link)) === "See all 21 in the List"
            && new URL(await link.getAttribute("href"), BASE).searchParams.get("state") === "to-do"
            && new URL(await link.getAttribute("href"), BASE).searchParams.get("layout") === "list", await link.getAttribute("href"));
         await page.unroute(`**${ROUTE}**`);

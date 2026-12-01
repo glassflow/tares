@@ -1,5 +1,13 @@
 # Tares enterprise licence, see ee/LICENSE
-"""Every route the console calls when it opens a page is held to a 300 ms time target (TR-1607, TR-1729).
+"""Every route the console calls when it opens a page is timed against a 300 ms target (TR-1607, TR-1729).
+
+The times are reported, not a gate (TR-1840): on a shared CI runner the same route reads very differently
+from run to run, so a millisecond limit there says nothing about the code. In CI this test fails only
+when a route does not answer 200 with its content, when a list is malformed, or when a call tries to
+reach another machine; each median is printed against its limit, marked "timing, not a gate". A route's
+cost in CI is its statements and round trips, counted per route by ee/tests/test_factory_round_trips.py.
+With --enforce-timing (or TARES_ENFORCE_TIMING=1), on a quiet machine by hand, the rule below is a check
+again.
 
 The cell is the full-size factory seed (`factory_seed.seed`, TR-1604): the row counts of the real
 factory cell. One person who signs in with a key reads each route in ROUTES in process
@@ -8,8 +16,8 @@ and the in-process caches in CACHES are cleared before each of them, so a call i
 a page after a quiet minute, which is what a person opening it sees. The median of the 5 is the
 route's time.
 
-Which routes. ROUTES holds every GET the factory console makes (the pages of ui/src/editions/routes.tsx
-for the factory edition, the shell around them, and what those pages open). NOT_TIMED holds the GETs
+Which routes. ROUTES holds every GET the factory console makes (the pages of ui/src/editions/pages.ts,
+the shell around them, and what those pages open). NOT_TIMED holds the GETs
 that only an older page or another edition makes, or that another server answers, each with the reason;
 they are printed.
 Nothing checks these two lists against ui/src: a PR that adds a GET to the console adds it here.
@@ -18,7 +26,7 @@ as fast. What some routes need before they have content is made in `fixtures`. G
 brain are faked (`fake_services`), and any attempt to reach another machine fails the test
 (`guard_network`), so the times are the cell's own and hold none of theirs.
 
-The rule. A route fails when its median is over TARGET (0.3 s) and OVER does not list it. No slack and
+The rule (with --enforce-timing). A route fails when its median is over TARGET (0.3 s) and OVER does not list it. No slack and
 no allowance for a slow machine apply to that. A route that is over TARGET today sits in OVER with the
 slowest median that was measured and the ticket that brings it down. Its limit is
 `its OVER median * SLACK[backend] * min(SPEED, LIMIT_SPEED_CAP[backend])`. SPEED is how much slower this
@@ -31,7 +39,7 @@ An entry whose route now reads well under TARGET is printed as a note, not a fai
 differ too much to tell a fixed route from a fast machine (on CI the same Postgres route has read from
 156 to 398 ms). The ticket that brings a route down removes its entry.
 
-Load does not decide the answer (TR-1640):
+Load does not decide the answer (TR-1640), with --enforce-timing:
 - A route that is over its limit is timed again, up to ROUNDS rounds, and keeps its best median: a busy
   moment passes on the next round, a route that is really slower fails every round.
 - Before each route, and again before each extra round, the test samples a CPU probe (`calibrate`) and a
@@ -41,7 +49,7 @@ Load does not decide the answer (TR-1640):
   machine is quiet. A database round trip varies by about 2 times on a quiet machine (a container here, a
   service on CI), so its limit is wider than the CPU's.
 
-Run: .venv/bin/python ee/tests/test_factory_page_times.py
+Run: .venv/bin/python ee/tests/test_factory_page_times.py [--enforce-timing]
 Postgres: TARES_TEST_PG=postgresql://... PYTHONPATH=tests/pg_harness .venv/bin/python ee/tests/test_factory_page_times.py
 """
 import asyncio
@@ -63,13 +71,13 @@ sys.path.insert(0, licensed.REPO)
 
 import factory_seed as fs
 import fake_lore
-from _timing import SLACK   # tests/_timing.py, shared with test_sre_home (TR-1731)
+from _timing import ENFORCE, SLACK, timing   # tests/_timing.py (TR-1731, TR-1840)
 
 TARGET = 0.300                                       # seconds, the median of a route
 # SLACK (imported above) is how much the median of an OVER route may exceed its entry, per backend.
 # Postgres gets more: a round trip to the database (a container here, a service on CI) varies from run
 # to run in a way `calibrate()` cannot see. A route with no OVER entry gets none of this: its limit is TARGET.
-LIMIT_SPEED_CAP = {"duckdb": 1.33, "postgres": 1.11}  # the most SPEED widens an OVER route's limit
+LIMIT_SPEED_CAP = {"sqlite": 1.33, "postgres": 1.11}  # the most SPEED widens an OVER route's limit
 RUNS = 5                                             # timed calls per route, after one warm-up
 CALIBRATION_REF = 0.021                               # seconds `calibrate()` takes on the machine the OVER medians come from
 SPEED_TRIES = 3                                       # `calibrate()` runs at the start; the fastest sets SPEED
@@ -77,42 +85,30 @@ ROUNDS = 3                                            # a route over its limit i
 STALE_SPEED_CAP = 1.25                                # the note on an old entry never divides by more than this
 BUSY = 1.5                                            # CPU probe samples that differ by more than this mean a busy machine
 DB_BUSY = 4.0                                         # database probe samples that differ by more than this do (a quiet one varies about 2 times)
-DB_PROBE_FLOOR = 0.010                                # seconds; below this a database probe says nothing (in-process DuckDB)
+DB_PROBE_FLOOR = 0.010                                # seconds; below this a database probe says nothing (in-process SQLite)
 
 # Routes over TARGET today, by backend: (the slowest median in seconds that was measured, the ticket
 # that brings it down). A route absent from here must meet TARGET.
 OVER = {
-    "duckdb": {},
-    "postgres": {
-        "project": (0.418, "TR-1727"),
-        "project_tickets": (0.448, "TR-1727"),
-        "tickets": (0.527, "TR-1727"),
-        "tickets_list": (0.527, "TR-1727"),
-        "project_big": (0.424, "TR-1727"),
-        "projects_list": (0.318, "TR-1727"),
-    },
+    "sqlite": {},
+    "postgres": {},     # TR-1819 brought every Postgres route that was over under TARGET (project,
+                        # project_big, project_tickets, tickets, tickets_list, projects_list)
 }
 
 # What each route is, where the console asks for it, and what its answer must hold for the time to
 # count (the answer must be 200, and the function must be true of its JSON). The `{...}` names are
 # filled from `fixtures`. Paths under ui/src.
 ROUTES = [
-    # the shell, on every page (editions/edition.tsx, licence.tsx, cloud.ts, components/AuthGate.tsx,
+    # the shell, on every page (editions/who.tsx, licence.tsx, cloud.ts, components/AuthGate.tsx,
     # editions/Shell.tsx)
-    ("whoami", "/api/whoami", lambda d: d["person"]["name"] == "Sam" and d["edition"] == "factory"),
+    ("whoami", "/api/whoami", lambda d: d["person"]["name"] == "Sam" and "edition" not in d),
     ("licence", "/api/licence", lambda d: d["valid"] and d["ee_allowed"]),
     ("health", "/health", lambda d: d["status"] == "ok"),
-    ("connectors", "/api/connectors", lambda d: len(d) > 0),
     ("capabilities", "/api/capabilities", lambda d: d["version"] and d["slack_configured"]),
     ("brain", "/api/brain", lambda d: d["configured"] and d["repos"]),
     ("setup_progress", "/api/factory/setup/progress", lambda d: d["total"] > 0 and d["projects"] > 0),
-    # the Ask overlay, opened from any page (components/CommandPalette.tsx, AskChat.tsx, proposals.tsx)
-    ("ask_sessions", "/api/ask/sessions", lambda d: d["sessions"]),
-    ("ask_session", "/api/ask/sessions/{ask}", lambda d: d["state"]),
-    ("source", "/api/sources/{source}", lambda d: d["connector"]),
-    ("triggers", "/api/triggers", lambda d: d[0]["name"]),
     # Home (editions/factory/FactoryHome.api.ts)
-    ("home", "/api/home", lambda d: d["projects"] and d["waiting_for_you"] and d["crew"]["members"]),
+    ("home", "/api/home", lambda d: d["project_count"] and d["waiting_for_you"] and d["crew"]["members"]),
     ("answers", "/api/answers", lambda d: d["answers"]),
     ("answer_item", "/api/answers?item={item}", lambda d: d["answers"]),
     # Projects and one project (FactoryProjects.api.ts, FactoryProject.api.ts, ProjectRoute.tsx,
@@ -123,6 +119,13 @@ ROUTES = [
     ("milestone_summary", "/api/projects/{mp}/milestones/{m}/summary", lambda d: d["summary"]["text"]),
     ("other_project_summary", "/api/projects/{other}/summary", lambda d: d["name"]),
     ("project_github", "/api/factory/projects/{p}/github", lambda d: d["repos"] and d["counts"]["open"]),
+    # People and access reads its own (FactoryProjectPeople.tsx, TR-1843): its people, and its secrets
+    ("project_people", "/api/factory/projects/{p}/people", lambda d: d["people"]["members"]),
+    ("project_secrets", "/api/projects/{p}/secrets", lambda d: isinstance(d["secrets"], list)),
+    # the Milestones tab reads its own (FactoryProjectMilestones.tsx, TR-1839)
+    ("project_milestones", "/api/factory/projects/{p}/milestones", lambda d: d["milestones"] and d["milestones"][0]["checks"]),
+    # Crew questions reads its own (FactoryDecisions.tsx, FactoryCalls.tsx, TR-1844)
+    ("project_calls", "/api/factory/projects/{p}/calls", lambda d: d["decisions"] and (d["calls"] or d["calls_past"])),
     ("project_merge_queue", "/api/projects/{p}/merge-queue", lambda d: d["groups"]),
     ("project_docs", "/api/factory/projects/{p}/docs", lambda d: d["total"] and d["doc"]["lines"]),
     ("project_doc_open", "/api/factory/projects/{p}/docs?doc={pdoc}", lambda d: d["doc"]["kind"] == "plan" and d["doc"]["lines"]),
@@ -130,7 +133,8 @@ ROUTES = [
     # A ticket and the ticket lists (FactoryTicket.api.ts, FactoryTickets.api.ts)
     ("ticket", "/api/factory/projects/{p}/tickets/{t}", lambda d: d["title"] and d["reviews"]),
     ("ticket_big", "/api/factory/projects/{bp}/tickets/{bt}", lambda d: d["reviews"] and d["history"]),
-    ("tickets", "/api/factory/tickets?sort=open&limit=200", lambda d: len(d["tickets"]) == 200),
+    # the Board shows the open tickets (TR-1850): all of them, up to 200
+    ("tickets", "/api/factory/tickets?sort=open&limit=200", lambda d: d["tickets"] and len(d["tickets"]) == min(200, d["total"])),
     ("tickets_list", "/api/factory/tickets?limit=25", lambda d: len(d["tickets"]) == 25),
     # Reviews, Report, Crew, Docs, People (FactoryReviews.api.ts, FactoryReport.api.ts,
     # FactoryCrew.api.ts, FactoryDocs.api.ts, FactoryPeople.api.ts)
@@ -153,14 +157,11 @@ ROUTES = [
     ("settings", "/api/factory/settings", lambda d: d["tools"] and d["crew"]),
     ("people_list", "/api/people", lambda d: d["people"]),
     ("settings_providers", "/api/settings/providers", lambda d: d["providers"]),
-    ("settings_agents", "/api/settings/agents", lambda d: d["daily_cap"]),
     ("settings_usage", "/api/usage", lambda d: d["events"]),
     ("settings_usage_model", "/api/usage/model?days=30", lambda d: d["total"]["calls"] and d["days"]),
     ("settings_claude_usage", "/api/claude-code/usage?days=7", lambda d: d["projects"]),
     ("settings_keys", "/api/keys", lambda d: d["keys"]),
     ("projects_list", "/api/projects", lambda d: d["projects"]),               # the keys tab (ApiKeysPanel.tsx)
-    ("settings_tracing", "/api/settings/tracing", lambda d: d["providers"]),
-    ("settings_mcp", "/api/settings/mcp", lambda d: "object_tools" in d),
     ("areas", "/api/areas", lambda d: d[0]["repo"]),
     ("slack_channels", "/api/slack/channels", lambda d: d["channels"]),        # MorningStatus.tsx
     # Setup and Integrations (FactorySetup.api.ts, FactorySetup.tsx, editions/settings/GithubPanel.tsx,
@@ -175,8 +176,18 @@ ROUTES = [
 ]
 
 _OLDER = "only an older page asks for it: "
+_GONE = "gone with Tares agents, Ask and triggers (TR-1810); the console stops asking in its own ticket"
+_NO_CATALOG = "gone with the source catalog (TR-1811); the console stops asking in its own ticket"
 # The GETs the build of the console can make that are not timed, and why.
 NOT_TIMED = [
+    ("/api/ask/sessions", _GONE),
+    ("/api/ask/sessions/{id}", _GONE),
+    ("/api/triggers", _GONE),
+    ("/api/settings/agents", _GONE),
+    ("/api/settings/tracing", _GONE),
+    ("/api/connectors", _NO_CATALOG),
+    ("/api/sources/{name}", _NO_CATALOG),
+    ("/api/settings/mcp", _NO_CATALOG),
     ("/api/sources", _OLDER + "Sources, Connect Claude Code, Export, Resources, project setup"),
     ("/api/sources/{name}/events", _OLDER + "one source's page"),
     ("/api/sources/{name}/fields", _OLDER + "the source form, project setup"),
@@ -204,7 +215,7 @@ NOT_TIMED = [
     ("/api/projects/{id}/skills/{name}", _OLDER + "project setup"),
     ("/api/projects/{id}/tickets", _OLDER + "project setup"),
     ("/api/projects/{id}", _OLDER + "the older project setup forms"),
-    ("/api/projects/templates", _OLDER + "the older project pages and the AI SRE home"),
+    ("/api/projects/templates", "gone with project templates (TR-1812); the console stops asking in its own ticket"),
     ("/api/projects/{id}/assumptions", _OLDER + "the older project page"),
     ("/api/projects/{id}/crew", _OLDER + "the older project page"),
     ("/api/projects/{id}/decisions", _OLDER + "the older project page"),
@@ -374,13 +385,6 @@ async def fixtures(cx, made: dict) -> dict:
                                                         "text": f"We chose option {k}. It is simpler to run."})
         assert r.status_code == 201, r.text[:300]
 
-    # the Ask overlay: saved chats of Sam
-    state = '{"messages": [' + ",".join(['{"role": "user", "content": "What changed in exports?"}'] * 20) + "]}"
-    for k in range(10):
-        ids["ask"] = f"{k:032x}"
-        r = await cx.put(f"/api/ask/sessions/{ids['ask']}", json={"title": f"Chat {k}", "state": state})
-        assert r.status_code == 200, r.text[:300]
-
     # Slack: a bot token and a signing secret
     STORE.set_setting(daemon.SLACK_TOKEN_SETTING, "xoxb-" + "not-a-token")
     STORE.set_setting(slack_verify.SETTING_KEY, "not-a-" + "signing-secret")
@@ -391,9 +395,6 @@ async def fixtures(cx, made: dict) -> dict:
     to = fs.NOW.astimezone(timezone.utc).date()
     ids["from"], ids["to"] = (to - timedelta(weeks=8)).isoformat(), to.isoformat()
 
-    # a source, for the proposal card of the Ask overlay
-    ids["source"] = (await get("/api/sources/seed-source-0"))["name"]
-
     # an accepted milestone with its summary written (the seed accepts none)
     ms = (await get(f"/api/projects/{p}/milestones"))["milestones"][0]
     me = (await get("/api/whoami"))["person"]
@@ -401,6 +402,8 @@ async def fixtures(cx, made: dict) -> dict:
     STORE.put_report_text("milestone", ms["id"], "The first pages are live. " * 8, "template",
                           {"delivered": [], "decisions": [], "left": []}, fs.NOW, True)
     ids["mp"], ids["m"] = p, ms["id"]
+    # Sam is on the project, so its secrets are his to read (People and access, TR-1843)
+    STORE.add_project_member(p, me["id"], added_by=me["name"])
 
     # answers given today (the seed's are older): Home lists them, and a link names one
     for k in range(12):
@@ -440,18 +443,11 @@ async def fixtures(cx, made: dict) -> dict:
 
 
 def caches() -> list:
-    """Every in-process cache a page read can hit, as (name, the function that empties it). The home
-    cache is `factory_home`'s; the sessions' caught-up flag is a flag on the store that the next read
-    sets again from `session_ingest_marks`; the 7-day usage keep exists once TR-1627 has merged."""
+    """Every in-process cache a page read can hit, as (name, the function that empties it): the
+    Home cache, the one database read kept between requests (TR-1828, rule 4's exception), and
+    what another service answered. The kept week of usage is gone."""
     from tares import factory_home as fh
     out = [("factory_home.clear_cache", fh.clear_cache)]
-    out.append(("store._sessions_caught_up", lambda: setattr(STORE, "_sessions_caught_up", False)))
-    try:
-        from tares import claude_usage
-        if hasattr(claude_usage, "clear_week_by_project"):
-            out.append(("claude_usage.clear_week_by_project", claude_usage.clear_week_by_project))
-    except ImportError:
-        pass
     from tares import github_credentials as gc   # the repo list GitHub gave, kept 5 minutes per credential
     out.append(("github_credentials._repos_cache", gc._repos_cache.clear))
     return out
@@ -473,7 +469,7 @@ def _licence() -> str:
 os.environ["TZ"] = "UTC"
 time.tzset()
 _TMP = tempfile.mkdtemp(prefix="tares-page-times-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_LICENSE"] = _licence()
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-page-times"
@@ -511,11 +507,13 @@ def calibrate() -> float:
 
 
 def db_probe() -> float:
-    """Seconds 100 trivial statements take on the state database: a round trip to Postgres, or a call
-    into DuckDB. It tells a busy database from a busy CPU; it never sets a limit."""
+    """Seconds 100 trivial statements take on the session store: a round trip to Postgres, or a call
+    into SQLite. It tells a busy database from a busy CPU; it never sets a limit."""
+    from sqlalchemy import text
     t = time.perf_counter()
     for _ in range(100):
-        STORE.sc.execute("SELECT 1").fetchall()
+        with STORE.sessions_db.read() as c:
+            c.execute(text("SELECT 1")).fetchall()
     return time.perf_counter() - t
 
 
@@ -581,7 +579,7 @@ async def main():
     fs.freeze_clock()
     app = make_app()
     STORE = app.state.store
-    backend = "postgres" if os.environ.get("TARES_TEST_PG") else "duckdb"
+    backend = "postgres" if os.environ.get("TARES_TEST_PG") else "sqlite"
     over = OVER[backend]
     slack = SLACK[backend]
     samples: list = []                                 # (cpu, database) probes taken during the run
@@ -625,8 +623,8 @@ async def main():
                         break                                # no sample: the route is reported below
                     med = statistics.median(times)
                     best = med if best is None else min(best, med)
-                    if bad or best <= allowed(over, name, backend, SPEED):
-                        break
+                    if bad or not ENFORCE or best <= allowed(over, name, backend, SPEED):
+                        break                                # a time is only a report: no second round
                     samples.append(probe())              # over its limit: the machine may have been busy, time it again
                 if best is not None:
                     results[name] = (best, bad, path, template)
@@ -658,8 +656,8 @@ async def main():
                 unmeasured.append(f"{name} {med * 1000:.0f} ms")
                 continue
             why = f"limit of its OVER entry, {over[name][1]}" if name in over else "it has no OVER entry"
-            ck(f"{name} median {med * 1000:.0f} ms is within {lim * 1000:.0f} ms", med <= lim,
-               f"GET {path} took {med * 1000:.0f} ms: {why}")
+            timing(ck, f"{name} median {med * 1000:.0f} ms is within {lim * 1000:.0f} ms", med <= lim,
+                   f"GET {path} took {med * 1000:.0f} ms: {why}")
         for name, (med, bad, path, template) in results.items():
             # a note, not a failure: the runners differ too much to tell a fixed route from a fast one.
             # The median is divided by SPEED so a slower machine does not hide a fixed route
@@ -667,7 +665,7 @@ async def main():
             if name in over and scaled < TARGET / slack:
                 print(f"  note: the OVER entry of {name} ({over[name][1]}) may be stale: {scaled * 1000:.0f} ms "
                       f"here is under {TARGET / slack * 1000:.0f} ms")
-        ck("the machine was quiet enough to time every route", not unmeasured,
+        timing(ck, "the machine was quiet enough to time every route", not unmeasured,
            f"the machine was too busy to measure ({', '.join(sorted(set(unmeasured)))}): the CPU probe ran "
            f"{spread([c for c, _ in samples]):.2f} times apart and the database probe "
            f"{spread([d for _, d in samples]):.2f} times apart during the run; run it again when the machine is quiet")

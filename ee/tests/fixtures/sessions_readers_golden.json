@@ -1000,10 +1000,6 @@
  },
  "home": {
   "areas": [],
-  "counts": {
-   "mine": 0,
-   "team": 3
-  },
   "crew": {
    "desk_open": 0,
    "heard": null,
@@ -1083,7 +1079,7 @@
    "title": "Claude plan"
   },
   "plan_command": "tares factory spec",
-  "projects": [],
+  "project_count": 3,
   "start": {
    "done": 0,
    "hidden": false,
@@ -1156,10 +1152,10 @@
   "messages": []
  },
  "project": {
-  "calls": [],
-  "calls_past": [],
-  "can_close": false,
+  "calls_first": null,
+  "calls_open": 0,
   "can_edit_icon": true,
+  "can_join": true,
   "can_later": false,
   "counts": {
    "canceled": 0,
@@ -1174,7 +1170,8 @@
    "to_do": 1,
    "total": 4
   },
-  "decisions": [],
+  "decisions_first": null,
+  "decisions_total": 0,
   "docs": [],
   "docs_total": 0,
   "goal": "Goal of project 00",
@@ -1185,38 +1182,19 @@
    "tickets_in": null,
    "url": null
   },
-  "milestones": [
-   {
-    "accepted": false,
-    "can_accept": false,
-    "checks": [
-     {
-      "by": null,
-      "check": "open the home page",
-      "expect": "it loads",
-      "for": "crew",
-      "n": 1,
-      "note": null,
-      "result": null
-     }
-    ],
-    "checks_for": [],
-    "counts": {
-     "closed": 0,
-     "label": "0 merged of 4",
-     "merged": 0,
-     "total": 4
-    },
-    "done": false,
-    "goal": "The pages are live.",
-    "id": "ms_1",
-    "name": "M1: first pages",
-    "needs_person": false,
-    "number": "M1",
-    "tickets_href": "/projects/uc_readers00/tickets?milestone=ms_1",
-    "yours": false
-   }
-  ],
+  "milestones_now": {
+   "counts": {
+    "closed": 0,
+    "label": "0 merged of 4",
+    "merged": 0,
+    "total": 4
+   },
+   "done": false,
+   "id": "ms_1",
+   "name": "M1: first pages",
+   "number": "M1"
+  },
+  "milestones_total": 1,
   "moving": [
    {
     "blocked_by": [],
@@ -1266,22 +1244,7 @@
    "why": "ready, nothing it depends on is open"
   },
   "now": "2026-11-19T12:00:00+00:00",
-  "people": {
-   "ask_lead": false,
-   "can_add": false,
-   "can_join": true,
-   "can_set_lead": true,
-   "lead": null,
-   "members": [],
-   "people": [
-    {
-     "id": "p_1",
-     "name": "Sam",
-     "picture": null
-    }
-   ],
-   "you": "p_1"
-  },
+  "people_count": 0,
   "prs_counts": {
    "closed": 0,
    "merged": 0,
@@ -1292,21 +1255,10 @@
   "repos": [
    "example-org/readers-00"
   ],
-  "secrets": null,
   "stage": "spec",
   "stage_label": "Spec",
-  "state": "building",
-  "state_label": "Building",
-  "terminal": [
-   {
-    "command": "tares factory crew attach readers0-build-m1",
-    "label": "Open the builder's session"
-   },
-   {
-    "command": "tares factory crew attach spec",
-    "label": "Open the builder's session"
-   }
-  ],
+  "state": "open",
+  "state_label": "",
   "tickets_href": "/projects/uc_readers00/tickets",
   "waiting": [],
   "waiting_others": []
@@ -1413,6 +1365,7 @@
    "crew": null,
    "finished": null,
    "handed_by_person": null,
+   "handed_to": "crew",
    "overridden": false,
    "override": null,
    "overrides": [],
@@ -1544,125 +1497,81 @@
  "projects": {
   "counts": {
    "all": 3,
-   "building": 3,
    "done": 0,
+   "draft": 0,
    "later": 0,
-   "not_started": 0,
-   "ready_to_close": 0,
-   "waiting_on_you": 0
+   "open": 3
   },
   "now": "2026-11-19T12:00:00+00:00",
   "projects": [
    {
-    "builders": 2,
-    "can_close": false,
     "goal": "Goal of project 00",
     "icon": null,
     "id": "uc_readers00",
-    "last_activity": "just now",
     "last_activity_at": "2026-11-19T12:00:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "2 builders \u00b7 Active just now",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active just now",
     "name": "Readers project 00",
     "repo_names": [
      "example-org/readers-00"
     ],
-    "repos": [
-     "readers-00"
-    ],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
      "label": "0 merged of 4",
      "merged": 0,
-     "queued": 0,
-     "stuck": 0,
      "total": 4
-    },
-    "yours": 0,
-    "yours_text": "4 tickets unassigned"
+    }
    },
    {
-    "builders": 1,
-    "can_close": false,
     "goal": "Goal of project 01",
     "icon": null,
     "id": "uc_readers01",
-    "last_activity": "just now",
     "last_activity_at": "2026-11-19T12:00:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "1 builder \u00b7 Active just now",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active just now",
     "name": "Readers project 01",
     "repo_names": [
      "example-org/readers-01"
     ],
-    "repos": [
-     "readers-01"
-    ],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
      "label": "0 merged of 4",
      "merged": 0,
-     "queued": 0,
-     "stuck": 0,
      "total": 4
-    },
-    "yours": 0,
-    "yours_text": "4 tickets unassigned"
+    }
    },
    {
-    "builders": 1,
-    "can_close": false,
     "goal": "Goal of project 02",
     "icon": null,
     "id": "uc_readers02",
-    "last_activity": "just now",
     "last_activity_at": "2026-11-19T12:00:00+00:00",
     "lead": null,
     "members": [],
-    "meta": "1 builder \u00b7 Active just now",
-    "milestone": "Now on M1: first pages",
-    "mine": false,
+    "meta": "Active just now",
     "name": "Readers project 02",
     "repo_names": [
      "example-org/readers-02"
     ],
-    "repos": [
-     "readers-02"
-    ],
     "scope": "team",
-    "state": "building",
-    "state_label": "Building",
+    "state": "open",
+    "state_label": "",
     "tickets": {
      "closed": 0,
      "label": "0 merged of 4",
      "merged": 0,
-     "queued": 0,
-     "stuck": 0,
      "total": 4
-    },
-    "yours": 0,
-    "yours_text": "4 tickets unassigned"
+    }
    }
   ],
-  "team": {
-   "counts": {
-    "mine": 0,
-    "team": 3
-   },
-   "hidden": []
-  }
+  "team": {}
  },
  "ticket": {
   "blocked_reason": null,
@@ -1691,12 +1600,6 @@
   "reviews": [],
   "state": "in_progress",
   "state_label": "In progress",
-  "terminal": [
-   {
-    "command": "tares factory crew attach readers0-build-m1",
-    "label": "Open the builder's session"
-   }
-  ],
   "title": "Ticket 0 of project 00",
   "url": null,
   "who": "Builder for M1"
@@ -1717,26 +1620,7 @@
   "hidden_canceled": 0,
   "limit": 25,
   "me": "p_1",
-  "milestones": [
-   {
-    "id": "ms_1",
-    "name": "M1: first pages",
-    "number": "M1",
-    "project": "uc_readers00"
-   },
-   {
-    "id": "ms_2",
-    "name": "M1: first pages",
-    "number": "M1",
-    "project": "uc_readers01"
-   },
-   {
-    "id": "ms_3",
-    "name": "M1: first pages",
-    "number": "M1",
-    "project": "uc_readers02"
-   }
-  ],
+  "milestones": [],
   "more": false,
   "now": "2026-11-19T12:00:00+00:00",
   "offset": 0,

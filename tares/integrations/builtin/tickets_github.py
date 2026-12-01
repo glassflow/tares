@@ -44,7 +44,7 @@ from .. import tickets
 from ..types import Field, Status, TicketRef
 from ... import factory as factory_mod
 from ... import github_tickets as gt
-from ...connectors.github import _normalize_repo
+from ...github_repo import normalize_repo as _normalize_repo
 from ...envelope import now_utc
 from ...github_credentials import API_DEFAULT, credential_name, get_token, resolve_api_url
 
@@ -182,7 +182,8 @@ class TicketsGithub(tickets.TicketBackend):
             return False, "The cell's stored GitHub credentials are needed to test the connection."
         given = credential_name(str(s.get("credential") or "").strip())
         try:
-            names = [given] if given else [c["name"] for c in self.store.list_github_credentials()]
+            names = [given] if given else [c["name"] for c in
+                                           await asyncio.to_thread(self.store.list_github_credentials)]
         except Exception as e:  # noqa: BLE001 - a connection test returns its answer, never raises
             return False, f"GitHub could not be tested: {type(e).__name__}"
         if not names:
@@ -191,7 +192,7 @@ class TicketsGithub(tickets.TicketBackend):
         for name in names:
             try:
                 token = await get_token(self.store, name, repo)
-                api = resolve_api_url(self.store, name) or API_DEFAULT
+                api = await asyncio.to_thread(resolve_api_url, self.store, name) or API_DEFAULT
                 ok, msg = await self._probe(api, token, repo, name)
             except ValueError as e:
                 ok, msg = False, str(e)
@@ -228,16 +229,21 @@ class TicketsGithub(tickets.TicketBackend):
         return True, f"Connected to {body.get('full_name') or repo} with {name}; it can write issues."
 
     # ── the interface ─────────────────────────────────────────────────────────
+    # how often the sync runner calls sync() for each linked project (tares/integrations/sync.py)
+    sync_interval_s = 60
+
+    def linked(self) -> list[str]:
+        """The projects whose tickets live in GitHub: the ones the sync runner keeps in step."""
+        return [uid for uid, _link in self.store.github_projects()]
+
     async def sync(self, project) -> int:
         """Retries the status changes waiting to reach GitHub, reads the project's issues into
-        its tickets (and the change events onto the timeline, as the polling connector does), and
-        returns how many tickets GitHub owns in the project now. Raises GitHubTicketsError when
+        its tickets, and returns how many tickets GitHub owns in the project now. Raises GitHubTicketsError when
         GitHub cannot be read; the tickets stay as they were."""
         uid = self._project(project)
         await self.retry_pending(uid)
-        envelopes = await gt.sync_project(self.store, uid)
-        if envelopes:
-            await asyncio.to_thread(self.store.append, envelopes)
+        # the change events it returns are not stored: nothing reads them (Tares 2.0, TR-1806)
+        await gt.sync_project(self.store, uid)
         rows = await asyncio.to_thread(self.store.list_tickets, uid)
         return sum(1 for t in rows if t["owner"] == "github")
 
@@ -607,9 +613,10 @@ class TicketsGithub(tickets.TicketBackend):
         link, label = await asyncio.to_thread(self._link, uid)
         repo = _normalize_repo(link["repo"])
         name = link.get("credential")
-        if name and self.store.get_github_credential(credential_name(name)):
+        if name and await asyncio.to_thread(self.store.get_github_credential, credential_name(name)):
             token = await get_token(self.store, name, repo)
-            return _Ctx(resolve_api_url(self.store, name) or API_DEFAULT, token, repo, label)
+            api = await asyncio.to_thread(resolve_api_url, self.store, name)
+            return _Ctx(api or API_DEFAULT, token, repo, label)
         for cred_name, token in await gt._candidates(self.store, link, repo):
             return _Ctx(API_DEFAULT, token, repo, label)
         raise gt.GitHubTicketsError(f"no stored GitHub credential can be used for {repo}; "

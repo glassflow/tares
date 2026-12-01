@@ -8,7 +8,7 @@ retry side of a move (TR-964): cc_backoff, cc_delay, cc_retry_in, cc_retrying, c
 cmd_crew_update (`crew update` and `crew restart`). Where this module and the bash differ, the bash is right;
 every difference is listed under "Differences from bash" below.
 
-Standard library plus the crew modules and psutil (no duckdb, fastapi or daemon).
+Standard library plus the crew modules and psutil (no fastapi or daemon).
 
 How a move goes
   * A new Claude Code is installed by swapping a symlink, and a running station keeps the version it started
@@ -771,15 +771,17 @@ def crew_update(client: TaresClient, paths: CrewPaths, args: list, claude_bin=No
             left = still
             if not left:
                 break
-            if deadline != 0 and int(time.time()) >= deadline:
-                client.say("gave up waiting for" + "".join(" " + s for s in left) + " to be idle")
-                failed.extend(left)
-                break
+            # say who is waited for before the deadline check: a first pass slower than --wait
+            # (a slow machine) still says it waited, once, before it gives up
             for s in left:
                 if s not in told:
                     why = "someone has it open" if claude.attached(s, paths) else "it is working"
                     client.say(f"waiting for {s} to be idle ({why})")
                     told.append(s)
+            if deadline != 0 and int(time.time()) >= deadline:
+                client.say("gave up waiting for" + "".join(" " + s for s in left) + " to be idle")
+                failed.extend(left)
+                break
             time.sleep(_poll(env))
     try:
         dup = duplicate_sessions(paths, claude_bin, strict=True)

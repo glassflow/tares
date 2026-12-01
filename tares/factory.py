@@ -510,6 +510,15 @@ def count_of(t: dict, blocked_by: list[str] | None = None) -> str:
     return COUNT_OF_TURN.get(turn_of(t, blocked_by), "doing")
 
 
+def milestone_done(tickets: list[dict]) -> bool:
+    """A milestone is done when it has a ticket that is not canceled and every such ticket is
+    merged or closed (count_of): the project page's rule, which `milestones.done_at` keeps
+    (TR-1839). `tickets` are the milestone's own, each with its stage, status and pull request."""
+    live = [count_of(t) for t in tickets]
+    live = [g for g in live if g != "canceled"]
+    return bool(live) and all(g in ("merged", "closed") for g in live)
+
+
 def progress(tickets: list[dict]) -> dict:
     """{merged, closed, doing, stuck, queued, todo, canceled, total}: a project's tickets as its
     progress ring and its count line show them (count_of). Canceled ones stay out of the total;
@@ -639,6 +648,38 @@ VERDICTS = ("pass", "changes", "block")
 # moved the base. It is never a review of its own.
 # Also the name the merge queue writes its other records under.
 MERGE_QUEUE = "merge-queue"
+
+
+def bounce_state(reviews: list[dict], history: list[dict]) -> dict:
+    """{count, reason, step} of a ticket as its reviews and history give it, oldest first, for a
+    cell moved from 1.61.0 (scripts/migrate_to_2.py) whose tickets kept no bounce state (TR-1847).
+    A bounce is a review whose verdict is changes or block (its first blocking finding, else its
+    first, is the reason) and a `send_back` history row; a pass by anyone but the merge queue
+    clears the count. The step is the highest `ladder` row written since that pass."""
+    events = []
+    for r in reviews or []:
+        v = r.get("verdict")
+        if v in ("changes", "block"):
+            fs = r.get("findings") or []
+            pick = next((f for f in fs if f.get("blocking")), fs[0] if fs else None)
+            events.append((r.get("at"), 0, "bounce", (pick or {}).get("text") or ""))
+        elif v == "pass" and r.get("by") != MERGE_QUEUE:
+            events.append((r.get("at"), 1, "pass", ""))
+    for h in history or []:
+        if h.get("field") == "send_back":
+            events.append((h.get("at"), 0, "bounce", h.get("reason") or ""))
+        elif h.get("field") == "ladder" and str(h.get("value") or "").isdigit():
+            events.append((h.get("at"), 2, "ladder", int(h["value"])))
+    events.sort(key=lambda e: (e[0].timestamp() if hasattr(e[0], "timestamp") else 0.0, e[1]))
+    count, reason, step = 0, "", 0
+    for _, _, kind, v in events:
+        if kind == "pass":
+            count, reason, step = 0, "", 0
+        elif kind == "bounce":
+            count, reason = count + 1, v
+        else:
+            step = max(step, v)
+    return {"count": count, "reason": reason[:2000], "step": step}
 
 
 def reviewer_last(rounds: list[dict]) -> dict | None:

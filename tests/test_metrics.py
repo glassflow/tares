@@ -1,6 +1,7 @@
 """The daemon's /metrics endpoint (tares/metrics.py, TR-308): public, Prometheus text format,
-and every hook counted where it fires: ingest, polls, source state, agent runs, model usage,
-trigger evaluation, storage gauges, event loop lag.
+and every hook counted where it fires: ingest, model usage, storage gauges, event loop lag (agent
+runs and trigger evaluations went in TR-1810, polls and source state with the source catalog in
+TR-1811).
 
 Run: .venv/bin/python tests/test_metrics.py   (in-process daemon, no external services)
 """
@@ -12,18 +13,15 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from _env import remove_db
 
-DB = "/tmp/metrics_test.duckdb"
+DB = "/tmp/metrics_test"
 remove_db(DB)
-os.environ["TARES_DB"] = DB
-os.environ["TARES_OTLP_GRPC_PORT"] = "off"
+os.environ["TARES_HOME"] = DB
 os.environ["TARES_AUTH_TOKEN"] = "metrics-test-token"
 os.environ["TARES_TRIGGER_DEBOUNCE_SECONDS"] = "0"
 for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "TARES_CATALOG"):
     os.environ.pop(var, None)
 
 import httpx
-
-from tares import metrics
 
 PASS = FAIL = 0
 
@@ -63,64 +61,51 @@ async def main():
             ck("prometheus text format", r.headers["content-type"].startswith("text/plain") and "# HELP tares_" in r.text)
             ck("build info", sample(r.text, "tares_info") == 1.0)
             ck("storage gauges present", sample(r.text, "tares_db_bytes") is not None and sample(r.text, "tares_ingest_paused") == 0.0)
-            r2 = await cx.get("/api/sources")
+            r2 = await cx.get("/api/projects")
             ck("the API itself still needs the token", r2.status_code == 401, str(r2.status_code))
 
-            print("== ingest, sources, triggers ==")
-            store.upsert_catalog_source("evt", "webhook", "webhook", "5s",
-                                        {"labels": [{"name": "service", "field": "service", "primary": True}]},
-                                        ingest_key="ik_evt")
-            store.upsert_catalog_trigger("errors", ["evt"], {"field": "service", "aggregate": "count", "predicate": ">= 2", "window": "5m"}, {}, "5m")
-            app.state.runtime.reload_catalog()
-            for i in range(3):
-                r = await cx.post("/ingest/ik_evt", json={"service": "checkout", "message": f"e{i}"},
-                                  headers={"Authorization": "Bearer metrics-test-token"})
-                assert r.status_code == 202, r.text
+            print("== ingest ==")
+            import json as _json
+            body = "\n".join(_json.dumps({
+                "sessionId": "m1", "type": "assistant", "cwd": "/w", "timestamp": f"2026-11-27T10:00:0{i}Z",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": f"e{i}"}]}})
+                for i in range(3))
+            r = await cx.post("/ingest/claude_code", content=body,
+                              headers={"Authorization": "Bearer metrics-test-token",
+                                       "content-type": "application/x-ndjson"})
+            assert r.status_code == 202, r.text
             body = (await cx.get("/metrics")).text
-            ck("events counted per source", sample(body, "tares_events_ingested_total", source="evt") == 3.0, str(sample(body, "tares_events_ingested_total", source="evt")))
-            ck("a push source reads as push", sample(body, "tares_source_state", source="evt", state="push") == 1.0 and sample(body, "tares_source_state", source="evt", state="error") == 0.0)
-            ck("trigger passes counted and timed", (sample(body, "tares_trigger_evaluations_total") or 0) >= 3 and sample(body, "tares_trigger_evaluation_seconds_count") is not None)
-            ck("the trigger fired once and was counted", sample(body, "tares_trigger_firings_total", trigger="errors") == 1.0, str(sample(body, "tares_trigger_firings_total", trigger="errors")))
-            ck("stored events gauge", (sample(body, "tares_events_stored") or 0) >= 3)
+            ck("events counted per source", sample(body, "tares_events_ingested_total", source="claude_code") == 3.0,
+               str(sample(body, "tares_events_ingested_total", source="claude_code")))
+            ck("no poll or source state series (TR-1811)", "tares_polls_total" not in body
+               and "tares_source_state" not in body)
+            ck("no trigger or agent counters (TR-1810)", "tares_trigger_" not in body and "tares_agent_run" not in body)
+            ck("stored events gauge", sample(body, "tares_events_stored") is not None)
 
-            # a scrape reads only the disk and the DuckDB file, never the state database (Postgres
-            # on a cloud cell): an idle cell must not open a connection on every scrape
-            state_reads = []
+            # a scrape measures the store at most every few seconds (Store.SIZE_FOR): a fleet
+            # that scrapes often does not ask the database each time
+            from tares import store as store_mod
+            reads = []
+            real_read = store.sessions_db.read
 
-            class _NoState:   # render() swallows probe errors, so record the read instead of raising
-                def execute(self, sql, *a, **k):
-                    state_reads.append(sql)
-                    raise RuntimeError("the scrape read the state database")
-            real_sc, store.sc = store.sc, _NoState()
+            def counted():
+                reads.append(1)
+                return real_read()
+            store._size = None
+            store.sessions_db.read = counted
             try:
-                r = await cx.get("/metrics")
+                r1 = await cx.get("/metrics")
+                first = len(reads)
+                r2 = await cx.get("/metrics")
             finally:
-                store.sc = real_sc
-            ck("a scrape leaves the state database alone", r.status_code == 200 and not state_reads,
-               str(state_reads))
+                store.sessions_db.read = real_read
+            ck("a scrape right after another does not measure the store again",
+               r1.status_code == r2.status_code == 200 and first >= 1 and len(reads) == first
+               and store_mod.SIZE_FOR > 0, (first, len(reads)))
 
-            print("== a poll source that fails ==")
-            store.upsert_catalog_source("bad", "http_poll", "http_poll", "1s",
-                                        {"url": "http://127.0.0.1:1/nothing", "labels": [{"name": "service", "field": "service", "primary": True}]})
-            app.state.runtime.reload_catalog()
-            for _ in range(60):
-                await asyncio.sleep(0.1)
-                body = (await cx.get("/metrics")).text
-                if (sample(body, "tares_polls_total", source="bad", outcome="error") or 0) >= 1:
-                    break
-            ck("poll errors counted and the source reads as error",
-               (sample(body, "tares_polls_total", source="bad", outcome="error") or 0) >= 1
-               and sample(body, "tares_source_state", source="bad", state="error") == 1.0, body[:0])
-            store.delete_catalog_source("bad") if hasattr(store, "delete_catalog_source") else None
-            app.state.runtime.reload_catalog()
-            body = (await cx.get("/metrics")).text
-            ck("a removed source drops out of the state gauge", sample(body, "tares_source_state", source="bad", state="error") is None)
-
-            print("== model usage and agent runs ==")
+            print("== model usage ==")
             store.record_model_usage("agent", "sre", "run_1", "gpt-4.1", 2, 1000, 100, cost_usd=0.0028, provider="openai")
             store.record_model_usage("ask", "", "", "llama-x", 1, 500, 50, cost_usd=None, provider="ollama")
-            metrics.agent_run("sre", "ok", 12.5)
-            metrics.agent_run("sre", "failed", 0.2)
             body = (await cx.get("/metrics")).text
             ck("model calls and tokens per provider and surface",
                sample(body, "tares_model_calls_total", provider="openai", surface="agent") == 2.0
@@ -130,10 +115,6 @@ async def main():
                abs((sample(body, "tares_model_spend_usd_total", provider="openai", surface="agent") or 0) - 0.0028) < 1e-9
                and sample(body, "tares_model_unpriced_calls_total", provider="ollama") == 1.0
                and sample(body, "tares_model_spend_usd_total", provider="ollama", surface="ask") is None)
-            ck("agent runs per outcome, with a duration histogram",
-               sample(body, "tares_agent_runs_total", agent="sre", status="ok") == 1.0
-               and sample(body, "tares_agent_runs_total", agent="sre", status="failed") == 1.0
-               and sample(body, "tares_agent_run_seconds_count", agent="sre") == 2.0)
 
             print("== event loop lag ==")
             await asyncio.sleep(1.3)
@@ -196,12 +177,8 @@ async def main():
            and "# HELP tares_" in r.text, str(r.status_code))
         r = await cx.get("/health")
         ck("/health stays public", r.status_code == 200, str(r.status_code))
-    # the app's own threads (the session reconcile) may still be on the DuckDB connection: stop them, then close
-    # it under the store's lock, which they take for each call, or DuckDB refuses ("connection is busy")
-    store = tapp.state.store
-    store.close()
-    with store._lock:
-        store.con.close()
+    # the app's own threads (the ten minute pass) stop, and the store lets go of its connections
+    tapp.state.store.close()
 
     print(f"\n{PASS} passed, {FAIL} failed")
     return 1 if FAIL else 0

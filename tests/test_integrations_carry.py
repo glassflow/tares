@@ -33,14 +33,14 @@ from _env import scrub_os_environ
 scrub_os_environ()
 
 _TMP = tempfile.mkdtemp(prefix="tares-integrations-carry-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "carry.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "carry")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-integrations-carry"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
 
 import httpx
 
-from tares import licence, tracing
+from tares import licence
 from tares.integrations import registry, resolve
 from tares.integrations.ci import CISource
 from tares.integrations.monitoring import Monitoring
@@ -123,7 +123,7 @@ async def main():
                                      headers={"Authorization": f"Bearer {TOKEN}"}) as root:
             for uid, name in (("p_tares", "tares only"), ("p_linear", "linear"),
                               ("p_github", "github"), ("p_both", "both")):
-                s.create_project(uid, "custom", name, {})
+                s.create_project(uid, name)
             s.set_project_linear("p_linear", {"project_id": "lin-1", "api_key": PLANTED[0]})
             s.set_project_github("p_github", {"repo": "acme/app", "issue_label": "tares",
                                               "token": PLANTED[1]})

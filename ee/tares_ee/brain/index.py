@@ -223,7 +223,7 @@ class Indexer:
     async def github_token(self, repo: str) -> str:
         """A fresh token from the first GitHub connection that can read `repo`. Raises ValueError
         in plain words when there is none."""
-        creds = self.store.list_github_credentials()
+        creds = await asyncio.to_thread(self.store.list_github_credentials)
         if not creds:
             raise ValueError(f"This cell has no GitHub connection, so the brain cannot read {repo}. "
                              "Add one under Settings, GitHub, then retry.")

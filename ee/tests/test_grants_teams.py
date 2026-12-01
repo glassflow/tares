@@ -51,15 +51,13 @@ def H(tok):
 
 
 def own_db(name: str) -> str:
-    """A cell of its own: the session store (`tares.sqlite`) sits next to the DuckDB file, so two
-    cells in one folder would share their grants."""
-    os.makedirs(os.path.join(TMP, name), exist_ok=True)
-    return os.path.join(TMP, name, name + ".duckdb")
+    """A data directory of its own: two cells in one would share their grants."""
+    return os.path.join(TMP, name)
 
 
 def start(db, auth):
     port = free_port()
-    env = {**clean_env(), "TARES_DB": db, "TARES_PORT": port, "TARES_OTLP_GRPC_PORT": "off",
+    env = {**clean_env(), "TARES_HOME": db, "TARES_PORT": port, "TARES_OTLP_GRPC_PORT": "off",
            "TARES_LICENSE": licensed.test_licence()}
     if auth:
         env["TARES_AUTH_TOKEN"] = AUTH
@@ -85,12 +83,12 @@ async def migration():
                        "# Grants\n\n- \"run the tests\" (2026-10-01)\n- \"open pull requests\" (2026-10-02)\n",
                        by="tares")
     s.set_setting("global_grants", gid)
-    s.create_project("p1", "custom", "Legacy", {})
-    s.create_project("p2", "custom", "Other", {})
+    s.create_project("p1", "Legacy")
+    s.create_project("p2", "Other")
     own = s.create_doc("p1", "grants", "Grants: Legacy",
                        "# Grants\n\n- \"touch the staging cluster\" (2026-10-03)\n", by="x")
     s.use_doc("p1", gid)
-    s.con.close()
+    s.close()
 
     proc, B = start(db, False)
     try:

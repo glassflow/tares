@@ -1,7 +1,7 @@
 """Entry points: `tares` (the user CLI), `taresd` (the daemon), `tares-mcp` (stdio MCP proxy).
 
 `tares up` is the one command a local install needs: it picks a data home (~/.tares), points the
-daemon's DuckDB + catalog there, and starts the server (API + console UI) on http://127.0.0.1:8787.
+daemon's store there, and starts the server (API + console UI) on http://127.0.0.1:8787.
 """
 from __future__ import annotations
 
@@ -37,9 +37,6 @@ def _warn_if_exposed(host: str) -> None:
 
 
 def run_daemon():
-    from .config import reject_legacy_db, reject_legacy_env
-    reject_legacy_env()
-    reject_legacy_db(os.environ.get("TARES_DB", "tares.duckdb"))
     import uvicorn
 
     from .daemon import make_app
@@ -94,119 +91,15 @@ def _resolve_root_token(home: Path, flag) -> str | None:
     return tok
 
 
-EDITION_QUESTION = (
-    "Which Tares is this?\n"
-    "  1) Software Factory: a crew of Claude Code sessions builds your projects; you review and decide.\n"
-    "  2) AI SRE: agents watch your services and tell you what broke and why.\n"
-)
-
-
-def _ask_edition(read=input, write=print) -> str:
-    """The first-run question. Enter or 1 is factory, 2 is sre; anything else asks again, and after
-    three tries (or no more input) the answer is factory."""
-    write(EDITION_QUESTION + "Choose 1 or 2 [1]:")
-    for _ in range(3):
-        try:
-            raw = str(read("")).strip()
-        except EOFError:
-            return "factory"
-        if raw in ("", "1"):
-            return "factory"
-        if raw == "2":
-            return "sre"
-        write("Please type 1 or 2 (Enter for 1).")
-    return "factory"
-
-
-def _sqlite_setting(db_path: str, key: str) -> str | None:
-    """A setting from the session store's SQLite file next to `db_path`, read-only; None when there
-    is no file, no settings table yet, or no such key."""
-    import sqlite3
-    from .session_store.engine import SQLITE_FILE
-    f = Path(db_path).resolve().parent / SQLITE_FILE
-    if not f.is_file():
-        return None
-    try:
-        con = sqlite3.connect(f"file:{f}?mode=ro", uri=True, timeout=1)
-        try:
-            row = con.execute("SELECT value FROM settings WHERE key = ?", [key]).fetchone()
-        finally:
-            con.close()
-    except Exception:
-        return None
-    return row[0] if row else None
-
-
-def _stored_edition(db_path: str) -> str | None:
-    """The edition saved in an existing cell, read without taking the data file's lock for writes.
-    A cell that keeps its state in Postgres (TARES_STATE_DSN) holds it there, so that is read first;
-    the local file is the fallback (a cell that has not moved yet). None when neither can be read
-    or holds no edition."""
-    from .edition import EDITION_SETTING, _valid
-    dsn = os.getenv("TARES_STATE_DSN")
-    if dsn:
-        try:
-            from .state_db import PgState
-            # wait=0: a database that cannot be reached right now is not waited for here, the
-            # daemon's own start does that
-            pg = PgState(dsn, wait=0)
-            try:
-                row = pg.execute("SELECT value FROM settings WHERE key = ?", [EDITION_SETTING]).fetchone()
-            finally:
-                pg.conn().close()
-        except Exception:
-            row = None
-        if row and _valid(row[0]):
-            return _valid(row[0])
-    # a cell whose settings moved to the session store keeps them in tares.sqlite next to the data
-    # file where the daemon's own writes land; the DuckDB file's
-    # copy is only what they were at the move
-    row = _sqlite_setting(db_path, EDITION_SETTING)
-    if row and _valid(row):
-        return _valid(row)
-    if not Path(db_path).is_file():
-        return None
-    try:
-        import duckdb
-        con = duckdb.connect(db_path, read_only=True)
-        try:
-            row = con.execute("SELECT value FROM settings WHERE key = ?", [EDITION_SETTING]).fetchone()
-        finally:
-            con.close()
-    except Exception:
-        return None
-    return _valid(row[0]) if row else None
-
-
-def _settle_edition(args: argparse.Namespace, db_path: str) -> str | None:
-    """Decide which edition this start is for, before the daemon opens its store. Returns the edition
-    the console line should name, or None when it is not known here (the console asks)."""
-    from .edition import EDITIONS, NAMES, _valid
-    chosen = _valid(getattr(args, "edition", None)) or _valid(os.getenv("TARES_EDITION"))
-    fresh = not Path(db_path).exists() and not os.getenv("TARES_STATE_DSN")
-    if chosen is None and fresh and sys.stdin.isatty() and sys.stdout.isatty():
-        chosen = _ask_edition()
-    stored = _stored_edition(db_path)
-    if stored:
-        if chosen and chosen != stored:
-            print(f"tares: this Tares is {NAMES[stored]}; change it in Settings", flush=True)
-        return stored
-    if chosen:
-        os.environ["TARES_EDITION"] = chosen
-    return chosen if chosen in EDITIONS else None
-
-
 def _up(args: argparse.Namespace):
     """Start the daemon with a persistent data home, so a fresh `pip install` just works."""
     home = Path(args.data_dir).expanduser()
     home.mkdir(parents=True, exist_ok=True)
-    # point the daemon at the data home unless the user already set these explicitly.
-    # (the daemon reads these env vars at import time, so set them before run_daemon imports it.)
-    os.environ.setdefault("TARES_DB", str(home / "tares.duckdb"))
-    os.environ.setdefault("TARES_CATALOG", str(home / "catalog.yaml"))  # seed only; absent is fine
+    # point the daemon at the data home: --data-dir, whose default is TARES_HOME (the daemon reads
+    # these env vars at import time, so set them before run_daemon imports it)
+    os.environ["TARES_HOME"] = str(home)
     os.environ["TARES_HOST"] = args.host
     os.environ["TARES_PORT"] = str(args.port)
-    edition_now = _settle_edition(args, os.environ["TARES_DB"])
 
     # Auth mode. Setting TARES_AUTH_TOKEN is what the daemon's guard keys off, so resolving the
     # root token here and exporting it turns the whole existing enforcement on — nothing else to wire.
@@ -226,64 +119,12 @@ def _up(args: argparse.Namespace):
     from ._ui import NO_CONSOLE_HINT, console_built, ui_dist
     if not console_built(ui_dist()):
         print(f"tares: {NO_CONSOLE_HINT}", flush=True)
-    if edition_now in ("factory", "sre"):
-        from .edition import NAMES
-        print(f"tares: {NAMES[edition_now]}", flush=True)
     if args.open:
         import threading
         import webbrowser
         open_url = f"{url}/?token={root_token}" if root_token else url
         threading.Timer(1.2, lambda: webbrowser.open(open_url)).start()
-    _print_next_step_when_up(url, root_token, str(home))
     run_daemon()
-
-
-def _print_next_step_when_up(url: str, token: str | None, data_dir: str) -> None:
-    """Once /health answers, print the same "Next:" line `tares status` ends with, so a first-run
-    user sees what to do right under the console URL. A daemon thread: it must never hold the
-    process open or fail the start."""
-    import threading
-    import time
-
-    def wait():
-        from .status import collect, next_step
-        for _ in range(60):
-            time.sleep(0.5)
-            st = collect(url, token, data_dir=data_dir)
-            if st["daemon"]["running"]:
-                print(f"tares: {next_step(st)}", flush=True)
-                return
-
-    threading.Thread(target=wait, daemon=True).start()
-
-
-def _status(args: argparse.Namespace):
-    """Readiness checklist against a running daemon. Read-only."""
-    import json
-    from .status import collect, render
-    from .login import resolve, saved
-    home = Path(args.data_dir).expanduser()
-    # a flag, then TARESD_URL, then `tares login`'s saved workspace, then the local daemon
-    base, token, source = resolve(args.taresd)
-    token = token or None
-    if not token and source != "saved login" and (home / "root_token").exists():
-        token = (home / "root_token").read_text().strip() or None
-    if source == "saved login":
-        mcp = f"{base}/mcp"
-    else:
-        mcp = f"http://{os.getenv('TARES_MCP_HOST', '127.0.0.1')}:{os.getenv('TARES_MCP_PORT', '8788')}/mcp"
-    # a workspace's data is on the workspace, not in this machine's data dir
-    st = collect(base, token, mcp_url=mcp, data_dir=None if source == "saved login" else str(home))
-    if args.json:
-        print(json.dumps({**st, "source": source}, indent=2, default=str))
-    else:
-        if source == "saved login":
-            print(f"Signed in to {(saved() or {}).get('cell') or base} (tares login)")
-            if token and token != (saved() or {}).get("key"):
-                print("  with the key in TARES_AUTH_TOKEN, not the saved login's; unset it to use "
-                      "the saved one")
-        print(render(st))
-    raise SystemExit(0 if st["daemon"]["running"] else 1)
 
 
 def _mcp(args: argparse.Namespace):
@@ -387,8 +228,6 @@ def _git_credential(argv: list[str]):
     runs before the command prints nothing, and when that fails the command exits 1 without a word."""
     try:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            from .config import reject_legacy_env
-            reject_legacy_env()
             env = _factory_env(argv)
             from .crew.dispatch import run
     except (Exception, SystemExit):
@@ -439,11 +278,9 @@ def _factory_env(argv: list[str]) -> dict:
 
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == "hook":
-        _hook(sys.argv[2:])     # first: a hook must not pay for the config import below
+        _hook(sys.argv[2:])     # first: a hook must not pay for the parser below
     if sys.argv[1:3] == ["factory", "git-credential"]:
         _git_credential(sys.argv[2:])   # before anything below can print
-    from .config import reject_legacy_env
-    reject_legacy_env()
     if len(sys.argv) > 1 and sys.argv[1] == "factory":
         _factory(sys.argv[2:])
     p = build_parser()
@@ -465,15 +302,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="bind address (default 127.0.0.1; use 0.0.0.0 to expose on the network)")
     up.add_argument("--port", type=int, default=int(os.getenv("TARES_PORT", "8787")))
     up.add_argument("--data-dir", default=str(DEFAULT_HOME),
-                    help=f"where to keep the DuckDB + catalog (default {DEFAULT_HOME})")
+                    help=f"where to keep the cell's data (default {DEFAULT_HOME})")
     up.add_argument("--open", action="store_true", help="open the console in your browser")
     up.add_argument("--auth", nargs="?", const=_AUTH_GENERATE, default=None, metavar="TOKEN",
                     help="require a login for the console + API. Bare --auth generates and persists "
                          "a root token (printed as a login URL each launch); --auth=<token> uses "
                          "yours. Omit for an open local instance.")
-    up.add_argument("--edition", choices=["factory", "sre", "platform"], default=None,
-                    help="which Tares this is: factory (Software Factory) or sre (AI SRE); "
-                         "asked on first run when omitted")
     up.set_defaults(func=_up)
 
     m = sub.add_parser(
@@ -483,10 +317,8 @@ def build_parser() -> argparse.ArgumentParser:
                "  Make a project key on the project page (Setup, Keys) and connect with it, e.g.\n"
                "    claude mcp add --transport http tares http://localhost:8788/mcp \\\n"
                "      --header \"Authorization: Bearer <project key>\"\n"
-               "  The key reads that project only and records findings in it. The agent then uses\n"
-               "  list_skills and get_skill, read and stats, list_findings, record_finding, and\n"
-               "  join_project(url) to be woken by the project's triggers. Without auth there are\n"
-               "  no keys: the tools take `project` by name instead.")
+               "  The key reads that project only. Without auth there are no keys: the tools take\n"
+               "  `project` by name instead.")
     m.add_argument("--transport", default="streamable-http", choices=["stdio", "sse", "streamable-http"])
     m.add_argument("--host", default=os.getenv("TARES_MCP_HOST", "127.0.0.1"))
     m.add_argument("--port", type=int, default=int(os.getenv("TARES_MCP_PORT", "8788")))
@@ -513,13 +345,6 @@ def build_parser() -> argparse.ArgumentParser:
     lo = sub.add_parser("logout", help="remove this machine's key from its workspace and forget the login")
     lo.add_argument("--json", action="store_true", help="machine-readable output")
     lo.set_defaults(func=_logout)
-
-    st = sub.add_parser("status", help="readiness checklist for a running instance, and the next step")
-    st.add_argument("--taresd", default=os.getenv("TARESD_URL", ""),
-                    help="daemon URL (default http://127.0.0.1:$TARES_PORT or 8787)")
-    st.add_argument("--data-dir", default=str(DEFAULT_HOME), help="where the root token lives when auth is on")
-    st.add_argument("--json", action="store_true", help="machine-readable output")
-    st.set_defaults(func=_status)
 
     ca = sub.add_parser("capabilities", help="what this tares can do and what the Tares it is signed in to can do")
     ca.add_argument("--json", action="store_true", help="machine-readable output: one JSON document")

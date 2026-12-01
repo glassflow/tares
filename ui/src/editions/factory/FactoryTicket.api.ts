@@ -2,7 +2,7 @@
 // factory_ticket.py). Every string is worded for people and shown as it is. The ticket's title,
 // a finding's text, the questions, choices and decisions carry a person's own text. A review's
 // `verified` and `not_verified`, a check's `command` and `result`, and a history `text` are the
-// reviewer's and the builder's own words, shown as written. The one raw string is a terminal command.
+// reviewer's and the builder's own words, shown as written.
 
 import { request } from "../../api";
 
@@ -95,7 +95,6 @@ export interface FactoryTicketData {
   decisions: TicketDecision[];
   history: TicketHistoryLine[];
   notes: string;
-  terminal: { label: string; command: string }[];
   project: { id: string; name: string; icon?: string | null; href: string };
   now: string;
 }

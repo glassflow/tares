@@ -28,7 +28,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "claude-plugin", "scripts"))
 
 _TMP = tempfile.mkdtemp(prefix="tares-terminal-waiting-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-terminal"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -92,12 +92,8 @@ async def main():
 
     async with app.router.lifespan_context(app):
         shop = "uc_shop"
-        app.state.store.create_project(shop, "custom", "Shop", {}, goal="Sell things")
+        app.state.store.create_project(shop, "Shop", goal="Sell things")
         app.state.store.set_project_kind(shop, "software_factory")
-        async with cx() as c:
-            r = await c.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                   "poll": "10s", "config": {"push": True}})
-            ck("the claude_code source is made", r.status_code < 300, r.text)
 
         print("== at work: nothing waits ==")
         await push(st_line("x1", "crew-releaser", "releaser", ago=20), hook("x1", "PostToolUse", 5),

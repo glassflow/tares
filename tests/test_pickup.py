@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 _TMP = tempfile.mkdtemp(prefix="tares-pickup-")
-os.environ["TARES_DB"] = os.path.join(_TMP, "api.duckdb")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
 os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = TOKEN = "root-token-pickup"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -70,8 +70,6 @@ async def main():
     async with app.router.lifespan_context(app):
         cx = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                headers=root)
-        await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                            "poll": "10s", "config": {"push": True}})
 
         async def ingest(*lines):
             r = await cx.post("/ingest/claude_code", content="\n".join(json.dumps(o) for o in lines) + "\n",

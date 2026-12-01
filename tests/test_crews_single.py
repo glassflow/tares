@@ -22,7 +22,7 @@ from _env import scrub_os_environ
 scrub_os_environ()
 
 TMP = tempfile.mkdtemp(prefix="tares-crews-single-")
-os.environ["TARES_DB"] = os.path.join(TMP, "t.duckdb")
+os.environ["TARES_HOME"] = os.path.join(TMP, "t")
 os.environ["TARES_CATALOG"] = os.path.join(TMP, "none.yaml")
 os.environ["TARES_AUTH_TOKEN"] = AUTH = "root-token-crews-single"
 os.environ["TARES_OTLP_GRPC_PORT"] = "off"
@@ -83,10 +83,6 @@ async def main():
     H = {"Authorization": f"Bearer {AUTH}"}
     mk = lambda: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", headers=dict(H))
     async with app.router.lifespan_context(app):
-        async with mk() as cx:
-            r = await cx.post("/api/sources", json={"name": "claude_code", "connector": "claude_code",
-                                                    "poll": "10s", "config": {"push": True}})
-            ck("the claude_code source is made", r.status_code < 300, r.text)
         ck("only local is on the cell", app.state.store.only_local_person())
 
         async def push(lines):

@@ -1,9 +1,9 @@
 """Seed a scratch Tares for factory-home.e2e.cjs (TR-732): a factory cell with something on every
 row of the live home page, written through the running daemon's API only.
-  Billing export:   building (one ticket merged, one in progress); two calls the crew made that wait
-                    to be kept; a permission request from its builder for a command.
-  Docs search:      a spec and two tickets, not handed to the crew: "Ready to start".
-  Link counter:     every ticket merged: ready to close (the page can close it).
+  Billing export:   building (one ticket merged, one in progress); two calls the crew made, put on the
+                    desk as one question to keep; a permission request from its builder for a command.
+  Docs search:      a spec, a starting prompt and two tickets, not handed to the crew: "Ready to start".
+  Link counter:     every ticket merged (the cell asks nothing; the script offers its Close row).
   Retry uploads:    one ticket merged, one still open: closing it is refused with a sentence.
   Old report:       a project finished already, so "All projects" counts one.
   Two more permission requests on the desk: one from the reviewer for every project, and one to
@@ -44,11 +44,13 @@ station = "billing-export-build-t2-api"
 uid = ids["Billing export"] = project("Billing export", "Customers download their invoices as a CSV file")
 ticket(uid, "Write the export query", "merged")
 ticket(uid, "Add the download button", "doing", station)
-for q, choice, why in [
+calls = [post(f"/api/projects/{uid}/assumptions", {"question": q, "choice": choice, "why": why})["label"] for q, choice, why in [
     ("Which columns does the CSV hold?", "Invoice number, date, amount and status", "The invoice page shows those four"),
     ("How big may an export be?", "Twelve months at most", "A longer one would time out"),
-]:
-    post(f"/api/projects/{uid}/assumptions", {"question": q, "choice": choice, "why": why})
+]]
+# the crew's calls reach the person as one desk question (TR-1832)
+post("/api/desk", {"question": "Keep the two calls the crew made on the export?", "recommendation": "Keep both",
+                   "why": "They follow the invoice page", "project": uid, "assumptions": calls})
 d = post("/api/desk", {"question": "May the builder run the export tests?", "recommendation": "Allow it",
                        "why": "It only reads the scratch database", "project": uid, "station": station,
                        "command": "npm run test -- --watch=false"})
@@ -56,6 +58,8 @@ ids["allow-builder"] = d["label"]
 
 uid = ids["Docs search"] = project("Docs search", "Readers find a page by typing a few words of it")
 post(f"/api/projects/{uid}/docs", {"kind": "spec", "title": "Docs search spec", "body": "# Docs search\n\nA search box on every page."})
+# the starting prompt finishes the spec: the project leaves draft (TR-1832)
+post(f"/api/projects/{uid}/docs", {"kind": "start", "title": "Start", "body": "Build the search box."})
 ticket(uid, "Index the pages")
 ticket(uid, "Add the search box")
 
