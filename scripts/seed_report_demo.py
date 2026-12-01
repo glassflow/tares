@@ -647,7 +647,8 @@ class Seeder:
         with self.store.sessions_db.begin() as conn:
             conn.execute(insert(main_commits), [{"repo": key, **c} for c in commits])
             conn.execute(insert(main_reads).values(
-                repo=key, repo_name=repo, read_from=self.now - HORIZON, read_at=self.now))
+                repo=key, repo_name=repo, read_from=self.now - HORIZON, read_to=self.now,
+                read_at=self.now))
 
     def run(self) -> None:
         s = self.store

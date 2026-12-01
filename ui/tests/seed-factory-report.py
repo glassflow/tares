@@ -286,7 +286,8 @@ ids["vault"] = VAULT
 # ---- the Outside the queue section: the commits on main, as the pass over GitHub keeps them
 with store.sessions_db.begin() as conn:
     conn.execute(insert(main_reads), [
-        {"repo": repo, "repo_name": repo, "read_from": since, "read_at": now - timedelta(minutes=ago),
+        {"repo": repo, "repo_name": repo, "read_from": since,
+         "read_to": since and now - timedelta(minutes=ago), "read_at": now - timedelta(minutes=ago),
          "error": error} for repo, since, ago, error in (
             (REPO, wednesday(5), 5, None),
             ("example-org/api", None, 10, "GitHub shows no such repository to this credential"))])

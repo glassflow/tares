@@ -148,7 +148,8 @@ export interface MergesData {
 export interface CommitCounts { queue: number | null; pr: number | null; push: number | null }
 
 /** One repo's commits in the range and week by week. `read_from` is since when they are all known
- *  (null: never read), `read_at` the last try and `error` why that try failed. */
+ *  (null: never read), `read_at` the last try and `error` why that try failed. A week is not read
+ *  when it ends before `read_from` or starts after the last read that worked. */
 export interface OutsideRepo extends CommitCounts {
   repo: string; read_from: string | null; read_at: string | null; error: string | null;
   weeks: ({ week: string } & CommitCounts)[];

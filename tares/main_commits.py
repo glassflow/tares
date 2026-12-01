@@ -10,8 +10,8 @@ gives each one of three kinds:
 - `push`: neither, so it was pushed straight to the branch.
 
 Only the branch's first-parent line is kept: a merge commit counts once, and the commits it brought
-in are part of it. `main_reads` says since when that line is whole for a repository, so that the
-Report (`report`) never counts a week it was not read for as an empty one.
+in are part of it. `main_reads` says from when and up to when that line is whole for a repository,
+so that the Report (`report`) never counts a week it was not read for as an empty one.
 
 This module owns `main_commits` and `main_reads` of the session store.
 """
@@ -235,12 +235,25 @@ def repos_to_read(store) -> list[str]:
 
 
 # ── one repository ───────────────────────────────────────────────────────────
-def _stored(store, key: str) -> tuple[dict | None, dict[str, dict]]:
-    """The repository's read row (None: never tried) and its commits by sha."""
+def _before(store, key: str) -> tuple[dict | None, bool]:
+    """The repository's read row (None: never tried) and whether any commit of it is kept."""
+    c = main_commits
     with store.sessions_db.read() as conn:
         read = conn.execute(select(main_reads).where(main_reads.c.repo == key)).mappings().first()
-        rows = conn.execute(select(main_commits).where(main_commits.c.repo == key)).mappings().all()
-    return (dict(read) if read else None), {r["sha"]: dict(r) for r in rows}
+        any_kept = conn.execute(select(c.c.sha).where(c.c.repo == key).limit(1)).first()
+    return (dict(read) if read else None), any_kept is not None
+
+
+def _kept(store, key: str, page: list[Commit]) -> dict[str, dict]:
+    """The stored commits among a page's and their first parents, by sha: all a read compares
+    with, so a pass never loads a repository's whole history."""
+    shas = sorted({s for c in page for s in (c.sha, c.parent) if s})
+    if not shas:
+        return {}
+    c = main_commits
+    with store.sessions_db.read() as conn:
+        rows = conn.execute(select(c).where(c.c.repo == key, c.c.sha.in_(shas))).mappings().all()
+    return {r["sha"]: dict(r) for r in rows}
 
 
 def classify(commit: Commit, queued_shas: dict[str, int], queued_prs: set[int],
@@ -277,7 +290,8 @@ def _save(store, key: str, repo: str, commits: list[Commit], branch: str,
     insert = store.sessions_db.upsert(main_commits)
     put = insert.on_conflict_do_update(index_elements=["repo", "sha"],
                                        set_={k: insert.excluded[k] for k in _KEPT})
-    what = {"repo_name": repo, "read_from": read_from, "read_at": now, "error": None}
+    what = {"repo_name": repo, "read_from": read_from, "read_to": now, "read_at": now,
+            "error": None}
     read = store.sessions_db.upsert(main_reads).values(repo=key, **what).on_conflict_do_update(
         index_elements=["repo"], set_=what)
     with store.sessions_db.begin() as conn:
@@ -287,8 +301,8 @@ def _save(store, key: str, repo: str, commits: list[Commit], branch: str,
 
 
 def _failed(store, key: str, repo: str, error: str, before: dict | None, now: datetime) -> None:
-    """Keep why a read failed. The commits read before and `read_from` stay as they are. Logged
-    when the reason is new, not on every pass."""
+    """Keep why a read failed. The commits read before, `read_from` and `read_to` stay as they
+    are. Logged when the reason is new, not on every pass."""
     what = {"repo_name": repo, "read_at": now, "error": error}
     put = store.sessions_db.upsert(main_reads).values(repo=key, **what).on_conflict_do_update(
         index_elements=["repo"], set_=what)
@@ -303,7 +317,8 @@ async def read_repo(store, repo: str, reader: Reader = read_page) -> bool:
     a later one asks with no date, since a pushed commit can carry an old one, and goes back until
     it meets a commit already kept. True when GitHub's rate limit stopped it."""
     key, now = repo.lower(), now_utc()
-    before, stored = await asyncio.to_thread(_stored, store, key)
+    before, any_kept = await asyncio.to_thread(_before, store, key)
+    stored: dict[str, dict] = {}
     known_from = (before or {}).get("read_from")
     since = None if known_from else (now - HORIZON).replace(microsecond=0)
     unread: dict[str, Commit] = {}      # fetched and not (or not yet) on the first-parent line
@@ -324,6 +339,7 @@ async def read_repo(store, repo: str, reader: Reader = read_page) -> bool:
         if pages == 1:
             branch, wanted = page.branch, page.head or None
         unread.update((c.sha, c) for c in page.commits)
+        stored.update(await asyncio.to_thread(_kept, store, key, page.commits))
         while wanted in unread:
             commit = unread.pop(wanted)
             chain.append(commit)
@@ -331,7 +347,7 @@ async def read_repo(store, repo: str, reader: Reader = read_page) -> bool:
             wanted = commit.parent
         if known_from and (joined or wanted in stored):
             break                       # the rest is kept already
-        if known_from and not stored and chain and chain[-1].at < known_from:
+        if known_from and not any_kept and chain and chain[-1].at < known_from:
             break                       # nothing is kept to meet, and this is old enough
         if wanted is None or page.cursor is None:
             break                       # the first commit, or nothing further back to ask for
@@ -404,7 +420,8 @@ def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
     """The Report's section of commits outside the merge queue, for the repositories the projects
     `ids` list, over the weeks of the Mondays `weeks`. A commit whose pull request belongs to a
     project outside `visible` is neither listed nor counted. A week that ends before the
-    repository's `read_from` has null counts: it was not read, which is not the same as empty.
+    repository's `read_from`, or starts after its last read that worked (`read_to`), has null
+    counts: it was not read, which is not the same as empty.
     `rows` are the commits of kind pr or push, newest first, the newest LISTED of `total`; `csv`
     holds them all, each value through `cell`. Two statements."""
     listed = _listed(store.handovers_by_project(ids))
@@ -419,7 +436,8 @@ def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
         until = datetime.combine(weeks[-1] + timedelta(days=7), time(), timezone.utc)
         with store.sessions_db.read() as conn:
             reads = {x["repo"]: x for x in conn.execute(select(
-                r.c.repo, r.c.read_from, r.c.read_at, r.c.error, a_url.label("pr_url"))
+                r.c.repo, r.c.read_from, r.c.read_to, r.c.read_at, r.c.error,
+                a_url.label("pr_url"))
                 .where(r.c.repo.in_(keys))).mappings()}
             commits = conn.execute(
                 select(c.c.repo, c.c.sha, c.c.at, c.c.author, c.c.subject, c.c.pr, c.c.kind,
@@ -429,9 +447,10 @@ def report(store, visible: dict[str, dict], ids: list[str], weeks: list[date],
                 .order_by(c.c.at.desc(), c.c.repo, c.c.sha)).mappings().all()
     read_weeks = {}                     # repository -> the Mondays that were read
     for key, x in reads.items():
-        start = x["read_from"]
-        read_weeks[key] = {w for w in weeks if start is not None and start < datetime.combine(
-            w + timedelta(days=7), time(), timezone.utc)}
+        start, end = x["read_from"], x["read_to"]
+        read_weeks[key] = {w for w in weeks if start is not None and end is not None
+                           and start < datetime.combine(w + timedelta(days=7), time(), timezone.utc)
+                           and datetime.combine(w, time(), timezone.utc) <= end}
     counts: Counter = Counter()
     rows = []
     for x in commits:

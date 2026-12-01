@@ -20,7 +20,7 @@ const COUNTED = [
   "Pull request merged outside the queue means a merged pull request brought the commit in and there is no such record: a person used GitHub's merge button, or something else did. A queue merge from before the merge ledger is counted here too.",
   "Direct push means no merged pull request into the default branch is known for the commit.",
   "A commit counts in the week of its commit date (Monday to Sunday, UTC), which is not when it was pushed. An old commit pushed today counts in its old week.",
-  "The first read of a repo goes back 26 weeks, or less for a very busy one. A week before that reads Not read, which is not the same as zero. Tares reads again about every 15 minutes.",
+  "The first read of a repo goes back 26 weeks, or less for a very busy one. A week before that, or after the last read that worked, reads Not read, which is not the same as zero. Tares reads again about every 15 minutes.",
   "A kind is put right on a later read when the queue's record or GitHub's link to the pull request comes late, while the commit is among the newest. A commit that a force push removed stays listed.",
   "The repos are those on the lists of the projects in this scope. A commit whose pull request belongs to a project you cannot open is left out of the list and the counts.",
 ];

@@ -1,7 +1,8 @@
 """The commits on a repository's default branch (TR-1681).
 
 Adds the table `main_commits`, one row per commit of the default branch's first-parent line with
-how it got there, and `main_reads`, one row per repository saying since when that list is whole.
+how it got there, and `main_reads`, one row per repository saying from when and up to when that
+list is whole.
 The pass that reads them (main_commits.py) fills both; nothing there is changes.
 
 Revision ID: 0005_main_commits
@@ -37,6 +38,7 @@ def upgrade() -> None:
             sa.Column("repo", sa.Text(), nullable=False),
             sa.Column("repo_name", sa.Text(), nullable=True),
             sa.Column("read_from", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("read_to", sa.DateTime(timezone=True), nullable=True),
             sa.Column("read_at", sa.DateTime(timezone=True), nullable=True),
             sa.Column("error", sa.Text(), nullable=True),
             sa.PrimaryKeyConstraint("repo"),

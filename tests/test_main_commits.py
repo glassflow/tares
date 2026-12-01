@@ -394,6 +394,8 @@ async def stops_and_caps():
     ck("keeps the commits and since when they are whole",
        rows(s) == kept and after["read_from"] == before["read_from"], (rows(s), after))
     ck("with the time of the try", after["read_at"] > before["read_at"], (before, after))
+    ck("and the time of the last read that worked",
+       after["read_to"] == before["read_to"] == before["read_at"], (before, after))
     ck("the others are still read", "w2" in rows(s, "o/web"), rows(s, "o/web"))
     ck("it is logged", out.count("the commits on main of o/app were not read") == 1, out)
     _, out = await said(main_commits.tick(s, gh))
@@ -544,12 +546,12 @@ def report_read():
     since = at(1, days=2, hours=0)
     with s.sessions_db.begin() as conn:
         conn.execute(insert(main_reads), [
-            {"repo": "o/app", "repo_name": "o/App", "read_from": since, "read_at": NOW,
-             "error": None},
-            {"repo": "o/denied", "repo_name": "o/denied", "read_from": None, "read_at": NOW,
-             "error": "GitHub answered 404"},
-            {"repo": "o/secret", "repo_name": "o/secret", "read_from": since, "read_at": NOW,
-             "error": None}])
+            {"repo": "o/app", "repo_name": "o/App", "read_from": since, "read_to": NOW,
+             "read_at": NOW, "error": None},
+            {"repo": "o/denied", "repo_name": "o/denied", "read_from": None, "read_to": None,
+             "read_at": NOW, "error": "GitHub answered 404"},
+            {"repo": "o/secret", "repo_name": "o/secret", "read_from": since, "read_to": NOW,
+             "read_at": NOW, "error": None}])
         conn.execute(insert(commits_table), [
             row("a0", at(0), "push"),                          # in a week not read
             row("a1", at(1, days=3), "queue", 1),
@@ -637,6 +639,17 @@ def report_read():
     ck("the newest 100 are listed, and the CSV has every one",
        got["total"] == 153 and len(got["rows"]) == 100
        and len(list(csv.reader(io.StringIO(got["csv"])))) == 154, (got["total"], len(got["rows"])))
+
+    # the reads have failed since the second week: what came after is not known to be empty
+    with s.sessions_db.begin() as conn:
+        conn.execute(update(main_reads).where(main_reads.c.repo == "o/app")
+                     .values(read_to=at(1, days=5), error="GitHub answered 502"))
+    got = main_commits.report(s, mine, ["uc_a"], weeks, report._csv_cell)
+    app = {r["repo"]: r for r in got["repos"]}["o/App"]
+    ck("a week that starts after the last read that worked is not read",
+       [w["push"] for w in app["weeks"]] == [None, 0, None, None]
+       and (app["queue"], app["pr"], app["push"]) == (1, 1, 0)
+       and [r["sha"] for r in got["rows"]] == [sha("a2")], (app["weeks"], got["total"]))
 
 
 def node(name, days=1, parent="base", login="ada", git="Ada L", prs=(), subject="Do it"):

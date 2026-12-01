@@ -456,13 +456,15 @@ main_commits = Table(
 Index("main_commits_repo_at", main_commits.c.repo, main_commits.c.at)
 
 # How far main_commits goes for each repository (TR-1681): `repo_name` as it was written,
-# `read_from` the date since which every commit of the default branch is kept (null: no read worked
-# yet), `read_at` the last try and `error` why that try failed (null: it worked).
+# `read_from` the date since which every commit of the default branch is kept and `read_to` the last
+# read that worked, up to which it is (both null: no read worked yet), `read_at` the last try and
+# `error` why that try failed (null: it worked).
 main_reads = Table(
     "main_reads", metadata,
     Column("repo", Text, primary_key=True),
     Column("repo_name", Text),
     Column("read_from", UTCDateTime),
+    Column("read_to", UTCDateTime),
     Column("read_at", UTCDateTime),
     Column("error", Text),
 )
