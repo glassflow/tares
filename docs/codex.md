@@ -11,7 +11,7 @@ troubleshooting.
 | -- | -- |
 | Codex CLI | 0.171.0, the version the crew was tested on. An older one is refused at a station's start; a newer one starts with a note. |
 | Codex login | The login file `codex login` writes (`~/.codex/auth.json`, or `$CODEX_HOME/auth.json`). A login kept in the system keyring and an API key in the environment are not supported yet. |
-| Platforms | Measured on macOS (arm64). Linux has not been run end to end. Windows cannot run a Codex station: a station listens on a Unix socket. |
+| Platforms | Measured on macOS (arm64). Linux has not been run end to end. Windows cannot run a Codex station: a station listens on a Unix socket. On Windows, `crew up` for a crew on Codex stops before its setup: it asks no question and writes no crew home, key, settings or station file. `spawn`, `revive` and `restart` stop before they write any file of the station, and `tares factory doctor` says so with a FIX. |
 | Runtime per crew | A crew keeps the runtime it was started on. A crew whose stations recorded no runtime is on Claude Code. |
 
 ## Setup
@@ -114,6 +114,7 @@ says which. The optional challenger does not run on Codex stations yet.
 
 | What you see | What to do |
 | -- | -- |
+| "a crew on Codex does not run on Windows" | Run the crew on macOS or Linux. On Windows a crew runs on Claude Code: `tares factory runtime claude_code`, before the crew's first `crew up`. |
 | `codex` not found | Install it, or set `CODEX_BIN`. |
 | An older Codex is refused | Install 0.171.0 or newer. |
 | No Codex login | Run `codex login`. A keyring login or an API key is not supported yet. |

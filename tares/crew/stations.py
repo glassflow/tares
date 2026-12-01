@@ -181,9 +181,12 @@ def helper_prompt(paths: CrewPaths, parent: str, task: str) -> str:
             f"and send {parent} DONE when it is finished.\n\nYour task:\n{task}")
 
 
-def spawn(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin=None) -> None:
-    """factory spawn builder|helper|releaser-helper ...: start a station under its name."""
+def spawn(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin=None, platform: str | None = None) -> None:
+    """factory spawn builder|helper|releaser-helper ...: start a station under its name. A crew on Codex is refused
+    on Windows before anything is written: no row, lock, launch, settings or worktrees folder (TR-1852).
+    `platform` is for tests ("win32")."""
     state.require_crew(paths)
+    launch.refuse_codex_on_windows(client, platform)
     client.require_mcp()
     if state.halted(paths):
         # bash prints the whole HALT file here (`$(cat HALT)`), not only its reason
@@ -213,7 +216,7 @@ def spawn(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin=None)
     else:
         prompt = helper_prompt(paths, plan["parent"], plan["task"])
     launch.launch(client, station, plan["role"], plan["parent"], plan["project"], plan["repo"], cwd,
-                  plan["model"], plan["effort"], prompt, claude=claude_bin)
+                  plan["model"], plan["effort"], prompt, claude=claude_bin, platform=platform)
 
 
 def cmd_spawn(argv: list, env: dict) -> int:

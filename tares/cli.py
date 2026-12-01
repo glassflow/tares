@@ -263,7 +263,8 @@ def _factory_env(argv: list[str]) -> dict:
     if (Path(bindir) / "tares-mcp").exists() and bindir not in env.get("PATH", "").split(os.pathsep):
         env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
     # The first `crew up` in a terminal asks its questions in a box like Claude Code's; the factory
-    # CLI then finds them answered. Scripts and --yes get its plain prompts.
+    # CLI then finds them answered. Scripts and --yes get its plain prompts. A crew on Codex on Windows gets
+    # no box: its crew up is refused before it asks anything (TR-1852).
     if (argv[:2] == ["crew", "up"] and not {"--yes", "-y"} & set(argv)
             and sys.stdin.isatty() and sys.stdout.isatty()):
         import shutil
@@ -271,9 +272,24 @@ def _factory_env(argv: list[str]) -> dict:
         from .factory_setup import setup
         home = Path(env.get("FACTORY_CREW_HOME") or Path.home() / "factory").expanduser()
         claude = env.get("CLAUDE_BIN") or shutil.which("claude", path=env.get("PATH")) or "claude"
-        if not setup(env["TARES_FACTORY_URL"].rstrip("/"), env.get("TARES_AUTH_TOKEN", ""), home, claude):
+        if (not codex_on_windows(env, home)
+                and not setup(env["TARES_FACTORY_URL"].rstrip("/"), env.get("TARES_AUTH_TOKEN", ""), home, claude)):
             raise SystemExit(1)
     return env
+
+
+def codex_on_windows(env: dict, home: Path, platform: str | None = None) -> bool:
+    """Is the crew of `home` on Codex, on Windows? Its `crew up` is refused there before it asks or writes
+    anything (TR-1852), so the setup box is not shown either. Off Windows nothing is asked of Tares.
+    `platform` is for tests ("win32")."""
+    from .crew import codex
+    if not codex.on_windows(platform):
+        return False
+    from .crew import proc
+    from .crew.client import TaresClient
+    from .crew.paths import CrewPaths
+    with TaresClient(CrewPaths.at(home), env, say=lambda _m: None) as c:
+        return proc.planned_runtime(c) == proc.CODEX
 
 
 def main():
