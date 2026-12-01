@@ -1427,12 +1427,14 @@ class FactoryStore:
 
     def tickets_held_in(self, crew_id: str, sessions: list[str]) -> list[dict]:
         """The open tickets the crew's stations hold in `sessions` (TR-1856), from the index on
-        (holder_crew_id, holder_session): {id, project, title, stage, holder, holder_session}, in
-        the order the tickets were last changed, newest first."""
+        (holder_crew_id, holder_session): {id, identifier, number, project, title, stage, repo, pr,
+        holder, holder_session}, in the order the tickets were last changed, newest first. The Crew page
+        names each builder's ticket and its pull request from these rows (TR-1899), so it reads no other."""
         if not sessions:
             return []
         t = tickets_table
-        q = (select(t.c.id, t.c.project, t.c.title, t.c.stage, t.c.holder, t.c.holder_session)
+        q = (select(t.c.id, t.c.identifier, t.c.number, t.c.project, t.c.title, t.c.stage, t.c.repo, t.c.pr,
+                    t.c.holder, t.c.holder_session)
              .where(t.c.holder_crew_id == crew_id, t.c.holder_session.in_(sorted(set(sessions))),
                     or_(t.c.status.is_(None), t.c.status.not_in(("done", "canceled"))),
                     or_(t.c.stage.is_(None), t.c.stage.not_in(("merged", "shipped"))))

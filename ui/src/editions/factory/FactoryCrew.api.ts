@@ -35,6 +35,20 @@ export interface CrewMember {
   stopped?: boolean;
   /** A quiet member the viewer may mark ended (the crew's own person, or an admin). */
   can_end?: boolean;
+  /** A builder's ticket (TR-1899), from the rows the opened crew already reads: null for a builder that holds
+   *  none, absent for the other roles. */
+  ticket?: HeldTicket | null;
+}
+
+/** The ticket a builder holds and where its work is: the ticket's page, the repo and the pull request. */
+export interface HeldTicket {
+  ref: string;
+  title: string;
+  stage: "doing" | "review" | "changes";
+  href: string;
+  repo: string | null;
+  /** `url` is null when the builder reported none that is a web address. */
+  pr: { number: number; url: string | null } | null;
 }
 
 /** One crew's line (TR-1223, TR-1856): from the crews table, no session read. */

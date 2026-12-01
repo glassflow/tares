@@ -5,7 +5,7 @@
 
 import type {
   CrewAutonomy, CrewBuilders, CrewLine, CrewMember, CrewOpened, CrewPage, CrewPeople, CrewPerson, CrewPlan, CrewProposal,
-  CrewRules, MemberDetail, MemberState,
+  CrewRules, HeldTicket, MemberDetail, MemberState,
 } from "./FactoryCrew.api";
 
 // the morning samples are the Standup tab's (standupSamples.ts); the other tabs show "busy" for them
@@ -25,7 +25,7 @@ const TEXT: Record<MemberState, (since: string) => string> = {
 let n = 0;
 interface Spec {
   role?: string; state?: MemberState; since?: string; doing: string; heard?: string | null; mem?: number | null; helpers?: number;
-  crew?: string;
+  crew?: string; ticket?: HeldTicket | null;
 }
 const member = (s: Spec): CrewMember => {
   const state = s.state ?? "idle";
@@ -34,7 +34,7 @@ const member = (s: Spec): CrewMember => {
     station: `sample-${++n}`, role_label: s.role ?? "Builder", state, state_text: TEXT[state](s.since ?? "8 minutes"),
     doing: s.doing, heard: s.heard === undefined ? "8 minutes ago" : s.heard, memory_pct: mem,
     memory_text: mem === null ? null : `Memory ${mem}% full`, helpers: s.helpers ?? 0, crew: s.crew ?? "c1",
-    can_end: state === "not heard",
+    can_end: state === "not heard", ...(s.role ? {} : { ticket: s.ticket ?? null }),
   };
 };
 
@@ -42,13 +42,21 @@ const LEAD = () => member({ role: "Orchestrator", state: "working", doing: "Hand
 const REVIEWER = () => member({ role: "Reviewer", state: "idle", since: "1 minute", doing: "Reviews every pull request, one project after another", heard: "1 minute ago", mem: 41 });
 const RELEASER = () => member({ role: "Releaser", state: "idle", since: "2 hours", doing: "Ships a milestone once you say so", heard: "2 hours ago", mem: 22 });
 
+const held = (project: string, ref: string, title: string, stage: HeldTicket["stage"], pr?: number): HeldTicket => ({
+  ref, title, stage, href: `/projects/${project}/tickets/${ref}`, repo: `example-org/${project}`,
+  pr: pr ? { number: pr, url: `https://github.com/example-org/${project}/pull/${pr}` } : null,
+});
 const X = (): CrewMember[] => [
-  member({ doing: "Waiting for the review of Edition routes and Settings", mem: 63 }),
-  member({ state: "working", doing: "Drawing the mocks for Reviews, Crew and Settings", heard: "1 minute ago", mem: 58, helpers: 1 }),
-  member({ state: "working", doing: "Building the shell for the second edition", heard: "just now", mem: 34 }),
+  member({ doing: "Waiting for the review of Edition routes and Settings", mem: 63,
+           ticket: held("project-x", "T4", "Edition routes and Settings", "review", 212) }),
+  member({ state: "working", doing: "Drawing the mocks for Reviews, Crew and Settings", heard: "1 minute ago", mem: 58, helpers: 1,
+           ticket: held("project-x", "T7", "Mocks for Reviews, Crew and Settings", "doing") }),
+  member({ state: "working", doing: "Building the shell for the second edition", heard: "just now", mem: 34,
+           ticket: held("project-x", "T9", "The shell for the second edition", "doing", 215) }),
 ];
 const Y = (): CrewMember[] => [
-  member({ state: "not heard", since: "1 day", doing: "Wave 6: 100 articles, changes asked", heard: "1 day ago", mem: 88 }),
+  member({ state: "not heard", since: "1 day", doing: "Wave 6: 100 articles, changes asked", heard: "1 day ago", mem: 88,
+           ticket: held("project-y", "T6", "Wave 6: 100 articles", "changes", 88) }),
 ];
 const group = (name: string, members: CrewMember[]): CrewBuilders => ({ project: { id: name, name }, members });
 

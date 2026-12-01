@@ -40,7 +40,8 @@ from tares.screens import factory_crew as fc
 P = F = 0
 
 MEMBER_KEYS = {"station", "role_label", "state", "state_text", "doing", "heard", "memory_pct",
-               "memory_text", "helpers", "crew", "runtime", "runtime_text", "usage_text", "stopped", "can_end"}
+               "memory_text", "helpers", "crew", "runtime", "runtime_text", "usage_text", "stopped", "can_end",
+               "ticket"}
 LINE_KEYS = {"id", "person", "machine", "name", "mine", "machine_shown", "ended", "last_active", "last_seen"}
 # what the machine header says: a cell with no licence keeps no machine, so any name finds the crew
 MACHINE = {"X-Tares-Machine": "mac"}
@@ -246,6 +247,10 @@ async def main():
             assert (await cx.post(f"/api/projects/{px}/tickets/T3/stage", json={"stage": "review"},
                                   headers={"X-Tares-Station": "project-x-build-m2",
                                            "X-Tares-Role": "builder"})).status_code == 200
+            # the PR the review waits on, as the builder's review records it (the number read from the url)
+            t3 = store.get_ticket(px, "T3")
+            store.update_ticket(t3["id"], pr={"url": "https://github.com/example-org/docs-site/pull/41",
+                                              "repo": "example-org/docs-site"})
             await ingest(cx, [
                 st_line("o1", "crew-orchestrator", "orchestrator"), state("o1", "working", 12),
                 context("o1", 82), reply("o1", "o-1", 30),
@@ -308,6 +313,22 @@ async def main():
             ck("an idle builder with a ticket in review says what it waits for",
                b2["state"] == "idle" and b2["state_text"] == "Idle for 8 minutes"
                and b2["doing"] == "Waiting for the review of Search box" and b2["memory_pct"] == 63, b2)
+            ck("a working builder's ticket: its ref, title, stage, its page and the repo, no PR yet (TR-1899)",
+               xs["project-x-build-m1"]["ticket"] == {"ref": "T2", "title": "Footer", "stage": "doing",
+                                                      "href": f"/projects/{px}/tickets/T2",
+                                                      "repo": "example-org/docs-site", "pr": None},
+               xs["project-x-build-m1"]["ticket"])
+            ck("a ticket in review carries its PR, the number read from the url",
+               b2["ticket"] is not None and b2["ticket"]["ref"] == "T3" and b2["ticket"]["stage"] == "review"
+               and b2["ticket"]["pr"] == {"number": 41, "url": "https://github.com/example-org/docs-site/pull/41"},
+               b2["ticket"])
+            ck("the leads hold no ticket on the page", t["ticket"] is None and rv["ticket"] is None and rl["ticket"] is None,
+               [t["ticket"], rv["ticket"], rl["ticket"]])
+            bad = {"stage": "review", "title": "x", "project": px, "number": 9, "id": "t9",
+                   "pr": {"url": "javascript:alert(1)//pull/7", "number": 7}}
+            ck("a PR url that is not a web address never reaches the page, the number stays",
+               fc._held_ticket([bad])["pr"] == {"number": 7, "url": None}, fc._held_ticket([bad]))
+            ck("nor is a number read out of one", fc._held_ticket([{**bad, "pr": {"url": "javascript://x/pull/7"}}])["pr"] is None)
             ck("a finished builder is not read or shown (TR-1856)", "project-x-build-old" not in json.dumps(a), "")
             y = groups["project-y"]["members"][0]
             ck("a builder not heard from for two hours is 'not heard', and says what it was last doing",

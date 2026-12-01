@@ -59,6 +59,37 @@ RUNTIME_TITLE = {"claude_code": "Claude Code", "codex": "Codex"}
 STOPPED = "the crew stopped it: "   # how the crew words an end it caused (tares/crew/codex_record.py, TR-1600)
 
 
+_HELD_STAGES = ("doing", "changes", "review")
+
+
+def _pr_number(url: str) -> int | None:
+    """The number in a GitHub pull request's address (".../pull/41"), else None."""
+    tail = url.split("/pull/", 1)[1] if "/pull/" in url else ""
+    digits = tail.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    return int(digits) if digits.isdigit() else None
+
+
+def _held_ticket(held: list[dict]) -> dict | None:
+    """The ticket a builder holds, for its row on the Crew page (TR-1899): its ref, title, stage, where it
+    opens and its pull request. The one it works on first, then one sent back, then one in review; None
+    when it holds none. `held` is the builder's rows from `tickets_held_in`, so this reads nothing."""
+    t = next((x for s in _HELD_STAGES for x in held if x.get("stage") == s), None)
+    if t is None:
+        return None
+    ref = factory_mod.label(t)
+    pr = t.get("pr") if isinstance(t.get("pr"), dict) else {}
+    number = pr.get("number")
+    # the url is what a builder reported: only a web address goes to the page, which makes it a link
+    raw = str(pr.get("url") or "")
+    url = raw if raw.lower().startswith(("http://", "https://")) else None
+    if number is None and url:
+        number = _pr_number(url)
+    return {"ref": ref, "title": t["title"], "stage": t["stage"],
+            "href": f"/projects/{t['project']}/tickets/{ref}",
+            "repo": pr.get("repo") or t.get("repo") or None,
+            "pr": {"number": number, "url": url} if number is not None else None}
+
+
 def _runtime_text(s: dict) -> str:
     """What a station runs on, as the card says it (TR-1600): the runtime, then its model when one is known. A
     Codex station started with no model named runs on the one its account gives."""
@@ -386,7 +417,9 @@ def register(app, h: Deps):
                     "memory_pct": None if ended else m["memory_pct"],
                     "memory_text": None if ended else m["memory_text"], "helpers": m["helpers"],
                     "runtime": s.get("runtime") or "claude_code", "runtime_text": _runtime_text(s),
-                    "usage_text": _usage_text(s), "stopped": stopped, "can_end": quiet and may_end}
+                    "usage_text": _usage_text(s), "stopped": stopped, "can_end": quiet and may_end,
+                    "ticket": (None if ended or s["role"] != "builder"
+                               else _held_ticket(by_holder.get(s["name"], [])))}
 
         def first(role: str):
             s = next((x for x in shown if x["role"] == role), None)

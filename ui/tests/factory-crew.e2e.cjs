@@ -139,14 +139,24 @@ async function waitFor(url, tries = 100) {
     ck("the releaser is idle for two hours", /Releaser · Idle for 2 hours/.test(await member(page, "Releaser").first().innerText()));
     const groups = await page.getByTestId("crew-builders").evaluate((s) => [...s.querySelectorAll("[data-user-text]")].filter((e) => e.parentElement.className.includes("bg-wash-strong"))
       .map((e) => [e.textContent, e.nextElementSibling.textContent]));
-    ck("builders sit in their projects, each with how many run; no finished builder",
-       JSON.stringify(groups) === JSON.stringify([["project-x", "2 running"], ["project-y", "1 running"]]), JSON.stringify(groups));
+    ck("builders sit in their projects, each counted by state, an idle one in review as in review (TR-1899); no finished builder",
+       JSON.stringify(groups) === JSON.stringify([["project-x", "1 working · 1 in review"], ["project-y", "1 not heard"]]), JSON.stringify(groups));
     ck("the count says how many are on the crew now", /3 on the crew now/.test(await page.getByTestId("crew-builders").innerText()));
     const m1 = member(page, "Working on Footer");
     ck("a working builder with a helper, and what it works on from its own crew's ticket",
        (await m1.count()) === 1 && /1 helper/.test(await m1.innerText()) && (await m1.getAttribute("data-state")) === "working", await m1.innerText());
     const m2 = member(page, "Waiting for the review of Search box");
     ck("an idle builder says what it waits for", (await m2.count()) === 1 && /Idle for 8 minutes/.test(await m2.innerText()));
+    const where1 = m1.getByTestId("crew-ticket");
+    ck("a working builder says where it works: its ticket, linked to its page, and the repo; no PR yet (TR-1899)",
+       (await where1.innerText()).trim() === "T2 in example-org/docs-site"
+       && (await where1.locator("a").getAttribute("href")) === `/projects/${ids["project-x"]}/tickets/T2`, await where1.innerText());
+    const where2 = m2.getByTestId("crew-ticket");
+    ck("a builder in review links its pull request (TR-1899)",
+       (await where2.innerText()).trim() === "T3 in example-org/docs-site, PR #41"
+       && (await where2.locator("a").nth(1).getAttribute("href")) === "https://github.com/example-org/docs-site/pull/41", await where2.innerText());
+    ck("the leads name no ticket", (await page.getByTestId("crew-member").first().getByTestId("crew-ticket").count()) === 0
+       && (await member(page, "Reviewer").first().getByTestId("crew-ticket").count()) === 0);
     ck("no finished builder is shown, and nothing to unfold one",
        (await page.getByTestId("crew-member").and(page.locator("[data-state=ended]")).count()) === 0
        && (await page.getByTestId("crew-finished-fold").count()) === 0 && !/Finished its work\./.test(await page.getByTestId("factory-crew").innerText()));

@@ -9,7 +9,7 @@ import { useSample } from "../sample";
 import {
   crewMember, crewToolOutput, decideRule, factoryCrew, factoryCrewOpened, factoryCrewRules, markEnded, readMemoryAgain,
   type ConvoItem, type CrewBuilders, type CrewLine, type CrewMember, type CrewOpened, type CrewPage, type CrewProposal,
-  type CrewRules, type MemberDetail,
+  type CrewRules, type HeldTicket, type MemberDetail,
 } from "./FactoryCrew.api";
 import { Conversation } from "./CrewConversation";
 import { AutonomyTabLoad } from "./CrewAutonomy";
@@ -175,6 +175,38 @@ function EndButton({ label, run, testid }: { label: string; run: () => Promise<u
   );
 }
 
+// a PR's url is what a builder reported: only a web address becomes a link, as on Reviews
+const webUrl = (u: string | null): u is string => !!u && /^https?:\/\//i.test(u);
+
+/** Where a builder's work is (TR-1899): the ticket's ref (to its page), the repo and the pull request. */
+function Where({ t }: { t: HeldTicket }) {
+  return (
+    <div className={MUTED} data-testid="crew-ticket">
+      <Link to={t.href} className={LINK} data-user-text>{t.ref}</Link>
+      {t.repo && <> in <span className="font-mono" data-user-text>{t.repo}</span></>}
+      {t.pr && <>, {webUrl(t.pr.url)
+        ? <a href={t.pr.url} target="_blank" rel="noreferrer" className={LINK}>PR #{t.pr.number}</a>
+        : <>PR #{t.pr.number}</>}</>}
+    </div>
+  );
+}
+
+/** A builder's state as its project's count names it: an idle builder whose ticket is in review or sent
+ *  back counts as that, since that is what it waits on. */
+const COUNT_ORDER = ["waiting for you", "changes asked", "working", "in review", "idle", "not heard"];
+function countWord(m: CrewMember): string {
+  if (m.state === "idle" && m.ticket?.stage === "changes") return "changes asked";
+  if (m.state === "idle" && m.ticket?.stage === "review") return "in review";
+  return m.state;
+}
+/** "2 working · 1 in review" over a project's builders (the cell sends no ended one). */
+function countsText(ms: CrewMember[]): string {
+  const n = new Map<string, number>();
+  for (const m of ms) { const w = countWord(m); n.set(w, (n.get(w) ?? 0) + 1); }
+  return [...COUNT_ORDER, ...[...n.keys()].filter((w) => !COUNT_ORDER.includes(w))]
+    .filter((w) => n.has(w)).map((w) => `${n.get(w)} ${w}`).join(" · ");
+}
+
 function Member({ m, actions, reload }: { m: CrewMember; actions: CrewActions; reload: () => void }) {
   const pct = typeof m.memory_pct === "number" ? m.memory_pct : null;
   const helpers = m.helpers > 0 ? `${m.helpers} ${m.helpers === 1 ? "helper" : "helpers"}` : null;
@@ -190,7 +222,8 @@ function Member({ m, actions, reload }: { m: CrewMember; actions: CrewActions; r
           <b className="font-semibold text-foreground">{m.role_label}</b> · <span data-testid="member-state">{m.state_text}</span>
           {m.runtime_text && <span data-testid="crew-runtime"> · {m.runtime_text}</span>}
         </div>
-        {m.usage_text && <div className={MUTED} data-testid="crew-usage">{m.usage_text}</div>}
+        {m.ticket && <Where t={m.ticket} />}
+        {m.usage_text &&<div className={MUTED} data-testid="crew-usage">{m.usage_text}</div>}
       </div>
       <div className={cn(MUTED, "col-start-2 md:col-start-auto md:whitespace-nowrap md:text-right")}>
         {m.heard ? `Heard ${m.heard}` : "Not heard from yet"}
@@ -344,7 +377,7 @@ function BuilderGroup({ g, actions, reload }: { g: CrewBuilders; actions: CrewAc
     <div data-testid="crew-group">
       <div className="flex items-baseline justify-between gap-3 border-b border-border bg-wash-strong px-4 py-2.5 text-[13px] font-semibold">
         <span data-user-text><InlineIcon icon={g.project.icon} />{g.project.name}</span>
-        <span className="shrink-0 whitespace-nowrap font-mono text-xs font-normal text-muted-foreground">{g.members.length} running</span>
+        <span className="shrink-0 whitespace-nowrap font-mono text-xs font-normal text-muted-foreground" data-testid="crew-group-counts">{countsText(g.members)}</span>
       </div>
       {g.members.map((m) => <Member key={m.station} m={m} actions={actions} reload={reload} />)}
     </div>
