@@ -4,7 +4,7 @@
 // (tares/screens/factory_setup.py), so the screen draws a sample the way it draws the real read.
 
 import type {
-  SetupAction, SetupApp, SetupAvailable, SetupConfirm, SetupConnected, SetupData, SetupField, SetupForm, SetupSlot, SetupStep,
+  CommitAs, SetupAction, SetupApp, SetupAvailable, SetupConfirm, SetupConnected, SetupData, SetupField, SetupForm, SetupSlot, SetupStep,
 } from "./FactorySetup.api";
 
 const NAMES: Record<SetupSlot, [string, string]> = {
@@ -290,6 +290,12 @@ function used(): SetupData {
   return d;
 }
 
+/** "Commit as" with GitHub: what the sample's person chose, and whether their GitHub is linked. */
+const commitAs = (o: Partial<CommitAs> = {}): SetupData["tools"] => ({
+  github: { connected: true, detail: "northwind", commit_as: { value: "bot", linked: false, login: null, link_url: null, ...o } },
+});
+const LINK_URL = "https://connect.example.test/github/signin?workspace=northwind";
+
 // ---- long names, long help and long answers: nothing may run past its box ----
 
 const LONG_REPO = "northwind-platform-engineering-organisation/customer-orders-and-fulfilment-service-monorepo-with-a-very-long-name";
@@ -305,6 +311,7 @@ function long(): SetupData {
     field("repo", "Repository", "text", { required: true, value: LONG_REPO, placeholder: "owner/name", help: "The repository that holds the issues, as owner/name, for example northwind/orders-api. A repository with a long name is shown in full here, and it wraps on a narrow screen instead of running past the edge." }),
     field("issue_label", "Issue label", "text", { value: "tares:" + "orders-".repeat(14), help: "The label every issue of the project carries." }),
   ], false);
+  d.tools = commitAs({ value: "me", linked: true, login: "northwind-platform-engineering-lead-42", link_url: LINK_URL });
   return d;
 }
 
@@ -354,6 +361,7 @@ function cloud(stage: "start" | "done" = "start"): SetupData {
   ];
   d.edition = { key: "cloud", name: "Tares Cloud", cloud: true };
   d.licence = { state: "valid", ended_on: null, text: "" };
+  d.tools = commitAs({ link_url: LINK_URL });
   return d;
 }
 

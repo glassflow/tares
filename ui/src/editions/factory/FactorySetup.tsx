@@ -8,7 +8,7 @@ import { CLOUD_BACK } from "../settings/cloudBack";
 import { TerseSettings } from "../settings/AccessPanels";
 import { GithubPanel } from "../settings/GithubPanel";
 import { SlackCloudPanel, SlackSelfHostedPanels, WaitingDmPanel } from "../settings/SlackPanels";
-import { Banner, Button, Collapse, Skeleton } from "../../components/edition";
+import { Banner, Button, Collapse, Panel, Select as LabelledSelect, Skeleton } from "../../components/edition";
 import { ERROR_BORDER } from "../../components/edition/Field";
 import { Check, ChevronDown } from "../../components/icons";
 import { Checkbox } from "@paper-kit/ui/checkbox";
@@ -21,9 +21,9 @@ import type { StartStep } from "../StartChecklist.api";
 import { useHeaderSlots, useOwnMenu } from "../Shell";
 import { usePagePolling } from "../usePagePolling";
 import {
-  clearProjectPick, keepDefault, makeDefault, removeConnection, saveIntegration, setupGithubRepos, setupRead, testIntegration,
-  type SettingValue, type TestResult, type SetupApp, type SetupAvailable, type SetupConnected, type SetupData, type SetupField, type SetupForm,
-  type SetupSlot, type SetupStep, type SetupTag,
+  clearProjectPick, keepDefault, makeDefault, removeConnection, saveCommitAs, saveIntegration, setupGithubRepos, setupRead, testIntegration,
+  type CommitAs, type SettingValue, type TestResult, type SetupApp, type SetupAvailable, type SetupConnected, type SetupData, type SetupField,
+  type SetupForm, type SetupSlot, type SetupStep, type SetupTag,
 } from "./FactorySetup.api";
 import { isSample, sampleLoad } from "./setupSamples";
 import { ChoicesForm, Prerequisites, TerminalSteps, YourCrew } from "./SetupParts";
@@ -775,14 +775,65 @@ function CrewView({ o, next, onGo, onSaved }: { o: HomeOnboarding; next: NextSte
   );
 }
 
+const COMMIT_AS_HINT = "The GitHub account your crew's commits and pull requests are made with.";
+const COMMIT_AS_NOT_LINKED = "Your GitHub is not linked, so your crew gets no GitHub token until you link it.";
+const COMMIT_AS_NOT_CHECKED = "Tares could not check the link to your GitHub just now. Your choice stays as it is.";
+const COMMIT_AS_GONE = "No GitHub connection through Tares Cloud is left, so your crew gets no GitHub token while this is Me. Choose the Tares bot, or connect GitHub through Tares Cloud again.";
+
+/** "Commit as" (TR-1426): the Tares bot, or the person's own GitHub account. "Me" is offered once the
+ *  account is linked, or may be (the check failed). A saved "me" stays listed either way, also where
+ *  "me" is no longer offered, so that it can be switched back. */
+function CommitAsRow({ choice, onSaved }: { choice: CommitAs; onSaved: () => void }) {
+  const [picked, setPicked] = React.useState<CommitAs["value"]>();   // shown until the cell is read again
+  const [busy, setBusy] = React.useState(false);
+  const [problem, setProblem] = React.useState("");
+  React.useEffect(() => { setPicked(undefined); }, [choice]);
+  const offered = !!choice.link_url;
+  const me = choice.value === "me" || (offered && choice.linked !== false);
+  const save = async (value: CommitAs["value"]) => {
+    setPicked(value); setBusy(true); setProblem("");
+    try {
+      await saveCommitAs(value);
+      onSaved();
+    } catch (e) {
+      setPicked(undefined);
+      setProblem(e instanceof Error && e.message ? e.message : GENERIC_ERROR);
+    } finally { setBusy(false); }
+  };
+  return (
+    <Panel data-testid="commit-as">
+      <div className="grid grid-cols-[minmax(0,1fr)] justify-items-start gap-3">
+        <div className="grid w-full max-w-[420px] grid-cols-[minmax(0,1fr)]">
+          <LabelledSelect label="Commit as" hint={COMMIT_AS_HINT} data-testid="commit-as-select" disabled={busy} className="min-w-0"
+            options={[{ value: "bot", label: "The Tares bot" }, ...(me ? [{ value: "me", label: choice.login ? `Me (${choice.login})` : "Me" }] : [])]}
+            value={picked ?? (me ? choice.value : "bot")} onValueChange={(v) => void save(v as CommitAs["value"])} />
+        </div>
+        {offered && choice.linked === null && <Banner data-testid="commit-as-unchecked">{COMMIT_AS_NOT_CHECKED}</Banner>}
+        {offered && choice.linked === false && choice.value === "me" && (
+          <Banner tone="warn" data-testid="commit-as-unlinked">{COMMIT_AS_NOT_LINKED}</Banner>
+        )}
+        {!offered && choice.value === "me" && <Banner tone="warn" data-testid="commit-as-gone">{COMMIT_AS_GONE}</Banner>}
+        {choice.link_url && choice.linked === false && (
+          <Button asChild><a href={cloudLinkHere(choice.link_url)} data-testid="commit-as-link">Link your GitHub</a></Button>
+        )}
+        {problem && <Banner tone="error" data-testid="commit-as-error">{problem}</Banner>}
+      </div>
+    </Panel>
+  );
+}
+
 /** Code: GitHub, as Settings managed it (the credentials, the app, its repositories), with its own
- *  connect links that come back to this page. Setup has a Next button under it; Integrations does not. */
-function GithubView({ name, next, onGo, footer }: { name: string; next: NextStep | null; onGo: (k: StepKey) => void; footer: boolean }) {
+ *  connect links that come back to this page, then who the crew commits as. Setup has a Next button
+ *  under it; Integrations does not. */
+function GithubView({ name, next, onGo, footer, commitAs, onSaved }: {
+  name: string; next: NextStep | null; onGo: (k: StepKey) => void; footer: boolean; commitAs?: CommitAs; onSaved: () => void;
+}) {
   const cloud = useCloud();
   return (
     <div className="grid min-w-0 max-w-[880px] gap-6" data-testid="step-view" data-slot="github">
       <StepHead name={name} why={GITHUB_WHY} />
       <TerseSettings.Provider value={true}><GithubPanel cloud={cloud} title="Accounts" /></TerseSettings.Provider>
+      {commitAs && <CommitAsRow choice={commitAs} onSaved={onSaved} />}
       {footer && <StepFooter hint="" next={next} onGo={onGo} />}
     </div>
   );
@@ -1140,7 +1191,8 @@ function Setup({ data, reload, first, mode = "setup" }: { data: SetupData; reloa
             </Banner>
           )}</Collapse>
           {key === "overview" ? <OverviewView data={data} numbers={stepNumbers(items)} next={nextStep} onGo={(k) => go(k as StepKey)} />
-          : key === "github" ? <GithubView name={setupMode ? "GitHub" : "Code"} next={nextStep} onGo={go} footer={setupMode} />
+          : key === "github" ? <GithubView name={setupMode ? "GitHub" : "Code"} next={nextStep} onGo={go} footer={setupMode}
+              commitAs={data.tools?.github?.commit_as} onSaved={reload} />
           : key === "notifications" ? <NotificationsView />
           : around ? (
             !o ? <AroundLoading />
