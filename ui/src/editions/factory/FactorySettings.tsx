@@ -1,7 +1,6 @@
 import * as React from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
-import { api, ApiError } from "../../api";
 import { licenceWordsOn, slugFromHost, useCloud, useWorkspaceOverview } from "../../cloud";
 import LicencePanel from "../../components/LicencePanel";
 import { UsagePanels } from "../../components/UsagePanels";
@@ -16,13 +15,8 @@ import { cn } from "../../lib/utils";
 import { SettingsRefused, useSettingsRefused } from "../AdminOnly";
 import { usePagePolling } from "../usePagePolling";
 import { useSample } from "../sample";
-import {
-  factorySettings, saveMorning, sendMorningNow,
-  type MorningResult, type MorningStatus, type SettingsPage, type SettingsTool,
-} from "./FactorySettings.api";
-import { isSample, SAMPLE_PEOPLE, sampleLoad } from "./settingsSamples";
-import { MORNING_OFF, MorningStatusPane } from "./MorningStatus";
-import type { Person } from "../../types";
+import { factorySettings, type SettingsPage, type SettingsTool } from "./FactorySettings.api";
+import { isSample, sampleLoad } from "./settingsSamples";
 import { FIRST_SETTING, movedToCrew, settingFrom, shownGroups, WORKSPACE_TWIN, type SettingGroup, type SettingId } from "./settingsNav";
 import { placeBeforeSettings } from "../settingsBack";
 
@@ -30,10 +24,10 @@ import { placeBeforeSettings } from "../settingsBack";
 // status come from one read of the page's data; a change goes through the route that already exists
 // and the page reads again. The other items are the console's own panels, without their introductions.
 // How it works moved to the Crew page's Autonomy tab (TR-1859), What you allowed to its Grants tab
-// (TR-1860): their old addresses open those tabs.
+// (TR-1860) and Morning status to its Standup tab (TR-1858): their old addresses open those tabs. With
+// the crew's items gone, Settings opens on Providers.
 
 const POLL_MS = 30_000;
-const SAVE_FAILED = "That change was not saved. Try again in a moment.";
 
 function Heading({ title, why, children }: { title: string; why?: string; children?: React.ReactNode }) {
   return (
@@ -53,12 +47,6 @@ export interface ViewProps {
   tab: SettingId;
   /** What a change that was not saved says; empty when there is none. */
   problem?: string;
-  /** Saves Morning status; answers what went wrong, or null. */
-  onMorning?: (m: MorningStatus) => Promise<string | null>;
-  /** Sends one report on the saved settings; null when nothing was sent (a sample). */
-  onMorningSend?: () => Promise<MorningResult | null>;
-  /** The people Morning status can email; null until the list has loaded. */
-  morningPeople?: Person[] | null;
 }
 
 // A console panel that is the whole page: its heading sits above its card, like the other pages.
@@ -106,8 +94,7 @@ function KeysPane() {
   );
 }
 
-export function FactorySettingsView({ page, tab, problem, onMorning, onMorningSend, morningPeople = null }: ViewProps) {
-  const { tools } = page;
+export function FactorySettingsView({ page, tab, problem }: ViewProps) {
   const cloud = useCloud();
   const dim = !page.can_change;
   const workspaceApiUrl = cloud.health?.workspace_api_url || undefined;
@@ -116,15 +103,6 @@ export function FactorySettingsView({ page, tab, problem, onMorning, onMorningSe
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4" data-testid={`pane-${tab}`}>
       <Collapse>{dim && <Banner tone="warn" data-testid="read-only">You can look but not change anything here. Ask an admin.</Banner>}</Collapse>
       <Collapse>{problem && <Banner tone="error" data-testid="problem">{problem}</Banner>}</Collapse>
-
-
-      {tab === "morning" && (
-        <MorningStatusPane value={page.morning ?? MORNING_OFF} dim={dim}
-                           slackConnected={tools.some((t) => t.key === "slack" && t.connected)}
-                           people={morningPeople}
-                           onSave={onMorning ?? (async () => null)}
-                           onSendNow={onMorningSend ?? (async () => null)} />
-      )}
 
       {tab === "providers" && (<><Heading title="Providers" /><ProvidersPanel /></>)}
 
@@ -237,8 +215,8 @@ function SettingsPage() {
     q.set("step", toIntegrations);
     navigate(`/integrations?${q}`, { replace: true });
   }, [toIntegrations, navigate, loc.search]);
-  // How it works is the Crew page's Autonomy tab now (TR-1859), and What you allowed its Grants tab
-  // (TR-1860): their old addresses go there
+  // How it works is the Crew page's Autonomy tab now (TR-1859), What you allowed its Grants tab
+  // (TR-1860) and Morning status its Standup tab (TR-1858): their old addresses go there
   const toCrew = movedToCrew(loc.search, loc.hash);
   React.useEffect(() => {
     if (toCrew) navigate(toCrew, { replace: true });
@@ -285,28 +263,6 @@ function SettingsPage() {
     window.scrollTo(0, 0);
   };
 
-  const failed = (e: unknown) => (e instanceof ApiError && e.status === 403 ? "Only an admin can change this." : SAVE_FAILED);
-  const onMorning = async (m: MorningStatus) => {
-    if (sample) return null;
-    try { await saveMorning(m); reload(); return null; } catch (e) { return e instanceof ApiError && e.status !== 403 && e.message ? e.message : failed(e); }
-  };
-  const onMorningSend = async (): Promise<MorningResult | null> => {
-    if (sample) return null;
-    const result = await sendMorningNow();
-    reload();
-    return result;
-  };
-
-  // The people Morning status can email; a sample reads no cell.
-  const [people, setPeople] = React.useState<Person[] | null>(null);
-  const wantsPeople = !sample && tab === "morning";
-  React.useEffect(() => {
-    if (!wantsPeople) return;
-    let stop = false;
-    api.people().then((r) => { if (!stop) setPeople(r.people); }).catch(() => { if (!stop) setPeople([]); });
-    return () => { stop = true; };
-  }, [wantsPeople]);
-
   const page = data;
 
   return (
@@ -327,8 +283,7 @@ function SettingsPage() {
         {(!page || waiting) && !error && <LoadingBlocks data-testid="settings-loading" count={5} widths={["35%", "60%", "80%"]} />}
         {page && !waiting && (
           <TerseSettings.Provider value={true}>
-            <FactorySettingsView page={page} tab={tab}
-                                 onMorning={onMorning} onMorningSend={onMorningSend} morningPeople={sample ? SAMPLE_PEOPLE : people} />
+            <FactorySettingsView page={page} tab={tab} />
           </TerseSettings.Provider>
         )}
       </div>

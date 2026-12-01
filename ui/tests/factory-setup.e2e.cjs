@@ -1003,7 +1003,7 @@ async function waitFor(url, tries = 100) {
     {
       const { ctx, page } = await newPage(1440);
       await page.goto(`${BASE}/settings`, { waitUntil: "load" });
-      await page.getByTestId("nav-morning").waitFor();
+      await page.getByTestId("nav-providers").waitFor();
       ck("Settings has no setup entry: setup is the menu's", (await page.getByTestId("nav-setup").count()) === 0);
       await ctx.close();
     }

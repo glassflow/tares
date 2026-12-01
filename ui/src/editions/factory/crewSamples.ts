@@ -1,14 +1,16 @@
 // Sample data for the Crew page, shown at /crew?sample=<name> when the browser has the sample flag
 // (see sample.ts). It is invented: project-x, project-y, Alex, Kim. Each sample answers the tab's read
 // (sampleLoad), an opened crew's (sampleOpened, by the crew's id), the person dropdown's (samplePeople),
-// the Autonomy tab's (sampleAutonomy) and the Rules tab's (sampleRules).
+// the Autonomy tab's (sampleAutonomy) and the Rules tab's (sampleRules). The Standup tab's are in standupSamples.ts.
 
 import type {
   CrewAutonomy, CrewBuilders, CrewLine, CrewMember, CrewOpened, CrewPage, CrewPeople, CrewPerson, CrewPlan, CrewProposal,
   CrewRules, MemberDetail, MemberState,
 } from "./FactoryCrew.api";
 
-export const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err"] as const;
+// the morning samples are the Standup tab's (standupSamples.ts); the other tabs show "busy" for them
+export const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err",
+  "morningoff", "morningemail", "morningself", "morningblocked"] as const;
 export const isSample = (s: string | null): s is string => !!s && (SAMPLES as readonly string[]).includes(s);
 
 const NOW = "2026-11-02T10:00:00+00:00";
@@ -69,7 +71,6 @@ const PROPOSALS: CrewProposal[] = [
   { id: "p2", text: "Never merge on a red check, even when the change looks small.", from: "the reviewer", when: "6 hours ago",
     for: "For every project", tickets: ["project-x T2", "project-y T4", "project-y T6", "project-z T1", "project-z T8", "project-x T11"], project: null },
 ];
-const STANDUP = { text: "In the last day: 4 tickets done, 2 in review. Projects that moved: project-x, project-y.", when: "The last 24 hours" };
 
 const line = (l: Partial<CrewLine>): CrewLine => ({
   id: "c1", person: { id: "local", name: null }, machine: "", machine_shown: false, mine: true, name: "crew", ended: false,
@@ -80,7 +81,7 @@ const TEAM: CrewPerson[] = [{ id: "p1", name: null, crews: 2, you: true }, { id:
 
 const page = (p: Partial<CrewPage>): CrewPage => ({
   person: "local", mine: true, crews_total: 1, crews: [line({})], rules_open: PROPOSALS.length, pacing: null,
-  plan: PLAN, standup: STANDUP, now: NOW, ...p,
+  plan: PLAN, now: NOW, ...p,
 });
 
 const opened = (o: Partial<CrewOpened>): CrewOpened => ({
@@ -100,7 +101,7 @@ const MANY = () => ["project-a", "project-b", "project-c", "project-d"].map((p, 
 
 const NONE = page({
   crews_total: 0, crews: [], rules_open: 0,
-  plan: { known: false, limits: [], share_text: null, by_project: [] }, standup: null,
+  plan: { known: false, limits: [], share_text: null, by_project: [] },
 });
 
 let current = "busy";
@@ -120,7 +121,7 @@ export function sampleLoad(name: string): Promise<CrewPage> {
           { kind: "weekly_all", label: "This week", pct: 61, resets: "Friday", resets_at: null, text: "61% used, resets Friday" },
         ] },
       }));
-    case "quiet": return Promise.resolve(page({ crews: [line({ last_active: "Last active 2 hours ago" })], rules_open: 0, standup: null }));
+    case "quiet": return Promise.resolve(page({ crews: [line({ last_active: "Last active 2 hours ago" })], rules_open: 0 }));
     case "team":
       // two people's crews with the same station names (TR-1223): the caller's runs, Adam's ended
       return Promise.resolve(page({
@@ -132,7 +133,6 @@ export function sampleLoad(name: string): Promise<CrewPage> {
           line({ id: "c3", person: { id: "p1", name: "Ashish" }, machine: "", machine_shown: true, ended: true, last_active: "Last active 2 days ago" }),
         ],
       }));
-    case "long": return Promise.resolve(page({ standup: { text: `${LONG_DO}. ${LONG_DO}.`, when: "The last 24 hours" } }));
     default: return Promise.resolve(page({})); // busy, fold, many
   }
 }

@@ -136,7 +136,6 @@ export interface CrewPage {
   /** A sentence while the plan's limits press on the crew, else null. */
   pacing: string | null;
   plan: CrewPlan;
-  standup: { text: string; when: string } | null;
   now: string;
 }
 

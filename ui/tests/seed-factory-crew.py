@@ -146,5 +146,17 @@ store.upsert_rule_proposal("example-org/docs-site", "missing tests", py, "projec
                            ["T1", "T2"], now - timedelta(days=2))
 store.upsert_rule_proposal("example-org/service-a", "markup", None, "all", "Never merge <i>on a red check</i>.",
                            ["T9"], now - timedelta(hours=6))
+# the standups sent (TR-1858): 22 by the timer, one that failed on Slack with markup in its text, one that
+# could not be put together, so the Standup tab has a second page
+for k in range(22):
+    store.add_standup_send({"id": f"e2e-standup-{k:02d}", "sent_at": now - timedelta(days=k + 1), "trigger": "timer",
+                            "since": now - timedelta(days=k + 2), "until": now - timedelta(days=k + 1),
+                            "slack_channel": "C0E2E", "text": f"Nothing is waiting on anyone.\n\n# Crew standup {k}\n\n**Done**\n- project-x T{k}\n"})
+store.add_standup_send({"id": "e2e-standup-failed", "sent_at": now - timedelta(hours=3), "trigger": "now",
+                        "person_id": "local", "slack_channel": "C0E2E", "email_to": [],
+                        "failures": [{"to": "slack", "error": "channel_not_found"}],
+                        "text": "1 thing is waiting on a person.\n\n<b>not markup</b>\n"})
+store.add_standup_send({"id": "e2e-standup-unbuilt", "sent_at": now - timedelta(hours=2), "trigger": "timer",
+                        "reason": "The report could not be put together."})
 store.close()
 print(json.dumps(ids))

@@ -1,17 +1,19 @@
 /*
- * Browser e2e for TR-736, TR-1856 and TR-1859: the factory Crew page (/crew).
+ * Browser e2e for TR-736, TR-1856, TR-1859, TR-1860 and TR-1858: the factory Crew page (/crew).
  *
  * Tabs, each read only while it is open, under one person dropdown (the reader's crews by default, in the
  * address as ?person=) that the Crew, Autonomy and Grants tabs follow and the Rules tab hides. Crew: a line per
  * crew, and an opened crew's members by role (the one you talk to, the reviewer, the releaser, the
  * builders on the crew now by project), what each is doing, how heard from, how full its memory is; the
- * Claude plan and the standup. Autonomy (?tab=autonomy): who merges, releases, builders at once, the
+ * Claude plan, and no standup line (TR-1858). Autonomy (?tab=autonomy): who merges, releases, builders at once, the
  * second check and pacing, the reader's own changed here, another person's read only, All crews the
  * team's ceiling an admin changes; Settings no longer has How it works. A quiet member says
  * what it was last doing and may be marked ended. Rules the crew proposes (?tab=rules): accept or reject
  * from here, and where an accepted rule goes. Grants (?tab=grants, TR-1860; ?tab=allowed opens it too): what the
  * crew may do without asking again, the reader's own added and revoked here, All crews titled the team's, a page
- * at a time with Show more. "Show what it did" opens a member's lines, its terminal
+ * at a time with Show more. Standup (?tab=standup, TR-1858), the last tab: the morning status set up, saved and sent
+ * there, and the standups sent below it, newest first, 20 at a time with Show older, each text opened on click;
+ * its reads are its own, and the Crew tab reads none of them. "Show what it did" opens a member's lines, its terminal
  * command and a way to ask for a new memory reading; those are read only when the fold is opened. No
  * station name shows outside the fold. No finished builder is read or shown.
  * Raw HTML in a line or a rule is shown as text. Pacing shows as a sentence. At 390 px nothing scrolls
@@ -105,18 +107,18 @@ async function waitFor(url, tries = 100) {
     await page.getByTestId("crew-builders").waitFor();
     await settle(page);
     await one(ck, "/crew");
-    ck("the Crew tab never reads the rules or the grants", !pageCalls.includes("/api/factory/crew/rules")
-       && !pageCalls.includes("/api/factory/crew/grants"), pageCalls.join(", "));
+    ck("the Crew tab never reads the rules, the grants or the standup", !pageCalls.includes("/api/factory/crew/rules")
+       && !pageCalls.includes("/api/factory/crew/grants") && !pageCalls.some((x) => x.startsWith("/api/factory/crew/standup")), pageCalls.join(", "));
     ck("the page has its heading", await page.getByRole("heading", { name: "Crew", exact: true }).isVisible());
-    ck("four tabs, Crew the current one, Autonomy second, Grants third, and the Rules tab counts the open ones",
+    ck("five tabs, Crew the current one, Autonomy second, Grants third, the Rules tab counting the open ones, Standup last",
        (await page.getByTestId("crew-tab-crew").getAttribute("aria-current")) === "page"
-       && /^Crew\s+Autonomy\s+Grants\s+Rules the crew proposes\s*2$/.test((await page.getByTestId("crew-tabs").innerText()).trim()),
+       && /^Crew\s+Autonomy\s+Grants\s+Rules the crew proposes\s*2\s+Standup$/.test((await page.getByTestId("crew-tabs").innerText()).trim()),
        await page.getByTestId("crew-tabs").innerText());
     ck("the person dropdown sits above the tabs",
        await page.evaluate(() => !!(document.querySelector("[data-testid=crew-person-filter]").compareDocumentPosition(
          document.querySelector("[data-testid=crew-tabs]")) & Node.DOCUMENT_POSITION_FOLLOWING)));
-    ck("the sections, in order, and no Autonomy box", JSON.stringify(await heads(page)) === JSON.stringify(["Orchestrator", "Reviewer", "Releaser", "Builders",
-       "Standup", "Claude plan"]), JSON.stringify(await heads(page)));
+    ck("the sections, in order, no Autonomy box and no standup line", JSON.stringify(await heads(page)) === JSON.stringify(["Orchestrator", "Reviewer", "Releaser", "Builders",
+       "Claude plan"]), JSON.stringify(await heads(page)));
     ck("a line says whose crews it shows, and the dropdown is set to the reader's",
        (await page.getByTestId("crew-person-line").innerText()).trim() === "It shows only your crews."
        && /Your crews \(1\)/.test(await page.getByTestId("crew-person").innerText()), await page.getByTestId("crew-person-filter").innerText());
@@ -164,14 +166,14 @@ async function waitFor(url, tries = 100) {
        && !/\bsession\b/i.test(body), body.slice(0, 200));
     ck("no member's lines were read before a fold was opened", detailCalls.length === 0, detailCalls.join(", "));
 
-    // 3. no Autonomy box, the plan, the standup
+    // 3. no Autonomy box, the plan, no standup line
     ck("the Crew tab has no Autonomy box and no Change in Settings link (TR-1859)",
        (await page.getByTestId("crew-how-far").count()) === 0 && (await page.getByRole("link", { name: "Change in Settings" }).count()) === 0);
     const plan = await page.getByTestId("crew-plan").innerText();
     ck("the plan: both limits and the share of each project", /Current 5 hours\s+1% used, resets /.test(plan) && /This week\s+11% used, resets /.test(plan)
        && /\d+%, (\$\d+|under \$1) at API prices/.test(plan), plan);
-    ck("the standup says what moved", /^In the last day: .*project-x/.test((await page.getByTestId("crew-standup").locator("[data-user-text]").innerText()).trim()),
-       await page.getByTestId("crew-standup").innerText());
+    ck("no standup line and no link to Settings for it (TR-1858)", (await page.getByTestId("crew-standup").count()) === 0
+       && (await page.getByTestId("standup-morning-link").count()) === 0);
     ck("pace and grants are not set here: no switch, no pace control, no pacing banner", (await page.getByRole("switch").count()) === 0
        && (await page.getByRole("checkbox").count()) === 0 && (await page.getByText(/^pace\b/i).count()) === 0 && (await page.getByTestId("crew-pacing").count()) === 0);
 
@@ -509,8 +511,8 @@ async function waitFor(url, tries = 100) {
         if (name === "l3") ck(`${tag}: a Releaser and a reviewer waiting for you`, /Releaser/.test(text) && /Waiting for you/.test(text), text);
         if (name === "pace") ck(`${tag}: the pacing banner and no switch`, (await p.getByTestId("crew-pacing").isVisible()) && (await p.getByRole("switch").count()) === 0);
         if (name === "quiet") {
-          ck(`${tag}: everybody is not heard from and says what it last did, with no standup yet`,
-             (await p.getByTestId("crew-member").and(p.locator("[data-state='not heard']")).count()) === 4 && /Nothing moved in the last day\./.test(text)
+          ck(`${tag}: everybody is not heard from and says what it last did`,
+             (await p.getByTestId("crew-member").and(p.locator("[data-state='not heard']")).count()) === 4
              && /^Not heard from in 2 hours, last seen working, 2 builders on it$/.test((await p.getByTestId("crew-of-person-summary").innerText()).trim()), text);
           ck(`${tag}: the crew may be marked ended, and each quiet member too`,
              (await p.getByTestId("crew-end").count()) === 1 && (await p.getByTestId("member-end").count()) === 4);
@@ -797,6 +799,116 @@ async function waitFor(url, tries = 100) {
         }
         await checkWords(p, ck, `sample grants ${name}`);
         await shot(p, `crew-grants-${name}-1440.png`);
+      }
+      await c.close();
+    }
+
+    // 16. the Standup tab (TR-1858): its own reads, no person dropdown, the morning status, and the standups sent,
+    // newest first, 20 at a time, each text opened on click
+    {
+      const { ctx: c, page: p } = await newPage(1440);
+      const calls = [];
+      p.on("request", (r) => { const u = new URL(r.url()); if (/^\/api\//.test(u.pathname)) calls.push(u.pathname + u.search); });
+      await p.goto(`${BASE}/crew?tab=standup`, { waitUntil: "load" });
+      await p.getByTestId("morning-status").waitFor();
+      await p.getByTestId("standup-send").first().waitFor();
+      await settle(p);
+      const crewCalls = calls.filter((x) => x.startsWith("/api/factory/crew"));
+      ck("the Standup tab reads its own two routes and nothing of the crew",
+         JSON.stringify([...new Set(crewCalls)].sort()) === JSON.stringify(["/api/factory/crew/standup", "/api/factory/crew/standup/sends"]),
+         crewCalls.join(", "));
+      ck("Standup is the current tab, the last, with no person dropdown",
+         (await p.getByTestId("crew-tab-standup").getAttribute("aria-current")) === "page"
+         && (await p.locator("[data-testid^=crew-tab-]").evaluateAll((a) => a.map((x) => x.dataset.testid).pop())) === "crew-tab-standup"
+         && (await p.getByTestId("crew-person-filter").count()) === 0);
+      ck("the morning status is there, as on Settings before: the switch, where to send it, the time, Save and Send one now",
+         (await p.getByTestId("morning-toggle").count()) === 1 && (await p.getByTestId("morning-send-to").count()) === 1
+         && (await p.getByTestId("morning-time").count()) === 1 && (await p.getByTestId("morning-save").count()) === 1
+         && (await p.getByTestId("morning-send-now").count()) === 1);
+      ck("Last sent comes from the newest standup sent", /^Not sent \w+ \d\d:\d\d\. The report could not be put together\.$/.test(await p.getByTestId("morning-last-result").innerText()),
+         await p.getByTestId("morning-last-result").innerText());
+      const rows = p.getByTestId("standup-send");
+      ck("a page of 20, under Standups sent", (await rows.count()) === 20 && (await p.getByTestId("standup-sends-older").count()) === 1, `${await rows.count()}`);
+      ck("newest first: the one that could not be put together, with no text to open",
+         /The report could not be put together\./.test(await rows.nth(0).innerText()) && (await rows.nth(0).getByTestId("standup-send-toggle").count()) === 0
+         && (await rows.nth(0).getAttribute("data-ok")) === "false", await rows.nth(0).innerText());
+      const failed = rows.nth(1);
+      ck("then the one sent now that failed on Slack: how, where and the error line",
+         /^Send one now/.test(await failed.getByTestId("standup-send-how").innerText())
+         && (await failed.getByTestId("standup-send-where").innerText()) === "Slack, channel C0E2E"
+         && (await failed.getByTestId("standup-send-failed").innerText()) === "Slack failed: channel_not_found", await failed.innerText());
+      ck("each says when, to the minute, in UTC", /^\d{4}-\d\d-\d\d \d\d:\d\dZ$/.test(await failed.getByTestId("standup-send-when").innerText()));
+      await failed.getByTestId("standup-send-toggle").click();
+      const body = failed.getByTestId("standup-send-text");
+      ck("its text opens on click, markup in it as text", /1 thing is waiting on a person\./.test(await body.innerText())
+         && /<b>not markup<\/b>/.test(await body.innerText()) && (await body.locator("b").count()) === 0, await body.innerText());
+      const timer = rows.nth(2);
+      await timer.getByTestId("standup-send-toggle").click();
+      const md = timer.getByTestId("standup-send-text");
+      ck("a standup's markdown reads as markdown: its heading, bold and list, no marks left",
+         (await md.locator("h1").count()) === 1 && (await md.locator("strong").count()) === 1 && (await md.locator("li").count()) === 1
+         && !/\*\*|^#/m.test(await md.innerText()), await md.innerText());
+      ck("by the timer, and it reached Slack", (await timer.getByTestId("standup-send-how").innerText()) === "The morning timer"
+         && (await timer.getAttribute("data-ok")) === "true");
+      await checkWords(p, ck, "live standup");
+      await shot(p, "live-standup-1440.png");
+      calls.length = 0;
+      await p.getByTestId("standup-sends-older").click();
+      await p.waitForFunction(() => document.querySelectorAll("[data-testid=standup-send]").length === 24);
+      ck("Show older reads the next page, by when it went, and is gone at the end",
+         calls.filter((x) => x.startsWith("/api/factory/crew/standup/sends?before=")).length === 1
+         && (await p.getByTestId("standup-sends-older").count()) === 0, calls.join(", "));
+      const ids = await rows.evaluateAll((a) => a.map((x) => x.querySelector("[data-testid=standup-send-when]").textContent));
+      ck("newest first, all the way down", JSON.stringify(ids) === JSON.stringify([...ids].sort().reverse()), ids.join(" | "));
+      await c.close();
+      const { ctx: c2, page: p2 } = await newPage(390);
+      await p2.goto(`${BASE}/crew?tab=standup`, { waitUntil: "load" });
+      await p2.getByTestId("standup-send").first().waitFor();
+      await p2.getByTestId("standup-send-toggle").first().click();
+      await settle(p2);
+      ck("390: the Standup tab does not scroll sideways", (await overflow(p2)) <= 0, `${await overflow(p2)}px`);
+      await shot(p2, "live-standup-390.png");
+      await c2.close();
+    }
+
+    // 17. the Standup tab's samples: on with sends, off with none, a second page, long words, loading, failed
+    {
+      const { ctx: c, page: p } = await newPage(1440, true);
+      for (const name of ["busy", "none", "many", "long", "load", "err"]) {
+        const writes = [];
+        p.removeAllListeners("request");
+        p.on("request", (r) => { if (r.method() !== "GET" && new URL(r.url()).pathname.startsWith("/api/")) writes.push(r.url()); });
+        await p.goto(`${BASE}/crew?sample=${name}&tab=standup`, { waitUntil: "load" });
+        if (name === "load") {
+          await p.getByTestId("standup-loading").waitFor();
+          ck("sample load: the tab shows it is loading", (await p.getByTestId("standup-sends-loading").count()) === 1);
+          continue;
+        }
+        if (name === "err") {
+          await p.getByText("The morning status did not load.").waitFor();
+          ck("sample err: the tab says what did not load, with Retry", /The standups sent did not load\./.test(await p.getByTestId("crew-standup-tab").innerText())
+             && (await p.getByRole("button", { name: "Retry" }).count()) === 2);
+          continue;
+        }
+        await p.getByTestId("morning-status").waitFor();
+        await settle(p);
+        const rows = p.getByTestId("standup-send");
+        if (name === "busy") ck("sample busy: four sends, one failed on Slack, one not put together", (await rows.count()) === 4
+           && (await p.getByTestId("standup-send-failed").count()) === 2);
+        if (name === "none") ck("sample none: off, and no standup has gone out", /Off\. Nothing is sent\./.test(await p.getByTestId("morning-summary").innerText())
+           && /No standup has gone out yet\./.test(await p.getByTestId("standup-sends").innerText()));
+        if (name === "many") {
+          await p.getByTestId("standup-sends-older").click();
+          await p.waitForFunction(() => document.querySelectorAll("[data-testid=standup-send]").length === 7);
+          ck("sample many: Show older reads the next page, and is gone at the end", (await p.getByTestId("standup-sends-older").count()) === 0);
+        }
+        if (name === "long") {
+          await rows.first().getByTestId("standup-send-toggle").click();
+          ck("sample long: long words wrap and markup stays text", (await overflow(p)) <= 0 && (await rows.first().locator("b, img").count()) === 0);
+        }
+        ck(`sample ${name}: a sample writes nothing`, writes.length === 0, writes.join(", "));
+        await checkWords(p, ck, `sample standup ${name}`);
+        await shot(p, `crew-standup-${name}-1440.png`);
       }
       await c.close();
     }

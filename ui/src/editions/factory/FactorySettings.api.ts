@@ -1,5 +1,6 @@
 // The body of GET /api/factory/settings on a factory cell (tares/screens/factory_settings.py).
-// Every string is worded for people and shown as it is. The grants are the Crew page's Grants tab (TR-1860).
+// Every string is worded for people and shown as it is. The grants are the Crew page's Grants tab (TR-1860),
+// the morning status its Standup tab (TR-1858, CrewStandup.api.ts).
 // A change goes through the routes that already exist, one field at a time.
 
 import { request } from "../../api";
@@ -26,28 +27,8 @@ export interface SettingsCrew {
   pace_text: string;
 }
 
-export interface MorningStatus {
-  enabled: boolean;
-  to_slack: boolean;
-  to_email: boolean;
-  /** The Slack channel it is posted to; empty until one is picked. */
-  channel: string;
-  /** Workspace members, by email. */
-  recipients: string[];
-  /** "09:00", in `timezone`. */
-  time: string;
-  timezone: string;
-  /** Tares Cloud only. */
-  email_available: boolean;
-  /** "Last sent Tuesday 09:00 to Slack and 2 people." or what failed; empty until it has run. */
-  last_result: string;
-}
-
-export interface MorningResult { ok: boolean; result: string }
-
 export interface SettingsPage {
   can_change: boolean;
-  morning?: MorningStatus;
   tools: SettingsTool[];
   crew: SettingsCrew;
   models: { default_provider: string; chosen: boolean };
@@ -61,9 +42,3 @@ export type CrewChange = Partial<{ autonomy: Autonomy; releaser: boolean; challe
 
 export const changeCrew = (change: CrewChange) =>
   request<unknown>("/api/crew/settings", { method: "PUT", body: JSON.stringify(change) });
-
-export const saveMorning = (m: MorningStatus) =>
-  request<MorningStatus>("/api/factory/settings/morning", { method: "PUT", body: JSON.stringify(m) });
-
-export const sendMorningNow = () =>
-  request<MorningResult>("/api/factory/settings/morning/send", { method: "POST" });
