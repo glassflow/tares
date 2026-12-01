@@ -4,7 +4,7 @@
 
 import { ApiError, request } from "../../api";
 
-export type SectionKey = "delivered" | "time" | "review" | "cost" | "merges" | "architecture";
+export type SectionKey = "delivered" | "time" | "review" | "cost" | "merges" | "outside_queue" | "architecture";
 
 /** What was delivered in some weeks. Durations are in hours, null with no ticket to say them from. */
 export interface DeliveredFigures {
@@ -142,6 +142,27 @@ export interface MergesData {
   levels: { project: string; name: string; level: MergeLevel; level_words: string }[];
   weeks: ({ week: string; unrecorded: number } & Record<MergeLevel, number>)[];
 }
+
+/** A repo's commits by how they reached its default branch: the merge queue, a pull request merged
+ *  outside the queue, a direct push. All null for a week, or a range, that was not read. */
+export interface CommitCounts { queue: number | null; pr: number | null; push: number | null }
+
+/** One repo's commits in the range and week by week. `read_from` is since when they are all known
+ *  (null: never read), `read_at` the last try and `error` why that try failed. */
+export interface OutsideRepo extends CommitCounts {
+  repo: string; read_from: string | null; read_at: string | null; error: string | null;
+  weeks: ({ week: string } & CommitCounts)[];
+}
+
+/** A commit that did not go through the merge queue. */
+export interface OutsideCommit {
+  repo: string; sha: string; at: string; author: string | null; subject: string;
+  kind: "pr" | "push"; kind_words: string; pr: number | null; url: string | null;
+}
+
+/** `sections.outside_queue` (tares/main_commits.py `report`). `rows` are the newest of the `total`
+ *  commits and `csv` holds them all. */
+export interface OutsideData { repos: OutsideRepo[]; total: number; rows: OutsideCommit[]; csv: string }
 
 /** A decision a person made. `name` is its project's, `answer` the choice picked, else their words,
  *  `tickets` the labels it was recorded with. */

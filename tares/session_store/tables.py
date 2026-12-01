@@ -10,7 +10,8 @@ Every table of the cell: the session tables, `settings`, the accounts (`people`,
 `signoffs`, `handover_overrides`, `answers`, `waiting_told`) and the merge queue, integration,
 secret and guardrail tables (`merge_queue`, `project_merge_method`, `project_required_checks`,
 `integration_choices`, `integration_connections`, `integration_keys`, `project_integrations`,
-`pending_writeback`, `pr_events`, `pull_requests`, `project_secrets`, `guardrail_rules`, `guardrail_pairs`) and the
+`pending_writeback`, `pr_events`, `pull_requests`, `pull_request_files`, `main_commits`, `main_reads`,
+`project_secrets`, `guardrail_rules`, `guardrail_pairs`) and the
 repo map and brain tables (`repo_maps`, `repo_map_history`, `brain_repos`, `brain_repo_folders`,
 `brain_repo_updates`, `brain_calls`). The column types are TEXT, BIGINT, DOUBLE PRECISION and
 TIMESTAMPTZ on Postgres; JSON that callers read as text is `Text`.
@@ -20,7 +21,8 @@ tests/test_baseline.py fails when the two differ.
 
 The Store's session methods (store.py, factory_store.py, claude_usage_store.py) read and write
 these tables, and nothing else does outside the tests' own seeding, report.py, which
-owns `report_weeks`, and merge_ledger.py, which owns `merge_records`.
+owns `report_weeks`, merge_ledger.py, which owns `merge_records`, and main_commits.py, which owns
+`main_commits` and `main_reads`.
 """
 from __future__ import annotations
 
@@ -434,6 +436,35 @@ pull_request_files = Table(
     Column("additions", BigInteger),
     Column("deletions", BigInteger),
     Column("change", Text),
+)
+
+# The commits of a repository's default branch, first-parent line only (main_commits.py, TR-1681),
+# keyed by the lower-case repository and the sha. `at` is the commit's date, `author` the GitHub
+# login, else the git author's name, `subject` the message's first line, `pr` the merged pull
+# request into the default branch it came in by (null: none known) and `kind` how it got there:
+# queue, pr or push.
+main_commits = Table(
+    "main_commits", metadata,
+    Column("repo", Text, primary_key=True),
+    Column("sha", Text, primary_key=True),
+    Column("at", UTCDateTime),
+    Column("author", Text),
+    Column("subject", Text),
+    Column("pr", BigInteger),
+    Column("kind", Text),
+)
+Index("main_commits_repo_at", main_commits.c.repo, main_commits.c.at)
+
+# How far main_commits goes for each repository (TR-1681): `repo_name` as it was written,
+# `read_from` the date since which every commit of the default branch is kept (null: no read worked
+# yet), `read_at` the last try and `error` why that try failed (null: it worked).
+main_reads = Table(
+    "main_reads", metadata,
+    Column("repo", Text, primary_key=True),
+    Column("repo_name", Text),
+    Column("read_from", UTCDateTime),
+    Column("read_at", UTCDateTime),
+    Column("error", Text),
 )
 
 # The instance's settings (store.py get_setting / set_setting), the first table moved into the

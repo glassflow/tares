@@ -119,7 +119,7 @@ TABLES_2 = [
     "brain_repo_updates", "brain_repos", "challenges", "crews", "decisions",
     "desk_items", "docs", "github_credentials", "grants", "guardrail_pairs",
     "guardrail_rules", "handover_overrides", "handovers", "integration_choices", "integration_connections",
-    "integration_keys", "merge_queue", "merge_records", "milestone_acceptances", "milestone_check_results",
+    "integration_keys", "main_commits", "main_reads", "merge_queue", "merge_records", "milestone_acceptances", "milestone_check_results",
     "milestones", "model_usage", "pending_memory", "pending_writeback", "people",
     "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
     "project_merge_method", "project_required_checks", "project_secrets", "project_sessions", "project_skills",
@@ -150,7 +150,8 @@ MOVED_1 = [
 
 RENAMED = {"projects": "usecases", "project_log": "usecase_log"}
 FROM_OBJECTS = {"project_docs": "doc", "project_skills": "skill"}
-MADE = ("integration_keys", "pr_events", "pull_request_files", "pull_requests")    # 2.0 tables with no 1.61.0 table
+MADE = ("integration_keys", "main_commits", "main_reads", "pr_events", "pull_request_files",
+        "pull_requests")    # 2.0 tables with no 1.61.0 table
 REBUILT = ("session_usage_hourly", "session_rollup_state")
 LEDGERS = ("session_moves", "session_ingest_marks", "session_store_copies", "tares_state_meta")
 PROJECT_COLUMNS = ("id", "name", "status", "created_at", "updated_at", "goal", "linear",

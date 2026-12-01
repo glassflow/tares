@@ -44,7 +44,7 @@ from _timing import timing  # noqa: E402
 
 scrub_os_environ()          # the stores and the seed below also run in this process
 
-from tares import factory_api, factory_github, merge_queue  # noqa: E402
+from tares import factory_api, factory_github, main_commits, merge_queue  # noqa: E402
 from tares.session_store import tables as session_tables  # noqa: E402
 from tares.store import Store  # noqa: E402
 
@@ -167,7 +167,8 @@ def load(data_dir):
                              for k, v in r._mapping.items()}
                             for r in conn.execute(select(*(t.c[c] for c in cols.split())))]
             for t in (session_tables.session_usage, session_tables.session_stations,
-                      session_tables.session_states, session_tables.project_sessions):
+                      session_tables.session_states, session_tables.project_sessions,
+                      session_tables.main_commits, session_tables.main_reads):
                 db[t.name] = [dict(r._mapping) for r in conn.execute(select(t)).fetchall()]
         at = utc(json.loads(s.get_setting("report_demo_seed"))["at"])
         starts = [monday(at) - timedelta(weeks=WEEKS - 1 - w) for w in range(WEEKS)]
@@ -425,6 +426,34 @@ def shape_checks(db):
        and any(m["state"] == "waiting_approval" for m in db["merge_queue"]), str(waiting))
 
 
+def main_branch_checks(db):
+    """The commits on each sample repository's main branch (TR-1681)."""
+    commits = db["main_commits"]
+    prs = [json.loads(t["pr"]) for t in db["tickets"] if t["pr"]]
+    merged = {(p["repo"], p["merge_commit"], p["number"]) for p in prs if p["merged"]}
+    queue = {(c["repo"], c["sha"], c["pr"]) for c in commits if c["kind"] == "queue"}
+    ck("each merged ticket's merge commit is on main as a merge of the queue", queue == merged,
+       f"{len(queue)} for {len(merged)}")
+    outside = [c for c in commits if c["kind"] != "queue"]
+    ck("a few commits came past the queue, of both kinds", 4 <= len(outside) <= 12
+       and {c["kind"] for c in outside} == {"pr", "push"}, str(len(outside)))
+    taken = {(p["repo"], p["number"]) for p in prs}
+    bad = [c for c in outside
+           if not (c["pr"] is None if c["kind"] == "push"
+                   else c["pr"] and (c["repo"], c["pr"]) not in taken)]
+    ck("a direct push has no pull request, and the others have one that no ticket links", not bad,
+       str(bad[:3]))
+    off = [c for c in commits if not db["starts"][0] <= utc(c["at"]) <= db["at"]]
+    ck("every commit is dated within the eight weeks", not off, str(off[:3]))
+    pushed = {c["repo"] for c in outside if c["kind"] == "push"}
+    ck("two repositories have a direct push, the others have none",
+       pushed == {"example-org/tally-billing", "example-org/back-office"}, str(pushed))
+    reads = db["main_reads"]
+    ck("each of the five repositories was read, without an error, from before the first week",
+       len(reads) == 5 and all(r["error"] is None and utc(r["read_from"]) < db["starts"][0]
+                               for r in reads), str(reads))
+
+
 def made_up_checks(db):
     ck("only the cell's own person", [p["id"] for p in db["people"]] == ["local"],
        str(db["people"]))
@@ -435,7 +464,8 @@ def made_up_checks(db):
     repos = set(re.findall(r"github\.com/([\w-]+)/", text))
     repos |= {json.loads(t["pr"])["repo"].split("/")[0] for t in db["tickets"] if t["pr"]}
     repos |= {x["repo"].split("/")[0]
-              for t in ("tickets", "merge_queue", "project_sessions") for x in db[t] if x["repo"]}
+              for t in ("tickets", "merge_queue", "project_sessions", "main_commits", "main_reads")
+              for x in db[t] if x["repo"]}
     ck("every repository belongs to example-org", repos == {"example-org"}, str(repos))
     with open(SCRIPT, encoding="utf-8") as f:
         ck("no em dash in the seed", "\u2014" not in f.read())
@@ -528,6 +558,7 @@ def daemon_checks(data_dir):
                report.status_code == 200 and any(n in report.text for n in NAMES),
                f"{report.status_code} {report.text[:300]}")
             time_section_checks(base)
+            outside_checks(base)
 
 
 def time_section_checks(base):
@@ -555,6 +586,22 @@ def time_section_checks(base):
     tickets = stuck.get("tickets", {}).get("rows") or []
     ck("stuck now has an open blocking question and tickets in a stage",
        bool(questions) and bool(tickets), str(stuck))
+
+
+def outside_checks(base):
+    """The section of commits outside the merge queue (TR-1681) on the seeded cell."""
+    read = httpx.get(f"{base}/api/factory/report", timeout=60).json()
+    section = read.get("sections", {}).get("outside_queue") or {}
+    repos, rows = section.get("repos") or [], section.get("rows") or []
+    ck("the outside the queue section lists the five repositories, all read in all eight weeks",
+       len(repos) == 5 and all(len(r["weeks"]) == WEEKS and r["error"] is None
+                               and None not in [w["queue"] for w in r["weeks"]] for r in repos)
+       and all(r["queue"] > 0 for r in repos), str(repos)[:600])
+    ck("with the commits past the queue, of both kinds, each linked to its page",
+       section.get("total") == len(rows) == sum(r["pr"] + r["push"] for r in repos) > 0
+       and {r["kind"] for r in rows} == {"pr", "push"}
+       and all(str(r["url"]).startswith("https://github.com/example-org/") for r in rows),
+       str(rows)[:600])
 
 
 def crew_now(base):
@@ -738,6 +785,10 @@ def twice_checks(data_dir):
     ck("it prints the five projects", all(n in one.stdout for n in NAMES), one.stdout)
     after = datetime.now(timezone.utc)
     db = load(data_dir)
+    with opened(data_dir) as s:
+        asked = main_commits.repos_to_read(s)
+        ck("the pass over main branches would ask GitHub about no sample repository",
+           asked == [] and len(s.handovers_by_project(None)) == len(NAMES), str(asked))
     first = snapshot(data_dir)
     two = run_seed(data_dir)
     ck("a second run says there is nothing to add",
@@ -754,6 +805,7 @@ def content_checks(db, after):
     week_checks(db, "today")
     history_checks(db, "today", after)
     shape_checks(db)
+    main_branch_checks(db)
     made_up_checks(db)
 
 
@@ -801,13 +853,13 @@ def half_checks(root, wanted):
        said[-800:])
     exact = ("projects", "milestones", "milestone_acceptances", "milestone_check_results",
              "people", "crews", "session_stations", "project_sessions", "handovers",
-             "ticket_numbers")
+             "ticket_numbers", "main_reads")
     ck("with no row twice", all(again.get(t) == wanted.get(t) for t in exact),
        str({t: (wanted.get(t), again.get(t)) for t in exact if again.get(t) != wanted.get(t)}))
     # the current week holds its share of the time passed, so a later run may hold a ticket more
     grown = ("tickets", "ticket_history", "ticket_checks", "reviews", "review_findings",
              "desk_items", "answers", "decisions", "assumptions", "merge_queue", "session_usage",
-             "session_states")
+             "session_states", "main_commits")
     far = {t: (wanted[t], again[t]) for t in grown
            if not wanted[t] * 0.98 - 2 <= again[t] <= wanted[t] * 1.02 + 12}
     ck("and the same history", not far, str(far))
@@ -823,8 +875,13 @@ def other_projects_checks(root):
     print("a data dir with other projects")
     theirs = os.path.join(root, "theirs")
     os.makedirs(theirs)
+    commits, reads = session_tables.main_commits, session_tables.main_reads
     with opened(theirs) as s:
         s.create_project("uc_other", "Somebody Else")
+        with s.sessions_db.begin() as conn:     # a repository of theirs that was read
+            conn.execute(commits.insert().values(repo="their-org/their-repo", sha="a" * 40,
+                                                 kind="push"))
+            conn.execute(reads.insert().values(repo="their-org/their-repo"))
     before = snapshot(theirs)
     refused = run_seed(theirs)
     ck("it is refused, with the project named",
@@ -839,6 +896,11 @@ def other_projects_checks(root):
         names = {p["name"] for p in s.list_projects()}
         settings = [s.get_setting(k) for k in ("edition", "crew_settings", "start_hidden:console")]
     ck("the other project is still there", names >= set(NAMES) | {"Somebody Else"}, str(names))
+    with opened(theirs) as s, s.sessions_db.begin() as conn:
+        kept = [conn.execute(select(t.c.repo).where(t.c.repo == "their-org/their-repo")).all()
+                for t in (commits, reads)]
+    ck("and so are the commits read from a repository of its own", [len(k) for k in kept] == [1, 1],
+       str(kept))
     ck("and the cell's edition, crew choices and first-run card are left alone",
        settings == [None, None, None], str(settings))
 

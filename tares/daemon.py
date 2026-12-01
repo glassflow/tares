@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from . import claude_usage, factory_api, guardrails_api, guard, integrations_api, licence
 from . import read_sets as reads
 from . import loop as loop_mod
+from . import main_commits
 from . import metrics as _metrics
 from . import morning_status as morning_mod
 from . import pr_facts
@@ -343,6 +344,8 @@ def make_app() -> FastAPI:
         # pull requests read again in the background, not only when a project is opened (TR-1010)
         start("pr_sync", factory_api.sync_prs(store, loop_stop))
         start("pr_facts", pr_facts.run(store, loop_stop))
+        # the commits on each repository's default branch, and how each got there (TR-1681)
+        start("main_commits", main_commits.run(store, loop_stop))
         # the morning status goes out from here, whoever's laptop is shut (TR-825)
         start("morning_status", deps.morning.run(loop_stop))
         # the licence: checked again every minute, and the desk told as it nears its end (TR-912)

@@ -56,7 +56,7 @@ from typing import Callable
 from sqlalchemy import and_, case, delete, func, select
 
 from . import factory as factory_mod
-from . import merge_ledger
+from . import main_commits, merge_ledger
 from . import report_cost
 from .claude_usage_store import TICKET_ROLES
 from .envelope import now_utc
@@ -773,7 +773,6 @@ MAX_YEARS = 2         # between the dates as written; widened to whole weeks it 
 FIRST_YEAR = 2000     # an earlier date is a typo, and the week arithmetic stays in range
 CANNOT_SEE = (
     "Work done outside Tares.",
-    "Pushes that skipped the merge queue.",
     "Your bill: cost is API-equivalent (list prices), not what a subscription charges.",
 )
 
@@ -1184,8 +1183,9 @@ def architecture(store, visible: dict[str, dict], ids: list[str], weeks: list[da
 # of as many weeks just before the range, in the same scope: f(rows, weeks, before). A builder
 # reads nothing else; page() itself adds what is not a week's figure: the last pass's "stuck now"
 # to the time section, its recurring findings to the review section and its ticket costs to the
-# cost section. Two sections have no builder here, because page() builds them whole: `merges` has
-# no weekly figure, and `architecture` also reads the decisions and weeks before the range.
+# cost section. Three sections have no builder here, because page() builds them whole: `merges` and
+# `outside_queue` have no weekly figure, and `architecture` also reads the decisions and weeks
+# before the range.
 COMPARED = {"delivered", "review"}
 SECTIONS: dict[str, Callable[..., dict] | None] = {
     "delivered": delivered,
@@ -1197,6 +1197,7 @@ SECTIONS: dict[str, Callable[..., dict] | None] = {
     "cost": spend,
 
     "merges": None,
+    "outside_queue": None,     # main_commits.report (TR-1681)
 
     "architecture": None,
 }
@@ -1304,6 +1305,7 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         for p in sections["cost"]["projects"]]
     sections["cost"]["by_ticket"] = _costs_now(store, visible, ids, weeks, rest)
     sections["merges"] = merges(store, visible, ids, weeks)
+    sections["outside_queue"] = main_commits.report(store, visible, ids, weeks, _csv_cell)
     sections["architecture"] = architecture(store, visible, ids, weeks, read, finished)
     facts = pr_figures(store, ids, weeks, sections["delivered"])
     return {

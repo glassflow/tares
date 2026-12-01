@@ -10,6 +10,7 @@ import { Architecture } from "./report/Architecture";
 import { Cost } from "./report/Cost";
 import { Delivered } from "./report/Delivered";
 import { Merges } from "./report/Merges";
+import { OutsideQueue } from "./report/OutsideQueue";
 import { Review } from "./report/Review";
 import { TimeSpent } from "./report/TimeSpent";
 
@@ -41,6 +42,8 @@ const SECTIONS: { key: SectionKey; title: string; aside?: string; body: (data: R
   { key: "cost", title: "Cost", aside: "API-equivalent cost", body: (data) => <Cost data={data} /> },
 
   { key: "merges", title: "Merges", body: (data) => <Merges data={data} /> },
+
+  { key: "outside_queue", title: "Outside the queue", body: (data) => <OutsideQueue data={data} /> },
 
   { key: "architecture", title: "Architecture", body: (data) => <Architecture data={data} /> },
 ];

@@ -185,6 +185,7 @@ test_list_projects_filters
 test_login
 test_login_json
 test_login_keyring
+test_main_commits
 test_mcp_auth
 test_mcp_ee_tools
 test_mcp_factory_tools

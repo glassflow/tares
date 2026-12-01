@@ -1,13 +1,15 @@
 /*
  * Browser e2e for TR-1667 (the factory Report page's frame), TR-1668 (its Delivered section),
- * TR-1669 (its Time section), TR-1670 (its Review section), TR-1672 (its Merges section) and TR-1673
- * (its Architecture section).
+ * TR-1669 (its Time section), TR-1670 (its Review section), TR-1672 (its Merges section), TR-1673
+ * (its Architecture section) and TR-1681 (its Outside the queue section).
  *
  * A scratch factory cell seeded by tests/seed-factory-report.py (8 weeks hold 9 merged tickets, 4 weeks
- * 5). Checked: the menu entry; the page from one read of GET /api/factory/report; the six section
+ * 5). Checked: the menu entry; the page from one read of GET /api/factory/report; the seven section
  * headings, the "cannot see" line and the "API-equivalent" label; each range and each kind of scope
  * changing the address and the figures; Merges' ledger, weekly counts by level, current levels, CSV
- * download and empty state; a copied address opening the same view; two dates; a range with
+ * download and empty state, and the repos it marks for a direct push; Outside the queue's weekly
+ * counts by repo, its weeks and repos not read, a repo that cannot be read, the commits with their
+ * links, CSV download and empty states; a copied address opening the same view; two dates; a range with
  * no merged ticket; Delivered's six tiles, their change on the weeks before, the lines under them and
  * the two weekly charts, also with reviews and no merge and with nothing delivered; when the pull
  * request facts were last read and the repos the cell cannot read (TR-1679); Time's stage table,
@@ -37,10 +39,11 @@ const PORT = Number(process.env.TARES_E2E_PORT || 8883);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS_DIR;
 const ROUTE = "/api/factory/report";
-const SECTIONS = ["delivered:Delivered", "time:Time", "review:Review", "cost:Cost", "merges:Merges", "architecture:Architecture"];
+const SECTIONS = ["delivered:Delivered", "time:Time", "review:Review", "cost:Cost", "merges:Merges",
+  "outside_queue:Outside the queue", "architecture:Architecture"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const waited = (n) => `Waiting on a person: ${n}% of stage time.`;
-const CANNOT_SEE = "What this report cannot see: Work done outside Tares. Pushes that skipped the merge queue. "
+const CANNOT_SEE = "What this report cannot see: Work done outside Tares. "
   + "Your bill: cost is API-equivalent (list prices), not what a subscription charges.";
 // after that line, what the page says about the pull request reads (TR-1679)
 const lastRead = (at) => `PR facts were last read ${at}.`;
@@ -109,7 +112,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       const w = document.documentElement.clientWidth;
       return [...document.querySelectorAll("main *")].every((e) => e.getBoundingClientRect().right <= w + 1
         || !!e.parentElement.closest('[data-week-chart] [role="region"], [data-testid^="merges-"] [role="region"], '
-          + '[data-testid="architecture-weeks"] [role="region"]'));
+          + '[data-testid^="outside-"] [role="region"], [data-testid="architecture-weeks"] [role="region"]'));
     });
     const shot = async (page, name) => {
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `report-${name}.png`), fullPage: true });
@@ -177,7 +180,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          `${await stamp.count()} ${await stamp.getAttribute("title").catch(() => "")}`);
       ck("frame: the repo's name is marked as a person's words",
          (await page.getByTestId("report-pr-reads").locator("[data-user-text]").allInnerTexts()).join() === ids.vault);
-      ck("frame: six section headings in order", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
+      ck("frame: seven section headings in order", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("frame: no empty line while tickets were merged", (await count(page, "report-empty")) === 0);
       ck("frame: every section is built",
          (await page.locator('[data-testid^="report-section-"]').filter({ hasText: "This section is not built yet." }).count()) === 0
@@ -300,7 +303,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          (await text(page, "report-empty")).includes("No ticket was merged in these weeks")
          && !(await text(page, "report-summary")).includes("merged.")
          && !(await text(page, "report-summary")).includes("Waiting on a person"), await text(page, "report-summary"));
-      ck("empty: the six sections stay under that line", (await sections(page)).join("|") === SECTIONS.join("|")
+      ck("empty: the seven sections stay under that line", (await sections(page)).join("|") === SECTIONS.join("|")
          && await page.evaluate(() => {
            const line = document.querySelector('[data-testid="report-empty"]');
            const first = document.querySelector('[data-testid^="report-section-"]');
@@ -1016,9 +1019,12 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       eq("merges: the count, with no empty text", [await said_("merges-shown"), await count(page, "merges-empty")],
          ["4 merges in these weeks, newest first.", 0]);
       eq("merges: each handed-over project's level now", await levels(), ["project-a · L4: merges alone"]);
+      eq("merges: the ledger's header names the repo with direct pushes and how many",
+         [await said_("merges-pushes"), await page.getByTestId("merges-ledger").getByTestId("merges-pushes").count()],
+         ["Direct pushes in these weeks, past the merge queue: example-org/web (2).", 1]);
       const counted = await said_("merges-counted");
       ck("merges: how it is counted says what is left out and what each column means",
-         ["Pushes that skipped the queue", "can differ from Delivered", "the one that passed the gate", "At L4 no approval is needed"]
+         ["listed under Outside the queue", "can differ from Delivered", "the one that passed the gate", "At L4 no approval is needed"]
            .every((p) => counted.includes(p)), counted);
 
       const [file] = await Promise.all([page.waitForEvent("download", { timeout: 10000 }),
@@ -1038,9 +1044,19 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       await page.getByTestId("ticket-title").waitFor();
       eq("merges: a ticket opens the ticket", new URL(page.url()).pathname, `/projects/${a}/tickets/${first}`);
 
+      await view("/report?range=4w");
+      eq("merges: the mark counts the pushes of the weeks in view", await said_("merges-pushes"),
+         "Direct pushes in these weeks, past the merge queue: example-org/web (1).");
+      await view(days(5));
+      eq("merges: a push is marked in weeks with no merge through the queue too",
+         [await said_("merges-pushes"), await count(page, "merges-empty"), await count(page, "merges-ledger")],
+         ["Direct pushes in these weeks, past the merge queue: example-org/web (1).", 1, 0]);
+      await view(days(2));
+      eq("merges: no mark in weeks with no direct push", await count(page, "merges-pushes"), 0);
+
       await view(`/report?scope=project:${b}`);
       eq("merges: one project's own merges, and no level for a project not handed over",
-         [await keys(), await count(page, "merges-levels")], [["#4", "#3"], 0]);
+         [await keys(), await count(page, "merges-levels"), await count(page, "merges-pushes")], [["#4", "#3"], 0, 0]);
 
       await view(`/report?scope=team:${ids.Bo}`);
       eq("merges: a scope with no merge says so, with no table and no download",
@@ -1074,6 +1090,141 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          `${await overflow(page)}px over, box ${JSON.stringify(box)}, button ${JSON.stringify(button)}`);
       await checkWords(page, ck, "merges @390");
       if (SHOTS) await page.getByTestId("report-section-merges").screenshot({ path: path.join(SHOTS, "report-merges-390.png") });
+      await ctx.close();
+    }
+
+    // ---- the Outside the queue section
+    {
+      const { ctx, page } = await fresh(1440);
+      const eq = (label, got, want) => ck(label, JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+      const flat = (s) => s.replace(/\s+/g, " ").trim();
+      const said_ = async (id) => ((await count(page, id)) ? text(page, id) : "(not there)");
+      const view = async (to) => { await open(page, to); await page.getByTestId("outside-counted").waitFor(); };
+      const a = ids["project-a"], b = ids["project-b"];
+      const repo = (name) => page.locator(`[data-outside-repo="${name}"]`);
+      const line = async (name, selector) => ((await repo(name).locator(selector).count())
+        ? flat(await repo(name).locator(selector).innerText()) : "(not there)");
+      const week = async (back) => (await repo("example-org/web")
+        .locator(`tr[data-week="${plus(ids.monday, -7 * back)}"] td`).allInnerTexts()).map(flat).join(" | ");
+      const total = async () => (await repo("example-org/web").locator("tr[data-total] td").allInnerTexts()).map(flat).join(" | ");
+      const commits = page.getByTestId("outside-commits").locator("tbody tr");
+      const column = async (name) => (await commits.locator(name).allInnerTexts()).map(flat);
+      const full = (start) => start.padEnd(40, "0");
+      /** The Wednesday `back` weeks before this week's, as a day. */
+      const wed = (back) => plus(ids.monday, 2 - 7 * back);
+
+      await view("/report");
+      eq("outside: the repos of the projects in scope, by name",
+         await page.locator("[data-outside-repo]").evaluateAll((els) => els.map((e) => e.dataset.outsideRepo)),
+         ["example-org/api", "example-org/app", "example-org/web"]);
+      eq("outside: a repo that cannot be read is named, with why, and has no counts",
+         [await line("example-org/api", "[data-error]"), await repo("example-org/api").locator("table").count()],
+         ["This repo could not be read: GitHub shows no such repository to this credential. Tried 10m ago.", 0]);
+      const tried = await line("example-org/api", "[data-error]");
+      eq("outside: a repo not read yet says so",
+         [await line("example-org/app", "[data-unread]"), await repo("example-org/app").locator("table").count()],
+         ["Not read yet. Tares reads it within 15 minutes.", 0]);
+      ck("outside: a repo that was read says when", /^Read \d+m ago\.$/.test(await line("example-org/web", "[data-read]")),
+         `${await line("example-org/web", "[data-read]")} / ${tried}`);
+      eq("outside: commits per week by how they got to the default branch, the weeks before the first read not read",
+         [await week(7), await week(6), await week(5), await week(4), await week(3), await week(2), await week(1), await week(0)],
+         ["Not read", "Not read", "0 | 0 | 1", "0 | 0 | 0", "0 | 1 | 0", "0 | 1 | 0", "2 | 0 | 1", "0 | 0 | 0"]);
+      eq("outside: the totals of the weeks that were read", await total(), "2 | 2 | 2");
+      eq("outside: the first week read says from which day, and this week is not over",
+         [(await repo("example-org/web").locator(`tr[data-week="${plus(ids.monday, -35)}"] th`).innerText()).includes(`from ${said(wed(5))}`),
+          (await repo("example-org/web").locator(`tr[data-week="${ids.monday}"] th`).innerText()).includes("so far")],
+         [true, true]);
+      eq("outside: the commits outside the queue, newest first, with no commit of the queue",
+         await commits.evaluateAll((els) => els.map((e) => e.dataset.commit)),
+         [full("ccc0001"), full("fee0003"), full("bbb0041"), full("ccc0002")]);
+      eq("outside: the short id of each commit", await column("[data-sha]"), ["ccc0001", "fee0003", "bbb0041", "ccc0002"]);
+      eq("outside: who wrote each, and when that is not known", await column("[data-author]"),
+         ["ada-example", "ada-example", "bo-example", "not recorded"]);
+      eq("outside: the first line of each message", (await column("[data-subject]")).slice(0, 3),
+         ["Change the header by hand", "Add a page (#3)", "=SUM(1) is not a total (#41)"]);
+      eq("outside: the kind in words, and the pull request",
+         await commits.evaluateAll((els) => els.map((e) => [e.querySelector("[data-kind]").textContent,
+           e.querySelector("[data-pr]")?.textContent ?? ""].join(" ").trim())),
+         ["Direct push", "Pull request merged outside the queue #3", "Pull request merged outside the queue #41", "Direct push"]);
+      eq("outside: the commit time in UTC", (await commits.first().locator("th").innerText()).trim(), `${wed(1)} 09:00Z`);
+      eq("outside: each commit links to its page on GitHub",
+         await commits.locator("[data-sha] a").evaluateAll((els) => els.map((e) => e.href)),
+         ["ccc0001", "fee0003", "bbb0041", "ccc0002"].map((s) => `https://github.com/example-org/web/commit/${full(s)}`));
+      eq("outside: the count, with no empty text", [await said_("outside-shown"), await count(page, "outside-empty")],
+         ["4 commits outside the merge queue in these weeks, newest first.", 0]);
+      const counted = await said_("outside-counted");
+      ck("outside: how it is counted says the rule, the three kinds, the time, how far back and which repos",
+         ["first-parent line", "Merge queue means", "merged outside the queue means", "Direct push means", "commit date",
+          "goes back 26 weeks", "The repos are those on the lists"].every((p) => counted.includes(p)), counted);
+
+      const [file] = await Promise.all([page.waitForEvent("download", { timeout: 10000 }),
+                                        page.getByTestId("outside-csv").click()]);
+      const csv = fs.readFileSync(await file.path(), "utf8").trim().split(/\r?\n/);
+      ck("outside: the CSV downloads with a header and every commit outside the queue, a formula held back",
+         /^outside-queue-\d{4}-\d{2}-\d{2}-to-\d{4}-\d{2}-\d{2}\.csv$/.test(file.suggestedFilename()) && csv.length === 5
+         && csv[0] === "Committed at (UTC),Repository,Commit,Author,First line,Kind,Pull request"
+         && csv[1].endsWith(`,example-org/web,${full("ccc0001")},ada-example,Change the header by hand,Direct push,none`)
+         && csv[3].includes(`,bo-example,'=SUM(1) is not a total (#41),Pull request merged outside the queue,41`)
+         && csv[4].includes(`,${full("ccc0002")},not recorded,`),
+         `${file.suggestedFilename()} ${JSON.stringify(csv)}`);
+      await checkWords(page, ck, "outside @1440");
+      ck("outside @1440: no horizontal scroll", (await overflow(page)) <= 0 && await inside(page), `${await overflow(page)}px over`);
+      if (SHOTS) await page.getByTestId("report-section-outside_queue").screenshot({ path: path.join(SHOTS, "report-outside-1440.png") });
+
+      await view(`/report?scope=project:${a}`);
+      eq("outside: one project's own repos", await page.locator("[data-outside-repo]").count(), 3);
+      await view(`/report?scope=project:${b}`);
+      eq("outside: a scope whose projects list no repo says so, with no table and no download",
+         [await said_("outside-no-repos"), await count(page, "outside-repos"), await count(page, "outside-commits"),
+          await count(page, "outside-csv"), await count(page, "outside-empty")],
+         ["No project in this scope lists a repo, so there is no commit to count.", 0, 0, 0, 0]);
+      await checkWords(page, ck, "outside with no repo @1440");
+
+      await view(days(0));
+      eq("outside: weeks with nothing outside the queue say so",
+         [await said_("outside-empty"), await total(), await count(page, "outside-commits"), await count(page, "outside-csv")],
+         ["No commit outside the merge queue in the weeks that were read.", "0 | 0 | 0", 0, 0]);
+      await view(days(7));
+      eq("outside: a week before the first read is not read, never zero or empty",
+         [await week(7), await total(), await count(page, "outside-empty"), await count(page, "outside-commits")],
+         ["Not read", "Not read", 0, 0]);
+
+      // a read that failed after good ones, more commits than the page lists, and no address to link to
+      await page.route(/\/api\/factory\/report\?/, async (r) => {
+        const res = await r.fetch();
+        const body = await res.json();
+        const d = body.sections.outside_queue;
+        if (d) {
+          d.total = 1234;
+          d.rows = d.rows.map((c) => ({ ...c, url: null }));
+          for (const x of d.repos) if (x.repo === "example-org/web") x.error = "GitHub answered 502";
+        }
+        await r.fulfill({ response: res, json: body });
+      });
+      await view("/report?range=4w");
+      ck("outside: a later read that failed says why and keeps the counts of the reads before",
+         /^This repo could not be read: GitHub answered 502\. Tried \d+m ago\. The counts are from the reads before that\.$/
+           .test(await line("example-org/web", "[data-error]")) && (await total()) === "2 | 2 | 1",
+         `${await line("example-org/web", "[data-error]")} / ${await total()}`);
+      eq("outside: when there are more than the page lists, it says so", await said_("outside-shown"),
+         "Showing the newest 3 of 1,234 commits. The CSV holds all of them.");
+      eq("outside: a commit with no known address is not a link",
+         [await commits.locator("[data-sha] a").count(), (await column("[data-sha]"))[0]], [0, "ccc0001"]);
+      await ctx.close();
+    }
+    {
+      const { ctx, page } = await fresh(390);
+      await open(page, "/report");
+      await page.getByTestId("outside-commits").waitFor();
+      const box = await page.getByTestId("outside-commits").locator('[role="region"]')
+        .evaluate((e) => [e.scrollWidth, e.clientWidth]);
+      const button = await page.getByTestId("outside-csv").boundingBox();
+      ck("390: the commit list scrolls inside its own box and its CSV button is in the window",
+         (await overflow(page)) <= 0 && await inside(page) && box[0] > box[1]
+         && !!button && button.x >= 0 && button.x + button.width <= 390,
+         `${await overflow(page)}px over, box ${JSON.stringify(box)}, button ${JSON.stringify(button)}`);
+      await checkWords(page, ck, "outside @390");
+      if (SHOTS) await page.getByTestId("report-section-outside_queue").screenshot({ path: path.join(SHOTS, "report-outside-390.png") });
       await ctx.close();
     }
 
@@ -1258,7 +1409,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       const { ctx, page } = await fresh(390);
       await open(page, "/report?range=4w");
       await says(page, "390: the page reads", "5 tickets merged.");
-      ck("390: six section headings", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
+      ck("390: seven section headings", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("390: no horizontal scroll", (await overflow(page)) <= 0 && await inside(page), `${await overflow(page)}px over`);
       const at = await Promise.all(["merged", "prs-merged", "prs-open", "milestones", "projects", "start-to-merge"]
         .map((id) => page.getByTestId(`delivered-${id}`).boundingBox()));
@@ -1297,7 +1448,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       await says(page, `${tag}: the page reads`, "5 tickets merged.");
       ck(`${tag}: no header, the desktop's theme`, (await count(page, "edition-header")) === 0
          && (await attr(page, "data-embed")) === "desktop" && (await attr(page, "data-theme")) === theme);
-      ck(`${tag}: the title, pickers and six headings are there`,
+      ck(`${tag}: the title, pickers and seven headings are there`,
          await page.getByRole("heading", { level: 1, name: "Report", exact: true }).isVisible()
          && await page.getByTestId("report-pickers").isVisible() && (await sections(page)).join("|") === SECTIONS.join("|"));
       if (width === 390) {

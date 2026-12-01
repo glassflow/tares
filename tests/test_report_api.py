@@ -57,7 +57,7 @@ def ck(l, c, d=""):
 
 
 SEEN = "Work done outside Tares."
-FIXED = ["delivered", "time", "review", "cost", "merges", "architecture"]
+FIXED = ["delivered", "time", "review", "cost", "merges", "outside_queue", "architecture"]
 BAD_DATE = "A date is written as year-month-day, for example 2026-11-25."
 BACKWARDS = "The first date is after the last date."
 AHEAD = "The range starts in the future."
@@ -202,9 +202,8 @@ async def scopes():
            body.get("scope") == {"value": "factory", "name": None, "count": 0, "teams": [],
                                  "projects": []}, body.get("scope"))
         lines = body.get("cannot_see") or []
-        ck("what it cannot see: three sentences, work outside Tares, pushes past the queue, list prices",
-           len(lines) == 3 and lines[0] == SEEN and "merge queue" in lines[1]
-           and "API-equivalent" in lines[2], lines)
+        ck("what it cannot see: two sentences, work outside Tares and list prices",
+           len(lines) == 2 and lines[0] == SEEN and "API-equivalent" in lines[1], lines)
         built = body.get("sections") or {}
         ck("every section is built", sorted(built) == sorted(FIXED)
            and all(v is not None for v in built.values()), built)
@@ -221,6 +220,11 @@ async def scopes():
            and merges.get("csv", "").splitlines() == [
                "Merged at (UTC),Project,Ticket,Title,Repository,Pull request,Level,Gate,"
                "Reviewed commit,Merged commit,Review rounds,Approver"], merges)
+        outside = built.get("outside_queue") or {}
+        ck("with no repository: none listed, no commit outside the queue and a file of the header alone",
+           {k: v for k, v in outside.items() if k != "csv"} == {"repos": [], "total": 0, "rows": []}
+           and outside.get("csv", "").splitlines() == [
+               "Committed at (UTC),Repository,Commit,Author,First line,Kind,Pull request"], outside)
         none = {"cost_usd": 0.0, "unpriced": 0}
         ck("with no reply: nothing spent, a row for each role, no project, no ticket costs yet",
            built.get("cost") == {

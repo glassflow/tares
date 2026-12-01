@@ -235,7 +235,9 @@ BUDGET: dict = {
     "tickets_list": (10, 10),
     "reviews": (10, 10),
     # TR-1679: one more statement, the pull request figures of the scope, grouped by repository
-    "report": (13, 17),
+    # TR-1681: "outside the queue" adds two statements to the Report on every cell: how each repo's
+    # reads stand, and the commits of the range
+    "report": (15, 19),
     "crew": (15, 15),
     "crew_member": (11, 13),
     "crew_tool": (10, 12),
@@ -266,10 +268,11 @@ BUDGET: dict = {
     "slack_signing_secret": (2, 2),
     "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
-    "report_plain": (13, 17),
+    "report_plain": (15, 19),
     # TR-1845: "mine" reads the project members instead of every ticket of the cell, and the
     # report then reads its own projects' tickets (12 before, served from that walk)
-    "report_mine": (14, 18),
+    # TR-1681: the same two statements more
+    "report_mine": (16, 20),
     "factory_integrations": (4, 4),
     "crew_context_asks": (4, 4),
     "crew_settings": (2, 2),
