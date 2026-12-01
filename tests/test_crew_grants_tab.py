@@ -126,8 +126,8 @@ async def main():
             ck("she may revoke what she gave, holds or leads, and nothing else",
                {i for i in ids if by[i]["can_revoke"]} == {g_mia["id"], g_sec["id"], g_x["id"], g_wait["id"]},
                {i: by[i]["can_revoke"] for i in ids})
-            ck("a person who is not an admin cannot add a team grant: Add stays, refused by POST /api/grants",
-               a["can_add"] is True)
+            ck("a person who is not an admin gets no Add a grant: it makes a grant for every project, an admin's",
+               a["can_add"] is False, a["can_add"])
             found = words.offenders_in(a, ("text", "question", "title"))
             ck("no forbidden word or dash outside a person's words", found == [], found)
             ck("one statement of the grants table", sum(1 for s in seen if " grants" in s and "from grants" in s) == 1,
@@ -145,6 +145,8 @@ async def main():
             ids = [g["id"] for g in a["grants"]]
             ck("titled with their name and read only", a["person"] == bo and a["title"] == "What Bo Berg allowed"
                and a["editable"] is False and a["can_add"] is False, a)
+            ck("exactly the team's grants, the projects' Mia can see and Bo's personal ones, in effect and waiting",
+               ids == [g_wait["id"], g_bo["id"], g_sec["id"], g_x["id"], g_desk["id"], g_old["id"]], ids)
             ck("their personal grants instead of hers", g_bo["id"] in ids and g_mia["id"] not in ids, ids)
             ck("nothing to revoke there", not any(g["can_revoke"] for g in a["grants"]))
             ck("their machine, in words",
@@ -182,19 +184,42 @@ async def main():
             ck("it is the newest", r.json()["grants"][0]["text"] == "may restart staging"
                and r.json()["grants"][0]["state_text"] == "given today", r.json()["grants"][0])
 
+            print("== a grant with no day ==")
+            from sqlalchemy import text as sql_text
+            nd = store.add_grant_row("team", "given on no day")
+            with store.sessions_db.begin() as conn:
+                conn.execute(sql_text("UPDATE grants SET given_at = NULL WHERE id = :i"), {"i": nd["id"]})
+            r = await cx.get("/api/factory/crew/grants", headers=mia_h)
+            ck("it is listed last, with no day said", r.status_code == 200 and r.json()["grants"][-1]["id"] == nd["id"]
+               and r.json()["grants"][-1]["state_text"] == "", r.text[:300])
+
             print("== a page at a time ==")
             for i in range(60):
                 store.add_grant_row("team", f"bulk grant {i}", given_at=ago(10 + i / 100))
             r = await cx.get("/api/factory/crew/grants", headers=mia_h)
             a = r.json()
-            ck("a page of 50, and how many there are", len(a["grants"]) == 50 and a["total"] == 66
+            ck("a page of 50, and how many there are", len(a["grants"]) == 50 and a["total"] == 67
                and a["next_before"], (len(a["grants"]), a["total"]))
             r = await cx.get("/api/factory/crew/grants", params={"before": a["next_before"]}, headers=mia_h)
             b = r.json()
-            ck("the next page has the rest, none twice", len(b["grants"]) == 16 and b["total"] == 66
+            ck("the next page has the rest, none twice", len(b["grants"]) == 17 and b["total"] == 67
                and not ({g["id"] for g in a["grants"]} & {g["id"] for g in b["grants"]})
                and b["next_before"] is None, (len(b["grants"]), b["total"], b["next_before"]))
-            ck("older ones come later", b["grants"][-1]["text"] == "bulk grant 59", b["grants"][-1])
+            ck("older ones come later, the one with no day last", b["grants"][-2]["text"] == "bulk grant 59"
+               and b["grants"][-1]["id"] == nd["id"], b["grants"][-2:])
+            for i in range(40):
+                store.add_grant_row("team", f"no day {i}")
+            with store.sessions_db.begin() as conn:
+                conn.execute(sql_text("UPDATE grants SET given_at = NULL WHERE words LIKE 'no day %'"))
+            seen, before, pages = [], None, 0
+            while pages < 5:
+                r = await cx.get("/api/factory/crew/grants", params={"before": before} if before else {}, headers=mia_h)
+                seen += [g["id"] for g in r.json()["grants"]]
+                before, pages = r.json()["next_before"], pages + 1
+                if not before:
+                    break
+            ck("pages walk through the grants with no day too, each once", len(seen) == 107 and len(set(seen)) == 107,
+               (len(seen), len(set(seen)), pages))
             r = await cx.get("/api/factory/crew/grants", params={"before": "not a time"}, headers=mia_h)
             ck("a cursor that is not one is refused", r.status_code == 400, r.status_code)
 

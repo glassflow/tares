@@ -12,7 +12,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import (Integer, Text, and_, bindparam, case, cast, delete, false, func, insert,
                         literal, null, or_, select, true, type_coerce, union, union_all, update)
@@ -131,6 +131,8 @@ def _json_value(v):
         except ValueError:
             return None
     return v
+# where a grant with no given_at sorts on the Crew page's Grants tab, and the cursor that reaches it (TR-1860)
+GRANT_NO_DAY = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # the monitoring integrations kept in the tracing settings (TR-866)
 MONITORING_NAMES = ("off", "rius", "otlp")
 
@@ -3336,9 +3338,12 @@ class FactoryStore:
         """A page of the grants in effect and waiting (TR-1860), newest first (given_at, then id), and
         how many there are in all, in one statement: the team's, every project's but those in
         `hidden`, and `person`'s personal ones (none when `person` is None). `before` is the
-        (given_at, number) of the last grant of the page before."""
+        (given_at, number) of the last grant of the page before. A grant with no given_at sorts as
+        given at GRANT_NO_DAY (the start of 1970), in the order and in the cursor alike, so the pages
+        reach it too."""
         t = grants_table
         num = cast(func.substr(t.c.id, 2), Integer)
+        given = func.coalesce(t.c.given_at, literal(GRANT_NO_DAY, UTCDateTime))
         visible = or_(t.c.project.is_(None), t.c.project.not_in(sorted(hidden))) if hidden else true()
         parts = [t.c.kind == "team", and_(t.c.kind == "project", visible)]
         if person:
@@ -3348,8 +3353,9 @@ class FactoryStore:
         q = select(t, total_q.label("total")).where(cond)
         if before is not None:
             at, n = before
-            q = q.where(or_(t.c.given_at < at, and_(t.c.given_at == at, num < n)))
-        q = q.order_by(t.c.given_at.desc().nulls_last(), num.desc()).limit(limit)
+            at = literal(at or GRANT_NO_DAY, UTCDateTime)
+            q = q.where(or_(given < at, and_(given == at, num < n)))
+        q = q.order_by(given.desc(), num.desc()).limit(limit)
         with self.sessions_db.read() as conn:
             rows = conn.execute(q).fetchall()
             if not rows and before is not None:   # past the last page: the total still counts them all

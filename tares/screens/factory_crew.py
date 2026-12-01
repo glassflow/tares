@@ -31,6 +31,8 @@ from .. import claude_usage
 from .. import factory as factory_mod
 from .. import morning_status as morning_mod
 from .. import read_sets as reads
+from .. import team as team_mod
+from ..factory_store import GRANT_NO_DAY
 from ..envelope import now_utc
 from ..factory_api import (CREW_SETTING, blank_session, cell_wide, crew_settings, own_crew_ids, readable_offers,
                            stored_crew_setting)
@@ -506,6 +508,9 @@ def register(app, h: Deps):
             except ValueError:
                 h.err(ValueError("before is the next_before of the page before"))
         rows, total = store.grants_page(holder, hidden, GRANTS_PAGE, cursor)
+        # a grant still waiting with nobody left to wait for takes effect, as GET /api/grants settles it
+        team, c = team_mod.get(), h.team_reader()
+        rows = [team.settle_grant(c, g, request) if g["state"] == "waiting" else g for g in rows]
         projects = store.list_projects()
         names = {p["id"]: p["name"] for p in projects}
         leads = {p["id"]: p.get("lead_person_id") for p in projects}
@@ -526,10 +531,11 @@ def register(app, h: Deps):
         lines = [grant_line(g, outs.get(g["id"], {}), names, leads, me_pid, admin, editable, whose, questions, now)
                  for g in rows]
         last = rows[-1] if rows and len(rows) == GRANTS_PAGE else None
+        # "Add a grant" makes a grant for every project, which only an admin gives (as on Settings before)
         return {"person": chosen, "title": title, "editable": editable,
-                "can_add": editable and (chosen != "all" or admin), "grants": lines, "total": total,
-                "next_before": (f"{last['given_at'].isoformat()}|{last['id'][1:]}"
-                                if last is not None and last.get("given_at") else None),
+                "can_add": editable and admin, "grants": lines, "total": total,
+                "next_before": (f"{(last.get('given_at') or GRANT_NO_DAY).isoformat()}|{last['id'][1:]}"
+                                if last is not None else None),
                 "now": now.isoformat()}
 
     @app.get("/api/factory/crew")

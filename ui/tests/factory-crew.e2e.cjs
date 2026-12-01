@@ -765,6 +765,38 @@ async function waitFor(url, tries = 100) {
       await c2.close();
     }
 
+    // 14b. the Grants tab a page at a time: a failed Show more says so and Retry reads it; the pages read stay
+    // through a poll
+    {
+      for (let i = 0; i < 55; i++) {
+        await api("/api/grants", { method: "POST", body: JSON.stringify({ words: `Builders may run batch job ${i}`, scope: "all" }) });
+      }
+      const { ctx: c, page: p } = await newPage(1440);
+      await p.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
+      await p.getByTestId("crew-grants").waitFor();
+      await settle(p);
+      const g = p.getByTestId("grant");
+      ck("a page of 50, with how many there are", (await g.count()) === 50 && /Showing the newest 50 of 56\./.test(await p.getByTestId("grants-more").innerText()),
+         `${await g.count()} ${await p.getByTestId("grants-more").innerText()}`);
+      await p.route(/\/api\/factory\/crew\/grants\?.*before=/, (r) => r.fulfill({ status: 500, body: "{}" }));
+      await p.getByTestId("grants-show-more").click();
+      await p.getByTestId("grants-more-failed").waitFor();
+      ck("a Show more that fails says so, and keeps the page", /The next grants did not load\./.test(await p.getByTestId("grants-more-failed").innerText())
+         && (await g.count()) === 50);
+      await checkWords(p, ck, "grants show more failed");
+      await p.unroute(/\/api\/factory\/crew\/grants\?.*before=/);
+      await p.getByTestId("grants-more-failed").getByRole("button", { name: "Retry" }).click();
+      await p.waitForFunction(() => document.querySelectorAll("[data-testid=grant]").length === 56);
+      ck("Retry reads the next page, and the banner goes", (await p.getByTestId("grants-more-failed").count()) === 0
+         && (await p.getByTestId("grants-more").count()) === 0);
+      const polled = p.waitForRequest((r) => new URL(r.url()).pathname === "/api/factory/crew/grants");
+      await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));   // the page reads again, as a poll does
+      await polled;
+      await settle(p);
+      ck("a poll keeps the page read with Show more", (await g.count()) === 56, `${await g.count()}`);
+      await c.close();
+    }
+
     // 15. the Grants tab's samples: nothing allowed, long words, a second page, loading, failed
     {
       const { ctx: c, page: p } = await newPage(1440, true);
@@ -796,6 +828,9 @@ async function waitFor(url, tries = 100) {
           await p.getByTestId("grants-show-more").click();
           await p.waitForFunction(() => document.querySelectorAll("[data-testid=grant]").length === 12);
           ck("sample many: Show more reads the next page", (await p.getByTestId("grants-more").count()) === 0);
+          await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));   // a poll: the first page read again
+          await p.waitForTimeout(300);
+          ck("sample many: a poll keeps the page read with Show more", (await g.count()) === 12, `${await g.count()}`);
         }
         await checkWords(p, ck, `sample grants ${name}`);
         await shot(p, `crew-grants-${name}-1440.png`);

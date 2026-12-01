@@ -101,11 +101,13 @@ function RevokeDialog({ grant, onClose, onRevoke }: { grant: CrewGrant | null; o
 }
 
 /** The Grants tab, drawn from its pages. */
-export function GrantsTabView({ data, more, error, reload, onAdd, onRevoke, onMore, moreBusy }: {
+export function GrantsTabView({ data, more, error, moreError, reload, onAdd, onRevoke, onMore, moreBusy }: {
   data: CrewGrants | undefined;
   /** The grants of the pages read with Show more, after the first page's. */
   more: CrewGrant[];
   error: string | undefined;
+  /** Set when Show more could not read the next page. */
+  moreError?: string;
   reload: () => void;
   onAdd: (words: string) => Promise<string | null>;
   onRevoke: (g: CrewGrant) => Promise<string | null>;
@@ -114,12 +116,19 @@ export function GrantsTabView({ data, more, error, reload, onAdd, onRevoke, onMo
 }) {
   const [adding, setAdding] = React.useState(false);
   const [revoking, setRevoking] = React.useState<CrewGrant | null>(null);
-  const shown = data ? [...data.grants, ...more] : [];
+  // a page read with Show more before the first page moved on can hold a grant the first page now has
+  const first = new Set((data?.grants ?? []).map((g) => g.id));
+  const shown = data ? [...data.grants, ...more.filter((g) => !first.has(g.id))] : [];
   return (
     <>
       <Collapse>{error && (
         <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
           <b>The grants did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+        </Banner>
+      )}</Collapse>
+      <Collapse>{moreError && (
+        <Banner tone="error" data-testid="grants-more-failed" action={onMore && <Button variant="secondary" onClick={onMore}>Retry</Button>}>
+          <b>The next grants did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
         </Banner>
       )}</Collapse>
       {!data && !error && <LoadingBlocks data-testid="crew-grants-loading" count={3} widths={["70%", "50%", "60%"]} />}
@@ -159,28 +168,39 @@ export function GrantsTabLoad({ sample, person }: { sample: string | null; perso
   const [more, setMore] = React.useState<CrewGrant[]>([]);
   const [next, setNext] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
-  // a fresh first page starts the list again: the pages after it are read again on Show more
-  React.useEffect(() => { setMore([]); setNext(data?.next_before ?? null); }, [data]);
+  const [moreError, setMoreError] = React.useState<string>();
+  // The pages read with Show more stay through the polls (TR-1860). They start again only after an add or a
+  // revoke made here (the tab is drawn afresh for another person: its key is the person).
+  const fresh = React.useRef(true);
+  const more0 = more.length === 0;
+  React.useEffect(() => {
+    if (!data) return;
+    if (fresh.current || more0) { setMore([]); setNext(data.next_before); fresh.current = false; }
+  }, [data, more0]);
+  const again = () => { fresh.current = true; setMoreError(undefined); reload(); };
   const onMore = async () => {
     if (!next) return;
     setBusy(true);
+    setMoreError(undefined);
     try {
       const page = await actions.load(person || undefined, next);
       setMore((m) => [...m, ...page.grants]);
       setNext(page.next_before);
+    } catch {
+      setMoreError("failed");
     } finally {
       setBusy(false);
     }
   };
   const onAdd = async (words: string) => {
-    try { await actions.add(words); reload(); return null; } catch (e) { return failedText(e); }
+    try { await actions.add(words); again(); return null; } catch (e) { return failedText(e); }
   };
   const onRevoke = async (g: CrewGrant) => {
-    try { await actions.revoke(g.id); reload(); return null; } catch (e) {
-      if (e instanceof ApiError && e.status === 409) { reload(); return null; }   // revoked meanwhile
+    try { await actions.revoke(g.id); again(); return null; } catch (e) {
+      if (e instanceof ApiError && e.status === 409) { again(); return null; }   // revoked meanwhile
       return failedText(e);
     }
   };
-  return <GrantsTabView data={data} more={more} error={error} reload={reload} onAdd={onAdd} onRevoke={onRevoke}
+  return <GrantsTabView data={data} more={more} error={error} moreError={moreError} reload={reload} onAdd={onAdd} onRevoke={onRevoke}
                         onMore={next ? () => void onMore() : undefined} moreBusy={busy} />;
 }
