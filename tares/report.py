@@ -1306,9 +1306,9 @@ def _resolve_scope(projects: list[dict], mine: Callable[[], set[str] | None], ow
 def outside_queue_csv(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
                       scope: str = "factory", from_: str | None = None, to: str | None = None,
                       today: date | None = None) -> str:
-    """What GET /api/factory/report/outside-queue.csv answers: every commit outside the merge
-    queue in the scope and range the page shows, as CSV. It has its own request, so the page's
-    read carries only the newest LISTED (TR-1681). Same scope rules and errors as `page`."""
+    """What GET /api/factory/report/outside-queue.csv answers: the newest CSV_CAP commits outside
+    the merge queue in the scope and range the page shows, as CSV, with a last line when there are
+    more. It has its own request, so the page's read carries only the newest LISTED (TR-1681). Same scope rules and errors as `page`."""
     weeks = range_weeks(from_, to, today or now_utc().date())
     visible, _, _, ids, _, _ = _resolve_scope(projects, mine, owners, scope)
     return main_commits.csv_text(store, visible, ids, weeks, _csv_cell)

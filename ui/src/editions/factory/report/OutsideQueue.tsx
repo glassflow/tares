@@ -120,7 +120,7 @@ export function OutsideQueue({ data }: { data: ReportData }) {
   const read = d.repos.some((r) => r.queue !== null);
   const [saving, setSaving] = React.useState(false);
   const [saveError, setSaveError] = React.useState<string | null>(null);
-  // the file is every commit, so it is asked for when the person wants it and not with the page
+  // the file holds up to csv_limit commits, so it is asked for when the person wants it and not with the page
   const save = () => {
     setSaving(true);
     setSaveError(null);

@@ -3986,8 +3986,8 @@ def register(app, h: Deps) -> SimpleNamespace:
     @app.get("/api/factory/report/outside-queue.csv")
     def report_outside_queue_csv(request: Request, scope: str = "factory", to: str | None = None,
                                  from_: str | None = Query(None, alias="from")):
-        """Every commit outside the merge queue in the scope and range of the Report, as CSV
-        (TR-1681). The page lists the newest 100 and asks for this only when the person downloads
+        """The newest 10,000 commits outside the merge queue in the scope and range of the Report, as
+        CSV, with a last line when there are more (TR-1681). The page lists the newest 100 and asks for this only when the person downloads
         it. `scope`, `from` and `to` are the Report's, and so are its refusals: 404 for an unknown
         scope, 400 for a bad one. Needs the read scope; a project key is refused."""
         hidden = h.hidden_ids()
