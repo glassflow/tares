@@ -768,6 +768,7 @@ function StepHead({ name, why }: { name: string; why: string }) {
 const CREW_WHY = "The crew reads these when it starts. Change them here at any time.";
 const GITHUB_WHY = "The crew opens its pull requests there, and Tares follows each one through review and CI.";
 const TERMINAL_WHY = "Your crew is a set of Claude Code sessions on your own machine. Type these commands there; each step ticks itself when it is done.";
+const TERMINAL_WHY_LOCAL = "Your crew is a set of Claude Code sessions on this machine, the one running this Tares. Type the commands in a terminal here; each step ticks itself when it is done.";
 
 function choicesLine(o: HomeOnboarding): string {
   const c = o.choices;
@@ -875,7 +876,7 @@ function TerminalView({ o, steps, onGo }: { o: HomeOnboarding; steps: StartStep[
   const current = steps.find((s) => !s.done)?.key;
   return (
     <div className="grid min-w-0 max-w-[1100px] gap-6" data-testid="step-view" data-slot="terminal">
-      <StepHead name="In your terminal" why={TERMINAL_WHY} />
+      <StepHead name="In your terminal" why={o.here?.local ? TERMINAL_WHY_LOCAL : TERMINAL_WHY} />
       {/* above both columns, so the crew panel starts level with the first step */}
       <Prerequisites />
       <div className="-mt-3 flex flex-wrap items-start gap-6">

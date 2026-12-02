@@ -142,6 +142,8 @@ SETUP_READS = [0]         # setup route calls made
 
 async def state(label, cx, want_o, setup_text="", projects=0):
     """Both setup routes and the home, as the caller of `cx` reads them."""
+    # the test client is not on a loopback address, so this cell is never "here" (factory_home.here)
+    want_o = {**want_o, "here": {"local": False}}
     want = steps(want_o, setup_text)
     terminal = want[1:]
     n = (BASE + want_o["choices"]["chosen"] + want_o["github"]["connected"]

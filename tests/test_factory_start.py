@@ -384,8 +384,69 @@ async def main():
             ck("the home carries start", "start" in body and body["edition"] == "factory")
 
 
+def local_units():
+    print("== on this machine: the steps ==")
+    base = dict(local=True, address="http://127.0.0.1:8787", here_machine="example-mbp", here_version="2.1.0")
+    st = ss.factory_steps(base)
+    ck("no sign-in: setup, running here, the crew", [s["key"] for s in st] == ["setup", "install", "crew"],
+       [s["key"] for s in st])
+    run = st[1]
+    ck("Tares is running here is done, with its version, machine and address, and no command",
+       run["title"] == "Tares is running on this machine" and run["done"] is True and run["actions"] == []
+       and run["detail"] == "tares 2.1.0 on example-mbp, at http://127.0.0.1:8787." and "command" not in run, run)
+    ck("on port 8787 the crew command is the plain one", st[2]["command"] == "tares factory crew up", st[2])
+    other = ss.factory_steps(dict(base, address="http://127.0.0.1:8790"))
+    ck("on another port the command names it",
+       other[2]["command"] == "TARESD_URL=http://127.0.0.1:8790 tares factory crew up"
+       and other[2]["actions"] == [{"label": "Copy the command", "copy": other[2]["command"]}], other[2])
+    auth = ss.factory_steps(dict(base, auth_on=True))
+    key = auth[2]
+    ck("started with sign-in on: a key step before the crew", [s["key"] for s in auth] == ["setup", "install", "login", "crew"])
+    ck("the key step links to the keys and gives the login for this address",
+       key["title"] == "Give the crew a key"
+       and key["actions"] == [{"label": "Create a key", "to": "/settings?tab=keys"},
+                              {"label": "Copy the command",
+                               "copy": "tares login --cell http://127.0.0.1:8787 --key-stdin"}], key)
+    ck("the key step ticks once the machine signs in", ss.factory_steps(dict(base, auth_on=True, machine_name="m"))[2]["done"])
+    ck("the crew ticks once it is up", ss.factory_steps(dict(base, crew_up=True))[2]["done"])
+    ck("a joiner on this machine gets the same terminal steps",
+       [s["key"] for s in ss.joiner_steps(base)] == ["settings", "install", "crew", "project"])
+    for label, c in (("here", base), ("here with sign-in", dict(base, auth_on=True))):
+        found = {w for x in strings(ss.factory_steps(c)) for w in words.offenders(x)}
+        ck(f"{label}: no forbidden word and no em dash", not found and not any(
+            chr(0x2014) in x for x in strings(ss.factory_steps(c))), found)
+
+    print("== on this machine: when it is ==")
+    req = lambda host: SimpleNamespace(url=SimpleNamespace(hostname=host))
+    alone = SimpleNamespace(only_local_person=lambda: True)
+    team = SimpleNamespace(only_local_person=lambda: False)
+    env0 = {k: os.environ.get(k) for k in ("TARES_WORKSPACE_API_URL", "TARES_PORT", "TARES_AUTH_TOKEN")}
+    try:
+        os.environ.pop("TARES_WORKSPACE_API_URL", None)
+        os.environ["TARES_PORT"] = "8790"
+        os.environ.pop("TARES_AUTH_TOKEN", None)
+        h = fh.here(alone, req("127.0.0.1"))
+        ck("a loopback address on a cell of one: here, with this daemon's port",
+           h["local"] is True and h["address"] == "http://127.0.0.1:8790" and h["auth"] is False and h["machine"], h)
+        ck("localhost too", fh.here(alone, req("localhost"))["local"] is True)
+        ck("another address is not here", fh.here(alone, req("tares.example.com")) == {"local": False})
+        ck("a cell with people of its own is not here", fh.here(team, req("127.0.0.1")) == {"local": False})
+        ck("no request is not here", fh.here(alone, None) == {"local": False})
+        os.environ["TARES_AUTH_TOKEN"] = "t"
+        ck("a token says sign-in is on", fh.here(alone, req("127.0.0.1"))["auth"] is True)
+        os.environ["TARES_WORKSPACE_API_URL"] = "https://cp.example.com/w/x"
+        ck("a Tares Cloud cell is never here", fh.here(alone, req("127.0.0.1")) == {"local": False})
+    finally:
+        for k, v in env0.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
 units()
 joiner_units()
+local_units()
 asyncio.run(main())
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)

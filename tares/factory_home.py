@@ -12,6 +12,7 @@ items; TR-769 fills it, so does every other ticket that adds a kind of item.
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -337,7 +338,10 @@ def _start_ctx(onboarding: dict) -> start_steps.StartCtx:
     """What the Start checklist needs (`onboarding` is the block of this home)."""
     c, g, m, crew = onboarding["choices"], onboarding["github"], onboarding["machine"], onboarding["crew"]
     parts = [crew_onboarding.choices_text(c) if c["chosen"] else "", g["text"]]
+    h = onboarding.get("here") or {}
     return start_steps.StartCtx(
+        local=bool(h.get("local")), auth_on=bool(h.get("auth")), address=h.get("address") or "",
+        here_machine=h.get("machine") or "", here_version=h.get("version") or "",
         choices_made=c["chosen"], github_connected=g["connected"],
         setup_text=". ".join(t for t in parts if t),
         cli_version=m["version"], machine_name=m["name"], crew_up=crew["up"],
@@ -349,8 +353,32 @@ def _onboarding(store, fx, request, mine: list, settings: dict) -> dict:
     and who runs among their own crew's stations (`mine`)."""
     mk = getattr(fx, "machine_key", None)
     who = (getattr(fx, "caller_person", lambda r: None)(request) or {}).get("id") if request is not None else None
-    return crew_onboarding.payload(store, mine, settings,
-                                   mk(request) if mk else crew_onboarding.machine_key(), who)
+    out = crew_onboarding.payload(store, mine, settings,
+                                  mk(request) if mk else crew_onboarding.machine_key(), who)
+    out["here"] = here(store, request)
+    return out
+
+
+_LOOPBACK = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+
+def here(store, request) -> dict:
+    """Whether this Tares runs on the machine whose browser asks: no Tares Cloud cell
+    (TARES_WORKSPACE_API_URL unset), the console opened at a loopback address, and nobody on the cell
+    but `local` (a cell with people of its own is a team's, reached from other machines). Then the crew
+    starts on this same machine, so Setup's terminal steps need no install and no `tares login`.
+    `address` is where this daemon listens (its own TARES_PORT, which `tares up --port` sets),
+    `auth` whether it was started with sign-in on, so the crew needs a key."""
+    if request is None or os.getenv("TARES_WORKSPACE_API_URL", "").strip() or not store.only_local_person():
+        return {"local": False}
+    host = (getattr(getattr(request, "url", None), "hostname", None) or "").lower()
+    if host not in _LOOPBACK:
+        return {"local": False}
+    from .crew.version import installed_version
+    from .login import _machine
+    return {"local": True, "address": f"http://127.0.0.1:{os.getenv('TARES_PORT', '8787')}",
+            "auth": bool(os.getenv("TARES_AUTH_TOKEN", "").strip()),
+            "machine": _machine(), "version": installed_version()}
 
 
 def _start_steps(onboarding: dict) -> list:

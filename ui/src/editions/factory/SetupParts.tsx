@@ -46,7 +46,8 @@ function Choice({ checked, name, value, title, text, onChange, disabled }: {
 }
 
 function StepMark({ n, done, current }: { n: number; done: boolean; current: boolean }) {
-  if (done) return <Tick done />;
+  // green, so a done step never reads like the dark number of the step you are on
+  if (done) return <Tick done className="border-ok bg-ok" />;
   return (
     <span aria-hidden data-testid="start-tick" data-done="false"
           className={cn("mt-0.5 grid size-5 flex-none place-items-center border-[1.5px] font-mono text-[11px] font-semibold",
@@ -61,14 +62,15 @@ function StepShell({ step, n, current, children, onChange }: {
 }) {
   return (
     <li data-testid="start-step" data-key={step.key} data-done={step.done} data-current={current}
-        className={cn("flex min-w-0 gap-4 border bg-card px-[18px] py-4", current ? "border-foreground" : "border-border")}>
+        className={cn("flex min-w-0 gap-4 border px-[18px]", step.done ? "bg-muted/40 py-3" : "bg-card py-4",
+                      current ? "border-foreground" : "border-border")}>
       <StepMark n={n} done={step.done} current={current} />
       <div className="grid min-w-0 flex-1 gap-3">
         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
           <div className="min-w-0">
             <h3 className={cn("m-0 text-base", step.done && "text-muted-foreground")}>{step.title}</h3>
             {!step.done && <div className={MUTED}>{step.gets}</div>}
-            {step.done && step.detail && <div className="mt-0.5 line-clamp-3 text-[13px]" title={step.detail} data-user-text data-testid="step-detail">{step.detail}</div>}
+            {step.done && step.detail && <div className="mt-0.5 line-clamp-3 text-[13px] text-ok" title={step.detail} data-user-text data-testid="step-detail">{step.detail}</div>}
           </div>
           {step.done && onChange && (
             <Button variant="quiet" className="px-1 underline" onClick={onChange} data-testid="step-change">Change</Button>
@@ -193,18 +195,20 @@ function MemberLine({ name, who, m }: { name: string; who: string; m: Onboarding
 export function YourCrew({ o }: { o: HomeOnboarding }) {
   const c = o.crew;
   const b = c.builders;
+  // a local Tares is on the crew's machine already, so it is known before anything reports
+  const machine = c.machine || (o.here?.local ? o.here.machine ?? "" : "");
   return (
     <aside aria-label="Your crew" className={cn(PANEL, "flex-[1_1_280px]")} data-testid="your-crew">
       <div className="border-b border-border px-[18px] py-3.5">
         <h2 className="m-0 text-[15px]">Your crew</h2>
-        <div className="text-xs text-muted-foreground">Fills in as your machine reports</div>
+        <div className="text-xs text-muted-foreground">{o.here?.local ? "Fills in as the crew reports" : "Fills in as your machine reports"}</div>
       </div>
       <ul className="m-0 list-none p-0">
         <li className="flex items-center justify-between gap-3 px-[18px] py-3.5" data-testid="crew-machine">
           <span className="shrink-0 font-semibold">Your machine</span>
           <span className="flex min-w-0 items-center gap-2 text-muted-foreground">
-            <span aria-hidden className={cn("size-2 flex-none", c.machine ? "bg-ok" : "border-[1.5px] border-muted-foreground")} />
-            <span data-user-text data-testid="crew-machine-state" className="min-w-0 break-all">{c.machine || "Not signed in"}</span>
+            <span aria-hidden className={cn("size-2 flex-none", machine ? "bg-ok" : "border-[1.5px] border-muted-foreground")} />
+            <span data-user-text data-testid="crew-machine-state" className="min-w-0 break-all">{machine || "Not signed in"}</span>
           </span>
         </li>
         <MemberLine name="Orchestrator" who="orchestrator" m={c.orchestrator} />
@@ -232,9 +236,24 @@ function TerminalStep({ s, n, current, o, showDone }: {
 }) {
   const command = s.command ?? s.actions.find((a): a is { label: string; copy: string } => "copy" in a)?.copy;
   const coming = s.key === "crew" && !s.done && (o.crew.orchestrator.state !== "none" || o.crew.reviewer.state !== "none");
+  const links = s.actions.filter((a): a is { label: string; to: string } => "to" in a);
   return (
     <StepShell step={s} n={n} current={current}>
-      {(!s.done || showDone) && command && <div><CopyCommand command={command} /></div>}
+      {links.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {links.map((a) => (
+            <Button key={a.to} asChild variant="secondary" className="h-8 border-foreground text-[13px]">
+              <Link to={a.to} data-testid="step-link">{a.label}</Link>
+            </Button>
+          ))}
+        </div>
+      )}
+      {!s.done && command && <div><CopyCommand command={command} /></div>}
+      {s.done && showDone && command && (
+        <div className={MUTED} data-testid="step-again">
+          {s.key === "crew" ? "To start it again:" : "The command:"} <code className="font-mono text-foreground [overflow-wrap:anywhere]">{command}</code>
+        </div>
+      )}
       {coming && (
         <div className="grid gap-1 text-[13px]" data-testid="crew-coming" role="status">
           <span>Orchestrator is {MEMBER_WORDS[o.crew.orchestrator.state]}</span>

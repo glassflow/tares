@@ -187,7 +187,7 @@ async function waitFor(url, tries = 100) {
       await page.getByTestId("step-terminal").click();
       ck("the last step, the terminal, ends the setup", (await text(page.getByTestId("page-title"))) === "In your terminal"
          && (await text(page.getByTestId("step-next"))) === "Finish setup" && (await page.getByTestId("step-next").getAttribute("href")) === "/");
-      ck("the terminal step shows the three commands, done or not, and no planning step", (await page.getByTestId("terminal-panel").getByTestId("start-copy").count()) === 3
+      ck("the terminal step shows the crew command (this daemon runs here: nothing to install, no sign-in), and no planning step", (await page.getByTestId("terminal-panel").getByTestId("start-copy").count()) === 1
          && (await page.locator("[data-testid=start-step][data-key=spec]").count()) === 0);
       await page.getByTestId("step-tickets").click();
       await page.getByTestId("step-next").click();
@@ -987,21 +987,28 @@ async function waitFor(url, tries = 100) {
       await page.getByTestId("step-terminal").click();
       await page.locator("[data-testid=step-view][data-slot=terminal]").waitFor();
       const steps = page.getByTestId("terminal-panel").getByTestId("start-step");
-      ck("three commands, each with its copy button, and what they need said once above them", (await steps.count()) === 3
-         && (await page.getByTestId("terminal-panel").getByTestId("start-copy").count()) === 3 && (await page.getByTestId("prerequisites").count()) === 1);
+      // this daemon runs on this machine (127.0.0.1) without sign-in: Tares is installed already, there is
+      // no `tares login`, and the crew command names the port, as it is not 8787
+      ck("on this machine: two steps, one command, and what they need said once above them", (await steps.count()) === 2
+         && (await page.getByTestId("terminal-panel").getByTestId("start-copy").count()) === 1 && (await page.getByTestId("prerequisites").count()) === 1);
+      ck("Tares is running here is done, with this daemon's address",
+        (await page.locator("[data-testid=start-step][data-key=install]").getAttribute("data-done")) === "true"
+        && (await text(page.locator("[data-testid=start-step][data-key=install]").getByTestId("step-detail"))).includes(`http://127.0.0.1:${PORT}.`));
+      ck("there is no sign-in step", (await page.locator("[data-testid=start-step][data-key=login]").count()) === 0);
+      ck("the crew command names this port",
+        (await text(page.locator("[data-testid=start-step][data-key=crew]").locator("code").first())) === `TARESD_URL=http://127.0.0.1:${PORT} tares factory crew up`);
+      ck("the crew panel names this machine before anything reports",
+        !["", "Not signed in"].includes(await text(page.getByTestId("crew-machine-state"))));
       ck("the crew panel stands beside them", (await page.getByTestId("your-crew").isVisible()));
       const box = await page.getByTestId("terminal-panel").locator("code").first().evaluate((el) => {
+        // the box hugs its command (the text, the copy button and their padding), whatever the command's length
         const b = el.parentElement.getBoundingClientRect(), row = el.closest("[data-testid=start-step]").getBoundingClientRect();
-        return b.width < row.width / 2;
+        return b.width <= el.scrollWidth + 60 && b.width < row.width - 60;
       });
       ck("a command's box is as wide as the command, not the row", box);
       const r = await page.request.post(`${BASE}/api/crew/machine`, { data: { machine: "example-laptop", version: "1.2.3" } });
       ck("the command line reports the machine", r.status() < 300, String(r.status()));
-      await page.locator("[data-testid=start-step][data-key=login][data-done=true]").waitFor({ timeout: 20000 }).catch(() => {});
-      ck("install and sign in tick by themselves, with no reload", (await page.locator("[data-testid=start-step][data-key=install]").getAttribute("data-done")) === "true"
-         && (await page.locator("[data-testid=start-step][data-key=login]").getAttribute("data-done")) === "true");
-      ck("a done step keeps its command, to run again on another machine",
-        (await page.locator("[data-testid=start-step][data-key=login]").getByTestId("start-copy").count()) === 1);
+      await page.waitForFunction(() => document.querySelector("[data-testid=crew-machine-state]")?.textContent === "example-laptop", null, { timeout: 20000 }).catch(() => {});
       ck("the crew panel names the machine", (await text(page.getByTestId("crew-machine-state"))) === "example-laptop");
       ck("no sideways scroll", (await overflow(page)) <= 0);
       await checkWords(page, ck, "terminal step");
