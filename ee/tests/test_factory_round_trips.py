@@ -148,9 +148,11 @@ GROWS: dict = {}
 # tickets; Home reads no project row (TR-1831).
 # The Tickets board and its List, of every project and of one (TR-1850), read the page's rows and
 # what they depend on in one statement, never every ticket; the Reviews page reads the pull requests
-# in review with their tickets (TR-1849).
+# in review with their tickets (TR-1849). The Report, of the whole factory and of the caller's own
+# projects, reads the weekly rows, merges and decisions of its range, and only its merges' tickets (TR-1867).
 SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine",
-                 "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project"}
+                 "report", "report_plain", "tickets", "tickets_list", "project_tickets", "project_tickets_list",
+                 "reviews", "reviews_project"}
 
 # The Crew page's reads of session_stations (TR-1856), measured with EXPLAIN ANALYZE (ee/tests/pg_rows.py):
 # the crew lines and the Rules tab read none of its rows ("none"); an opened crew reads one row per station
@@ -320,8 +322,9 @@ BUDGET: dict = {
     "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
     "report_plain": (14, 18),
-    # TR-1845: "mine" reads the project members instead of every ticket of the cell, and the
-    # report then reads its own projects' tickets (12 before, served from that walk)
+    # TR-1845: "mine" reads the project members instead of every ticket of the cell (12 before,
+    # served from that walk); of tickets the report reads only its merges' (TR-1867); TR-1679 adds
+    # the two statements of "report" above
     "report_mine": (15, 19),
     "factory_integrations": (4, 4),
     "crew_context_asks": (4, 4),
