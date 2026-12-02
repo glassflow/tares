@@ -4077,7 +4077,10 @@ def register(app, h: Deps) -> SimpleNamespace:
     def report_read(request: Request, scope: str = "factory", to: str | None = None,
                     from_: str | None = Query(None, alias="from")):
         """The Report page in one read, from the weekly figures: {range, scope, cannot_see,
-        sections}. `from` and `to` are days (year-month-day) widened to whole ISO weeks in UTC;
+        pr_facts, sections}. The pull request figures of Delivered and `pr_facts` (when the pull
+        requests were last read from GitHub, and the repositories the cell cannot read) come from
+        what the cell has kept: a page load asks GitHub for nothing.
+        `from` and `to` are days (year-month-day) widened to whole ISO weeks in UTC;
         with neither it is the last 8 weeks. `scope` is factory (default), mine (Home's rule),
         team:<person id> (what that person leads) or project:<id>. Every scope counts only the
         projects the caller can read, so a private one is not in it and, asked for by name, is

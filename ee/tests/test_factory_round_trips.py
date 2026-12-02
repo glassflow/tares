@@ -306,8 +306,11 @@ BUDGET: dict = {
     "tickets": (10, 10),
     "tickets_list": (10, 10),
     "reviews": (10, 10),
-    # TR-1675: with a model set, the report reads its kept weekly paragraph (one more of each)
-    "report": (13, 17),
+    # TR-1679: two more statements, the pull request figures of the scope (the rows of the range, one
+    # statement, each part served by an index) and the per-repository reads the pass keeps (a row per
+    # project and repository). TR-1675: with a model set, the report reads its kept weekly paragraph
+    # (one more of each)
+    "report": (15, 19),
     # TR-1856: the Crew tab reads the crews and people, never the stations; one crew opened reads its
     # stations' newest sessions by index; the Rules tab reads the open proposals. TR-1858: no standup line,
     # so no ticket history, tickets, milestones, hand-overs or desk (14 before). TR-1857: the plan is the person's
@@ -363,12 +366,12 @@ BUDGET: dict = {
     "slack_signing_secret": (2, 2),
     "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
-    "report_plain": (13, 17),
+    "report_plain": (15, 19),
     # TR-1845: "mine" reads the project members instead of every ticket of the cell (12 before,
     # served from that walk); of tickets the report reads only its merges' (TR-1867). TR-1675 adds
-    # the one kept-paragraph read to each Report route.
-    "report_mine": (14, 18),
-    "report_rewrite": (13, 17),
+    # the one kept-paragraph read to each Report route; TR-1679 adds the two statements of "report" above.
+    "report_mine": (16, 20),
+    "report_rewrite": (15, 19),
     "factory_integrations": (4, 4),
     "crew_context_asks": (4, 4),
     "crew_settings": (2, 2),

@@ -107,9 +107,10 @@ _SQLITE = {**_TODAY, "home": 30, "projects": 15, "project": 40, "ticket": 44, "r
 # TR-1857: the Crew tab reads the person's one saved plan reading and their crews' hourly totals, no
 # search of the session meters and no join to the stations or project links (19 and 10 before).
 # TR-1867: the Report, on a cell that has every kind of figure it shows (reviews, merge records, a
-# merged queue row with no record, desk questions, decisions).
-BUDGET = {"sqlite": {**_SQLITE, "setup": 23, "setup_progress": 21, "crew": 13, "report": 25},
-          "postgres": {**_TODAY, "setup": 12, "setup_progress": 11, "crew": 7, "report": 13}}
+# merged queue row with no record, desk questions, decisions). TR-1679: two statements more, the
+# pull request figures and the reads the facts pass keeps.
+BUDGET = {"sqlite": {**_SQLITE, "setup": 23, "setup_progress": 21, "crew": 13, "report": 27},
+          "postgres": {**_TODAY, "setup": 12, "setup_progress": 11, "crew": 7, "report": 14}}
 
 FLOOR = 0.9   # a count under this share of its budget means BUDGET is stale: the PR that saved the queries lowers it
 

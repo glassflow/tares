@@ -9,8 +9,9 @@
  * headings, the "cannot see" line and the "API-equivalent" label; each range and each kind of scope
  * changing the address and the figures; Merges' ledger, weekly counts by level, current levels, CSV
  * download and empty state; a copied address opening the same view; two dates; a range with
- * no merged ticket; Delivered's four tiles, their change on the weeks before, the lines under them and
- * the two weekly charts, also with reviews and no merge and with nothing delivered; Time's stage table,
+ * no merged ticket; Delivered's six tiles, their change on the weeks before, the lines under them and
+ * the two weekly charts, also with reviews and no merge and with nothing delivered; when the pull
+ * request facts were last read and the repos the cell cannot read (TR-1679); Time's stage table,
  * its two weekly charts, the start-to-merge histogram and "stuck now" with its links to the question
  * (inside "Waiting for others" on the project page) and to the ticket, also empty; Review's two tiles
  * and two weekly charts, its findings table sorted by each column, its projects with the weeks before,
@@ -53,6 +54,10 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 const waited = (n) => `Waiting on a person: ${n}% of stage time.`;
 const CANNOT_SEE = "What this report cannot see: Work done outside Tares. Pushes that skipped the merge queue. "
   + "Your bill: cost is API-equivalent (list prices), not what a subscription charges.";
+// after that line, what the page says about the pull request reads (TR-1679)
+const lastRead = (at) => `PR facts were last read ${at}.`;
+const NOT_READ = "PR facts have not been read yet.";
+const cannotRead = (repo) => `The cell cannot read ${repo}, so those PR figures may be missing or old.`;
 
 let pass = 0, fail = 0;
 const ck = (label, cond, detail = "") => {
@@ -88,7 +93,8 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
   const dist = process.env.TARES_UI_DIST || path.join(UI_DIR, "dist");
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "tares-report-e2e-"));
   const base = { PYTHONPATH: REPO, TARES_HOME: home, TARES_PORT: String(PORT), TARES_MCP_PORT: String(PORT + 1),
-                 TARES_UI_DIST: dist, TARES_OTLP_GRPC_PORT: "off", TARES_EDITION: "factory" };
+                 TARES_UI_DIST: dist, TARES_OTLP_GRPC_PORT: "off", TARES_EDITION: "factory",
+                 TARES_PR_SYNC_SECONDS: "off" };     // the seed holds the pull request facts: nothing asks GitHub
   const ids = JSON.parse(execFileSync(python, [path.join(__dirname, "seed-factory-report.py"), home, String(PORT),
     String(PORT + 1), dist, tares], { cwd: REPO, encoding: "utf8", env: cleanEnv(base) }).trim().split("\n").pop());
   ck("seeded 3 projects and 2 leads", ["project-a", "project-b", "project-c", "Ada", "Bo"].every((k) => ids[k]), JSON.stringify(ids));
@@ -174,8 +180,16 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       const first = plus(ids.monday, -49);
       await says(page, "frame: the summary counts the merged tickets and says which weeks",
                  `9 tickets merged. ${waited(14)} ${said(first)} to ${said(plus(ids.monday, 6))}, in weeks that start on Monday (UTC). This week is not over yet.`);
-      ck("frame: what the report cannot see, in full", (await text(page, "report-cannot-see")) === CANNOT_SEE,
+      ck("frame: what the report cannot see, in full, then the last read and the repo the cell cannot read",
+         (await text(page, "report-cannot-see")) === `${CANNOT_SEE} ${lastRead(ids.pr_read)} ${cannotRead(ids.vault)}`,
          await text(page, "report-cannot-see"));
+      const stamp = page.getByTestId("report-pr-reads").locator("time");
+      ck("frame: the last read is a UTC stamp with how long ago in its tooltip",
+         (await stamp.count()) === 1 && (await stamp.innerText()).trim() === ids.pr_read
+         && /^(just now|\d+\w* ago)$/.test((await stamp.getAttribute("title")) || ""),
+         `${await stamp.count()} ${await stamp.getAttribute("title").catch(() => "")}`);
+      ck("frame: the repo's name is marked as a person's words",
+         (await page.getByTestId("report-pr-reads").locator("[data-user-text]").allInnerTexts()).join() === ids.vault);
       ck("frame: eight section headings in order", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("frame: no empty line while tickets were merged", (await count(page, "report-empty")) === 0);
       ck("frame: every section is built",
@@ -305,8 +319,10 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
            const first = document.querySelector('[data-testid^="report-section-"]');
            return !!(line && first && line.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING);
          }), (await sections(page)).join("|"));
-      ck("empty: the dates and what it cannot see stay", (await text(page, "report-summary")).includes("in weeks that start on Monday (UTC).")
-         && (await text(page, "report-cannot-see")) === CANNOT_SEE);
+      ck("empty: the dates and what it cannot see stay, and a scope never read says so",
+         (await text(page, "report-summary")).includes("in weeks that start on Monday (UTC).")
+         && (await text(page, "report-cannot-see")) === `${CANNOT_SEE} ${NOT_READ} ${cannotRead(ids.vault)}`,
+         await text(page, "report-cannot-see"));
       await checkWords(page, ck, "empty @1440");
       await shot(page, "empty-1440");
       await ctx.close();
@@ -640,10 +656,11 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       }
     }
 
-    // ---- Delivered: the four tiles and the two charts
+    // ---- Delivered: the six tiles and the two charts
     {
       const { ctx, page, asked } = await fresh(1440);
-      const TILES = ["merged", "milestones", "projects", "start-to-merge"];
+      const TILES = ["merged", "prs-merged", "prs-open", "milestones", "projects", "start-to-merge"];
+      const NOW = "Open now, whatever the range";
       /** Each tile's lines as read: the label (shown in capitals), the value, then what is under it;
        * nothing for a tile that is not there. */
       const lines = async (id) =>
@@ -664,26 +681,36 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       };
       await view("/report");
       await is("delivered: 8 weeks, with nothing in the 8 weeks before",
-        ["MERGED", "9", "No figures for the 8 weeks before", "67% passed first review, of 3 tickets first reviewed"],
+        ["TICKETS MERGED", "9", "No figures for the 8 weeks before", "67% passed first review, of 3 tickets first reviewed"],
+        ["PRS MERGED", "4", "No figures for the 8 weeks before"],
+        ["PRS OPEN", "1", NOW],
         ["MILESTONES ACCEPTED", "3", "No figures for the 8 weeks before"],
         ["PROJECTS WITH A MERGE", "2", "No figures for the 8 weeks before"],
         ["START TO MERGE, P50", "1 hour 30 minutes", "p90 10 hours 36 minutes", "from 8 of 9 merged tickets",
          "No figures for the 8 weeks before", "1.3 review rounds per ticket reviewed"]);
-      ck("delivered: a change line on each of the four tiles and nowhere else",
-         (await page.getByTestId("report-section-delivered").locator("[data-change]").count()) === 4
-         && (await page.locator("[data-change]").count()) === 4);
-      ck("delivered: the four tiles sit in one row", new Set(await Promise.all(TILES.map(async (id) =>
-        Math.round((await page.getByTestId(`delivered-${id}`).boundingBox()).y)))).size === 1);
-      ck("delivered: merged per week, 0 in a week without a merge",
-         (await weekly("merged")).join("|") === "0|4|0|0|0|2|3|0" && (await marks("merged", "[data-bar]")) === 3,
-         `${await weekly("merged")} ${await marks("merged", "[data-bar]")}`);
+      ck("delivered: a change line on each tile but the open pull requests, and nowhere else",
+         (await page.getByTestId("report-section-delivered").locator("[data-change]").count()) === 5
+         && (await page.locator("[data-change]").count()) === 5
+         && (await page.getByTestId("delivered-prs-open").locator("[data-change]").count()) === 0);
+      const tops = await Promise.all(TILES.map(async (id) =>
+        Math.round((await page.getByTestId(`delivered-${id}`).boundingBox()).y)));
+      ck("delivered: the six tiles sit three to a row",
+         tops[0] === tops[1] && tops[1] === tops[2] && tops[3] === tops[4] && tops[4] === tops[5] && tops[3] > tops[0],
+         tops.join());
+      const series = await page.getByTestId("delivered-merged-weeks").locator("tr[data-series]")
+        .evaluateAll((trs) => trs.map((tr) => tr.dataset.series));
+      ck("delivered: tickets merged, pull requests merged and opened per week, 0 in a week without one",
+         series.join("|") === "Tickets merged|PRs merged|PRs opened"
+         && (await weekly("merged")).join("|") === ["0|4|0|0|0|2|3|0", "0|1|0|0|0|1|2|0", "0|1|0|0|1|1|2|0"].join("|")
+         && (await marks("merged", "[data-bar]")) === 10,
+         `${series} ${await weekly("merged")} ${await marks("merged", "[data-bar]")}`);
       ck("delivered: start to merge per week, no point in a week without a merge",
          (await weekly("p50")).join("|") === "-|1 hour|-|-|-|1 day 2 hours|3 hours|-" && (await marks("p50", "[data-dot]")) === 3,
          `${await weekly("p50")} ${await marks("p50", "[data-dot]")}`);
       const charts = await page.getByTestId("report-section-delivered").locator("[data-week-chart]")
         .evaluateAll((els) => els.map((e) => `${e.dataset.weekChart}:${e.querySelector("figcaption").textContent}`));
       ck("delivered: bars for merged, a line for start to merge",
-         charts.join("|") === "bars:Merged per week|lines:Start to merge, p50 per week", charts.join("|"));
+         charts.join("|") === "bars:Merged and opened per week|lines:Start to merge, p50 per week", charts.join("|"));
       ck("delivered: the running week's column says so far in both charts",
          (await page.getByTestId("report-section-delivered").locator(`th[data-week="${ids.monday}"]`).filter({ hasText: "so far" }).count()) === 2);
       ck("delivered: the whole page still comes from one read", asked.length === 1, `${asked.length} reads`);
@@ -691,7 +718,9 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
 
       await view("/report?range=4w");
       await is("delivered: 4 weeks against the 4 weeks before",
-        ["MERGED", "5", "+1 on the 4 weeks before", "67% passed first review, of 3 tickets first reviewed"],
+        ["TICKETS MERGED", "5", "+1 on the 4 weeks before", "67% passed first review, of 3 tickets first reviewed"],
+        ["PRS MERGED", "3", "+2 on the 4 weeks before"],
+        ["PRS OPEN", "1", NOW],
         ["MILESTONES ACCEPTED", "1", "-1 on the 4 weeks before"],
         ["PROJECTS WITH A MERGE", "2", "+1 on the 4 weeks before"],
         ["START TO MERGE, P50", "3 hours 30 minutes", "p90 19 hours 24 minutes", "from 4 of 5 merged tickets",
@@ -705,15 +734,21 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
 
       await view(`/report?range=4w&scope=project:${ids["project-b"]}`);
       await is("delivered: one project's own figures, the same count, and one of each in the singular",
-        ["MERGED", "2", "-2 on the 4 weeks before", "100% passed first review, of 1 ticket first reviewed"],
+        ["TICKETS MERGED", "2", "-2 on the 4 weeks before", "100% passed first review, of 1 ticket first reviewed"],
+        ["PRS MERGED", "1", "Same as the 4 weeks before"],
+        ["PRS OPEN", "1", NOW],
         ["MILESTONES ACCEPTED", "0", "-1 on the 4 weeks before"],
         ["PROJECTS WITH A MERGE", "1", "Same as the 4 weeks before"],
         ["START TO MERGE, P50", "1 day 2 hours", "p90 1 day 2 hours", "from 1 of 2 merged tickets",
          "+1 day 1 hour on the 4 weeks before", "1 review round per ticket reviewed"]);
 
       await view(`/report?range=4w&scope=project:${ids["project-a"]}`);
+      const reads = (await count(page, "report-pr-reads")) ? await text(page, "report-pr-reads") : "(nothing about reads)";
+      ck("delivered: a project whose repo is read says only when", reads === lastRead(ids.pr_read), reads);
       await is("delivered: every ticket with a start, and earlier weeks with no merge",
-        ["MERGED", "3", "+3 on the 4 weeks before", "50% passed first review, of 2 tickets first reviewed"],
+        ["TICKETS MERGED", "3", "+3 on the 4 weeks before", "50% passed first review, of 2 tickets first reviewed"],
+        ["PRS MERGED", "2", "+2 on the 4 weeks before"],
+        ["PRS OPEN", "0", NOW],
         ["MILESTONES ACCEPTED", "1", "Same as the 4 weeks before"],
         ["PROJECTS WITH A MERGE", "1", "+1 on the 4 weeks before"],
         ["START TO MERGE, P50", "3 hours", "p90 3 hours 48 minutes", "No figures for the 4 weeks before",
@@ -727,12 +762,14 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
 
       await view(days(30));
       await is("delivered: reviews and no merge read 0 and no value",
-        ["MERGED", "0", "No figures for the week before", "0% passed first review, of 1 ticket first reviewed"],
+        ["TICKETS MERGED", "0", "No figures for the week before", "0% passed first review, of 1 ticket first reviewed"],
+        ["PRS MERGED", "0", "No figures for the week before"],
+        ["PRS OPEN", "1", NOW],
         ["MILESTONES ACCEPTED", "0", "No figures for the week before"],
         ["PROJECTS WITH A MERGE", "0", "No figures for the week before"],
         ["START TO MERGE, P50", "no value", "No figures for the week before", "1 review round per ticket reviewed"]);
       ck("delivered: and the charts hold a 0 and no point",
-         (await weekly("merged")).join("|") === "0" && (await marks("merged", "[data-bar]")) === 0
+         (await weekly("merged")).join("|") === "0|0|0" && (await marks("merged", "[data-bar]")) === 0
          && (await marks("p50", "[data-dot]")) === 0);
       await checkWords(page, ck, "delivered with no merge @1440");
       await shot(page, "delivered-no-merge-1440");
@@ -745,12 +782,14 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
 
       await view(`/report?range=dates&from=${plus(ids.monday, -7 * 4)}&to=${plus(ids.monday, -7 * 3 + 6)}`);
       await is("delivered: nothing in these weeks after merges in the weeks before reads as the drop",
-        ["MERGED", "0", "-4 on the 2 weeks before"],
+        ["TICKETS MERGED", "0", "-4 on the 2 weeks before"],
+        ["PRS MERGED", "0", "-1 on the 2 weeks before"],
+        ["PRS OPEN", "1", NOW],
         ["MILESTONES ACCEPTED", "0", "-2 on the 2 weeks before"],
         ["PROJECTS WITH A MERGE", "0", "-1 on the 2 weeks before"],
         ["START TO MERGE, P50", "no value"]);
       ck("delivered: and the drop keeps its charts, with no sentence",
-         (await count(page, "delivered-empty")) === 0 && (await weekly("merged")).join("|") === "0|0"
+         (await count(page, "delivered-empty")) === 0 && (await weekly("merged")).join("|") === "0|0|0|0|0|1"
          && (await marks("p50", "[data-dot]")) === 0, await text(page, "report-section-delivered"));
       await checkWords(page, ck, "delivered after a drop to nothing @1440");
       await shot(page, "delivered-drop-1440");
@@ -760,7 +799,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       await page.route(reading, async (r) => {
         const res = await r.fetch();
         const body = await res.json();
-        body.sections.delivered.previous = { merged: 0, milestones_accepted: 0, projects_merged: 0,
+        body.sections.delivered.previous = { merged: 0, prs_merged: 0, milestones_accepted: 0, projects_merged: 0,
           start_to_merge: { p50: null, p90: null, tickets: 0 }, first_pass: { passed: 0, reviewed: 0 }, rounds_per_ticket: null };
         await r.fulfill({ response: res, json: body });
       });
@@ -774,13 +813,15 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
         const res = await r.fetch();
         const body = await res.json();
         body.sections.delivered.milestones_accepted = 1;
-        body.sections.delivered.previous = { merged: 0, milestones_accepted: 0, projects_merged: 0,
+        body.sections.delivered.previous = { merged: 0, prs_merged: 0, milestones_accepted: 0, projects_merged: 0,
           start_to_merge: { p50: null, p90: null, tickets: 0 }, first_pass: { passed: 0, reviewed: 0 }, rounds_per_ticket: null };
         await r.fulfill({ response: res, json: body });
       });
       await view(`/report?scope=team:${ids.Bo}`);
       await is("delivered: an accepted milestone and nothing else shows the figures",
-        ["MERGED", "0", "Same as the 8 weeks before"],
+        ["TICKETS MERGED", "0", "Same as the 8 weeks before"],
+        ["PRS MERGED", "0", "Same as the 8 weeks before"],
+        ["PRS OPEN", "0", NOW],
         ["MILESTONES ACCEPTED", "1", "+1 on the 8 weeks before"],
         ["PROJECTS WITH A MERGE", "0", "Same as the 8 weeks before"],
         ["START TO MERGE, P50", "no value", "No figures for the 8 weeks before"]);
@@ -788,6 +829,39 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          (await count(page, "delivered-empty")) === 0
          && (await page.getByTestId("report-section-delivered").locator("[data-week-chart]").count()) === 2,
          await text(page, "report-section-delivered"));
+      await page.unroute(reading);
+      // a pull request alone is something to show: merged, open now, opened in a week, or merged before
+      const nothingBefore = { merged: 0, prs_merged: 0, milestones_accepted: 0, projects_merged: 0,
+        start_to_merge: { p50: null, p90: null, tickets: 0 }, first_pass: { passed: 0, reviewed: 0 }, rounds_per_ticket: null };
+      for (const [label, alter] of [
+        ["delivered: a merged pull request and nothing else shows the figures", (d) => { d.prs_merged = 1; }],
+        ["delivered: an open pull request and nothing else shows the figures", (d) => { d.prs_open = 1; }],
+        ["delivered: an opened pull request and nothing else shows the figures", (d) => { d.weeks[2].prs_opened = 1; }],
+        ["delivered: a pull request merged only in the weeks before reads as the drop",
+         (d) => { d.previous = { ...nothingBefore, prs_merged: 1 }; }],
+      ]) {
+        await page.route(reading, async (r) => {
+          const res = await r.fetch();
+          const body = await res.json();
+          alter(body.sections.delivered);
+          await r.fulfill({ response: res, json: body });
+        });
+        await view(`/report?scope=team:${ids.Bo}`);
+        ck(label, (await count(page, "delivered-empty")) === 0 && (await count(page, "delivered-prs-merged")) === 1,
+           await text(page, "report-section-delivered"));
+        await page.unroute(reading);
+      }
+      // a scope with no pull request has nothing to say about reads; the seed has one in every team
+      await page.route(reading, async (r) => {
+        const res = await r.fetch();
+        const body = await res.json();
+        body.pr_facts = null;
+        await r.fulfill({ response: res, json: body });
+      });
+      await view("/report");
+      ck("delivered: with no pull request in scope the page says nothing about reads",
+         (await count(page, "report-pr-reads")) === 0 && (await text(page, "report-cannot-see")) === CANNOT_SEE,
+         await text(page, "report-cannot-see"));
       await page.unroute(reading);
       for (const [label, alter, want] of [
         ["delivered: a shorter start to merge reads as a minus", (d) => { d.previous.start_to_merge.p50 = 30.5; },
@@ -1521,9 +1595,11 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       await says(page, "390: the page reads", "5 tickets merged.");
       ck("390: eight section headings", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("390: no horizontal scroll", (await overflow(page)) <= 0 && await inside(page), `${await overflow(page)}px over`);
-      const at = await Promise.all(["merged", "milestones", "projects", "start-to-merge"].map((id) => page.getByTestId(`delivered-${id}`).boundingBox()));
+      const at = await Promise.all(["merged", "prs-merged", "prs-open", "milestones", "projects", "start-to-merge"]
+        .map((id) => page.getByTestId(`delivered-${id}`).boundingBox()));
       ck("390: the tiles sit two to a row",
-         at[0].y === at[1].y && at[2].y === at[3].y && at[2].y > at[0].y && at[0].x === at[2].x, JSON.stringify(at));
+         at[0].y === at[1].y && at[2].y === at[3].y && at[4].y === at[5].y && at[2].y > at[0].y && at[4].y > at[2].y
+         && at[0].x === at[2].x && at[2].x === at[4].x, JSON.stringify(at));
       await page.goto(`${BASE}/report`, { waitUntil: "networkidle" });
       await page.getByTestId("delivered-p50-weeks").waitFor();
       ck("390: 8 weeks of charts scroll inside their own box, not the page",
@@ -1679,7 +1755,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
            !!repeats && repeats.head === "table-header-group" && repeats.inside === "avoid" && repeats.report === "table"
            && repeats.first && repeats.tall > 0 && repeats.tall < 100, JSON.stringify(repeats));
         ck("print: what the report cannot see is printed, in full",
-           await page.getByTestId("report-cannot-see").isVisible() && (await text(page, "report-cannot-see")) === CANNOT_SEE);
+           await page.getByTestId("report-cannot-see").isVisible() && (await text(page, "report-cannot-see")).startsWith(CANNOT_SEE));
         ck("print: the API-equivalent cost label is printed",
            await page.getByTestId("cost-label").isVisible() && (await text(page, "cost-label")).startsWith("API-equivalent cost:"));
         const sorts = await page.locator("[data-sort]").evaluateAll((els) => els.map((e) => ({

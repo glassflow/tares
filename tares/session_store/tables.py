@@ -438,9 +438,48 @@ pull_requests = Table(
     Column("read_at", UTCDateTime),
     Column("read_error", Text),
     Column("in_review_since", UTCDateTime),
+    # written by the facts pass alone (pr_facts.py, TR-1679): the commit a merged pull request left on
+    # its base, when the pass last read or tried it, why that try failed (NULL when it worked), and
+    # whether pull_request_files holds every file of it (NULL: never read; false: GitHub holds more)
+    Column("merge_commit", Text),
+    Column("facts_at", UTCDateTime),
+    Column("facts_error", Text),
+    Column("files_complete", Boolean),
 )
 Index("pull_requests_project_state", pull_requests.c.project, pull_requests.c.state)
 Index("pull_requests_ticket", pull_requests.c.ticket)
+# the Report reads a project's pull requests by when they merged, were opened or are open now
+# (report.pr_figures), and the facts pass orders what is due by when it was last read (TR-1679)
+Index("pull_requests_project_merged", pull_requests.c.project, pull_requests.c.merged_at)
+Index("pull_requests_project_created", pull_requests.c.project, pull_requests.c.created_at)
+Index("pull_requests_facts_at", pull_requests.c.facts_at)
+
+# The files of a pull request as GitHub counted them (TR-1679): a path with the lines it added and
+# removed, and `change` (added, deleted, modified, renamed, copied, changed). Keyed like
+# pull_requests, and replaced whole by each read.
+pull_request_files = Table(
+    "pull_request_files", metadata,
+    Column("repo", Text, primary_key=True),
+    Column("number", BigInteger, primary_key=True),
+    Column("path", Text, primary_key=True),
+    Column("additions", BigInteger),
+    Column("deletions", BigInteger),
+    Column("change", Text),
+)
+
+# What the facts pass last did to each repository of a project (TR-1679), kept by the pass as it reads,
+# so the Report says when facts were last read and which repositories the cell cannot read from a
+# handful of rows, never from the pull request table: `read_at` the last read that worked,
+# `refused_at` the last time GitHub refused the repository (the cell cannot read it), `repo_name`
+# as GitHub names it.
+pull_request_reads = Table(
+    "pull_request_reads", metadata,
+    Column("project", Text, primary_key=True),
+    Column("repo", Text, primary_key=True),
+    Column("repo_name", Text),
+    Column("read_at", UTCDateTime),
+    Column("refused_at", UTCDateTime),
+)
 
 # The instance's settings (store.py get_setting / set_setting), the first table moved into the
 # session store (TR-1480). `value` is the text the caller stored (often JSON it parses itself).
@@ -785,6 +824,7 @@ reviews = Table(
     Column("person_id", Text),
 )
 Index("reviews_project_ticket_round", reviews.c.project, reviews.c.ticket, reviews.c.round)
+Index("reviews_reviewed_at", reviews.c.reviewed_at)       # the facts pass reads the new rounds
 
 review_findings = Table(
     "review_findings", metadata,
@@ -1173,6 +1213,7 @@ merge_queue = Table(
 )
 Index("idx_merge_queue_repo", merge_queue.c.repo, merge_queue.c.base)
 Index("merge_queue_project_uid_state", merge_queue.c.project_uid, merge_queue.c.state)
+Index("merge_queue_updated_at", merge_queue.c.updated_at)  # the facts pass reads the changed rows
 
 # How a project's pull requests are merged: squash, merge or rebase. No row means squash.
 project_merge_method = Table(

@@ -29,7 +29,7 @@ const chartCell = (chart: string, series: string) => (week: string) => {
 
 const TARGETS: Record<ParagraphFigure, Target> = {
   merged: {
-    cell: chartCell("delivered-merged-weeks", "Merged"),
+    cell: chartCell("delivered-merged-weeks", "Tickets merged"),
     rest: ["delivered-merged-weeks", "delivered-merged", "delivered-empty", "report-section-delivered"],
   },
   start_to_merge: {

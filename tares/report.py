@@ -53,7 +53,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from itertools import groupby
 from typing import Callable
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, case, delete, func, select, union
 
 from . import budget as budget_mod
 from . import factory as factory_mod
@@ -62,7 +62,7 @@ from . import report_cost
 from . import report_health
 from .claude_usage_store import TICKET_ROLES
 from .envelope import now_utc
-from .session_store.tables import report_weeks
+from .session_store.tables import pull_request_reads, pull_requests, report_weeks
 
 EVERY = 5 * 60.0          # seconds between passes
 FIRST_AFTER = 30.0        # after a start, so startup work goes first
@@ -827,6 +827,75 @@ def delivered(rows: list[dict], weeks: list[date], before: list[dict] | tuple = 
     }
 
 
+def pr_figures(store, ids: list[str], weeks: list[date], section: dict) -> dict | None:
+    """Add the pull requests of the projects `ids` to the Delivered `section` (TR-1679), from the
+    pull request table, which the facts pass keeps (pr_facts.py): those merged in the range and in
+    as many weeks before it, those open now, and those merged and opened week by week. The one
+    grouped statement reads only those rows (open and seen now, merged in the weeks from the first
+    compared one to the range's end, or opened in the range), never every pull request the projects
+    have had. What the page says about the reads, when facts were last read (`read_at`, null before
+    the first read) and the repositories the cell cannot read (`unreadable`: GitHub refused one
+    after the last read that worked), comes from `pull_request_reads`, a few rows per project that
+    the pass keeps. None with nothing to say of these projects."""
+    p, r = pull_requests, pull_request_reads
+
+    def in_weeks(column, first: date, after: date):
+        return and_(column >= datetime.combine(first, time(), timezone.utc),
+                    column < datetime.combine(after, time(), timezone.utc))
+
+    def count(*when):
+        return func.sum(case((and_(*when), 1), else_=0))
+
+    week = timedelta(weeks=1)
+    end = weeks[-1] + week
+    first_merged = weeks[0] - len(weeks) * week
+    # bounded in SQL: three ranges of the projects' rows, each served by an index, which UNION
+    # makes one set (a pull request in two of them counts once); the figures are taken from it
+    arms = [select(p.c.repo, p.c.number, p.c.state, p.c.state_seen, p.c.merged_at, p.c.created_at)
+            .where(p.c.project.in_(ids), where)
+            for where in (and_(p.c.state == "open", p.c.state_seen.is_(True)),
+                          in_weeks(p.c.merged_at, first_merged, end),
+                          in_weeks(p.c.created_at, weeks[0], end))]
+    u = union(*arms).subquery()
+    columns = [count(u.c.state == "open", u.c.state_seen.is_(True)).label("open"),
+               count(in_weeks(u.c.merged_at, first_merged, weeks[0])).label("before")]
+    for i, w in enumerate(weeks):
+        columns += [count(in_weeks(u.c.merged_at, w, w + week)).label(f"merged{i}"),
+                    count(in_weeks(u.c.created_at, w, w + week)).label(f"opened{i}")]
+    row, reads = {}, []
+    if ids:
+        with store.sessions_db.read() as conn:
+            row = dict(conn.execute(select(*columns)).mappings().one())
+            reads = conn.execute(select(r.c.repo, r.c.repo_name, r.c.read_at, r.c.refused_at)
+                                 .where(r.c.project.in_(ids)).order_by(r.c.repo)).all()
+
+    def total(column: str) -> int:
+        return int(row.get(column) or 0)
+
+    for i, its in enumerate(section["weeks"]):
+        its.update(prs_merged=total(f"merged{i}"), prs_opened=total(f"opened{i}"))
+    section.update(prs_merged=sum(w["prs_merged"] for w in section["weeks"]), prs_open=total("open"))
+    before = total("before")
+    if before and not section["previous"]:      # merges alone are figures of the weeks before
+        section["previous"] = _delivered_figures([])
+    if section["previous"]:
+        section["previous"]["prs_merged"] = before
+    figures = (total("open"), before, *(total(f"{c}{i}") for i in range(len(weeks)) for c in ("merged", "opened")))
+    if not reads and not any(figures):
+        return None
+    good = {x.read_at for x in reads if x.read_at}
+    # a repository two projects share is told once, as the later of its two readings says
+    seen: dict[str, tuple] = {}
+    for x in reads:
+        old = seen.get(x.repo)
+        seen[x.repo] = (x.repo_name or x.repo,
+                        max((t for t in (x.read_at, old and old[1]) if t), default=None),
+                        max((t for t in (x.refused_at, old and old[2]) if t), default=None))
+    return {"read_at": max(good).isoformat() if good else None,
+            "unreadable": [name for name, read, refused in seen.values()
+                           if refused and (not read or refused > read)]}
+
+
 def _finding_split(rows: list[dict]) -> list[dict]:
     """The findings first raised in the weekly rows `rows`, by kind and severity as they stand
     today, fixed and still open, most open first. The kinds FINDING_KINDS does not name are one
@@ -1277,6 +1346,7 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         min(_day(to), today) if to else today)
     sections["merges"] = merges(store, visible, ids, weeks)
     sections["architecture"] = architecture(store, visible, ids, weeks, read, finished)
+    facts = pr_figures(store, ids, weeks, sections["delivered"])
     if paragraph:
         sections["paragraph"] = paragraph(
             scope, ids, rest, read, finished, _stuck_now(store, visible, ids, None)
@@ -1290,6 +1360,7 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         "scope": {"value": scope, "name": name, "count": len(ids), "teams": teams,
                   "projects": [{"id": p["id"], "name": p["name"]} for p in factory_projects]},
         "cannot_see": list(CANNOT_SEE),
+        "pr_facts": facts,
         "sections": sections,
     }
 
