@@ -1,5 +1,6 @@
 # Tests CI runs, one per line, in sorted order. Add your test's name on its own line in its sorted place. On a merge conflict keep both sides.
 test_answers
+test_api_key_expiry
 test_api_keys
 test_areas_single
 test_auth

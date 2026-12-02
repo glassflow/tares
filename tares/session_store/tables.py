@@ -469,7 +469,7 @@ people = Table(
 
 # The cell's scoped credentials (store.py insert_api_key and the rest, TR-1608): only the SHA-256
 # of the secret is kept. `scopes` is a JSON list; `project` makes a project key and `person_id` binds
-# the key to a person.
+# the key to a person; `expires_at` is when it stops working (NULL for never).
 api_keys = Table(
     "api_keys", metadata,
     Column("id", Text, primary_key=True),
@@ -482,6 +482,7 @@ api_keys = Table(
     Column("revoked_at", UTCDateTime),
     Column("project", Text),
     Column("person_id", Text),
+    Column("expires_at", UTCDateTime),   # NULL: the key never expires
 )
 Index("api_keys_hash", api_keys.c.hash, unique=True)
 
