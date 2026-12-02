@@ -94,11 +94,12 @@ NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 # its rows of the pull request table, one statement more. TR-1835: the waiting list reads only what
 # waits (grants, spec questions, the desk with its crew).
 # TR-1857: Home reads neither the Claude plan nor the 7-day usage by project (18 and 36 before).
+# TR-1684 adds the one read of the budgeted projects (29 on SQLite before).
 _TODAY = {"home": 15, "projects": 8, "project": 20, "ticket": 23, "raw_tickets": 6, "raw_ticket": 13}
 # The Projects list with 12 finished projects added to the cell: the same statements as the same page
 # without them (TR-1831: every project's tickets are counted in one grouped statement).
 DONE_PROJECTS = 12
-_SQLITE = {**_TODAY, "home": 29, "projects": 15, "project": 40, "ticket": 44, "raw_tickets": 11,
+_SQLITE = {**_TODAY, "home": 30, "projects": 15, "project": 40, "ticket": 44, "raw_tickets": 11,
            "raw_ticket": 25}
 # Setup, its progress and Crew had no entry before TR-1634 and TR-1633; their counts are kept the
 # same way. TR-1856: the Crew tab reads the crews and people, not the stations (33 and 17 before).
