@@ -32,16 +32,30 @@
 What happens to a station after its start (is it alive, where is it in its turn, the next prompt, the stop)
 is tares.crew.codex_station (TR-1593).
 
-Unix only: the app-server listens on a Unix socket. On Windows a Codex station is refused before anything of
-it is written (refuse_windows, TR-1852): `crew up` asks first (up.codex_ready), then spawn, revive, restart and
-launch, and `start` last. psutil and the standard library.
+Windows (TR-1906). Python has no Unix sockets there, so the app-server listens on a port of 127.0.0.1 instead
+(`transport`): `--listen ws://127.0.0.1:PORT --ws-auth capability-token --ws-token-file FILE`, with a new random
+token in the station's own Codex folder at every start. Codex answers 401 to a connection without the token and
+403 to one with an Origin header (a web page), and the token is in no argument list, record or log. The record
+holds the port and the token file's path. `TARES_CODEX_TRANSPORT=ws` picks the port on macOS and Linux too, so the
+Windows way can run against a real Codex there. Also on Windows: npm's `codex.cmd` starts `codex.exe` through
+node, so the station starts that `codex.exe` itself (`native`); the app-server is started with no window, in a
+process group of its own; ending one ends what runs under it too (`stop`); its folder's `config.toml` turns on
+Codex's unelevated Windows sandbox, without which every command the sandbox would allow asks for approval; and
+the login link stays a symbolic link, which Windows makes only in Developer Mode or for an administrator (a hard
+link would part from the person's file at Codex's first renewal, which replaces the file). It is a preview, off
+until a real Windows run has passed (TR-1897): on Windows a Codex station is refused before anything of it is
+written (refuse_windows, TR-1852) unless TARES_CODEX_WINDOWS=1: `crew up` asks first (up.codex_ready), then spawn,
+revive, restart and launch, and `start` last. psutil and the standard library.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
+import platform as pyplatform
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -54,7 +68,7 @@ from pathlib import Path
 import psutil
 
 from . import state
-from .codex_wire import Wire, WireError
+from .codex_wire import LOOPBACK, Wire, WireError, ws_port
 from .errors import CrewError, GuardOffError, NeverComparedError
 from .paths import ME, CrewPaths, home_dir
 
@@ -66,12 +80,23 @@ VERSION_TIMEOUT = 30
 # The longest path a Unix socket takes, in bytes: the address holds 104 on macOS and 108 on Linux, with
 # the zero that ends it.
 SOCKET_MAX = 103 if sys.platform == "darwin" else 107
-# Codex runs on macOS and Linux only (TR-1789). What a start on Windows says, and what the doctor says there.
-WINDOWS_WHY = ("a crew on Codex does not run on Windows: a Codex station listens on a Unix socket, which Tares "
-               "does not set up on Windows yet")
-WINDOWS_FIX = (f"run the crew on macOS or Linux; on Windows a crew runs on Claude Code ({ME} runtime claude_code, "
-               "before its first crew up)")
+# A crew on Codex on Windows is a preview (TR-1906), off until a real Windows run has passed (TR-1897). What a
+# start on Windows says without the opt-in, and what the doctor says there.
+WINDOWS_ENV = "TARES_CODEX_WINDOWS"
+WINDOWS_WHY = ("a crew on Codex on Windows is a preview, off unless it is turned on: it has not yet been tested on a "
+               "real Windows machine")
+WINDOWS_FIX = (f"set the variable {WINDOWS_ENV} to 1 to try it; for a tested setup run the crew on macOS or Linux, "
+               f"or on Claude Code on Windows ({ME} runtime claude_code, before its first crew up)")
 WINDOWS_TEXT = f"{WINDOWS_WHY}. {WINDOWS_FIX[:1].upper()}{WINDOWS_FIX[1:]}."
+WINDOWS_PREVIEW = (f"a crew on Codex on Windows is a preview ({WINDOWS_ENV}=1): it has not yet been tested on a real "
+                   "Windows machine")
+
+# How a station's app-server is reached (TR-1906): its socket in the crew home, or, on Windows (Python has no Unix
+# sockets there) and wherever TRANSPORT_ENV is "ws", a port of 127.0.0.1 with Codex's capability token.
+SOCKET, PORT = "unix", "ws"
+TRANSPORT_ENV = "TARES_CODEX_TRANSPORT"
+TOKEN_NAME = "tares-ws-token"   # in the station's own Codex folder, new at every start
+PORT_TRIES = 3                  # ports tried when the app-server ends at once (another program took the one picked)
 
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?")
 
@@ -88,11 +113,24 @@ def on_windows(platform: str | None = None) -> bool:
     return (sys.platform if platform is None else platform) == "win32"
 
 
-def refuse_windows(platform: str | None = None) -> None:
-    """Dies on Windows, where no Codex station starts (WINDOWS_TEXT). Every way a station on Codex starts calls
-    it before it writes anything of the crew's or the station's."""
-    if on_windows(platform):
+def windows_preview(env=None) -> bool:
+    """Has the person turned on the Windows preview (WINDOWS_ENV=1)?"""
+    return str((os.environ if env is None else env).get(WINDOWS_ENV) or "").strip() == "1"
+
+
+def refuse_windows(platform: str | None = None, env=None) -> None:
+    """Dies on Windows unless the preview is on (WINDOWS_TEXT). Every way a station on Codex starts calls it
+    before it writes anything of the crew's or the station's."""
+    if on_windows(platform) and not windows_preview(env):
         raise CrewError(WINDOWS_TEXT)
+
+
+def transport(platform: str | None = None, env=None) -> str:
+    """How this machine reaches its stations' app-servers: PORT on Windows, and wherever TRANSPORT_ENV is "ws";
+    SOCKET everywhere else."""
+    if on_windows(platform):
+        return PORT
+    return PORT if str((os.environ if env is None else env).get(TRANSPORT_ENV) or "").strip().lower() == PORT else SOCKET
 
 
 # ---------- the codex program ----------
@@ -107,6 +145,31 @@ def codex_bin(env=None) -> str:
     if not found:
         raise CrewError("codex not found on PATH (set CODEX_BIN to its path)")
     return found
+
+
+# npm's layout of Codex on Windows: <prefix>/codex.cmd runs node on @openai/codex/bin/codex.js, which starts
+# vendor/<triple>/bin/codex.exe of the platform's package (measured on the 0.171.0 packages).
+_WINDOWS_TRIPLES = {"amd64": ("x64", "x86_64-pc-windows-msvc"), "x86_64": ("x64", "x86_64-pc-windows-msvc"),
+                    "arm64": ("arm64", "aarch64-pc-windows-msvc"), "aarch64": ("arm64", "aarch64-pc-windows-msvc")}
+
+
+def native(codex: str, platform: str | None = None, machine: str | None = None) -> str:
+    """On Windows, the `codex.exe` that npm's `codex.cmd` (or `.ps1`) would start through node, when it is where
+    npm puts it: started itself, the station's process is its app-server, with no cmd.exe or node above it.
+    Anything else is given back as it is. `platform` and `machine` are for tests ("win32", "AMD64")."""
+    if not on_windows(platform) or os.path.splitext(codex)[1].lower() not in (".cmd", ".bat", ".ps1", ""):
+        return codex
+    found = _WINDOWS_TRIPLES.get(str(machine if machine is not None else pyplatform.machine()).lower())
+    if not found:
+        return codex
+    package, triple = found
+    modules = Path(codex).parent / "node_modules" / "@openai"
+    for root in (modules / "codex" / "node_modules" / "@openai" / f"codex-win32-{package}",
+                 modules / f"codex-win32-{package}", modules / "codex"):
+        exe = root / "vendor" / triple / "bin" / "codex.exe"
+        if exe.is_file():
+            return str(exe)
+    return codex
 
 
 def codex_version(codex: str) -> str:
@@ -160,6 +223,69 @@ def station_home(paths: CrewPaths, station: str) -> Path:
 def machine_values(paths: CrewPaths, station: str) -> dict:
     """What fills the Codex runtime's own `{PLACEHOLDER}`s on this machine (see runtime.PLACEHOLDERS)."""
     return {"STATION_SOCKET": str(socket_path(paths, station)), "CODEX_HOME": str(station_home(paths, station))}
+
+
+def token_path(paths: CrewPaths, station: str) -> Path:
+    """The file that holds the capability token of the station's app-server, when it listens on a port."""
+    return station_home(paths, station) / TOKEN_NAME
+
+
+def write_token(path: Path) -> None:
+    """A new random token in `path`, the owner's alone (on Windows, the folder's own permissions keep it: the crew
+    home is in the person's profile)."""
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="ascii") as f:
+        f.write(secrets.token_hex(32) + "\n")
+
+
+def free_port() -> int:
+    """A port of 127.0.0.1 nothing listens on now. Another program may take it before the app-server does; the
+    start then tries another (PORT_TRIES)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind((LOOPBACK, 0))
+        return s.getsockname()[1]
+    finally:
+        s.close()
+
+
+def on_port(args, address: str, token: Path) -> list:
+    """The app-server's arguments with `--listen` on `address` (ws://127.0.0.1:PORT) and Codex's token check
+    reading `token`, in place of the socket the spec names."""
+    args = list(args)
+    at = args.index("--listen") + 1 if "--listen" in args else 0
+    if not at or at >= len(args):
+        raise CrewError("the Codex launch spec names no --listen address for the app-server")
+    args[at] = address
+    return [*args, "--ws-auth", "capability-token", "--ws-token-file", str(token)]
+
+
+def endpoint(rec: dict, paths: CrewPaths, station: str) -> tuple:
+    """(address, token file) of the station's app-server, from what its start recorded: its port and token file,
+    or its socket (the one recorded, else the one it would have) and None."""
+    if rec.get("listen"):
+        return str(rec["listen"]), str(rec.get("token_file") or token_path(paths, station))
+    return str(rec.get("socket") or socket_path(paths, station)), None
+
+
+def reach(rec: dict, paths: CrewPaths, station: str, timeout: float = 15) -> Wire:
+    """A connection to the station's app-server at the endpoint its start recorded (not greeted). On a port, only
+    when the recorded process listens there: the token goes to nobody else (WireError)."""
+    address, token = endpoint(rec, paths, station)
+    pid = rec.get("pid")
+    if token and isinstance(pid, int) and not listens(pid, ws_port(address) or 0):
+        raise WireError(f"{address} is not the station's app-server (pid {pid} does not listen there)")
+    return Wire(address, timeout, token_file=token)
+
+
+def forget_endpoint(rec: dict, paths: CrewPaths, station: str) -> None:
+    """What an app-server that has ended leaves of its endpoint: its socket (remove_socket), or its token file."""
+    address, token = endpoint(rec, paths, station)
+    if token:
+        _unlink(token)
+    else:
+        remove_socket(address)
 
 
 def check_socket_path(station: str, sock: Path) -> None:
@@ -274,17 +400,26 @@ def _toml_text(value: str) -> str:
     return '"' + "".join(c if c >= " " and c != "\x7f" else f"\\u{ord(c):04x}" for c in out) + '"'
 
 
-def home_config(cwd: str, shell_path: str = "") -> str:
-    """The station's own `config.toml`: the marks of `not_trusted` and, with `shell_path`, the PATH its shell
-    commands get, since a login shell orders PATH its own way. Nothing else."""
+# On Windows Codex's sandbox is off unless the config names one, and a command the sandbox would allow then asks
+# for approval. The unelevated one (a restricted token) needs no administrator's setup and keeps the
+# workspace-write policy a station runs with (codex-rs/core/README.md, 0.171.0).
+WINDOWS_SANDBOX = "[windows]\nsandbox = \"unelevated\"\n"
+
+
+def home_config(cwd: str, shell_path: str = "", platform: str | None = None) -> str:
+    """The station's own `config.toml`: the marks of `not_trusted`, with `shell_path` the PATH its shell commands
+    get, since a login shell orders PATH its own way, and on Windows the sandbox (WINDOWS_SANDBOX). Nothing else."""
     text = "".join(f"[projects.{_toml_text(folder)}]\ntrust_level = {_toml_text(mark['trust_level'])}\n\n"
                    for folder, mark in not_trusted(cwd).items())
     if shell_path:
         text += f"[shell_environment_policy.set]\nPATH = {_toml_text(shell_path)}\n"
+    if on_windows(platform):
+        text += ("\n" if text and not text.endswith("\n\n") else "") + WINDOWS_SANDBOX
     return text
 
 
-def prepare_home(paths: CrewPaths, station: str, env=None, cwd: str = "", shell_path: str = "") -> Path:
+def prepare_home(paths: CrewPaths, station: str, env=None, cwd: str = "", shell_path: str = "",
+                 platform: str | None = None) -> Path:
     """Make the station's own Codex folder, link the person's login into it and write its `config.toml` anew:
     the folder the station works in (`cwd`) marked not trusted and, when given, the shell commands' PATH,
     nothing else. Dies when the person's login file does not hold a ChatGPT sign-in (check_login), or when the
@@ -295,7 +430,7 @@ def prepare_home(paths: CrewPaths, station: str, env=None, cwd: str = "", shell_
     os.chmod(home, 0o700)
     config = home / "config.toml"
     config.unlink(missing_ok=True)   # whatever a last run left: the folder never grows a setup of its own
-    text = home_config(cwd, shell_path)
+    text = home_config(cwd, shell_path, platform)
     if text:
         fd = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -304,13 +439,29 @@ def prepare_home(paths: CrewPaths, station: str, env=None, cwd: str = "", shell_
     if link.is_symlink():
         if os.path.realpath(link) != str(login):
             link.unlink()
-            os.symlink(login, link)
+            link_login(login, link)
     elif link.exists():
         raise CrewError(f"{link} is a file of its own where the link to the person's Codex login belongs. It may hold "
                         f"a newer login than {login}: compare the two, remove it, then run this again.")
     else:
-        os.symlink(login, link)
+        link_login(login, link)
     return home
+
+
+LINK_FIX = ("turn on Developer Mode (Settings, System, For developers), which lets programs make symbolic links, "
+            "then run this again")
+
+
+def link_login(login: Path, link: Path) -> None:
+    """Make `link` a symbolic link to the person's login. Windows makes one only in Developer Mode or for an
+    administrator; a hard link is no substitute, since Codex renews a login by replacing the file, which would
+    part the station's copy from the person's (TR-1906). Dies with what to do when the link cannot be made."""
+    try:
+        os.symlink(login, link)
+    except OSError as e:
+        raise CrewError(f"cannot link {link} to the person's Codex login {login}: "
+                        f"{e.strerror or type(e).__name__}. A station shares the person's login through that link: "
+                        f"{LINK_FIX}.") from None
 
 
 def clear_socket(station: str, sock: Path) -> None:
@@ -386,9 +537,36 @@ def _born(pid: int):
         return None
 
 
-def stop(proc, sock: Path | None = None) -> None:
+def under(pid: int) -> list:
+    """What runs under the process `pid` now, [psutil.Process]; [] when that cannot be read."""
+    try:
+        return psutil.Process(pid).children(recursive=True)
+    except (psutil.Error, OSError):
+        return []
+
+
+def end_all(procs, grace: float = STOP_GRACE) -> None:
+    """End the psutil processes `procs`: ask (on Windows that ends them), then end what is still there after
+    `grace` seconds."""
+    for p in procs:
+        try:
+            p.terminate()
+        except (psutil.Error, OSError):
+            pass
+    _, left = psutil.wait_procs(procs, timeout=grace)
+    for p in left:
+        try:
+            p.kill()
+        except (psutil.Error, OSError):
+            pass
+    psutil.wait_procs(left, timeout=grace)
+
+
+def stop(proc, sock: Path | None = None, token: Path | None = None, platform: str | None = None) -> None:
     """End an app-server this start began: ask, wait STOP_GRACE seconds, then end it. Its socket file goes
-    with it."""
+    with it, or its token file. On Windows what runs under it is ended too: nothing there ends a process's
+    children with it, and through npm's codex.cmd the app-server itself runs under cmd.exe and node."""
+    family = under(proc.pid) if on_windows(platform) else []
     try:
         proc.send_signal(signal.SIGTERM)
         try:
@@ -398,8 +576,12 @@ def stop(proc, sock: Path | None = None) -> None:
             proc.wait(STOP_GRACE)
     except (OSError, subprocess.SubprocessError):
         pass
+    if family:
+        end_all(family)
     if sock is not None:
         remove_socket(sock)
+    if token is not None:
+        _unlink(token)
 
 
 def _tail(path: Path, lines: int = 8) -> str:
@@ -420,29 +602,61 @@ def _mcp_names(wire: Wire) -> list:
     return names
 
 
-def _connect(sock: Path, deadline: float) -> Wire:
-    """A connection to the app-server on `sock`, tried again until `deadline`: the path can be there a moment
-    before the app-server listens on it."""
+def _connect(sock, deadline: float, token: Path | None = None) -> Wire:
+    """A connection to the app-server on `sock` (a socket's path, or ws://127.0.0.1:PORT with its `token` file),
+    tried again until `deadline`: the path can be there a moment before the app-server listens on it."""
     while True:
         try:
-            return Wire(str(sock))
+            return Wire(str(sock), token_file=None if token is None else str(token))
         except WireError:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.1)
 
 
-def verify(station: str, sock: Path, home: Path, allowed_mcp, deadline: float | None = None) -> None:
-    """Check the app-server that came up on `sock` is the station the launch asked for. Dies with what is
-    wrong: no answer to `initialize` (by `deadline`, a time.monotonic() value; now when none is given), a
-    socket others can reach, a Codex folder that is not the station's own, an MCP server the launch did not
-    name, a notify program."""
+def without_token(address: str, timeout: float = 5) -> str:
+    """What the app-server on `address` (ws://127.0.0.1:PORT) answers a connection that brings no token: its
+    status line ("HTTP/1.1 401 Unauthorized" when it checks tokens). Dies when it cannot be asked."""
+    port = ws_port(address)
     try:
-        with _connect(sock, time.monotonic() if deadline is None else deadline) as wire:
-            found = os.stat(sock)   # through the link, when the path is one
-            mode = stat.S_IMODE(found.st_mode)
-            if found.st_uid != os.getuid() or mode & 0o077:
-                raise CrewError(f"the socket of {station} is open to others (mode {mode:o}); it must be the owner's alone")
+        with socket.create_connection((LOOPBACK, port), timeout) as s:
+            s.settimeout(timeout)
+            key = base64.b64encode(os.urandom(16)).decode()
+            s.sendall((f"GET / HTTP/1.1\r\nHost: {LOOPBACK}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                       f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            head = b""
+            while b"\r\n" not in head:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                head += chunk
+    except OSError as e:
+        raise CrewError(f"cannot tell whether {address} refuses a connection without its token: {e}") from None
+    return head.split(b"\r\n", 1)[0].decode("latin-1").strip() or "no answer"
+
+
+def verify(station: str, sock, home: Path, allowed_mcp, deadline: float | None = None,
+           token: Path | None = None, pid: int | None = None) -> None:
+    """Check the app-server that came up on `sock` (its socket, or ws://127.0.0.1:PORT with its `token` file) is
+    the station the launch asked for. Dies with what is wrong: no answer to `initialize` (by `deadline`, a
+    time.monotonic() value; now when none is given), a socket others can reach or a port that answers without
+    the token or is not the app-server's (`pid`, the process this start began), a Codex folder that is not the
+    station's own, an MCP server the launch did not name, a notify program."""
+    if token is not None and pid is not None and not listens(pid, ws_port(str(sock))):   # before the token goes out
+        raise CrewError(f"{sock} is not the app-server of {station}: another program listens on it")
+    try:
+        with _connect(sock, time.monotonic() if deadline is None else deadline, token) as wire:
+            if token is None:
+                found = os.stat(sock)   # through the link, when the path is one
+                mode = stat.S_IMODE(found.st_mode)
+                if found.st_uid != os.getuid() or mode & 0o077:
+                    raise CrewError(f"the socket of {station} is open to others (mode {mode:o}); it must be the owner's "
+                                    "alone")
+            else:
+                said = without_token(str(sock))
+                if " 401 " not in f"{said} ":
+                    raise CrewError(f"the app-server of {station} on {sock} does not refuse a connection without its "
+                                    f"token (it answers {said!r}); it must")
             hello = wire.initialize()
             runs_on = str(hello.get("codexHome") or "")
             if not runs_on or os.path.realpath(runs_on) != os.path.realpath(home):
@@ -481,18 +695,48 @@ def without_claude_model(settings: dict) -> dict:
             "thread": {k: v for k, v in thread.items() if k != "model"}}
 
 
-def plan(spec: dict, values: dict, tares_bin: str = "") -> dict:
+# On Windows a station has no `unified_exec` (TR-1906): Codex runs its commands with the shell tool, whose standard
+# input is closed, and gives it no `write_stdin` to type into one later. Elsewhere the guard closes a command's
+# input with a shell line (codex_guard.CLOSE_STDIN) that PowerShell, Codex's shell on Windows, does not run.
+WINDOWS_FLAGS = ("--disable", "unified_exec")
+
+# A headers helper as a POSIX shell writes it, `NAME=VALUE command ...` (runtime_codex.MCP_HELPER).
+_ENV_FIRST = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)=("[^"]*"|[^\s"]+)\s+(\S.*)', re.DOTALL)
+
+
+def for_cmd(helper: str) -> str:
+    """A headers helper `NAME=VALUE command ...` as cmd.exe runs it: `set "NAME=VALUE"&& command ...`. On Windows
+    Codex 0.171.0 runs a helper through `cmd.exe /Q /D /C`, where the first form is not a command (TR-1906).
+    Anything else is given back as it is."""
+    m = _ENV_FIRST.fullmatch(helper.strip())
+    if not m:
+        return helper
+    name, value, rest = m.groups()
+    return f'set "{name}={value.strip(chr(34))}"&& {rest}'
+
+
+def plan(spec: dict, values: dict, tares_bin: str = "", platform: str | None = None) -> dict:
     """What a Codex station starts with, from the cell's spec and not started: {runtime, args, env, settings}
     with every placeholder filled from `values`, and FACTORY_TARES when `tares_bin` is given. A Claude model's
-    name is not handed to Codex (see without_claude_model). `otel`, `otel_file` and `mcp` are there and empty,
-    the shape `launch.launch_plan` gives for Claude Code."""
+    name is not handed to Codex (see without_claude_model). On Windows an MCP server's headers helper is written
+    for cmd.exe (for_cmd), and the app-server starts without `unified_exec` (WINDOWS_FLAGS). `otel`, `otel_file` and `mcp` are there and empty, the shape `launch.launch_plan`
+    gives for Claude Code. `platform` is for tests ("win32")."""
     from ..integrations.runtime import fill_placeholders
     env = fill_placeholders(spec["env"], values)
     if tares_bin:
         env["FACTORY_TARES"] = tares_bin
-    return {"runtime": RUNTIME, "args": fill_placeholders(spec["command"], values), "env": env,
-            "settings": without_claude_model(fill_placeholders(spec["settings"], values)),
-            "otel": {}, "otel_file": {}, "mcp": {}}
+    args = fill_placeholders(spec["command"], values)
+    if on_windows(platform) and "unified_exec" not in args:
+        args = [*args, *WINDOWS_FLAGS]
+    settings = without_claude_model(fill_placeholders(spec["settings"], values))
+    servers = settings.get("mcp_servers")
+    if on_windows(platform) and isinstance(servers, dict):
+        settings = {**settings, "mcp_servers": {
+            name: {**server, "http_headers_helper": for_cmd(server["http_headers_helper"])}
+            if isinstance(server, dict) and isinstance(server.get("http_headers_helper"), str) else server
+            for name, server in servers.items()}}
+    return {"runtime": RUNTIME, "args": args, "env": env, "settings": settings, "otel": {}, "otel_file": {},
+            "mcp": {}}
 
 
 def fingerprint(plan: dict, kit: str = "") -> str:
@@ -507,6 +751,70 @@ def fingerprint(plan: dict, kit: str = "") -> str:
         env = {k: v for k, v in env.items() if k != "PATH" and k not in IDENTITY_VARS}
     text = state.dumps_compact([plan.get("args"), env, plan.get("settings"), kit])
     return str(cksum(text.encode("utf-8")))
+
+
+def _spawn(station: str, argv: list, log: Path, cwd: str, env: dict, platform: str | None = None):
+    """Start `argv` detached, its output appended to `log`: in a session of its own on macOS and Linux; on Windows
+    in a process group of its own (a Ctrl+C in the person's console does not reach it) with a console nobody sees,
+    which the commands it runs share, so none of them opens a window."""
+    tries: list = [{"start_new_session": True}]
+    if on_windows(platform):
+        flags = (getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+                 | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+        # out of a job that would end it with this command (a terminal or an editor may run one), where the job
+        # lets it go; one that does not refuses the start, which is then made inside it
+        tries = [{"creationflags": flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)},
+                 {"creationflags": flags}]
+    fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        for n, kwargs in enumerate(tries, 1):
+            try:
+                return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, cwd=cwd, env=env,
+                                        **kwargs)
+            except OSError as e:
+                if n == len(tries):
+                    raise CrewError(f"could not start {station}: {e}") from None
+    finally:
+        os.close(fd)
+
+
+def listens(pid: int, port: int) -> bool:
+    """Does the process `pid`, or one under it, listen on `port` of 127.0.0.1? It tells whose the port is: another
+    program could take the port picked for an app-server before the app-server does, and would then be handed its
+    token and its prompts."""
+    try:
+        procs = [psutil.Process(pid), *psutil.Process(pid).children(recursive=True)]
+    except (psutil.Error, OSError):
+        return False
+    for p in procs:
+        try:
+            found = (getattr(p, "net_connections", None) or p.connections)(kind="tcp")   # psutil 6 renamed it
+        except (psutil.Error, OSError):
+            continue
+        if any(c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port and c.laddr.ip == LOOPBACK
+               for c in found):
+            return True
+    return False
+
+
+def _ready(proc, sock, address: str) -> bool:
+    """Is the app-server's endpoint there: its socket's path, or its port, which it listens on itself?"""
+    if sock is not None:
+        return os.path.lexists(sock)
+    return listens(proc.pid, ws_port(address))
+
+
+def _wait_ready(proc, sock, address: str, deadline: float, sleep=time.sleep):
+    """Wait until the app-server's endpoint is there or `deadline` passes: None then, or the exit code of an
+    app-server that ended first."""
+    while not _ready(proc, sock, address):
+        code = proc.poll()
+        if code is not None:
+            return code
+        if time.monotonic() > deadline:
+            return None
+        sleep(0.1)
+    return None
 
 
 def _put_back(paths: CrewPaths, station: str, before) -> None:
@@ -529,71 +837,83 @@ def start(client, station: str, plan: dict, cwd: str, prompt: str, row: dict, *,
     Dies (CrewError) for anything that stops a start; an app-server that came up wrong, or would not take
     its prompt, is stopped first and the station's record is left as it was. `platform` is for tests ("win32"):
     on Windows the start is refused before anything is written, the last of the checks that refuse it earlier."""
-    refuse_windows(platform)
+    refuse_windows(platform, client.env)
     from . import codex_station   # here: it imports this module
     from .github_access import shell_path
     paths = client.paths
-    codex = codex or codex_bin(client.env)
+    codex = native(codex or codex_bin(client.env), platform)
     version = check_version(codex_version(codex), lambda text: print(f"  note: {text}", file=sys.stderr))
-    sock = socket_path(paths, station)
-    check_socket_path(station, sock)
     paths.stations_dir.mkdir(parents=True, exist_ok=True)
-    clear_socket(station, sock)
+    port = transport(platform, client.env) == PORT
+    # a port leaves no file to find a running app-server by, so its record is asked: on a port now, or then
+    if (port or codex_station.info(paths, station).get("listen")) and codex_station.is_alive(paths, station):
+        raise CrewError(f"{station} is running: its app-server, pid {codex_station.info(paths, station).get('pid')}, "
+                        "has not ended")
+    if port:
+        sock, token = None, token_path(paths, station)
+    else:
+        sock, token = socket_path(paths, station), None
+        check_socket_path(station, sock)
+        clear_socket(station, sock)
     home = prepare_home(paths, station, client.env, cwd or paths.raw,   # the folder its conversations start in
-                        shell_path(plan["env"]))
+                        shell_path(plan["env"]), platform)
+    if token is not None:
+        write_token(token)
 
     env = {k: v for k, v in os.environ.items() if k not in drop_env}
     env.update({k: str(v) for k, v in plan["env"].items()})
     for k in LOGIN_ENV:   # Codex would sign in with them ahead of the login file (TR-1854)
         env.pop(k, None)
     log = paths.station_file(station, "codex.log")
-    fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-    try:
-        proc = subprocess.Popen([codex, *plan["args"]], stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, cwd=cwd,
-                                env=env, start_new_session=True)
-    except OSError as e:
-        raise CrewError(f"could not start {station}: {e}") from None
-    finally:
-        os.close(fd)
-
     deadline = time.monotonic() + READY_TIMEOUT
-    while not os.path.lexists(sock):
-        code = proc.poll()
-        if code is not None:
+    address, tries = "", PORT_TRIES if port else 1
+    for tried in range(1, tries + 1):   # a port another program took meanwhile ends the app-server at once
+        args = plan["args"]
+        if port:
+            address = f"ws://{LOOPBACK}:{free_port()}"
+            args = on_port(args, address, token)
+        proc = _spawn(station, [codex, *args], log, cwd, env, platform)
+        code = _wait_ready(proc, sock, address, deadline, sleep)
+        if code is None:
+            break
+        if tried == tries:
             print(_tail(log), file=sys.stderr)
+            if token is not None:
+                _unlink(token)
             raise CrewError(f"could not start {station}: codex app-server ended at once (exit {code}); see {log}")
-        if time.monotonic() > deadline:
-            stop(proc, sock)
-            raise CrewError(f"could not start {station}: its app-server did not open {sock} in {READY_TIMEOUT} s; "
-                            f"see {log}")
-        sleep(0.1)
+    if time.monotonic() > deadline and not _ready(proc, sock, address):
+        stop(proc, sock, token, platform)
+        raise CrewError(f"could not start {station}: its app-server did not open {sock or address} in {READY_TIMEOUT} s; "
+                        f"see {log}")
     try:
-        verify(station, sock, home, (plan["settings"].get("mcp_servers") or {}).keys(), deadline)
+        verify(station, sock or address, home, (plan["settings"].get("mcp_servers") or {}).keys(), deadline, token,
+               proc.pid)
     except CrewError:
-        stop(proc, sock)
+        stop(proc, sock, token, platform)
         raise
 
     before = state.stations_load(paths).get(station)
+    where = {"socket": str(sock)} if sock is not None else {"listen": address, "token_file": str(token)}
     state.stations_put(station, {
         **row, "runtime": RUNTIME, "id": "", "status": "active", "startedAt": state.utc_stamp(),
-        "codex": {"pid": proc.pid, "born": _born(proc.pid), "version": version, "socket": str(sock),
+        "codex": {"pid": proc.pid, "born": _born(proc.pid), "version": version, **where,
                   "home": str(home), "log": str(log), "launched": fingerprint(plan, str(row.get("kit") or ""))}}, paths)
     if prompt:
         try:
             got = codex_station.hand(paths, station, prompt, fresh=not row.get("sessionId"))
         except GuardOffError as e:   # already stopped; the row as it was, marked, so the watch leaves it down
-            stop(proc, sock)
+            stop(proc, sock, token, platform)
             _put_back(paths, station, before)
             codex_station.mark_off(paths, station, e.why, e.turn)
             raise
         except NeverComparedError as e:   # the row as it was, with the conversation marked: only a person gives it up
-            stop(proc, sock)
+            stop(proc, sock, token, platform)
             _put_back(paths, station, before)
             codex_station.mark_unverified(paths, station, e.thread, f"its conversation cannot be loaded ({e.why})",
                                           event=False)   # `hand` recorded the event; the row was put back since
             raise
         except CrewError:
-            stop(proc, sock)
+            stop(proc, sock, token, platform)
             _put_back(paths, station, before)
             raise
         if got["replaced"]:

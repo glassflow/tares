@@ -2,7 +2,9 @@
 
 A crew on Codex is asked for what its stations start on and run with, and never for `claude`:
 
-  the machine   a platform a station runs on (Windows is a FIX, TR-1852), the `codex` program, its
+  the machine   a platform a station runs on (Windows is a FIX, TR-1852, unless its preview is turned on,
+                TR-1906: then a warning, and a FIX when this account cannot make the symbolic link a
+                station's login needs), the `codex` program, its
                 version against the oldest one a station starts on (codex.TESTED_VERSION), the
                 person's login file and that it holds a ChatGPT sign-in (codex.check_login, the check
                 a start makes), and the kit's guard (`hooks/guard.py` under the plugin root, which
@@ -39,9 +41,25 @@ from .paths import ME, CrewPaths
 GUARD_WORDS = ("tares", "hook", "codex-guard")
 GUARD_EVENTS = ("PreToolUse", "UserPromptSubmit")
 # what codex.home_config writes, and nothing else, belongs in a station's own config.toml: the trust marks line by
-# line, and the table that gives shell commands their PATH, which holds that one key
+# line, the table that gives shell commands their PATH, which holds that one key, and on Windows the sandbox's
+# table (codex.WINDOWS_SANDBOX)
 _OWN_CONFIG = re.compile(r'^(\[projects\."(?:[^"\\]|\\.)*"\]|trust_level = "untrusted")$')
 _OWN_PATH = re.compile(r'^\[shell_environment_policy\.set\]\nPATH = "(?:[^"\\\n]|\\.)*"$', re.MULTILINE)
+_OWN_SANDBOX = re.compile(r'^' + re.escape(cx.WINDOWS_SANDBOX.rstrip("\n")) + r'$', re.MULTILINE)   # Windows (TR-1906)
+
+
+def can_link(folder: str | None = None) -> str:
+    """"" when this account can make a symbolic link (in `folder`, else a temporary one), else why not: Windows
+    makes one only in Developer Mode or for an administrator, and a station's login is one (codex.link_login)."""
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory(prefix="tares-link-", dir=folder) as d:
+            target = os.path.join(d, "target")
+            open(target, "w").close()
+            os.symlink(target, os.path.join(d, "link"))
+    except OSError as e:
+        return e.strerror or type(e).__name__
+    return ""
 
 
 def machine(env: dict, platform: str | None = None) -> tuple:
@@ -49,8 +67,15 @@ def machine(env: dict, platform: str | None = None) -> tuple:
     `codex` program, its version and the person's login. `platform` is for tests ("win32")."""
     rows = []
     version = ""
-    if cx.on_windows(platform):
+    if cx.on_windows(platform) and not cx.windows_preview(env):
         rows.append(("fix", "codex_platform", cx.WINDOWS_TEXT, cx.WINDOWS_FIX))
+    elif cx.on_windows(platform):
+        rows.append(("warn", "codex_platform", cx.WINDOWS_PREVIEW,
+                     "for a tested setup run the crew on macOS or Linux, or on Claude Code on Windows"))
+        why = can_link()
+        if why:
+            rows.append(("fix", "codex_links", f"this account cannot make a symbolic link ({why}): a station's "
+                         "login is one, to the person's Codex login", cx.LINK_FIX))
     try:
         path = cx.codex_bin(env)
     except CrewError as e:
@@ -142,7 +167,7 @@ def home_problems(paths: CrewPaths, station: str, env: dict) -> list:
         text = (home / "config.toml").read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
-    extra = [line.strip() for line in _OWN_PATH.sub("", text, count=1).splitlines()
+    extra = [line.strip() for line in _OWN_SANDBOX.sub("", _OWN_PATH.sub("", text, count=1), count=1).splitlines()
              if line.strip() and not _OWN_CONFIG.match(line.strip())]
     if extra:
         out.append(f"its config.toml holds a setup of its own ({extra[0][:60]})")

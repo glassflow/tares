@@ -264,7 +264,7 @@ def _factory_env(argv: list[str]) -> dict:
         env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
     # The first `crew up` in a terminal asks its questions in a box like Claude Code's; the factory
     # CLI then finds them answered. Scripts and --yes get its plain prompts. A crew on Codex on Windows gets
-    # no box: its crew up is refused before it asks anything (TR-1852).
+    # no box unless its preview is on: its crew up is refused before it asks anything (TR-1852, TR-1906).
     if (argv[:2] == ["crew", "up"] and not {"--yes", "-y"} & set(argv)
             and sys.stdin.isatty() and sys.stdout.isatty()):
         import shutil
@@ -279,11 +279,11 @@ def _factory_env(argv: list[str]) -> dict:
 
 
 def codex_on_windows(env: dict, home: Path, platform: str | None = None) -> bool:
-    """Is the crew of `home` on Codex, on Windows? Its `crew up` is refused there before it asks or writes
-    anything (TR-1852), so the setup box is not shown either. Off Windows nothing is asked of Tares.
-    `platform` is for tests ("win32")."""
+    """Is the crew of `home` on Codex, on Windows, with its preview off? Its `crew up` is refused there before it
+    asks or writes anything (TR-1852), so the setup box is not shown either. Off Windows, and with the preview on
+    (TR-1906), nothing is asked of Tares. `platform` is for tests ("win32")."""
     from .crew import codex
-    if not codex.on_windows(platform):
+    if not codex.on_windows(platform) or codex.windows_preview(env):
         return False
     from .crew import proc
     from .crew.client import TaresClient

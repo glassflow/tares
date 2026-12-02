@@ -12,6 +12,11 @@ needs and a Claude Code station does not:
     the exit code are untouched. A station then has what a Claude Code station has: one checked command per
     call. `asked` gives a stored command back without the added line.
 
+    Not on Windows (TR-1906): Codex runs a command through PowerShell there, where the line is not a command,
+    and a Windows station is started without `unified_exec` (codex.plan), so it has no `write_stdin` and every
+    command runs with its standard input closed by Codex itself (the shell tool's own stdin is null). A command
+    is let through there as it was asked.
+
   * A record that the guard ran. Codex skips a hook it was not told to trust, without an error, and the
     command runs. So every run of this hook appends one line to stations/<station>.codex.guard in the crew
     home, and the crew compares (`tares.crew.codex_station`): a turn must leave its line before the model
@@ -52,6 +57,12 @@ import time
 from pathlib import Path
 
 CLOSE_STDIN = "exec </dev/null\n"   # the line put in front of a command that is let through
+
+
+def closes_input(platform: str | None = None) -> bool:
+    """Does the guard put CLOSE_STDIN in front of a command here? Everywhere but Windows (see the note).
+    `platform` is for tests ("win32")."""
+    return (platform or sys.platform) != "win32"
 RECORD = "codex.guard"              # stations/<station>.codex.guard in the crew home
 BLOCK = 2                           # the exit code that blocks the call (1 would let it through)
 UNKNOWN = "codex.unknown.json"      # stations/<station>.codex.unknown.json: calls whose outcome is not known
@@ -242,7 +253,7 @@ def run(guard_py, env, raw: str, out) -> int:
         out.flush()
         return 0
     note(env, {"turn": turn, "call": call, "tool": tool, "said": "allow", **started(tool, cmd, rules.payload_cwd(raw), data.get("tool_input"))})
-    if tool == "Bash" and cmd and not cmd.startswith(CLOSE_STDIN):
+    if tool == "Bash" and cmd and not cmd.startswith(CLOSE_STDIN) and closes_input():
         answer = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                          "updatedInput": {"command": CLOSE_STDIN + cmd}}}
         out.write((json.dumps(answer) + "\n").encode("utf-8"))
