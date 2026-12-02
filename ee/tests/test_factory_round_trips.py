@@ -275,8 +275,9 @@ BUDGET: dict = {
     "capabilities": (2, 2),
     "brain": (5, 5),
     "setup_progress": (10, 10),
-    # TR-1857: Home reads neither the Claude plan nor the 7-day usage by project (18 before)
-    "home": (14, 14),
+    # TR-1857: Home reads neither the Claude plan nor the 7-day usage by project (18 before);
+    # TR-1684 adds the one read of the budgeted projects
+    "home": (15, 15),
     "answers": (5, 5),
     "answer_item": (5, 5),
     "projects": (7, 7),
