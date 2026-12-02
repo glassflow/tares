@@ -47,8 +47,11 @@ const until = async (cond, timeout) => {
 const written = (loc) => loc.evaluateAll((els) => els.map((e) => e.textContent.replace(/\s+/g, " ").trim()));
 const idsOf = (loc) => loc.evaluateAll((els) => els.map((e) => e.dataset.id));
 /** The panel opens the main column: nothing stands before it there, and that column is the one before the side. */
+// the first thing of the first column, which is no side column (the joiner's steps have none since the team's
+// crews left Home, TR-1857; Home's own has one after it)
 const opensMain = (panel) => panel.evaluate((e) => e.previousElementSibling === null
-  && e.parentElement.previousElementSibling === null && e.parentElement.nextElementSibling?.tagName === "ASIDE");
+  && e.parentElement.previousElementSibling === null && e.parentElement.tagName !== "ASIDE"
+  && [undefined, "ASIDE"].includes(e.parentElement.nextElementSibling?.tagName));
 /** The tops of the given elements, in the order given, go down the page. */
 const downThePage = async (...locs) => {
   const tops = [];
@@ -217,9 +220,8 @@ const downThePage = async (...locs) => {
          && (await m.id("joiner-start").getByRole("button", { name: /connect/i }).count()) === 0
          && (await m.id("joiner-start").getByRole("link", { name: /connect/i }).count()) === 0);
       ck(t("nothing waits, so no waiting section"), (await m.id("waiting-row").count()) === 0 && (await m.id("waiting-team").count()) === 0);
-      ck(t("the team's crews stand beside the steps"), (await m.id("team-crews").count()) === 1
-         && (await m.id("team-crew-row").filter({ hasText: "Robin" }).count()) >= 1);
-      same(t("and nothing else stands there"), await m.page.locator("[data-testid=joiner-start] aside > *").count(), 1);
+      ck(t("no team's crews beside the steps: they are the Crew page's (TR-1857)"), (await m.id("team-crews").count()) === 0
+         && (await m.page.locator("[data-testid=joiner-start] aside").count()) === 0);
       await shot(m.page, "first", width);
       await checkWords(m.page, ck, t("first visit"));
       await checkPaper(m.page, ck, t("first visit"));
@@ -604,7 +606,7 @@ const downThePage = async (...locs) => {
       ck("hidden: your team opens the main column", (await m.id("your-team").count()) === 1 && await opensMain(m.id("your-team")));
       const order = await downThePage(m.id("start-hidden"), m.id("your-team"), m.page.getByRole("region", { name: "Waiting for you" }));
       ck("hidden: under the offer and above what waits", order.ok, order.tops);
-      ck("hidden: the team's crews stay at the side", (await m.id("team-crews").count()) === 1);
+      ck("hidden: no team's crews at the side either", (await m.id("team-crews").count()) === 0);
       await m.go("/", "factory-home");
       same("hidden: Home is read plainly again", m.reads().at(-1), "");
       ck("hidden: still offered after a reload", (await m.id("start-hidden").count()) === 1);

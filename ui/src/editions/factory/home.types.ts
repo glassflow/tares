@@ -102,16 +102,6 @@ export interface HomeWaitingOn {
   no_lead?: boolean; // nobody leads the project; it shows here because it falls to the cell's first person
 }
 
-export interface HomeTeamCrew {
-  id: string; // the crew, one per person and machine
-  name: string; // "Your crew", "Kim's crew"
-  machine: string;
-  person: HomeRef | null;
-  last_seen: string | null;
-  heard: string; // "4 minutes ago"
-  working: number;
-  doing: string; // "Building Atlas."
-}
 
 // The limit on how far a crew may go, in words: the person's own and the team's.
 export interface HomeCrewLimit {
@@ -148,22 +138,6 @@ export interface HomeCrew {
   members: HomeCrewMember[];
   how_far: { autonomy: string; releases: boolean; text: string };
   desk_open: number;
-}
-
-export interface HomePlanLimit {
-  kind: "session" | "weekly_all";
-  label: string;
-  pct: number;
-  resets: string | null;
-  resets_at: string | null;
-  text: string; // "27% used · resets 14:00"
-}
-
-export interface HomePlan {
-  known: boolean;
-  limits: HomePlanLimit[];
-  share_text: string | null; // "This week: project-x 75%, project-y 25%"
-  title: string; // "Your Claude plan", "Kim's Claude plan", or "Claude plan" when the cell cannot tell whose it is
 }
 
 /** One always-on member of the crew as the first-run panel shows it. */
@@ -273,14 +247,11 @@ export interface HomeData {
   you_are_waiting_on?: HomeWaitingOn[];
   // Home lists no project (TR-1275, TR-1831): how many are open, for the first-run hint.
   project_count: number;
-  crews?: HomeTeamCrew[];
-  crews_quiet?: string[]; // crews not heard from in a day
   crew_limit?: HomeCrewLimit;
   areas?: HomeArea[];
   finished_count: number;
   later_count?: number; // projects kept for later, off the home
   crew: HomeCrew;
-  plan: HomePlan;
   /** The command that plans a project with the crew (`tares factory spec`), shown while there is none. */
   plan_command?: string;
   // The Start checklist (tares/start_steps.py); absent in older answers and in samples that skip it.
@@ -312,7 +283,6 @@ export type HomeSample = HomeData;
 // SlotProps in src/slotProps.ts; the ee components take the same types through ee/home/home.types.ts.
 
 export interface HomeCrewLimitProps { limit: HomeCrewLimit }
-export interface HomeTeamCrewsProps { crews: HomeTeamCrew[]; quiet: string[] }
 export interface HomeReposProps { areas: HomeArea[] }
 export interface HomeWaitingProps {
   items: HomeItem[];

@@ -53,8 +53,10 @@ from .session_store.tables import pending_writeback as writeback_table
 from .session_store.tables import session_archive_parts, session_files, session_said
 from .session_store.tables import sessions as sessions_table
 
-# the setting that remembers the deleted private projects (Store.deleted_private_projects)
-_DELETED_PRIVATE = "deleted_private_projects"
+# the setting that remembers the deleted private projects (Store.deleted_private_projects); the hourly
+# usage labels read it too (claude_usage_hourly.labels)
+from . import claude_usage_hourly as hourly  # noqa: E402
+from .claude_usage_hourly import DELETED_PRIVATE as _DELETED_PRIVATE  # noqa: E402
 _DELETED_PRIVATE_LOCK = threading.Lock()   # two deletes at once must not lose one
 
 
@@ -793,10 +795,17 @@ class Store(FactoryStore, ClaudeUsageStore):
         self._usage_forget_project(uid, private)   # before a team project's links go, below
         over = sorted({uid, *self.deleted_private_projects()})   # their links keep no state
         with self.sessions_db.begin() as conn:
+            hourly.hold(self, conn)
             # a private project's session links stay (TR-1708): they mark what its sessions
             # recorded as not to be read, by the same tests as while it was there
             if not private:
+                # the sessions that counted for it through a link count by their other links now: their
+                # hourly totals are labelled again in this transaction (TR-1857)
+                unlinked = conn.execute(select(project_sessions.c.session).where(
+                    project_sessions.c.project == uid)).scalars().all()
+                covered = hourly.lock_covered(self, conn, unlinked)
                 conn.execute(delete(project_sessions).where(project_sessions.c.project == uid))
+                hourly.relabel(conn, covered)
             # its weekly figures (report.py); a pass running now sees the project gone, above
             conn.execute(delete(report_weeks).where(report_weeks.c.project == uid))
             conn.execute(delete(merge_records).where(merge_records.c.project == uid))
@@ -1496,7 +1505,14 @@ class Store(FactoryStore, ClaudeUsageStore):
             project=project, session=session, repo=repo, linked_at=now_utc()
         ).on_conflict_do_nothing(index_elements=["project", "session"])
         with self.sessions_db.begin() as conn:
-            return conn.execute(stmt).rowcount == 1
+            # its replies may count for this project now (TR-1857): its hourly totals are labelled again
+            # in this transaction, whether the link is new or not (a driver's rowcount for an insert
+            # that does nothing on conflict is not one to trust on every database)
+            hourly.hold(self, conn)
+            covered = hourly.lock_covered(self, conn, [session])
+            new = conn.execute(stmt).rowcount == 1
+            hourly.relabel(conn, covered)
+        return new
 
     def sessions_of_projects(self, projects: list[str]) -> list[str]:
         """The sessions linked to any of the projects."""

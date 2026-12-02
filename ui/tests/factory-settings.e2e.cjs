@@ -614,7 +614,7 @@ const until = async (fn, tries = 40) => {
     await page.getByTestId("toggle-challenger").click();
     ck("the second check off persists", await until(async () => (await crew()).challenger === false));
 
-    // 5b. a factory whose crews start on Codex has no second check to offer, and says so when one is on (TR-1853), on the Autonomy tab now
+    // 5b. a factory whose crews start on Codex has no second check to offer, and says so when one is on (TR-1853)
     ck("the factory's runtime set to Codex", (await api(TOKEN, "PUT", "/api/factory/integrations/runtime", { name: "codex" })).status === 200);
     await goAutonomy(page);
     ck("on Codex with it off, the Second check row is not offered", (await page.getByTestId("row-challenger").count()) === 0 && (await page.getByTestId("toggle-challenger").count()) === 0);
@@ -635,7 +635,9 @@ const until = async (fn, tries = 40) => {
     await page.getByTestId("how-L4-ship").click();
     const ship = page.getByTestId("confirm-ship");
     await ship.waitFor();
-    ck("L4-ship asks for confirmation, in words", /Let the crew merge on its own\?/.test(await ship.innerText()) && /without waiting for you/.test(await ship.innerText()));
+    // the cell's own credential on a cell with people sees the team's ceiling: the question speaks of every crew
+    ck("L4-ship asks for confirmation, in words, for every crew", /Let every crew merge on its own\?/.test(await ship.innerText())
+       && /without waiting for a person/.test(await ship.innerText()), await ship.innerText());
     ck("and has not changed anything yet", (await crew()).autonomy === "L3-review");
     await checkWords(page, ck, "confirm ship");
     await shot(page, "live-confirm-ship-1440.png");
@@ -645,7 +647,7 @@ const until = async (fn, tries = 40) => {
     ck("Keep approving leaves it as it was", (await crew()).autonomy === "L3-review" && (await page.getByTestId("how-L3-review").getAttribute("aria-checked")) === "true");
     await page.getByTestId("how-L4-ship").click();
     await ship.waitFor();
-    await ship.getByRole("button", { name: "Let it merge" }).click();
+    await ship.getByRole("button", { name: "Let them merge" }).click();
     ck("Let it merge persists L4-ship", await until(async () => (await crew()).autonomy === "L4-ship"));
     await settle(page);
     ck("and the page chooses it", (await page.getByTestId("how-L4-ship").getAttribute("aria-checked")) === "true");
@@ -659,7 +661,9 @@ const until = async (fn, tries = 40) => {
     await settle(page);
     ck("/settings?tab=allowed opens the Crew page's Grants tab", new URL(page.url()).pathname === "/crew"
        && new URL(page.url()).searchParams.get("tab") === "grants", page.url());
-    ck("the tab is titled What you allowed, as the cell's own credential sees it", (await text(page, "crew-grants-title")) === "What you allowed");
+    // the cell's own credential on a cell with people is no person: the team's view, as the dropdown chooses it
+    ck("the tab is the team's for the cell's own credential, as the dropdown chooses", (await text(page, "crew-grants-title")) === "What the team allowed",
+       await text(page, "crew-grants-title"));
     const grants = page.getByTestId("grant");
     ck("all 10 grants are shown", (await grants.count()) === 10 && (await page.getByTestId("grants-more").count()) === 0, `${await grants.count()}`);
     const first = await grants.first().innerText();
@@ -779,7 +783,49 @@ const until = async (fn, tries = 40) => {
       ck("not an admin: it is not told to try again", !/try again|did not load/i.test(await p.getByTestId("factory-settings-refused").innerText()));
       await checkWords(p, ck, "read key");
       await shot(p, "live-readonly-1440.png");
+      // How it works moved to the Crew page (TR-1859): its old addresses go there for a key Settings refuses too
+      for (const address of ["/settings?tab=crew", "/settings#crew"]) {
+        await p.goto(`${BASE}${address}`, { waitUntil: "load" });
+        await p.getByTestId("crew-autonomy").waitFor();
+        ck(`not an admin: ${address} opens the Crew page's Autonomy tab`, new URL(p.url()).pathname === "/crew"
+           && new URL(p.url()).search === "?tab=autonomy" && (await p.getByTestId("settings-admin-only").count()) === 0, p.url());
+      }
+      // What you allowed moved too (TR-1860): a key that may only read sees the grants and changes none of them
+      await p.goto(`${BASE}/settings?tab=allowed`, { waitUntil: "load" });
+      await p.getByTestId("crew-grants").waitFor();
+      await settle(p);
+      ck("not an admin: /settings?tab=allowed opens the Grants tab, the grants listed",
+         new URL(p.url()).pathname === "/crew" && (await p.getByTestId("grant").count()) >= 10, p.url());
+      ck("a read key: no Add a grant and no Revoke", (await p.getByTestId("grant-add").count()) === 0
+         && (await p.getByTestId("grant-revoke").count()) === 0, `${await p.getByTestId("grant-revoke").count()}`);
       await n.ctx.close();
+      // a read key of the cell's own person, who gave a grant: on a cell with people that is the team's view,
+      // as the dropdown chooses it, and it still changes nothing
+      const owner = (await api(TOKEN, "POST", "/api/keys", { name: "owner-admin", scopes: ["admin"], person_id: "local" })).body;
+      const given = await api(owner.secret, "POST", "/api/grants", { words: "Builders may rerun a flaky check once", scope: "all" });
+      const reader = (await api(TOKEN, "POST", "/api/keys", { name: "owner-reader", scopes: ["read"], person_id: "local" })).body;
+      const k = await newPage(1440, { token: reader.secret });
+      await k.page.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
+      await k.page.getByTestId("crew-grants").waitFor();
+      await settle(k.page);
+      ck("a read key of the cell's own person: the team's view, its own grant listed, with no Add a grant and no Revoke",
+         given.status === 201 && (await text(k.page, "crew-grants-title")) === "What the team allowed"
+         && /rerun a flaky check/.test(await k.page.getByTestId("grants").innerText())
+         && (await k.page.getByTestId("grant-add").count()) === 0 && (await k.page.getByTestId("grant-revoke").count()) === 0,
+         `${given.status} title=${await text(k.page, "crew-grants-title")} add=${await k.page.getByTestId("grant-add").count()} revoke=${await k.page.getByTestId("grant-revoke").count()} first=${(await k.page.getByTestId("grants").innerText()).slice(0, 80)}`);
+      await checkWords(k.page, ck, "read key grants");
+      await k.ctx.close();
+      const ok = await newPage(1440, { token: owner.secret });
+      await ok.page.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
+      await ok.page.getByTestId("crew-grants").waitFor();
+      await settle(ok.page);
+      ck("(control) the same person's admin key may revoke it", (await ok.page.getByTestId("grant-revoke").count()) >= 1);
+      await ok.ctx.close();
+      const sm = await newPage(1440, { sampleFlag: true });
+      await sm.page.goto(`${BASE}/settings?sample=busy&tab=crew`, { waitUntil: "load" });
+      await sm.page.getByTestId("crew-autonomy").waitFor();
+      ck("the old address keeps its sample on the way", new URL(sm.page.url()).search === "?sample=busy&tab=autonomy", sm.page.url());
+      await sm.ctx.close();
     }
 
     // 12. narrow
@@ -847,7 +893,7 @@ const until = async (fn, tries = 40) => {
         await n.page.getByTestId("morning-status").waitFor();
         ck("/settings?tab=morning opens the Crew page's Standup tab", new URL(n.page.url()).pathname === "/crew"
            && new URL(n.page.url()).searchParams.get("tab") === "standup"
-           && (await n.page.getByTestId("crew-tab-standup").getAttribute("aria-current")) === "page", n.page.url());
+           && (await n.page.getByRole("tab", { name: "Standup" }).getAttribute("aria-selected")) === "true", n.page.url());
         await n.ctx.close();
       }
       const CHANNELS = { channels: [{ id: "C1", name: "factory-status", is_private: false }], reason: null };
@@ -946,11 +992,11 @@ const until = async (fn, tries = 40) => {
         const asked = [];
         n.page.on("request", (q) => { if (new URL(q.url()).pathname.startsWith("/api/factory/crew/standup")) asked.push(new URL(q.url()).pathname); });
         await n.page.goto(`${BASE}/crew?tab=standup`, { waitUntil: "load" });
-        await n.page.getByTestId("crew-tab-crew").waitFor();
+        await n.page.getByRole("tab", { name: /^Crew$/ }).waitFor();
         await settle(n.page);
         ck("a read key: no Standup tab, and its address opens the Crew tab",
-           (await n.page.getByTestId("crew-tab-standup").count()) === 0
-           && (await n.page.getByTestId("crew-tab-crew").getAttribute("aria-current")) === "page"
+           (await n.page.getByRole("tab", { name: "Standup" }).count()) === 0
+           && (await n.page.getByRole("tab", { name: /^Crew$/ }).getAttribute("aria-selected")) === "true"
            && (await n.page.getByTestId("morning-status").count()) === 0, await n.page.getByTestId("crew-tabs").innerText());
         ck("a read key: nothing of the standup is read", asked.length === 0, asked.join(", "));
         await n.ctx.close();

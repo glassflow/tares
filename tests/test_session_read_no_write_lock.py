@@ -233,7 +233,8 @@ def reads(s):
     plain = {
         "context_asks": lambda: s.context_asks(since),
         "session_meters": lambda: s.session_meters(["s1"]),
-        "latest_rate_limits": s.latest_rate_limits,
+        "plan_reading": lambda: s.plan_reading("local"),
+        "crews_week": lambda: s.crews_week(["c1"], since),
         "usage_by_session": lambda: s.usage_by_session(["s1"]),
         "usage_by_project": s.usage_by_project,
         "session_station": lambda: s.session_station("s1"),

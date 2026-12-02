@@ -9,7 +9,8 @@ import type {
 } from "./FactoryCrew.api";
 
 // the morning samples are the Standup tab's (standupSamples.ts); the other tabs show "busy" for them
-export const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "none", "many", "long", "team", "load", "err",
+export const SAMPLES = ["busy", "fold", "l3", "pace", "quiet", "noreading", "none", "many", "long", "team", "load", "err", "codex",
+  "codexon", "codexteam",
   "morningoff", "morningemail", "morningself", "morningblocked"] as const;
 export const isSample = (s: string | null): s is string => !!s && (SAMPLES as readonly string[]).includes(s);
 
@@ -61,7 +62,7 @@ const Y = (): CrewMember[] => [
 const group = (name: string, members: CrewMember[]): CrewBuilders => ({ project: { id: name, name }, members });
 
 const PLAN: CrewPlan = {
-  known: true, share_text: null,
+  person: "local", title: "Your Claude plan", known: true, empty_text: null,
   limits: [
     { kind: "session", label: "Current 5 hours", pct: 1, resets: "21:50", resets_at: null, text: "1% used, resets 21:50" },
     { kind: "weekly_all", label: "This week", pct: 11, resets: "Friday", resets_at: null, text: "11% used, resets Friday" },
@@ -107,10 +108,7 @@ const MANY = () => ["project-a", "project-b", "project-c", "project-d"].map((p, 
   member({ state: "working", doing: `Ticket title number ${i * 2 + 2}`, heard: "1 minute ago", mem: 50 + i * 10 }),
 ]));
 
-const NONE = page({
-  crews_total: 0, crews: [], rules_open: 0,
-  plan: { known: false, limits: [], share_text: null, by_project: [] },
-});
+const NONE = page({ crews_total: 0, crews: [], rules_open: 0, plan: null });
 
 let current = "busy";
 
@@ -130,10 +128,18 @@ export function sampleLoad(name: string, crew = ""): Promise<CrewPage> {
         ] },
       }));
     case "quiet": return Promise.resolve(page({ crews: [line({ last_active: "Last active 2 hours ago" })], rules_open: 0 }));
+    case "noreading":
+      // a crew that has sent no plan reading yet: the heading and a line, then what it spent (TR-1857)
+      return Promise.resolve(page({
+        rules_open: 0,
+        plan: { ...PLAN, known: false, limits: [], empty_text: "No Claude plan reading from this crew yet.",
+                by_project: [{ name: "project-x", share_text: "100%", cost_text: "$3 at API prices" }] },
+      }));
     case "team":
       // two people's crews with the same station names (TR-1223): the caller's runs, Adam's ended
+      // every crew, of two people: no Claude plan section (TR-1857)
       return Promise.resolve(page({
-        person: "all", mine: false, crews_total: 3, open_crew: ["c1", "c2", "c3"].includes(crew) ? crew : null,
+        person: "all", mine: false, crews_total: 3, plan: null, open_crew: ["c1", "c2", "c3"].includes(crew) ? crew : null,
         crews: [
           line({ id: "c1", person: { id: "p1", name: "Ashish" }, machine: "ashish-mbp", machine_shown: true, name: "ashish-mbp" }),
           line({ id: "c2", person: { id: "p2", name: "Adam" }, machine: "adam-mbp", mine: false, ended: true, last_active: "Last active 1 hour ago" }),
@@ -185,7 +191,7 @@ export function samplePeople(name: string, person: string): Promise<CrewPeople> 
 
 const autonomy = (a: Partial<CrewAutonomy>): CrewAutonomy => ({
   person: "local", whose: "mine", title: "Your autonomy", lead: "These apply to all your crews.", team_line: null, read_only: null,
-  can_change: true, how_far: { value: "L4-ship", releases: false }, release_profile: false, releases_text: "No releases.",
+  can_change: true, locked: { merge_on_its_own: null, second_check_off: null }, how_far: { value: "L4-ship", releases: false }, release_profile: false, releases_text: "No releases.",
   builders_max: 4, builders_text: "Up to 4 builders at once", challenger: false, pace: false,
   pace_text: "Pacing is off. The crew keeps starting builders whatever the plan has left.", now: NOW, ...a,
 });
@@ -194,6 +200,17 @@ const autonomy = (a: Partial<CrewAutonomy>): CrewAutonomy => ({
 export function sampleAutonomy(name: string, person: string): Promise<CrewAutonomy> {
   if (name === "load") return new Promise(() => undefined);
   if (name === "err") return Promise.reject(new Error("sample failure"));
+  // a factory whose crews start on Codex has no second check (TR-1853)
+  if (name === "codex") return Promise.resolve(autonomy({ runtime: "codex", challenger_note: null }));
+  if (name === "codexon") {
+    return Promise.resolve(autonomy({ runtime: "codex", challenger: true,
+      challenger_note: "On, but a Codex crew has no second check: the crew's reviewer is the only check before the merge gate. Turn it off, or keep it for a crew on Claude Code." }));
+  }
+  if (name === "codexteam") {
+    return Promise.resolve(autonomy({ runtime: "codex", challenger: true, challenger_required: true,
+      team_line: "The team allows up to merge. Yours can be stricter, not looser.",
+      challenger_note: "Your team requires a second check of every commit, and a Codex crew has none, so yours does not start on Codex. Your team can use Claude Code to meet the requirement." }));
+  }
   if (name === "l3") {
     return Promise.resolve(autonomy({
       how_far: { value: "L3-review", releases: true }, release_profile: true,
@@ -208,17 +225,20 @@ export function sampleAutonomy(name: string, person: string): Promise<CrewAutono
       can_change: false, how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.",
     }));
   }
+  // a fresh team: it set no autonomy, which is no limit, so neither choice is picked
   if (name === "team" && (person === "all" || !person)) {
     return Promise.resolve(autonomy({
       person: "all", whose: "team", title: "The team's ceiling",
       lead: "Every person's crews start from these settings. Who merges and the second check are the most any crew may do: a person can choose stricter, never looser. The rest is a default each person can change for their own crews.",
-      how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.", builders_max: 3, builders_text: "Up to 3 builders at once",
+      how_far: { value: null, releases: true }, releases_text: "Releases wait for you.", builders_max: 3, builders_text: "Up to 3 builders at once",
     }));
   }
   if (name === "team") {
+    // the team has each merge approved and requires the second check: those choices are off, and say why
     return Promise.resolve(autonomy({
       person: "p1", team_line: "The team allows up to merge. Yours can be stricter, not looser.",
-      how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.",
+      how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.", challenger: true,
+      locked: { merge_on_its_own: "The team requires you to approve each merge.", second_check_off: "The team requires the second check." },
     }));
   }
   return Promise.resolve(autonomy({}));

@@ -72,7 +72,7 @@ def units():
        notes[1].startswith("Your team requires a second check") and "does not start on Codex" in notes[1]
        and "Claude Code to meet the requirement" in notes[1], notes[1])
     ck("no note carries an internal word, a dash or the second look",
-       all(words.offenders(n) == [] and "\u2014" not in n and "second look" not in n.lower() for n in notes), notes)
+       all(words.offenders(n) == [] and "—" not in n and "second look" not in n.lower() for n in notes), notes)
 
 
 async def main():

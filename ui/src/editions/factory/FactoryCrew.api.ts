@@ -107,10 +107,17 @@ export interface CrewLimit {
   text: string;
 }
 
+/** One person's Claude plan (TR-1857): the person whose crews the tab shows. */
 export interface CrewPlan {
+  person: string;
+  /** "Your Claude plan" or "Kim's Claude plan". */
+  title: string;
   known: boolean;
   limits: CrewLimit[];
-  share_text: string | null;
+  /** "No Claude plan reading from this crew yet." while that person's crews have sent none, "Nothing to show from
+   *  this crew's plan yet." for a reading with no limit shown and no week, else null. */
+  empty_text: string | null;
+  /** What that person's crews spent over 7 days, the largest first. */
   by_project: { name: string; share_text: string; cost_text: string }[];
 }
 
@@ -149,9 +156,10 @@ export interface CrewPage {
   open_crew?: string | null;
   /** How many rule proposals are open, for the Rules tab's name. */
   rules_open: number;
-  /** A sentence while the plan's limits press on the crew, else null. */
+  /** A sentence while that person's plan presses on their crews, else null. */
   pacing: string | null;
-  plan: CrewPlan;
+  /** Null under All crews when the crews belong to more than one person, and for a person with no crew. */
+  plan: CrewPlan | null;
   now: string;
 }
 
@@ -171,20 +179,24 @@ export interface CrewAutonomy {
   /** Why the controls are off ("Only an admin can change these."), or null. */
   read_only: string | null;
   can_change: boolean;
-  how_far: { value: Autonomy; releases: boolean };
+  /** What the team's ceiling forbids the reader's own settings, each a sentence, or null. */
+  locked?: { merge_on_its_own: string | null; second_check_off: string | null };
+  /** `value` is null on the team's view while the team set no autonomy: neither choice is picked. */
+  how_far: { value: Autonomy | null; releases: boolean };
   release_profile: boolean;
   releases_text: string;
   builders_max: number;
   builders_text: string;
   challenger: boolean;
-  /** What the crews start on (TR-1853): "claude_code" or "codex". A Codex crew has no second check. */
-  runtime?: string;
-  /** The team's value holds the viewer to the second check: on Codex the row has no switch. */
-  challenger_required?: boolean;
-  /** On Codex with the second check on, what that means; null otherwise (the row is hidden on Codex when off). */
-  challenger_note?: string | null;
   pace: boolean;
   pace_text: string;
+  /** What a new crew starts on: "claude_code" or "codex". No second check happens on a Codex crew (TR-1853). */
+  runtime?: string;
+  /** The team's value holds the reader to the second check: their own cannot turn it off. */
+  challenger_required?: boolean;
+  /** On Codex: what the second check being on means, worded; null when it is off (the row is not shown) and on
+   *  Claude Code, where the row says it itself. */
+  challenger_note?: string | null;
   now: string;
 }
 
@@ -228,8 +240,8 @@ export interface MemberDetail {
   conversation_from?: number;
 }
 
-/** `?person=` and `?crew=` as the Crew tab's read takes them, so both choose the same person. */
-const crewQuery = (person?: string, crew?: string) => {
+/** `?person=` and `?crew=` (a link to one crew), as the page's address holds them. */
+const whoseQ = (person?: string, crew?: string) => {
   const q = new URLSearchParams();
   if (person) q.set("person", person);
   if (crew) q.set("crew", crew);
@@ -238,10 +250,10 @@ const crewQuery = (person?: string, crew?: string) => {
 };
 
 export const factoryCrewPeople = (person?: string, crew?: string) =>
-  request<CrewPeople>(`/api/factory/crew/people${crewQuery(person, crew)}`);
+  request<CrewPeople>(`/api/factory/crew/people${whoseQ(person, crew)}`);
 
-export const factoryCrewAutonomy = (person?: string) =>
-  request<CrewAutonomy>(`/api/factory/crew/autonomy${person ? `?person=${encodeURIComponent(person)}` : ""}`);
+export const factoryCrewAutonomy = (person?: string, crew?: string) =>
+  request<CrewAutonomy>(`/api/factory/crew/autonomy${whoseQ(person, crew)}`);
 
 /** Saves the reader's own crew settings (all their crews), or, for an admin, the team's ceiling. */
 export const changeAutonomy = (whose: "mine" | "team", change: AutonomyChange) =>
@@ -249,7 +261,7 @@ export const changeAutonomy = (whose: "mine" | "team", change: AutonomyChange) =
                    { method: "PUT", body: JSON.stringify(change) });
 
 export const factoryCrew = (person?: string, crew?: string) =>
-  request<CrewPage>(`/api/factory/crew${crewQuery(person, crew)}`);
+  request<CrewPage>(`/api/factory/crew${whoseQ(person, crew)}`);
 
 /** One crew's members, read when its line is opened. */
 export const factoryCrewOpened = (id: string) => request<CrewOpened>(`/api/factory/crew/${encodeURIComponent(id)}`);

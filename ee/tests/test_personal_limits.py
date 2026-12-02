@@ -179,6 +179,10 @@ async def main():
             r = await cx.get(f"{B}/api/grants", headers=KC)
             ck("C, who cannot see the project, reads the grants list", r.status_code == 200, r.text)
             ck("... and does not see A's grant there", g["id"] not in [x["id"] for x in r.json()["grants"]], r.text)
+            r = await cx.get(f"{B}/api/factory/crew/grants", headers=KA)
+            tab = next((x for x in r.json()["grants"] if x["id"] == g["id"]), {})
+            ck("A opens the Crew page's Grants tab: the grant no longer waits, the owner having gone (TR-1860)",
+               tab.get("state") == "active" and tab.get("state_text", "").startswith("given"), str(tab))
             now = await state_now()
             ck("A reads it next: it is in effect, the owner having gone",
                now["state"] == "active" and now["in_effect"], str(now))

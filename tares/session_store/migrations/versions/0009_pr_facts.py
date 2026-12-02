@@ -8,14 +8,14 @@ read after this revision. Two indexes let the pass read only the review rounds a
 written since its last one, and three on `pull_requests` let the Report read the pull requests of a
 range and the pass order what is due.
 
-Revision ID: 0008_pr_facts
-Revises: 0007_project_budget
+Revision ID: 0009_pr_facts
+Revises: 0008_plan_by_person
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0008_pr_facts"
-down_revision = "0007_project_budget"
+revision = "0009_pr_facts"
+down_revision = "0008_plan_by_person"
 branch_labels = None
 depends_on = None
 

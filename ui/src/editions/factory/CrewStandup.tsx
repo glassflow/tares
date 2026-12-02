@@ -91,10 +91,12 @@ function SendRow({ s, now }: { s: StandupSend; now: number }) {
 }
 
 /** Standups sent: the first page, the pages read with Show older after it. */
-export function StandupSendsView({ data, more, error, reload, onMore, moreBusy }: {
+export function StandupSendsView({ data, more, error, moreError, reload, onMore, moreBusy }: {
   data: StandupSends | undefined;
   more: StandupSend[];
   error: string | undefined;
+  /** Set when Show older could not read the next page. */
+  moreError?: boolean;
   reload: () => void;
   onMore?: () => void;
   moreBusy?: boolean;
@@ -110,6 +112,11 @@ export function StandupSendsView({ data, more, error, reload, onMore, moreBusy }
       <Collapse>{error && (
         <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
           <b>The standups sent did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+        </Banner>
+      )}</Collapse>
+      <Collapse>{moreError && (
+        <Banner tone="error" data-testid="standup-sends-older-failed" action={onMore && <Button variant="secondary" onClick={onMore}>Retry</Button>}>
+          <b>The older standups did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
         </Banner>
       )}</Collapse>
       {!data && !error && <LoadingBlocks data-testid="standup-sends-loading" count={3} widths={["60%", "45%", "70%"]} />}
@@ -144,17 +151,35 @@ export function StandupTabLoad({ sample }: { sample: string | null }) {
   const [more, setMore] = React.useState<StandupSend[]>([]);
   const [next, setNext] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
-  // a fresh first page starts the list again: the pages after it are read again on Show older
-  React.useEffect(() => { setMore([]); setNext(sends.data?.next_before ?? null); }, [sends.data]);
+  const [moreError, setMoreError] = React.useState(false);
+  // The pages read with Show older stay through the polls and a return to the tab. They start again only
+  // when the first page really changed (a new standup went out): its ids or where its next page begins.
+  // Each start counts, so a Show older answer that lands after one is dropped.
+  const firstKey = React.useRef<string | null>(null);
+  const round = React.useRef(0);
+  React.useEffect(() => {
+    const d = sends.data;
+    if (!d) return;
+    const key = `${d.sends.map((s) => s.id).join(",")}|${d.next_before ?? ""}`;
+    if (key === firstKey.current) return;
+    firstKey.current = key;
+    round.current += 1;
+    setMore([]); setNext(d.next_before); setMoreError(false); setBusy(false);
+  }, [sends.data]);
   const onMore = async () => {
     if (!next) return;
+    const mine = round.current;
     setBusy(true);
+    setMoreError(false);
     try {
       const page = await actions.sends(next);
+      if (mine !== round.current) return;      // the list started again meanwhile
       setMore((m) => [...m, ...page.sends]);
       setNext(page.next_before);
+    } catch {
+      if (mine === round.current) setMoreError(true);
     } finally {
-      setBusy(false);
+      if (mine === round.current) setBusy(false);
     }
   };
   const onSave = async (m: MorningStatus) => {
@@ -163,10 +188,13 @@ export function StandupTabLoad({ sample }: { sample: string | null }) {
     return failed;
   };
   const onSendNow = async () => {
-    const result = await actions.sendNow();
-    tab.reload();
-    sends.reload();
-    return result;
+    try {
+      return await actions.sendNow();
+    } finally {
+      // a send that failed may still have been kept: both reads say what happened
+      tab.reload();
+      sends.reload();
+    }
   };
   return (
     <div className="grid max-w-[900px] gap-8" data-testid="crew-standup-tab">
@@ -180,7 +208,7 @@ export function StandupTabLoad({ sample }: { sample: string | null }) {
         <MorningStatusPane value={tab.data.morning} dim={false} slackConnected={tab.data.slack_connected}
                            people={people} onSave={onSave} onSendNow={onSendNow} />
       )}
-      <StandupSendsView data={sends.data} more={more} error={sends.error} reload={sends.reload}
+      <StandupSendsView data={sends.data} more={more} error={sends.error} moreError={moreError} reload={sends.reload}
                         onMore={next ? () => void onMore() : undefined} moreBusy={busy} />
     </div>
   );

@@ -3,7 +3,7 @@ import type { FactoryPeopleData, PersonRow } from "./editions/factory/FactoryPeo
 import type { FactoryProjectRow, FactoryProjectsData } from "./editions/factory/FactoryProjects.api";
 import type {
   HomeCrewLimitProps, HomeReposProps,
-  HomeSample, HomeTeamActionsProps, HomeTeamCrewsProps, HomeWaitingOnProps, HomeWaitingProps,
+  HomeSample, HomeTeamActionsProps, HomeWaitingOnProps, HomeWaitingProps,
 } from "./editions/factory/home.types";
 import type {
   ApiKey, Person, Whoami,
@@ -36,7 +36,6 @@ export interface SlotProps {
   "home.waitingOn": HomeWaitingOnProps;
   "home.teamActions": HomeTeamActionsProps;
   "home.crewLimit": HomeCrewLimitProps;
-  "home.teamCrews": HomeTeamCrewsProps;
   "home.reposYouOwn": HomeReposProps;
 }
 
