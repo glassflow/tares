@@ -5,6 +5,7 @@ Three things arrive through the claude_code source (tares/connectors/claude_code
 - the status line's report (a station's context window and the plan's limits), the newest per session;
 - a /context reading (the window by category) and the plan's limits from /usage, which the factory
   CLI reads on the crew's machine.
+The plan's limits, from the status line and from /usage, are kept per person (`plan_readings`, TR-1857).
 Cost is priced at write time at API list prices (tares/pricing.py): on a subscription it is what the
 tokens would cost on the API, a way to compare projects, not a bill.
 The usage and meter rows live in the session store (tares/session_store), read and written with
@@ -22,10 +23,9 @@ from . import claude_usage_hourly as hourly
 from . import session_ingest
 from .pricing import cost_usd
 from . import read_sets as reads
-from .session_store.tables import (project_sessions, session_meters, session_stations,
+from .session_store.tables import (plan_readings, project_sessions, session_meters, session_stations,
                                    session_usage, session_usage_hourly)
 
-PLAN_SETTING = "claude_plan"          # the plan's limits as /usage last reported them
 SYNTHETIC = "<synthetic>"             # the model of Claude Code's own notices: no model call, no tokens
 CREW_ROLES = ("orchestrator", "reviewer", "releaser", "comms")
 TICKET_ROLES = ("builder", "helper", "reviewer")   # whose replies a ticket's cost can hold
@@ -186,6 +186,42 @@ class ClaudeUsageStore:
             index_elements=["session"],
             set_={"status": x.status, "status_at": x.status_at, "status_person": x.status_person},
             where=(m.c.status_at.is_(None)) | (x.status_at >= m.c.status_at))
+        limits = status.get("rate_limits") if isinstance(status, dict) else None
+        reading = None
+        if isinstance(limits, dict) and limits and at is not None and self._plan_reading_older(person_id, at):
+            # the person's plan reading (TR-1857): the newest report that carried the limits wins. It is
+            # written only when it is newer than the one kept, read first without a lock: every station of
+            # a person reports, and a write each time would line them up on the person's one row
+            p = plan_readings
+            reading = self.sessions_db.upsert(p).values(
+                person_id=person_id or "local", at=at, rate_limits=json.dumps(limits))
+            reading = reading.on_conflict_do_update(
+                index_elements=["person_id"],
+                set_={"at": reading.excluded.at, "rate_limits": reading.excluded.rate_limits},
+                where=(p.c.at.is_(None)) | (reading.excluded.at >= p.c.at))
+        with self.sessions_db.begin() as conn:
+            conn.execute(stmt)
+            if reading is not None:
+                conn.execute(reading)
+
+    def _plan_reading_older(self, person_id: str | None, at) -> bool:
+        """Whether `at` is newer than the status line reading kept for the person (or none is kept)."""
+        p = plan_readings
+        with self.sessions_db.read() as conn:
+            kept = conn.execute(select(p.c.at).where(p.c.person_id == (person_id or "local"))).scalar()
+        return kept is None or at > kept
+
+    def set_plan_usage(self, person_id: str | None, at, plan: dict) -> None:
+        """The plan's limits as the factory watch read /usage (claude_usage.compact_plan), kept as the
+        reading of the person whose credential sent it (`local` for none, TR-1857); an older one than the
+        one kept does not win. Each person keeps their own: another person's report never replaces it."""
+        p = plan_readings
+        stmt = self.sessions_db.upsert(p).values(person_id=person_id or "local", usage_at=at,
+                                                 usage_report=json.dumps(plan))
+        x = stmt.excluded
+        stmt = stmt.on_conflict_do_update(
+            index_elements=["person_id"], set_={"usage_at": x.usage_at, "usage_report": x.usage_report},
+            where=(p.c.usage_at.is_(None)) | (x.usage_at >= p.c.usage_at))
         with self.sessions_db.begin() as conn:
             conn.execute(stmt)
 
@@ -242,35 +278,47 @@ class ClaudeUsageStore:
                              "context_at": r[4], "context_asked_at": r[5]}
         return out
 
-    def latest_rate_limits(self) -> tuple | None:
-        """(when, rate_limits, person id or None) from the newest status line report that carried
-        the plan's limits. Read once per request: the request's read context keeps the answer."""
+    def plan_reading(self, person_id: str) -> dict:
+        """The person's plan readings, from their one saved row (TR-1857): `status` is (when, rate_limits,
+        person id) of their newest status line report that carried the limits, `usage` (when, report) of
+        their newest /usage report; each None when there is none. `local` is the person of a report that
+        named nobody. Read once per request and person: the request's read context keeps the answer."""
         ctx = reads.current()
-        key = (id(self.sessions_db), "latest_rate_limits")
+        key = (id(self.sessions_db), "plan_reading", person_id)
         if ctx is not None and ctx.on and key in ctx.kept:
             return reads.own(ctx.kept[key])
-        got = self._latest_rate_limits()
+        p = plan_readings
+        with self.sessions_db.read() as conn:
+            row = conn.execute(select(p.c.at, p.c.rate_limits, p.c.usage_at, p.c.usage_report)
+                               .where(p.c.person_id == person_id)).first()
+        limits = _json(row[1]) if row is not None else None
+        report = _json(row[3]) if row is not None else None
+        got = {"status": (row[0], limits, person_id) if isinstance(limits, dict) else None,
+               "usage": (row[2], report) if isinstance(report, dict) else None}
         if ctx is not None and ctx.on:
             ctx.kept[key] = got
         return reads.own(got)
 
-    def _latest_rate_limits(self) -> tuple | None:
-        m = session_meters
-        q = (select(m.c.status_at, m.c.status, m.c.status_person)
-             .where(m.c.status.like('%"rate_limits"%'))
-             .order_by(m.c.status_at.desc().nulls_last()))
-        # the JSON is read here, not in SQL (the two databases spell JSON paths differently); the
-        # newest report nearly always carries the limits, so the first batch is the only one read
-        for offset in range(0, 10_000, 20):
-            with self.sessions_db.read() as conn:
-                rows = conn.execute(q.limit(20).offset(offset)).all()
-            for at, status, person in rows:
-                limits = (_json(status) or {}).get("rate_limits") if isinstance(_json(status), dict) else None
-                if isinstance(limits, dict):
-                    return (at, limits, person)
-            if len(rows) < 20:
-                break
-        return None
+    def crews_week(self, crew_ids, since) -> list[dict] | None:
+        """What the sessions of `crew_ids` spent from the first whole hour at or after `since` on, by the
+        project the replies count for (`project`, None for none): {project, sessions, replies,
+        cost_usd, unpriced_replies}, the most first. From the kept hourly totals alone, by the index on
+        (crew_id, hour), each bucket labelled with its crew and project when it was counted (TR-1857).
+        None while the totals are still being built."""
+        if not hourly.ready(self):
+            return None
+        ids = sorted({c for c in crew_ids if c})
+        if not ids:
+            return []
+        h = session_usage_hourly
+        q = (select(h.c.counts_for, func.count(distinct(h.c.session)), func.sum(h.c.replies),
+                    func.sum(h.c.cost_usd), func.sum(h.c.unpriced))
+             .where(h.c.crew_id.in_(ids), h.c.hour >= hourly.first_whole_hour(since))
+             .group_by(h.c.counts_for).order_by(func.sum(h.c.cost_usd).desc().nulls_last()))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(q).all()
+        return [{"project": r[0], "sessions": int(r[1] or 0), "replies": int(r[2] or 0),
+                 "cost_usd": float(r[3] or 0), "unpriced_replies": int(r[4] or 0)} for r in rows]
 
     @staticmethod
     def _total_cols(t) -> list:

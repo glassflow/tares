@@ -3,15 +3,15 @@
 The Tares side, through the claude_code ingest: a reply's usage counted once however many lines
 repeat it, each reply counted for the project it was stamped with (else its station's or its
 session's project; the crew's unstamped replies are the crew's), the status line's report on a
-station (its context window, the plan's 5-hour and weekly limits), /usage's limits merged with the
-newer status line reading, a /context reading and the ask for one, meter lines kept off the
-timeline, a reply recorded once and priced at the start's pass, a
-project delete, and a private project the caller of the read is not on (neither named nor counted).
+station (its context window, the plan's 5-hour and weekly limits, kept as its person's plan reading,
+TR-1857), /usage's limits merged with the newer status line reading, a /context reading and the ask for
+one, meter lines kept off the timeline, a reply recorded once and priced at the start's pass, and a
+project delete. The totals by project are `store.usage_by_project`, the scan the kept hourly totals
+are checked against; the console shows a person's share on the Crew page only (TR-1857).
 
 Run: .venv/bin/python tests/test_claude_usage.py
 """
 import asyncio
-import hashlib
 import json
 import os
 import sys
@@ -29,7 +29,7 @@ os.environ["TARES_OTLP_GRPC_PORT"] = "off"
 
 import httpx
 
-from session_helpers import delete_rows, rows as session_rows, seed_usage, set_cols
+from session_helpers import delete_rows, rows as session_rows, set_cols
 from tares import claude_usage as cu
 from tares.pricing import cost_usd
 from tares.session_store.tables import session_usage as su
@@ -166,7 +166,6 @@ def units():
 
 async def main():
     from tares.daemon import make_app
-    from tares.envelope import now_utc
     app = make_app()
     store = app.state.store
     mk = lambda: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
@@ -178,9 +177,20 @@ async def main():
                               headers={"Content-Type": "application/x-ndjson"})
         return r
 
+    def usage_rows():
+        """The replies by project as the console's Usage table named them, each with its share."""
+        names = {p["id"]: p["name"] for p in store.list_projects()}
+        out = [{**r, "name": (names.get(r["project"], "a deleted project") if r["kind"] == "project"
+                              else "The crew (shared)" if r["kind"] == "crew" else "Other sessions")}
+               for r in store.usage_by_project()]
+        total = sum(r["cost_usd"] for r in out) or 0
+        for r in out:
+            r["share"] = r["cost_usd"] / total if total else None
+        return out
+
     async with app.router.lifespan_context(app):
         async with mk() as cx:
-            shop = (await cx.post("/api/projects", json={"template": "custom", "name": "Shop"})).json()["id"]
+            await cx.post("/api/projects", json={"template": "custom", "name": "Shop"})
             other = (await cx.post("/api/projects", json={"template": "custom", "name": "Other"})).json()["id"]
 
         print("== tokens per reply, for the project they count for ==")
@@ -208,16 +218,15 @@ async def main():
         ck("priced at write time, an hour's writes at their rate",
            abs(rows["m2"]["cost"] - cost_usd("claude-opus-5-5", 2, 20, 1000, 50000, 1000)) < 1e-12, rows["m2"])
         ck("an unpriced model has no cost", rows["m6"]["cost"] is None, rows["m6"])
-        async with mk() as cx:
-            u = (await cx.get("/api/claude-code/usage")).json()
-        by = {x["name"]: x for x in u["projects"]}
+        projects = usage_rows()
+        by = {x["name"]: x for x in projects}
         ck("the builder's replies count for its project, with the session linked to it",
            by["Shop"]["replies"] == 3 and by["Shop"]["sessions"] == 2, by.get("Shop"))
         ck("the orchestrator's stamped reply counts for that project", by["Other"]["replies"] == 1, by.get("Other"))
         ck("its unstamped reply is the crew's", by["The crew (shared)"]["replies"] == 1, by)
         ck("a session nobody claims is other", by["Other sessions"]["replies"] == 1 and by["Other sessions"]["unpriced_replies"] == 1, by)
-        ck("shares add up to one", abs(sum(x["share"] for x in u["projects"]) - 1) < 1e-9, u["projects"])
-        ck("no plan read yet", u["plan"] is None, u["plan"])
+        ck("shares add up to one", abs(sum(x["share"] for x in projects) - 1) < 1e-9, projects)
+        ck("no plan read yet", cu.plan_for(store, None) is None, cu.plan_for(store, None))
 
         print("== the status line's report on a station ==")
         status = {"type": "session_status", "sessionId": "b1", "timestamp": ts(1), "status": STATUS}
@@ -225,16 +234,16 @@ async def main():
         async with mk() as cx:
             crew = (await cx.get("/api/crew")).json()
             b = next(s for s in crew["stations"] if s["name"] == "shop-build-m1")
-            u = (await cx.get("/api/claude-code/usage")).json()
+        plan = cu.plan_for(store, None)
         ck("the station shows its context window", b["context"]["pct"] == 48 and b["context"]["size"] == 200000
            and b["context"]["model"] == "Opus 5.5", b["context"])
         ck("and the Claude Code version it runs", b["claude_version"] == "2.1.296", b.get("claude_version"))
         ck("and what its sessions spent", b["usage"]["replies"] == 2 and b["usage"]["output_tokens"] == 60, b["usage"])
         ck("the plan's limits come from the status line",
-           [(x["kind"], x["percent"], x["from"]) for x in u["plan"]["limits"]] ==
-           [("session", 31, "status line"), ("weekly_all", 6, "status line")], u["plan"])
-        ck("the 5-hour window ends at the session limit's reset",
-           u["window"]["until"] is not None and len(u["window"]["projects"]) >= 1, u["window"])
+           [(x["kind"], x["percent"], x["from"]) for x in plan["limits"]] ==
+           [("session", 31, "status line"), ("weekly_all", 6, "status line")], plan)
+        ck("kept as the reading of the person who sent it (`local`: the cell's own token names nobody)",
+           [x["person"] for x in plan["limits"]] == ["local", "local"], plan)
         lines = store.key_events("claude_code", "b1", limit=500)
         ck("a meter line is not on the session's timeline",
            not any(x["event_type"] in ("session_status", "session_context") for x in lines), [x["event_type"] for x in lines])
@@ -245,13 +254,14 @@ async def main():
 
         print("== /usage's limits ==")
         await push([{"type": "claude_plan", "timestamp": ts(5), "usage_report": REPORT}])
-        async with mk() as cx:
-            u = (await cx.get("/api/claude-code/usage")).json()
-        lim = {x["kind"]: x for x in u["plan"]["limits"]}
+        plan = cu.plan_for(store, None)
+        lim = {x["kind"]: x for x in plan["limits"]}
         ck("every limit /usage reads", set(lim) == {"session", "weekly_all", "weekly_scoped"}, lim)
         ck("the newer status line still wins for the session", lim["session"]["percent"] == 31, lim["session"])
         ck("the Fable week from /usage", lim["weekly_scoped"]["label"] == "This week, Fable" and lim["weekly_scoped"]["percent"] == 0, lim)
-        ck("extra usage is said", u["plan"]["extra_usage"]["is_enabled"] is False, u["plan"])
+        ck("extra usage is said", plan["extra_usage"]["is_enabled"] is False, plan)
+        ck("another person's plan has none of it", cu.plan_for(store, "someone-else") is None,
+           cu.plan_for(store, "someone-else"))
 
         print("== a /context reading, asked from the console ==")
         async with mk() as cx:
@@ -300,59 +310,12 @@ async def main():
         print("== a project delete ==")
         async with mk() as cx:
             await cx.delete(f"/api/projects/{other}")
-            u = (await cx.get("/api/claude-code/usage")).json()
-        names = {x["name"] for x in u["projects"]}
+        projects = usage_rows()
+        names = {x["name"] for x in projects}
         ck("its replies stay, counted for no project", "Other" not in names and "a deleted project" not in names
-           and sum(x["replies"] for x in u["projects"]) == 6, u["projects"])
-
-        print("== a private project the caller is not on ==")
+           and sum(x["replies"] for x in projects) == 6, projects)
         async with mk() as cx:
-            secret = (await cx.post("/api/projects", json={"template": "custom", "name": "Secret"})).json()["id"]
-        store.set_project_scope(secret, "private")
-        mia = store.create_person("Mia", "mia@example.com")["id"]
-        bo = store.create_person("Bo", "bo@example.com")["id"]
-        store.add_project_member(secret, mia)
-        # one reply inside the 5-hour window, one only inside the last days
-        seed_usage(store, "s1", "s-now", project=secret, replied_at=now_utc() - timedelta(minutes=10), cost_usd=3.25)
-        seed_usage(store, "s1", "s-old", project=secret, replied_at=now_utc() - timedelta(days=3), cost_usd=5.0)
-
-        def key(kid, person=None, scopes=("read",), project=None):
-            token = f"nvf_{kid}_{kid}-secret-for-the-test"
-            store.insert_api_key(kid, kid, f"nvf_{kid}", hashlib.sha256(token.encode()).hexdigest(),
-                                 list(scopes), project=project, person_id=person)
-            return {"Authorization": f"Bearer {token}"}
-
-        async def read(headers=None):
-            async with mk() as cx:
-                return await cx.get("/api/claude-code/usage", headers=headers or {})
-
-        def lists(r):
-            return r.json()["window"]["projects"], r.json()["projects"]
-
-        def spent(rows):
-            return {x["name"]: round(x["cost_usd"], 6) for x in rows}
-
-        full = [spent(x) for x in lists(await read())]
-        ck("the cell's token reads its name and cost, beside every other row, in both lists",
-           [x.get("Secret") for x in full] == [3.25, 8.25]
-           and all(set(x) == {"Secret", "Shop", "The crew (shared)", "Other sessions"} for x in full), full)
-        r = await read(key("kmia", mia))
-        ck("a person on every project reads every row", r.status_code == 200
-           and [spent(x) for x in lists(r)] == full, r.text)
-        rest = [{n: c for n, c in x.items() if n != "Secret"} for x in full]
-        for who, headers in (("a person not on it", key("kbo", bo)),
-                             ("their admin key", key("kboa", bo, ("read", "admin"))),
-                             ("a key with no person", key("knobody")),
-                             ("the cell's token narrowed to the team", {"x-tares-viewer": "public"})):
-            r = await read(headers)
-            ck(f"{who}: neither its name nor its id", r.status_code == 200
-               and "Secret" not in r.text and secret not in r.text, r.text)
-            ck(f"{who}: nor its cost, and the other rows as they were",
-               [spent(x) for x in lists(r)] == rest, r.text)
-            ck(f"{who}: the shares are over what is left",
-               all(abs(sum(x["share"] for x in rows) - 1) < 1e-9 for rows in lists(r)), r.text)
-        r = await read(key("kproj", project=shop))
-        ck("a project's key does not read the cell's usage", r.status_code == 403, r.text)
+            ck("the usage route is gone (TR-1857)", (await cx.get("/api/claude-code/usage")).status_code in (404, 405))
 
 
 units()

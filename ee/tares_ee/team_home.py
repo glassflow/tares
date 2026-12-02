@@ -318,7 +318,7 @@ def all_items(t: HomeRead, only: str | None = None) -> list[dict]:
 
 
 # ═════════════════════════════════════════════════════════════════════════════
-# Part two: who the person waits on, the project list, the crews, the repos they own
+# Part two: who the person waits on, the project list, the repos they own
 # ═════════════════════════════════════════════════════════════════════════════
 
 # ── "You are waiting on": the projects the person leads with a question open for someone else ──
@@ -367,55 +367,6 @@ def waiting_counts(entries: list[dict]) -> list[tuple[str, int]]:
             names[who["id"]] = who["name"]
             n[who["id"]] = n.get(who["id"], 0) + 1
     return sorted(((names[i], k) for i, k in n.items()), key=lambda kv: (-kv[1], kv[0]))
-
-
-# ── the crews: the person's own first, then the team's; the silent ones named apart ──
-
-QUIET_MINUTES = 24 * 60
-
-
-def _crew_label(t: HomeRead, crew: dict) -> str:
-    if crew["person_id"] == t.me["id"]:
-        return "Your crew"
-    who = (_ref(crew["person"]) or {}).get("name")
-    return f"{who}'s crew" if who else "A crew"
-
-
-def _crew_doing(stations: list[dict], own: bool = True) -> str:
-    live = [s for s in stations if s["state"] != "ended"]
-    building = list(dict.fromkeys(s["project_name"] for s in live
-                                  if s["state"] == "working" and s["role"] == "builder"
-                                  and s.get("project_name")))
-    if building:
-        return "Building " + fw._and(building) + "."
-    if any(s["state"] == "working" for s in live):
-        return "At work."
-    waiting = next((s for s in live if s["state"] == "waiting"), None)
-    if waiting:
-        # a station of a project carries its reason only when the reader sees that project (the
-        # stations rows do that). One with no project (an orchestrator) is not tied to one, so
-        # another crew's reason is not shown: it may name a project the reader cannot see
-        reason = waiting.get("state_reason") if own or waiting.get("project") else None
-        return reason or "Waiting for an answer."
-    return "Idle." if live else "Not running."
-
-
-def crews(t: HomeRead) -> tuple[list[dict], list[str]]:
-    """(the crews heard from in the last 24 hours, the person's own first, then each other
-    person's, newest first; the names of the crews not heard from since)."""
-    own, others, quiet = [], [], []
-    for cr in t.c.crews_of(t.stations()):
-        label = _crew_label(t, cr)
-        silent = fh._minutes(cr["last_seen"], t.now)
-        if silent is None or silent > QUIET_MINUTES:
-            quiet.append((cr["person_id"] != t.me["id"], label))
-            continue
-        row = {"id": cr["id"], "name": label, "machine": cr["machine"], "person": _ref(cr["person"]) or t.person(cr["person_id"]),
-               "last_seen": fh._iso(fh._dt(cr["last_seen"])), "heard": fh.plain_ago(cr["last_seen"], t.now),
-               "working": sum(1 for s in cr["stations"] if s["state"] == "working"),
-               "doing": _crew_doing(cr["stations"], cr["person_id"] == t.me["id"])}
-        (own if cr["person_id"] == t.me["id"] else others).append(row)
-    return own + others, [label for _, label in sorted(quiet)]
 
 
 # ── how far a crew may go: the team's limit and the person's own ─────────────
@@ -480,11 +431,10 @@ def team_home(c, request, now, stations=None) -> dict:
 def _team_home(t: HomeRead) -> dict:
     waiting = owners_mod.mine(t.items(), **t.caller())
     on = waiting_on(t)
-    crew_rows, quiet = crews(t)
+    # the team's crews are the Crew page's, through its person dropdown (TR-1857): Home keeps "Your crew"
     return {"waiting_for_you": waiting, "waiting_total": len(waiting),
             "summary": summary(waiting, waiting_counts(on)), "you_are_waiting_on": on,
-            "crews": crew_rows, "crews_quiet": quiet, "crew_limit": crew_limit(t),
-            "areas": areas(t, waiting)}
+            "crew_limit": crew_limit(t), "areas": areas(t, waiting)}
 
 
 def waiting_for_person(c, person: dict, hidden: set, now) -> list[dict] | None:

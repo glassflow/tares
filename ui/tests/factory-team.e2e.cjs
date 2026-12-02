@@ -128,12 +128,13 @@ const ck = (label, cond, detail = "") => { cond ? pass++ : fail++; console.log((
       ck(`general ${tag}: the sign-in pin is a switch with its label`,
         (await p.getByRole("switch", { name: "Open this workspace when I sign in" }).count()) === 1);
       ck(`general ${tag}: delete waits for the typed name`, await p.getByRole("button", { name: "Delete workspace" }).isDisabled());
-      ck(`general ${tag}: the workspace's panels are kit panels`, (await p.locator("[data-testid=workspace] > .panel:not([data-testid])").count()) === 2
+      // one legacy panel between them, Model spend: the Claude Code panel went with the plan on Home (TR-1857)
+      ck(`general ${tag}: the workspace's panels are kit panels`, (await p.locator("[data-testid=workspace] > .panel:not([data-testid])").count()) === 1
         && (await p.locator("[data-testid=workspace] > [data-testid^=ws-]").count()) === 5, `${await p.locator("[data-testid=workspace] > [data-testid^=ws-]").count()}`);
       const over = await p.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       ck(`general ${tag}: no sideways scroll`, over <= 0, `${over}px`);
-      // only the workspace's own panels: the usage panels between them are shared legacy ones (UsagePanels,
-      // ClaudeUsage) that still say run and station, out of this move's scope
+      // only the workspace's own panels: the usage panel between them is a shared legacy one (UsagePanels)
+      // that still says run and station, out of this move's scope
       const own = (await p.locator("[data-testid=workspace] > [data-testid^=ws-]").allInnerTexts()).join("\n");
       ck(`general ${tag}: no internal names or em dashes in the workspace's panels`, offendersIn(own).length === 0, offendersIn(own).join(", "));
       if (SHOTS) await p.screenshot({ path: path.join(SHOTS, `general-${w}${dark ? "-dark" : ""}-after.png`), fullPage: true });

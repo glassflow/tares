@@ -43,8 +43,10 @@ MEMBER_KEYS = {"station", "role_label", "state", "state_text", "doing", "heard",
                "memory_text", "helpers", "crew", "runtime", "runtime_text", "usage_text", "stopped", "can_end",
                "ticket"}
 LINE_KEYS = {"id", "person", "machine", "name", "mine", "machine_shown", "ended", "last_active", "last_seen"}
-# what the machine header says: a cell with no licence keeps no machine, so any name finds the crew
-MACHINE = {"X-Tares-Machine": "mac"}
+# the orchestrator's assign: its station, and what the machine header says (a cell with no licence keeps no
+# machine, so any name finds the crew)
+ORCH = {"X-Tares-Station": "crew-orchestrator", "X-Tares-Role": "orchestrator"}
+MACHINE = {**ORCH, "X-Tares-Machine": "mac"}
 
 
 async def opened(cx, headers=None) -> dict:
@@ -200,10 +202,9 @@ async def main():
                a["crews"] == [] and a["crews_total"] == 0 and a["person"] == "local" and a["mine"] is True
                and p["person"] == "local"
                and p["people"] == [{"id": "local", "name": None, "crews": 0, "you": True}], (a, p))
-            ck("no pacing, no rules, the plan unknown",
+            ck("no pacing, no rules, and no plan section for a person with no crew (TR-1857)",
                a["pacing"] is None and a["rules_open"] == 0 and (await rules(cx))["rule_proposals"] == []
-               and a["plan"]["known"] is False and a["plan"]["limits"] == []
-               and a["plan"]["by_project"] == [], a["plan"])
+               and a["plan"] is None, a["plan"])
             au = (await cx.get("/api/factory/crew/autonomy")).json()
             ck("the Autonomy tab: the cell's own person's settings are the cell's, changed here, no team line",
                au["whose"] == "mine" and au["person"] == "local" and au["title"] == "Your autonomy"
@@ -244,8 +245,10 @@ async def main():
                           headers=MACHINE)
             assert (await cx.post(f"/api/projects/{px}/tickets/T2/stage", json={"stage": "doing"},
                                   headers=sh)).status_code == 200
+            # an orchestrator's assign that names no machine (an older plugin, a remote cell) finds the
+            # person's only crew of that name (review of TR-1856)
             await cx.post(f"/api/projects/{px}/tickets/T3/assign", json={"holder": "project-x-build-m2"},
-                          headers=MACHINE)
+                          headers=ORCH)
             assert (await cx.post(f"/api/projects/{px}/tickets/T3/stage", json={"stage": "doing"},
                                   headers={"X-Tares-Station": "project-x-build-m2",
                                            "X-Tares-Role": "builder"})).status_code == 200
@@ -385,6 +388,17 @@ async def main():
             r2 = await cx.put("/api/crew/settings/team", json={"autonomy": "L9"})
             ck("the team route refuses the kit, which stays the cell credential's, and a bad value",
                r.status_code == 403 and "kit" in r.json()["detail"] and r2.status_code == 400, (r.text, r2.text))
+            r = await cx.put("/api/factory/integrations/runtime", json={"name": "codex"})
+            r2 = await cx.put("/api/crew/settings", json={"challenger": True})
+            au = (await cx.get("/api/factory/crew/autonomy")).json()
+            ck("on a factory whose crews start on Codex the Second check row says none happens (TR-1853)",
+               r.status_code == 200 and r2.status_code == 200 and au["runtime"] == "codex" and au["challenger"] is True
+               and au["challenger_required"] is False
+               and "a Codex crew has no second check" in (au["challenger_note"] or ""), au)
+            await cx.put("/api/crew/settings", json={"challenger": False})
+            await cx.put("/api/factory/integrations/runtime", json={"name": "claude_code"})
+            au = (await cx.get("/api/factory/crew/autonomy")).json()
+            ck("and on Claude Code the row words itself", au["runtime"] == "claude_code" and au["challenger_note"] is None, au)
             await ingest(cx, [plan_line(86, 61)])
             a = await page(cx)
             ck("pacing on with the window at 86%: the sentence names it and when it ends",
@@ -573,11 +587,17 @@ async def private_shares():
         spent = {"secret": 800, "a": 60, "b": 34, "c": 26, "d": 22, "e": 18, "f": 14, "g": 12,
                  "h": 8, "i": 0.6}
         wait_usage_ready(store)   # a seed written while the start-up fill runs is missed by it
+        # the week the page shows is the crews' (TR-1857): every session is a builder of the cell's own crew
+        crew = store.resolve_crew("crew", None, "", an_hour_ago)
+
+        def crew_usage(sid, mid, project=None, cost=0.0):
+            store.set_session_station(sid, f"{sid}-build", "builder", "crew-orchestrator", None, an_hour_ago, crew)
+            seed_usage(store, sid, mid, project=project, replied_at=an_hour_ago, cost_usd=cost)
         for n, cost in spent.items():
             store.create_project(f"uc_{n}", f"project-{n}", goal="A project with a cost")
             store.set_project_kind(f"uc_{n}", "software_factory")
-            seed_usage(store, f"s-{n}", f"m-{n}", project=f"uc_{n}", replied_at=an_hour_ago, cost_usd=cost)
-        seed_usage(store, "s-own", "m-own", replied_at=an_hour_ago, cost_usd=5.4)   # "Other sessions"
+            crew_usage(f"s-{n}", f"m-{n}", f"uc_{n}", cost)
+        crew_usage("s-own", "m-own", None, 5.4)   # no project
         store.set_project_scope("uc_secret", "private")
         mia = store.create_person("Mia", "mia@example.com")["id"]
         bo = store.create_person("Bo", "bo@example.com")["id"]
@@ -593,39 +613,33 @@ async def private_shares():
             return [{"name": f"project-{n}", "share_text": f"{pct}%", "cost_text": f"${usd} at API prices"}
                     for n, pct, usd in xs]
 
-        everything = (rows(("secret", 80, 800), ("a", 6, 60), ("b", 3, 34), ("c", 3, 26), ("d", 2, 22),
-                           ("e", 2, 18)), "This week: project-secret 80%, project-a 6%")
-        # over 200: g (6%) passes the 5% line, h (4%) does not, and the list still stops at six
-        without = (rows(("a", 30, 60), ("b", 17, 34), ("c", 13, 26), ("d", 11, 22), ("e", 9, 18),
-                        ("f", 7, 14)),
-                   "This week: project-a 30%, project-b 17%, project-c 13%, project-d 11%, "
-                   "project-e 9%, project-f 7%, project-g 6%")
+        everything = rows(("secret", 80, 800), ("a", 6, 60), ("b", 3, 34), ("c", 3, 26), ("d", 2, 22), ("e", 2, 18))
+        # over 200, and the list stops at six
+        without = rows(("a", 30, 60), ("b", 17, 34), ("c", 13, 26), ("d", 11, 22), ("e", 9, 18), ("f", 7, 14))
         async with mk() as cx:
             async def read(headers):
-                r = await cx.get("/api/factory/crew", headers=headers)
+                # every crew: they are the cell's own person's, so the page shows that person's plan
+                r = await cx.get("/api/factory/crew?person=all", headers=headers)
                 assert r.status_code == 200, r.text
                 return r
 
             for who, headers in (("the cell's token", {}), ("a person on every project", key("kmia", mia))):
                 plan = (await read(headers)).json()["plan"]
                 ck(f"{who}: by project, over all the cost, the six biggest",
-                   plan["by_project"] == everything[0], plan["by_project"])
-                ck(f"{who}: the week's line, over all the cost", plan["share_text"] == everything[1],
-                   plan["share_text"])
+                   plan["by_project"] == everything, plan["by_project"])
+                ck(f"{who}: no week line beside it (TR-1857)", "share_text" not in plan, sorted(plan))
             for who, headers in (("a person not on it", key("kbo", bo)),
                                  ("a key with no person", key("knobody")),
                                  ("the cell's token narrowed to the team", {"x-tares-viewer": "public"})):
                 r = await read(headers)
                 plan = r.json()["plan"]
                 ck(f"{who}: by project, over the cost in view, the six biggest",
-                   plan["by_project"] == without[0], plan["by_project"])
-                ck(f"{who}: the week's line, over the cost in view, from 5% up",
-                   plan["share_text"] == without[1], plan["share_text"])
+                   plan["by_project"] == without, plan["by_project"])
                 ck(f"{who}: neither the private name nor its id",
                    "project-secret" not in r.text and "uc_secret" not in r.text, r.text)
             # a lot more spent on project-a: every other project in view falls under half a percent,
             # and the list has room for six, so only the 1% line keeps them off
-            seed_usage(store, "s-a2", "m-a2", project="uc_a", replied_at=an_hour_ago, cost_usd=10000)
+            crew_usage("s-a2", "m-a2", "uc_a", 10000)
             factory_home.clear_cache()   # written to the store directly, past the page's 5 s (TR-1630)
             plan = (await read(key("kbo2", bo))).json()["plan"]
             got = [(x["name"], x["share_text"]) for x in plan["by_project"]]
@@ -756,12 +770,114 @@ def ended_mark():
     st.close()
 
 
+def late_first_line():
+    """A station's session that reports for the first time takes over the tickets its station holds only
+    when it is the station's newest: a late first line of an older session moves nothing (review of
+    TR-1856)."""
+    from tares.store import Store
+    print("== a late first line of an older session ==")
+    st = Store(tempfile.mkdtemp(prefix="tares-late-first-"))
+    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    cid = st.resolve_crew("k", "local", "mac", t0)
+    st.create_project("uc_late", "late", goal="Build it")
+    tid = st.create_ticket("uc_late", "tares", "A ticket")
+    st.set_session_station("b-new", "k-build-m1", "builder", "", "uc_late", t0 + timedelta(hours=2), cid)
+    st.update_ticket(tid, holder="k-build-m1", holder_crew_id=cid, holder_session="b-new", stage="doing")
+    st.set_session_station("b-old", "k-build-m1", "builder", "", "uc_late", t0 + timedelta(hours=1), cid)
+    ck("the older session's late first line leaves the ticket on the newest session",
+       st.ticket_holder(tid) == (cid, "b-new"), st.ticket_holder(tid))
+    st.set_session_station("b-next", "k-build-m1", "builder", "", "uc_late", t0 + timedelta(hours=3), cid)
+    ck("a newer session's first line takes it over", st.ticket_holder(tid) == (cid, "b-next"), st.ticket_holder(tid))
+    st.close()
+
+
+def concurrent_ends():
+    """Two stations of a crew ending at once (review of TR-1856): each end sees the other still running
+    unless they take turns; the crew's row is locked first, so the crew is marked ended every time. Run
+    on Postgres with tests/pg_harness, where the two writes do run at once."""
+    import threading
+    from tares.store import Store
+    print("== two stations of a crew ending at once ==")
+    st = Store(tempfile.mkdtemp(prefix="tares-concurrent-ends-"))
+    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    missed = []
+    for trial in range(12):
+        cid = st.resolve_crew(f"k{trial}", "local", "mac", t0)
+        for name in ("o", "r"):
+            st.set_session_station(f"{name}{trial}", f"k{trial}-{name}", "orchestrator", "", None, t0, cid)
+            st.set_session_state(f"{name}{trial}", "working", None, t0 + timedelta(minutes=1))
+        go = threading.Barrier(2)
+
+        def end(sid):
+            go.wait()
+            st.set_session_state(sid, "ended", None, t0 + timedelta(minutes=5))
+        threads = [threading.Thread(target=end, args=(f"{n}{trial}",)) for n in ("o", "r")]
+        for x in threads:
+            x.start()
+        for x in threads:
+            x.join()
+        if next(c["ended_at"] for c in st.list_crews() if c["id"] == cid) is None:
+            missed.append(trial)
+    ck("every crew whose two stations ended at once is marked ended", missed == [], missed)
+    st.close()
+
+
+async def lapsed_licence():
+    """A cell of its own (review of TR-1856): a crew recorded with its machine while a licence was on, then
+    the licence lapsed, so the team keeps no machine: an orchestrator's assign naming the machine still
+    finds that crew, as its station lines do. A crew with no station is not marked ended (404). And a
+    station whose rows have no time does not keep its crew from being marked ended."""
+    import tares.daemon as daemon_mod
+    d = os.path.join(_TMP, "lapsed")
+    os.makedirs(d, exist_ok=True)
+    daemon_mod.DATA_DIR = os.path.join(d, "lapsed")
+    from tares.daemon import make_app
+    app = make_app()
+    store = app.state.store
+    print("== a crew recorded with its machine, after the licence lapsed ==")
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
+                                     headers={"Authorization": f"Bearer {TOKEN}"}) as cx:
+            then = datetime.now(timezone.utc) - timedelta(hours=1)
+            cid = store.resolve_crew("crew", "local", "mbp", then)   # filed with its machine, licence on
+            uid = (await cx.post("/api/projects", json={"template": "custom", "name": "lapsed-x", "objects": [],
+                                                        "kind": "software_factory"})).json()["id"]
+            assert (await cx.post(f"/api/projects/{uid}/tickets", json={"title": "A ticket"})).status_code < 300
+            r = await cx.post("/ingest/claude_code", content=json.dumps(
+                st_line("lb1", "lapsed-build-m1", "builder", "crew-orchestrator", project=uid)) + "\n",
+                headers={"Content-Type": "application/x-ndjson"})
+            assert r.status_code < 300, r.text
+            ck("its builder's line, with no machine now, joins the crew recorded with one",
+               (store.session_station("lb1") or {}).get("station") == "lapsed-build-m1"
+               and len(store.list_crews()) == 1, store.list_crews())
+            r = await cx.post(f"/api/projects/{uid}/tickets/T1/assign", json={"holder": "lapsed-build-m1"},
+                              headers={**ORCH, "X-Tares-Machine": "mbp"})
+            tid = store.list_tickets(uid)[0]["id"]
+            ck("the orchestrator's assign naming the machine still records that crew and the builder's session",
+               r.status_code == 200 and store.ticket_holder(tid) == (cid, "lb1"), (r.text[:200], store.ticket_holder(tid)))
+            empty = store.resolve_crew("spare", "local", "", then)
+            r = await cx.post(f"/api/factory/crew/{empty}/end")
+            ck("a crew with no station is not marked ended: 404", r.status_code == 404
+               and "no stations" in r.text, (r.status_code, r.text))
+        # a station whose only row has no time: crew_heads skips it, and so does the ended rule
+        t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+        nid = store.resolve_crew("timeless", "local", "", t0)
+        store.set_session_station("tl-x", "timeless-x", "builder", "", None, None, nid)
+        store.set_session_station("tl-o", "timeless-orchestrator", "orchestrator", "", None, t0, nid)
+        store.set_session_state("tl-o", "ended", None, t0 + timedelta(minutes=1))
+        ck("a station whose rows have no time does not keep its crew from being marked ended",
+           next(c["ended_at"] for c in store.list_crews() if c["id"] == nid) is not None, store.list_crews())
+
+
 units()
 ended_mark()
+late_first_line()
+concurrent_ends()
 asyncio.run(main())
 asyncio.run(codex_members())
 asyncio.run(holes())
 asyncio.run(private_shares())
 asyncio.run(no_questions())
+asyncio.run(lapsed_licence())
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)

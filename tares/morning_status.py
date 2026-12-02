@@ -69,16 +69,40 @@ def _safe(text: str) -> str:
     return text.replace(token, "[hidden]") if token else text
 
 
-def load(store) -> dict:
+def _saved(store) -> dict:
     try:
         saved = json.loads(store.get_setting(SETTING_KEY) or "{}")
     except ValueError:
         saved = {}
-    return {**DEFAULTS, **(saved if isinstance(saved, dict) else {})}
+    return saved if isinstance(saved, dict) else {}
 
 
-def _write(store, cfg: dict) -> None:
-    store.set_setting(SETTING_KEY, json.dumps({k: cfg.get(k, DEFAULTS[k]) for k in DEFAULTS}))
+def load(store) -> dict:
+    """The settings. `last_result`, a "Last sent ..." line that no kept send says (one from before sends
+    had rows, TR-1858, or of a send whose row could not be kept), is left out: `legacy_line` reads it,
+    every write keeps it, and only the next kept send removes it."""
+    saved = _saved(store)
+    saved.pop("last_result", None)
+    return {**DEFAULTS, **saved}
+
+
+def legacy_line(store) -> str:
+    """The "Last sent ..." line stored in the setting that no kept send says, or ""."""
+    line = _saved(store).get("last_result")
+    return line if isinstance(line, str) else ""
+
+
+_KEEP = object()
+
+
+def _write(store, cfg: dict, last_result=_KEEP) -> None:
+    """The settings, written. The stored `last_result` stays as it is unless one is given: None
+    removes it, a string replaces it."""
+    out = {k: cfg.get(k, DEFAULTS[k]) for k in DEFAULTS}
+    line = legacy_line(store) if last_result is _KEEP else last_result
+    if line:
+        out["last_result"] = line
+    store.set_setting(SETTING_KEY, json.dumps(out))
 
 
 def _local(cfg: dict, now: datetime) -> datetime:
@@ -108,11 +132,18 @@ def sent_to(row: dict) -> list[str]:
     return out
 
 
+_PLACES = {"slack": "Slack", "email": "Email"}
+
+
+def failure_words(f: dict) -> str:
+    """One failure of a kept send in words: "Slack failed: channel_not_found". The Standup tab's list
+    and the "Last sent ..." line both say it this way."""
+    return f"{_PLACES.get(f.get('to'), str(f.get('to')))} failed: {f.get('error') or 'unknown'}"
+
+
 def failed_text(row: dict) -> str:
     """"Slack failed: channel_not_found. Email failed: ..." of a kept send, or ""."""
-    words = {"slack": "Slack", "email": "Email"}
-    return " ".join(f"{words.get(f.get('to'), str(f.get('to')))} failed: {f.get('error') or 'unknown'}."
-                    for f in row.get("failures") or [])
+    return " ".join(f"{failure_words(f)}." for f in row.get("failures") or [])
 
 
 def result_line(row: dict, zone: str) -> str:
@@ -280,14 +311,17 @@ class MorningStatus:
 
     # ── the page ─────────────────────────────────────────────────────────────
     def page(self) -> dict:
-        """The saved settings, whether email is available, and `last_result`: the newest kept send's
-        sentence ("Last sent Monday 09:00 to Slack and 2 people."), or "" before the first."""
+        """The saved settings, whether email is available, and `last_result`: the newest send's
+        sentence ("Last sent Monday 09:00 to Slack and 2 people."). A line the setting holds is newer
+        than every kept send (one from before sends were kept, or of a send whose row could not be
+        kept), so it wins; else the newest kept send's; else ""."""
         cfg = load(self.store)
-        newest = self.store.standup_sends(limit=1)
+        held = legacy_line(self.store)
+        newest = [] if held else self.store.standup_sends(limit=1)
         return {k: cfg[k] for k in ("enabled", "to_slack", "to_email", "channel", "recipients",
                                     "time", "timezone")} | {
             "email_available": email_available(),
-            "last_result": result_line(newest[0], cfg["timezone"]) if newest else ""}
+            "last_result": held or (result_line(newest[0], cfg["timezone"]) if newest else "")}
 
     def _check_destinations(self, cfg: dict) -> None:
         """At least one place the report can really go, or ValueError saying what is missing."""
@@ -318,12 +352,27 @@ class MorningStatus:
         return self.page()
 
     # ── sending ──────────────────────────────────────────────────────────────
-    def _keep(self, row: dict) -> None:
-        """The send, kept; a failure to keep it is logged and never undoes what went out."""
+    def _keep(self, row: dict, zone: str) -> None:
+        """The send, kept; a failure to keep it is logged and never undoes what went out. Its line then
+        goes into the setting, so the page still says what the newest send did."""
         try:
             self.store.add_standup_send(row)
         except Exception as e:  # noqa: BLE001 — the report has gone out already
             print(f"[tares] morning status: the send was not kept: {type(e).__name__}", flush=True)
+            try:
+                with _lock:
+                    _write(self.store, load(self.store), last_result=result_line(row, zone))
+            except Exception as e2:  # noqa: BLE001 — nor its line: the send still answers what it did
+                print(f"[tares] morning status: the send's line was not kept either: {type(e2).__name__}",
+                      flush=True)
+            return
+        # the row says it now: a line the setting held goes
+        try:
+            with _lock:
+                if legacy_line(self.store):
+                    _write(self.store, load(self.store), last_result=None)
+        except Exception as e:  # noqa: BLE001 — the send is kept; an old line left behind is harmless
+            print(f"[tares] morning status: the old line was not cleared: {type(e).__name__}", flush=True)
 
     async def _send(self, cfg: dict, now: datetime, summary_timeout: int | None,
                     trigger: str = "timer", person_id: str | None = None) -> dict:
@@ -345,7 +394,7 @@ class MorningStatus:
         except Exception as e:  # noqa: BLE001 — record it; the page says what happened
             print(f"[tares] morning status: report failed: {type(e).__name__}", flush=True)
             row["reason"] = NOT_PUT_TOGETHER
-            await asyncio.to_thread(self._keep, row)
+            await asyncio.to_thread(self._keep, row, cfg["timezone"])
             return {"ok": False, "result": result_line(row, cfg["timezone"])}
         row["text"] = markdown
         failures = row["failures"]
@@ -371,7 +420,7 @@ class MorningStatus:
                 failures.append({"to": "email", "error": type(e).__name__})
         for f in failures:
             print(f"[tares] morning status: {f['to']} failed: {f['error']}", flush=True)
-        await asyncio.to_thread(self._keep, row)
+        await asyncio.to_thread(self._keep, row, cfg["timezone"])
         return {"ok": bool(sent_to(row)), "result": result_line(row, cfg["timezone"])}
 
     async def send_now(self, person_id: str | None = None) -> dict:

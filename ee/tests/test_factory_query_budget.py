@@ -93,19 +93,23 @@ NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 # count of the tickets: no waiting list, no stations, no ticket rows. TR-1838: the project page reads
 # its rows of the pull request table, one statement more. TR-1835: the waiting list reads only what
 # waits (grants, spec questions, the desk with its crew).
-_TODAY = {"home": 18, "projects": 8, "project": 20, "ticket": 23, "raw_tickets": 6, "raw_ticket": 13}
+# TR-1857: Home reads neither the Claude plan nor the 7-day usage by project (18 and 36 before).
+# TR-1684 adds the one read of the budgeted projects (29 on SQLite before).
+_TODAY = {"home": 15, "projects": 8, "project": 20, "ticket": 23, "raw_tickets": 6, "raw_ticket": 13}
 # The Projects list with 12 finished projects added to the cell: the same statements as the same page
 # without them (TR-1831: every project's tickets are counted in one grouped statement).
 DONE_PROJECTS = 12
-_SQLITE = {**_TODAY, "home": 36, "projects": 15, "project": 40, "ticket": 44, "raw_tickets": 11,
+_SQLITE = {**_TODAY, "home": 30, "projects": 15, "project": 40, "ticket": 44, "raw_tickets": 11,
            "raw_ticket": 25}
 # Setup, its progress and Crew had no entry before TR-1634 and TR-1633; their counts are kept the
 # same way. TR-1856: the Crew tab reads the crews and people, not the stations (33 and 17 before).
 # TR-1858: the Crew tab has no standup line, so it reads no ticket, milestone or history (29 and 15 before).
+# TR-1857: the Crew tab reads the person's one saved plan reading and their crews' hourly totals, no
+# search of the session meters and no join to the stations or project links (19 and 10 before).
 # TR-1867: the Report, on a cell that has every kind of figure it shows (reviews, merge records, a
 # merged queue row with no record, desk questions, decisions).
-BUDGET = {"sqlite": {**_SQLITE, "setup": 23, "setup_progress": 21, "crew": 19, "report": 25},
-          "postgres": {**_TODAY, "setup": 12, "setup_progress": 11, "crew": 10, "report": 13}}
+BUDGET = {"sqlite": {**_SQLITE, "setup": 23, "setup_progress": 21, "crew": 13, "report": 25},
+          "postgres": {**_TODAY, "setup": 12, "setup_progress": 11, "crew": 7, "report": 13}}
 
 FLOOR = 0.9   # a count under this share of its budget means BUDGET is stale: the PR that saved the queries lowers it
 

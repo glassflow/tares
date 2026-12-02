@@ -4,8 +4,8 @@
 // renders the slots and may not import this folder; the ee components take them from here.
 export type {
   HomeAction, HomeArea, HomeCrewLimit, HomeData, HomeItem, HomeRef,
-  HomeSample, HomeTeamCrew, HomeWaitingOn, TeamHomeHandler,
+  HomeSample, HomeWaitingOn, TeamHomeHandler,
   HomeCrewLimitProps, HomeReposProps,
-  HomeRun, HomeTeamActionsProps, HomeTeamCrewsProps, HomeWaitingOnProps, HomeWaitingProps,
+  HomeRun, HomeTeamActionsProps, HomeWaitingOnProps, HomeWaitingProps,
 } from "@/editions/factory/home.types";
 export type { SlotName, SlotProps } from "@/slotProps";

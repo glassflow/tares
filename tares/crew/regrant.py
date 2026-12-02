@@ -39,7 +39,7 @@ import sys
 from . import claude, launch, locks, proc, state, watch_revive
 from . import rules as rules_mod
 from .client import TaresClient, grants_sum
-from .errors import CrewError, NotBetweenTurnsError, SessionListUnreadableError
+from .errors import CrewError, NotBetweenTurnsError, SessionListUnreadableError, StationLockedError
 from .paths import ME, CrewPaths
 
 
@@ -55,24 +55,102 @@ def grants_now(paths: CrewPaths, client: TaresClient, station: str):
     return str(grants_sum(text.rstrip("\n") + "\n"))
 
 
-def regranted(paths: CrewPaths, client: TaresClient, station: str) -> bool:
-    """True when the station's grants on Tares differ from those it started with, not yet acted on. A station
-    started before grants were tracked has no fingerprint and is never regranted."""
+def _preamble(line: str) -> bool:
+    """A line of the text a grants document of Tares before TR-1860 began with, and no grant: its heading (`# Grants`),
+    the sentence that says what the document is ("What the person allows ..."), a blank line, and each of them led by
+    `@project ` for a project's document."""
+    bare = line[len("@project "):] if line.startswith("@project ") else line
+    bare = bare.strip()
+    return bare == "" or bare == "@project" or bare.startswith("#") or bare.startswith("What the person allows")
+
+
+_GRANT_LINE = re.compile(r'^- "(.*)" \(\d{4}-\d{2}-\d{2}\)(?: \(added by .+\))?$')
+_ADDED_BY = re.compile(r" \(added by [^()]*\)$")
+
+
+def _grant_words(line: str):
+    """(`@project ` or "", the grant's words) of a grant line, with its day and an old `(added by X)` note left off,
+    so a grant kept by an engine before TR-1860 (`- "deploy to staging" (2026-01-05) (added by Ann)`) reads as the
+    same grant as its row's line; None for a line that is no grant."""
+    lead = "@project " if line.startswith("@project ") else ""
+    bare = line[len(lead):].strip()
+    if not bare.startswith("- "):
+        return None
+    m = _GRANT_LINE.match(bare)
+    words = m.group(1) if m else _ADDED_BY.sub("", bare[2:].strip())
+    return (lead, words) if words else None
+
+
+def _only_preamble(paths: CrewPaths, station: str, now: str) -> bool:
+    """True when the grants the station started with (stations/<station>.grants) and `now` hold the same grants and
+    differ only in what is no change: the lines that are no grant (`_preamble`), and a grant's day or old `(added
+    by X)` note (`_grant_words`). That is the text an engine before TR-1860 kept from the old grants documents. Then
+    the station has every grant it would get from a restart. Reads only."""
+    kept = paths.station_file(station, "grants")
+    if not kept.is_file():
+        return False
+    old = [x.rstrip("\r") for x in state.read_text(kept).rstrip("\r\n").split("\n")]   # a CRLF file reads the same
+    new = now.rstrip("\n").split("\n")
+    if old == new:
+        return False
+
+    def words(lines):
+        return sorted(w for w in (_grant_words(x) for x in lines) if w is not None)
+    others = [x for x in old + new if _grant_words(x) is None]
+    return words(old) == words(new) and all(_preamble(x) for x in others if x not in old or x not in new)
+
+
+def _change(paths: CrewPaths, client: TaresClient, station: str):
+    """(what changed, the grants text on Tares now): "none" when the grants are those the station started with, or
+    a change already acted on, or Tares cannot say (text None), or the station kept no fingerprint; "same" when
+    they differ only in what an engine before TR-1860 kept (`_only_preamble`); else "new". One read of Tares."""
     was = state.stations_get(station, "grants", paths=paths)
     if not was:
-        return False
-    now = grants_now(paths, client, station)
-    if now is None:
-        return False
-    return now != was and now != state.stations_get(station, "grants_tried", paths=paths)
+        return "none", None
+    try:
+        text = client.grants_read(state.stations_get(station, "project", paths=paths)).rstrip("\n")
+    except CrewError:
+        return "none", None
+    now = str(grants_sum(text + "\n"))
+    if now == was or now == state.stations_get(station, "grants_tried", paths=paths):
+        return "none", text
+    return ("same" if _only_preamble(paths, station, text) else "new"), text
+
+
+def regranted(paths: CrewPaths, client: TaresClient, station: str) -> bool:
+    """True when the station's grants on Tares differ from those it started with, not yet acted on. A station
+    started before grants were tracked has no fingerprint and is never regranted. Grants that differ from the kept
+    text only in what an engine before TR-1860 kept (`_only_preamble`) are no change. It reads only: the watch's
+    regrant step keeps the new text and fingerprint for such a station (`keep_unchanged`), under its lock."""
+    return _change(paths, client, station)[0] == "new"
+
+
+def keep_unchanged(paths: CrewPaths, station: str, text: str) -> bool:
+    """For a station whose grants on Tares (`text`) differ from its kept text only in what an engine before TR-1860
+    kept (`_only_preamble`): keep the new text (which the guard hook reads) and its fingerprint, under the station's
+    lock, so the station is not restarted for it and the next round has nothing to compare. True when it kept them;
+    False when it no longer holds or another command holds the station."""
+    try:
+        with locks.held_station_lock(station, paths):
+            if not _only_preamble(paths, station, text):
+                return False
+            state.atomic_write_text(paths.station_file(station, "grants"), text + "\n")
+            state.stations_put(station, {"grants": str(grants_sum(text + "\n"))}, paths=paths)
+    except StationLockedError:
+        return False   # another command works on it: the next round looks again
+    return True
 
 
 def regrant_due(paths: CrewPaths, client: TaresClient, station: str) -> bool:
-    """True when the watch is to restart the station with new grants, once it is between turns."""
-    return (bool(state.stations_get(station, "sessionId", paths=paths))
-            and not proc.attached(station, paths=paths)
-            and regranted(paths, client, station)
-            and (not paths.done_file(station).exists() or _done_regrant_due(paths, client, station)))
+    """True when the watch is to restart the station with new grants, once it is between turns. Grants that only
+    lost what an engine before TR-1860 kept are kept here instead (`keep_unchanged`), and restart nothing."""
+    if not state.stations_get(station, "sessionId", paths=paths) or proc.attached(station, paths=paths):
+        return False
+    what, text = _change(paths, client, station)
+    if what == "same":
+        keep_unchanged(paths, station, text)
+        return False
+    return what == "new" and (not paths.done_file(station).exists() or _done_regrant_due(paths, client, station))
 
 
 def names_station(added: str, station: str) -> bool:

@@ -303,5 +303,6 @@ test_tickets_tares
 test_tool_sizes
 test_usage
 test_usage_hourly
+test_usage_labels
 test_waiting_slack
 test_words_sync

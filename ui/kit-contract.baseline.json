@@ -2,7 +2,6 @@
   "src/components/ActionError.tsx": 2,
   "src/components/AuthGate.tsx": 3,
   "src/components/bits.tsx": 7,
-  "src/components/ClaudeUsage.tsx": 6,
   "src/components/ConfirmDialog.tsx": 6,
   "src/components/edition/LineChart.tsx": 2,
   "src/components/edition/ProgressBar.tsx": 1,
@@ -33,7 +32,6 @@
   "src/editions/Shell.tsx": 4,
   "src/editions/StartChecklist.tsx": 1,
   "src/ee/home/Sender.tsx": 1,
-  "src/ee/home/Side.tsx": 1,
   "src/ee/people/SettingsPeople.tsx": 21,
   "src/ee/settings/AreasPanel.tsx": 12
 }

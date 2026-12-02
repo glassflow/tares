@@ -17,6 +17,7 @@ import asyncio
 import os
 import sys
 import tempfile
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -63,6 +64,18 @@ CONSENT = "Agreeing to someone else's grant needs an enterprise licence."
 AREAS = "Grants that wait for an area owner need an enterprise licence."
 
 
+def old_engine_text(doc: dict, project: str) -> str:
+    """The grants text the crew engine of the 2.0.0 and 2.0.1 CLI builds from a GET /api/grants answer (its
+    client.grants_read, as it shipped)."""
+    def field(k):
+        v = doc.get(k)
+        return "" if v is None or v is False else str(v)
+    out = field("all") + "\n"
+    if project:
+        out += "".join(f"@project {line}\n" for line in (field("project") + "\n").split("\n")[:-1])
+    return out
+
+
 def grants_docs(store) -> int:
     from sqlalchemy import text
     with store.sessions_db.read() as conn:
@@ -99,8 +112,18 @@ async def routes():
            and g.get("waiting_for") == [], str(g))
 
         d = (await cx.get("/api/grants", params={"project": uid})).json()
-        ck("no grants doc text is sent (TR-1860)", not ({"all", "project", "all_id", "project_id", "known_words"} & set(d)),
-           sorted(d))
+        today = datetime.now(timezone.utc).date().isoformat()
+        # what Tares 2.0.1 kept in its grants docs for these grants, and so what a 2.0.0 or 2.0.1 crew engine read
+        before = {"all": "# Grants\n\nWhat the person allows a tares-factory crew to do in every project, in their own "
+                         f"words with the day they said it. Only the person's words become a grant.\n\n"
+                         f'- "run the tests" ({today})\n',
+                  "project": "# Grants for Shop\n\nWhat the person allows the crew in this project, on top of the "
+                             f'grants for every project. Their words, dated.\n\n- "deploy to staging" ({today})\n'}
+        ck("for a 2.0.x CLI: `all` and `project` are the texts its grants docs held, from the rows in effect",
+           (d.get("all"), d.get("project")) == (before["all"], before["project"]), (d.get("all"), d.get("project")))
+        ck("... so the old engine builds the same grants text, and its watch restarts nothing",
+           old_engine_text(d, uid) == old_engine_text(before, uid), old_engine_text(d, uid))
+        ck("no other old field comes back", not ({"all_id", "project_id", "known_words"} & set(d)), sorted(d))
         ck("no grants doc is made (TR-1860)", grants_docs(store) == 0, grants_docs(store))
         ck("all three are listed, in effect",
            sorted(x["words"] for x in d["grants"] if x["in_effect"]) == ["deploy to staging", "run the tests", "use my laptop"],

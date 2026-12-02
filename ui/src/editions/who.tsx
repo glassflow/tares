@@ -20,6 +20,9 @@ export type Who = {
   personId?: string;
   /** the key may write (an `ingest` or `admin` scope); false for a read-only key, true with no sign-in */
   canWrite?: boolean;
+  /** whoami did not answer: `admin` and `canWrite` are false because nothing is known, not because the
+   *  key lacks them (a page that hides something from a non-admin says so and offers `reload`) */
+  failed?: boolean;
   /** reads whoami again (after a person changed); false when the cell did not answer */
   reload: () => Promise<boolean>;
 };
@@ -34,7 +37,7 @@ export function WhoProvider({ children }: { children: ReactNode }) {
     let live = true;
     api.whoami()
       .then((w) => { if (live) setWho(fromWhoami(w)); })
-      .catch(() => { if (live) setWho({ loaded: true, admin: false, canWrite: false }); });   // a page that waits on admin settles
+      .catch(() => { if (live) setWho({ loaded: true, admin: false, canWrite: false, failed: true }); });   // a page that waits on admin settles
     return () => { live = false; };
   }, []);
   // a failed read keeps what is shown and says so (false)

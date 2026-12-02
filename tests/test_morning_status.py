@@ -212,6 +212,89 @@ async def timer():
     ck("its page says it", m6.page()["last_result"] == r["result"], m6.page())
 
 
+async def upgrade_line():
+    print("== a cell from before sends were kept (TR-1858 review) ==")
+    store = store_with_people()
+    old = "Last sent Monday 09:00 to Slack."
+    store.set_setting(ms.SETTING_KEY, json.dumps({**ms.DEFAULTS, **CFG, "to_email": False, "last_result": old}))
+    calls = []
+    m = ms.MorningStatus(store, **fakes(calls), clock=lambda: utc(10, 8, 5))
+    ck("no send kept yet: the line the setting held is shown", m.page()["last_result"] == old, m.page())
+    ck("the settings read leave it out", "last_result" not in ms.load(store), ms.load(store))
+    m.save({"time": "09:30"})
+    ck("a save keeps the old line while no send is kept", m.page()["last_result"] == old
+       and json.loads(store.get_setting(ms.SETTING_KEY)).get("last_result") == old, store.get_setting(ms.SETTING_KEY))
+    m.save({"time": "09:00"})
+    r = await m.send_now()
+    ck("after the first kept send, the row's line", m.page()["last_result"] == r["result"] != old, m.page())
+    ck("and the old line is gone from the setting", "last_result" not in json.loads(store.get_setting(ms.SETTING_KEY)),
+       store.get_setting(ms.SETTING_KEY))
+    ck("the rest of the setting stays", ms.load(store)["channel"] == "C1" and ms.load(store)["timezone"] == "Europe/Berlin",
+       ms.load(store))
+    # the timer's claim of the day keeps the line too, until its send is kept
+    store2 = store_with_people()
+    store2.set_setting(ms.SETTING_KEY, json.dumps({**ms.DEFAULTS, **CFG, "to_email": False, "last_result": old}))
+    m2 = ms.MorningStatus(store2, **fakes([]))
+    seen = []
+    real_add = store2.add_standup_send
+
+    def add_after_claim(row):
+        seen.append(json.loads(store2.get_setting(ms.SETTING_KEY)).get("last_result"))
+        return real_add(row)
+    store2.add_standup_send = add_after_claim
+    await m2.tick(utc(10, 8, 1))
+    ck("the timer's claim keeps the old line until the send is kept", seen == [old]
+       and "last_result" not in json.loads(store2.get_setting(ms.SETTING_KEY)), (seen, store2.get_setting(ms.SETTING_KEY)))
+    # a send whose row cannot be kept: its line goes into the setting, and the page says it over older rows
+    def broken_add(row):
+        raise RuntimeError("the store is down")
+    store2.add_standup_send = broken_add
+    m2.clock = lambda: utc(11, 8, 5)
+    r2 = await m2.send_now()
+    ck("a send that was not kept: the page shows its line, not the older kept one",
+       m2.page()["last_result"] == r2["result"] and r2["result"].startswith("Last sent Wednesday 09:05")
+       and json.loads(store2.get_setting(ms.SETTING_KEY)).get("last_result") == r2["result"], (m2.page(), r2))
+    store2.add_standup_send = real_add
+    m2.clock = lambda: utc(12, 8, 5)
+    r3 = await m2.send_now()
+    ck("the next kept send takes over, and the line leaves the setting", m2.page()["last_result"] == r3["result"]
+       and "last_result" not in json.loads(store2.get_setting(ms.SETTING_KEY)), store2.get_setting(ms.SETTING_KEY))
+    # neither the row nor its line can be kept: the send went out, and still answers what it did
+    real_set = store2.set_setting
+
+    def broken_set(*a, **kw):
+        raise RuntimeError("the settings are down too")
+    store2.add_standup_send, store2.set_setting = broken_add, broken_set
+    m2.clock = lambda: utc(13, 8, 5)
+    try:
+        r4 = await m2.send_now()
+        ck("the row and the setting both fail: the send still answers with its result line",
+           r4["ok"] is True and r4["result"].startswith("Last sent Friday 09:05"), r4)
+    except Exception as e:  # noqa: BLE001
+        ck("the row and the setting both fail: the send still answers with its result line", False, repr(e))
+    # the row is kept but the old line cannot be cleared from the setting: the send answers all the same
+    store2.add_standup_send = real_add
+    store2.set_setting = real_set
+    store2.set_setting(ms.SETTING_KEY, json.dumps({**json.loads(store2.get_setting(ms.SETTING_KEY)), "last_result": old}))
+    store2.set_setting = broken_set
+    m2.clock = lambda: utc(14, 8, 5)
+    try:
+        r5 = await m2.send_now()
+        ck("a kept send whose old line cannot be cleared still answers", r5["ok"] is True and r5["result"].startswith("Last sent"), r5)
+    except Exception as e:  # noqa: BLE001
+        ck("a kept send whose old line cannot be cleared still answers", False, repr(e))
+    store2.set_setting = real_set
+    try:
+        store.add_standup_send({"id": "x", "sent_at": None, "trigger": "timer"})
+        ck("a send with no time is refused", False)
+    except ValueError:
+        ck("a send with no time is refused", True)
+    row = {"failures": [{"to": "slack", "error": "channel_not_found"}, {"to": "email", "error": "down"}]}
+    ck("one wording for a failure, in the list and the line",
+       [ms.failure_words(f) for f in row["failures"]] == ["Slack failed: channel_not_found", "Email failed: down"]
+       and ms.failed_text(row) == "Slack failed: channel_not_found. Email failed: down.", ms.failed_text(row))
+
+
 async def destinations():
     print("== each destination fails alone ==")
     os.environ["TARES_WORKSPACE_API_URL"] = "https://console.example.com/api/workspaces/demo"
@@ -428,6 +511,8 @@ async def routes():
                                     "slack_channel": "C1", "text": f"report {i}"})
         page1 = (await admin.get("/api/factory/crew/standup/sends")).json()
         ck("a page is 20", len(page1["sends"]) == 20 and page1["next_before"], page1.get("next_before"))
+        ck("the cursor is UTC with Z, no '+' to lose in an address", "+" not in page1["next_before"]
+           and page1["next_before"].split("|")[0].endswith("Z"), page1["next_before"])
         ck("newest first", page1["sends"][0]["id"] == one.get("id") and page1["sends"][1]["id"] == "z23", [x["id"] for x in page1["sends"][:3]])
         page2 = (await admin.get("/api/factory/crew/standup/sends", params={"before": page1["next_before"]})).json()
         seen = [x["id"] for x in page1["sends"] + page2["sends"]]
@@ -435,6 +520,17 @@ async def routes():
            and len(set(seen)) == 25 and seen[-1] == "z00", seen)
         ck("two sends at one time come in id order, newest id first",
            seen.index("z23") < seen.index("z22"), seen)
+        store.add_standup_send({"id": "zfail", "sent_at": utc(1, 7), "trigger": "timer", "slack_channel": "C1",
+                                "failures": [{"to": "slack", "error": "not_in_channel"}], "text": "x"})
+        rows = (await admin.get("/api/factory/crew/standup/sends", params={"before": page1["next_before"]})).json()["sends"]
+        fail_row = next(x for x in rows if x["id"] == "zfail")
+        kept = next(x for x in store.standup_sends(limit=100) if x["id"] == "zfail")
+        ck("the list says a failure as the Last sent line does", fail_row["failed"] == ["Slack failed: not_in_channel"]
+           and ms.result_line(kept, "") .endswith(" " + fail_row["failed"][0] + "."), (fail_row, ms.result_line(kept, "")))
+        old_form = page1["next_before"].replace("Z|", "+00:00|")
+        z_ids = [x["id"] for x in (await admin.get("/api/factory/crew/standup/sends", params={"before": page1["next_before"]})).json()["sends"]]
+        o_ids = [x["id"] for x in (await admin.get("/api/factory/crew/standup/sends", params={"before": old_form})).json()["sends"]]
+        ck("a cursor with +00:00 reads the same page as one with Z", z_ids == o_ids and z_ids, (z_ids, o_ids))
         ck("a before that is no place is refused", (await admin.get("/api/factory/crew/standup/sends", params={"before": "nope|x"})).status_code == 400)
 
         # a real standup report: a private project stays out of it
@@ -453,6 +549,7 @@ async def routes():
 async def main():
     schedule()
     await timer()
+    await upgrade_line()
     await destinations()
     await the_token()
     await routes()

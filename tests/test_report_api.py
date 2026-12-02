@@ -895,19 +895,6 @@ async def stuck():
            (texts(got), counts(got), tickets(got)))
 
 
-def stuck_kinds():
-    """A stuck question of no project says how Home files it, so the Report's link names Home's row
-    (TR-1856): a permission request (it has a command) as `permission`, the rest as `question`."""
-    print("== a stuck question of no project names Home's row ==")
-    at = datetime(2026, 11, 2, 12, 0, tzinfo=timezone.utc)
-    desk = [{"state": "open", "blocking": True, "created_at": at - timedelta(hours=h), "project": None,
-             "number": n, "label": f"D{n}", "question": q, "command": cmd, "to_person_id": None}
-            for n, h, q, cmd in ((1, 3, "May the reviewer read it?", "gh pr view 12"), (2, 2, "Which region?", None))]
-    got = report._stuck({"projects": [], "handovers": {}, "desk": desk, "changes": [], "tickets": {}}, at)
-    ck("a permission request is filed as permission, a question as question",
-       {r["label"]: r["kind"] for r in got["unfiled"]} == {"D1": "permission", "D2": "question"}, got["unfiled"])
-
-
 async def stuck_rows():
     async with cell() as (s, root, bare):
         print("== every stuck question has its row on the project page ==")
@@ -952,19 +939,20 @@ async def stuck_rows():
 
 
 async def stuck_pass_kinds():
-    """The pass reads the desk through report_desk: an unfiled permission request keeps its command,
-    so the stored snapshot files it as `permission`, not `question` (TR-1867, the reviewer's F7)."""
+    """The pass reads the desk through report_desk (TR-1867): an unfiled permission request and an
+    unfiled question both show, each under its desk label, which the Report's link to Home names
+    (TR-1856), so neither needs its command."""
     async with cell() as (s, root, bare):
-        print("== the pass files an unfiled permission request as a permission ==")
+        print("== the pass shows an unfiled permission request and question by label ==")
         now = datetime.now(timezone.utc)
         plain = ask(s, None, "Which region?", now)
         permission = ask(s, None, "May the crew read the build log?", now, command="gh run view 12")
         report.rebuild_all(s)
         r = await get(root)
         rows = r.json()["sections"]["time"]["stuck"]["questions"]["rows"]
-        kinds = {q["label"]: q["kind"] for q in rows if not q["project"]}
-        ck("an unfiled permission is saved as permission and an unfiled question as question",
-           kinds == {permission: "permission", plain: "question"}, kinds)
+        unfiled = {q["label"]: q["text"] for q in rows if not q["project"]}
+        ck("an unfiled permission request and an unfiled question both show under their labels",
+           unfiled == {permission: "May the crew read the build log?", plain: "Which region?"}, unfiled)
 
 
 _NUMBERS = itertools.count(1)
@@ -1714,7 +1702,6 @@ def main():
     asyncio.run(delivered())
     asyncio.run(time_section())
     asyncio.run(stuck())
-    stuck_kinds()
     asyncio.run(stuck_rows())
     asyncio.run(stuck_pass_kinds())
     asyncio.run(review_section())

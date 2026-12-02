@@ -2,7 +2,7 @@
 
 A person who is not on a private project never sees its cost. Deleting the project must not change
 that, for anyone: after the delete every viewer reads what that person read before it. Checked on
-the Claude Code usage read, the Report's weekly figures, Home's and the Crew page's shares, the
+the Report's weekly figures, the Crew page's 7-day share by project (the crews' own, TR-1857), the
 crew's stations and a station's earlier sessions, for replies stamped with the project (by id and by
 name) and a station's own unstamped replies, before the delete, arriving after it and after a
 restart; and for the unstamped replies a session that joined it, alone or beside an open project,
@@ -112,27 +112,18 @@ async def read(cx, who, path):
 
 async def figures(cx, who) -> tuple[dict, str]:
     """Every total and share a viewer reads, as comparable values, and the text of the answers."""
-    usage = await read(cx, who, "/api/claude-code/usage")
-    home = await read(cx, who, "/api/home")
-    page = await read(cx, who, "/api/factory/crew")
+    # every crew: they all belong to the cell's own person, so the page shows that person's plan
+    page = await read(cx, who, "/api/factory/crew?person=all")
     crew = await read(cx, who, "/api/crew")
-
-    def shares(rows):
-        return sorted((x["name"], x["kind"], x["project"] or "", x["sessions"], x["replies"],
-                       round(x["cost_usd"], 6), round(x["share"] or 0, 6)) for x in rows)
 
     stations = {s["name"]: {"project": s["project"], "project_name": s["project_name"],
                             "projects": sorted(s["projects"]), "replies": s["usage"]["replies"],
                             "cost_usd": round(s["usage"]["cost_usd"], 6),
                             "line_cost": (s["context"] or {}).get("cost_usd")}
                 for s in crew.json()["stations"]}
-    got = {"usage, 7 days": shares(usage.json()["projects"]),
-           "usage, 5 hour window": shares(usage.json()["window"]["projects"]),
-           "Home's week line": home.json()["plan"]["share_text"],
-           "Crew page, by project": page.json()["plan"]["by_project"],
-           "Crew page's week line": page.json()["plan"]["share_text"],
+    got = {"Crew page, by project": page.json()["plan"]["by_project"],
            "the stations": stations}
-    return got, "\n".join(r.text for r in (usage, home, page, crew))
+    return got, "\n".join(r.text for r in (page, crew))
 
 
 def weeks(store) -> dict:
@@ -145,10 +136,6 @@ def weeks(store) -> dict:
         for role, v in row["cost_by_role"].items():
             cell_["roles"][role] = round(cell_["roles"].get(role, 0) + v["cost_usd"], 6)
     return {k: v for k, v in out.items() if v["roles"]}
-
-
-def total(rows) -> float:
-    return round(sum(r[5] for r in rows), 6)
 
 
 async def main():
@@ -209,14 +196,16 @@ async def main():
         before, _ = await figures(cx, outsider)
         member, _ = await figures(cx, viewers["a member"])
         report_before = weeks(store)
-        ck("a person not on it reads 58 of cost", total(before["usage, 7 days"]) == 58, before["usage, 7 days"])
-        ck("a member reads 4214", total(member["usage, 7 days"]) == 4214, member["usage, 7 days"])
+        # the crews' sessions: the open builder's own 2 and 3 and the 7 stamped for it, and the orchestrator's 17
+        ck("a person not on it reads the open project's share of the crews' 29",
+           before["Crew page, by project"] == [{"name": "project-open", "share_text": "41%",
+                                                "cost_text": "$12 at API prices"}], before["Crew page, by project"])
+        ck("a member reads the private project's, which leaves the open one under 1%",
+           [x["name"] for x in member["Crew page, by project"]] == ["project-secret"], member["Crew page, by project"])
         ck("the Report has the private project's 4156 and 58 beside it",
            report_before.get(SECRET, {}).get("cost_usd") == 4156
            and round(sum(v["cost_usd"] for k, v in report_before.items() if k != SECRET), 6) == 58,
            report_before)
-        ck("the Home line is over the 58", before["Home's week line"] == "This week: project-open 29%, project-other 19%",
-           before["Home's week line"])
         ids = {s["name"]: s["crew_id"] for s in (await read(cx, {}, "/api/crew")).json()["stations"]}
 
         r = await cx.delete(f"/api/projects/{SECRET}")
@@ -269,21 +258,19 @@ async def main():
         print("== a deleted public project ==")
         r = await cx.delete(f"/api/projects/{OTHER}")
         assert r.status_code < 300, r.text
-        got, _ = await figures(cx, {})
-        other = [x for x in got["usage, 7 days"] if x[1] == "other"]
-        ck("its replies are counted as the sessions' own, as before",
-           total(got["usage, 7 days"]) == 58 and [x[5] for x in other] == [24], got["usage, 7 days"])
+        other = [round(r["cost_usd"], 6) for r in store.usage_by_project() if r["kind"] == "other"]
+        ck("its replies are counted as the sessions' own, as before", other == [24], other)
         report_now = weeks(store)
         ck("and the Report still counts them, for no project",
            report_now.get("", {}).get("cost_usd") == 41 and OTHER not in report_now, report_now)
 
         print("== a project made again under the id (a setup that failed and is run again) ==")
         store.create_project(SECRET, "project-secret", goal="A project with a cost")
+        store.set_project_kind(SECRET, "software_factory")
         store.set_project_scope(SECRET, "private")
         got, _ = await figures(cx, {})
-        mine = [x for x in got["usage, 7 days"] if x[2] == SECRET]
-        ck("it is a project like any other: its replies count for it",
-           len(mine) == 1 and mine[0][5] >= 100, got["usage, 7 days"])
+        mine = [x for x in got["Crew page, by project"] if x["name"] == "project-secret"]
+        ck("it is a project like any other: its replies count for it", len(mine) == 1, got["Crew page, by project"])
         report_made = weeks(store)
         ck("and the Report counts them for it",
            report_made.get(SECRET, {}).get("cost_usd", 0) >= 100, report_made)

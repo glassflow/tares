@@ -27,9 +27,9 @@ from tares.session_store.types import UTCDateTime  # noqa: E402
 from tares.store import Store, StoreUnavailable  # noqa: E402
 
 PG = os.environ.get("TARES_TEST_PG")
-HEAD = "0007_project_budget"      # the newest revision: tests that count revisions move with it
-REVISIONS = 7                     # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
-                                  # 0005_grants_rows, 0006_standup_sends, 0007_project_budget
+HEAD = "0008_plan_by_person"       # the newest revision: tests that count revisions move with it
+REVISIONS = 8                     # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
+                                  # 0005_grants_rows, 0006_standup_sends, 0007_project_budget, 0008_plan_by_person
 FAILS = []
 
 
@@ -261,7 +261,8 @@ ALL_TABLES = SESSION_TABLES + ["settings"] + ACCOUNT_TABLES + ["sessions",
                                "session_usage_hourly", "session_rollup_state",     # TR-1632
                                "report_weeks", "report_texts", "merge_records",
                                "integration_keys", "pr_events",                     # TR-1807
-                               "pull_requests"]                                     # TR-1833
+                               "pull_requests",                                     # TR-1833
+                               "plan_readings"]                                     # TR-1857
 
 
 def shape(engine, names=ALL_TABLES):

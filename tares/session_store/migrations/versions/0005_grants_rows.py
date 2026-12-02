@@ -11,10 +11,10 @@ table is the only place grants are kept.
   ("D79 A"), read for the grants on one page of the Crew page's Grants tab.
 - Each line of a grants document that has no row in the table becomes an active row, the way the
   first move did (`legacy_lines` in factory_api): the shared document's lines are team grants, the
-  lines of any other grants document are project grants of each project that includes it. A line
-  whose kind, project and words already have a row, in any state (revoked too), is left out, so a
-  grant that was revoked does not come back. The day on the line is the day it was given; a line
-  with no day is given now.
+  lines of any other grants document are project grants of each project that includes it and still
+  exists (a link to a deleted project makes no row). A line whose kind, project and words already
+  have a row, in any state (revoked too), is left out, so a grant that was revoked does not come
+  back. The day on the line is the day it was given; a line with no day is given now.
 - Then the grants documents go, with their links to projects, and the settings `global_grants`
   and `grants_migrated`.
 
@@ -75,6 +75,7 @@ def upgrade() -> None:
     links: dict = {}
     for doc, project in bind.execute(sa.text(
             "SELECT pd.doc, pd.project FROM project_docs pd JOIN docs d ON d.id = pd.doc"
+            " JOIN projects p ON p.id = pd.project"   # a link to a deleted project holds no grant
             " WHERE d.kind = 'grants' ORDER BY pd.project")).fetchall():
         links.setdefault(doc, []).append(project)
     have = {(k, p, w) for k, p, w in bind.execute(sa.text("SELECT kind, project, words FROM grants")).fetchall()}

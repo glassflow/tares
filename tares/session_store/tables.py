@@ -110,8 +110,15 @@ session_usage_hourly = Table(
     Column("cache_read_tokens", BigInteger, nullable=False),
     Column("cost_usd", Double),
     Column("unpriced", BigInteger, nullable=False),
+    # the session's crew (and so its person) and the project the bucket's replies count for (TR-1857),
+    # written as the bucket is built and again when the session's station or project links change
+    # (claude_usage_hourly.py), so the Crew page sums a person's week with no join at read time
+    Column("crew_id", Text),
+    Column("counts_for", Text),
 )
 Index("session_usage_hourly_hour", session_usage_hourly.c.hour)
+# a person's crews over the last 7 days, the Crew page's plan section (TR-1857)
+Index("session_usage_hourly_crew_hour", session_usage_hourly.c.crew_id, session_usage_hourly.c.hour)
 # a budgeted project's own replies of a month, without reading every project's (TR-1684)
 Index("session_usage_hourly_project_hour", session_usage_hourly.c.project, session_usage_hourly.c.hour)
 
@@ -136,6 +143,19 @@ session_meters = Table(
     Column("context_at", UTCDateTime),
     Column("context_asked_at", UTCDateTime),
     Column("status_person", Text),
+)
+
+# Each person's Claude plan readings (claude_usage_store.py, TR-1857): their newest status line report
+# that carried the plan's limits (`at`, `rate_limits` as JSON) and their newest /usage report from the
+# factory watch (`usage_at`, `usage_report` as JSON). `person_id` is the person of the credential that sent
+# them (`local` for one that names nobody). The Crew page and pacing read one row per person.
+plan_readings = Table(
+    "plan_readings", metadata,
+    Column("person_id", Text, primary_key=True),
+    Column("at", UTCDateTime),
+    Column("rate_limits", Text),
+    Column("usage_at", UTCDateTime),
+    Column("usage_report", Text),
 )
 
 # What a session's lines add up to (session_ingest.py): written as each claude_code line is
@@ -1265,7 +1285,7 @@ brain_calls = Table(
 standup_sends = Table(
     "standup_sends", metadata,
     Column("id", Text, primary_key=True),
-    Column("sent_at", UTCDateTime),
+    Column("sent_at", UTCDateTime, nullable=False),
     Column("trigger", Text),
     Column("person_id", Text),
     Column("since", UTCDateTime),
