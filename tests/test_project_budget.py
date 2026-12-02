@@ -475,7 +475,9 @@ def usage_of_some():
         with statements() as seen:
             s.usage_by_project(since=h + 10 * m, until=h + 2 * hr + 10 * m, projects=[a])
         reads = [x for x in seen if "session_usage" in x]
-        parts = reads[0].split(" UNION ALL ") if len(reads) == 1 else []
+        # only the union itself: the outer query's own cut (after `) AS src`) must not stand in for a part's
+        union = reads[0].split(") AS src")[0] if len(reads) == 1 else ""
+        parts = union.split(" UNION ALL ") if union else []
         # every part of the one statement holds the cut: the project asked for, or a session linked
         # to it. The hourly path has its whole hours and the two partial hours from the rows, each
         # as the two parts of _may_count_for; the rows path has the window as those two.

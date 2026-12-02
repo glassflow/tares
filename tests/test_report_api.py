@@ -44,11 +44,14 @@ os.environ.update({"TARES_HOME": os.path.join(HOME, "import"),
 
 import httpx
 
-from tares import daemon, merge_ledger, merge_queue, report
+from tares import daemon, merge_ledger, merge_queue, report, report_words
 from tares import factory as factory_mod
 from session_helpers import seed_station, seed_usage
 from sqlalchemy import update
 from tares.session_store.tables import people
+
+# the key above is not real, and the weekly paragraph (TR-1675) must not try it against a model
+report_words.resolve_provider = lambda store: (None, "")
 
 P = F = 0
 def ck(l, c, d=""):
@@ -57,7 +60,7 @@ def ck(l, c, d=""):
 
 
 SEEN = "Work done outside Tares."
-FIXED = ["delivered", "time", "review", "cost", "budget", "merges", "architecture"]
+FIXED = ["health", "delivered", "time", "review", "cost", "budget", "merges", "architecture"]
 BAD_DATE = "A date is written as year-month-day, for example 2026-11-25."
 BACKWARDS = "The first date is after the last date."
 AHEAD = "The range starts in the future."
@@ -203,7 +206,8 @@ async def scopes():
            len(lines) == 3 and lines[0] == SEEN and "merge queue" in lines[1]
            and "API-equivalent" in lines[2], lines)
         built = body.get("sections") or {}
-        ck("every section is built", sorted(built) == sorted(FIXED)
+        ck("every section is built, with the weekly paragraph",
+           sorted(built) == sorted(FIXED + ["paragraph"])
            and all(v is not None for v in built.values()), built)
         ck("with no finding and no decision: the Architecture section lists no repo and no decision",
            built.get("architecture") == {"repos": [],
