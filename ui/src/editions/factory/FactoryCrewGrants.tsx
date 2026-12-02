@@ -169,14 +169,39 @@ export function GrantsTabLoad({ sample, person }: { sample: string | null; perso
   const [next, setNext] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [moreError, setMoreError] = React.useState<string>();
-  // The pages read with Show more stay through the polls (TR-1860). They start again only after an add or a
-  // revoke made here (the tab is drawn afresh for another person: its key is the person).
+  // The pages read with Show more stay through the polls (TR-1860). They start again after an add or a revoke
+  // made here (the tab is drawn afresh for another person: its key is the person). When a poll's first page ends
+  // on another grant than before (grants added or gone meanwhile), the pages after it are read again, up to as
+  // many grants as were shown, so the list neither loses grants nor skips any.
   const fresh = React.useRef(true);
+  const firstLast = React.useRef<string | undefined>(undefined);
+  const shownCount = React.useRef(0);
   const more0 = more.length === 0;
   React.useEffect(() => {
-    if (!data) return;
-    if (fresh.current || more0) { setMore([]); setNext(data.next_before); fresh.current = false; }
-  }, [data, more0]);
+    if (!data) return undefined;
+    const last = data.grants[data.grants.length - 1]?.id;
+    if (fresh.current || more0) {
+      setMore([]); setNext(data.next_before); fresh.current = false; firstLast.current = last;
+      return undefined;
+    }
+    if (last === firstLast.current) return undefined;   // the same first page: the pages after it still follow on
+    firstLast.current = last;
+    const want = shownCount.current;
+    let stop = false;
+    void (async () => {
+      let got: CrewGrant[] = [];
+      let cursor = data.next_before;
+      while (cursor && data.grants.length + got.length < want) {
+        const page = await actions.load(person || undefined, cursor);
+        if (stop) return;
+        got = [...got, ...page.grants];
+        cursor = page.next_before;
+      }
+      if (!stop) { setMore(got); setNext(cursor); }
+    })().catch(() => { if (!stop) setMoreError("failed"); });
+    return () => { stop = true; };
+  }, [data, more0, actions, person]);
+  React.useEffect(() => { shownCount.current = (data?.grants.length ?? 0) + more.length; });
   const again = () => { fresh.current = true; setMoreError(undefined); reload(); };
   const onMore = async () => {
     if (!next) return;

@@ -1046,11 +1046,13 @@ def register(app, h: Deps) -> SimpleNamespace:
         consents, waiting_for, in_effect}, those in effect first. Revoked ones are left out. The
         crew's watch builds each station's grants from the team and project ones in effect
         (TR-1860). `waiting_for_me` holds the grants of any project that wait for the caller's
-        consent (the caller may not see that project). Only the grants that apply are read, by
-        index, never every grant ever given."""
-        uid = None
+        consent (the caller may not see that project). `all` and `project` are kept for the crew
+        engine of a 2.0.0 or 2.0.1 CLI, for one release (`old_engine_texts`). Only the grants that
+        apply are read, by index, never every grant ever given."""
+        uid, p = None, None
         if project.strip():
-            uid = h.project_or_404(h.resolve_project(project.strip()))["id"]
+            p = h.project_or_404(h.resolve_project(project.strip()))
+            uid = p["id"]
         person = h.current_person(request)
         mine = person["id"] if person else None
         team = team_mod.get()
@@ -1061,7 +1063,26 @@ def register(app, h: Deps) -> SimpleNamespace:
         waiting = [settled.get(g["id"]) or team.settle_grant(c, g, request) for g in waiting]
         rows = [g for g in rows if g["state"] != "revoked"]
         mine_to_consent = team.grants_waiting_for_me(c, waiting, request)
-        return {"grants": grants_view(rows), "waiting_for_me": grants_view(mine_to_consent)}
+        return {"grants": grants_view(rows), "waiting_for_me": grants_view(mine_to_consent),
+                **old_engine_texts(rows, p)}
+
+    # KEPT FOR 2.0.x CLIs (TR-1860), to remove in the release after: a crew engine of the 2.0.0 or 2.0.1 CLI builds
+    # each station's grants from GET /api/grants's `all` and `project`, the texts of the old grants documents. They
+    # are made from the rows in effect, in those documents' shape (heading, introduction, one `- "words" (day)` line
+    # per grant), so an old engine's fingerprint stays what it was before the upgrade and its watch restarts nothing.
+    OLD_TEAM_DOC = ("# Grants\n\nWhat the person allows a tares-factory crew to do in every project, in their own "
+                    "words with the day they said it. Only the person's words become a grant.\n\n")
+
+    def old_engine_texts(rows: list[dict], p: dict | None) -> dict:
+        """{all, project}: the team's and the project `p`'s grants in effect as the old grants documents held
+        them; "" for one with no grant in effect (an old cell that had none had no document)."""
+        def lines(kind):
+            return "".join(f'- {factory_mod.grant_line(g["words"], g["given_at"].date().isoformat())}\n'
+                           for g in rows if g["kind"] == kind and g["state"] == "active" and g.get("given_at"))
+        team, own = lines("team"), lines("project") if p else ""
+        head = (f"# Grants for {p['name']}\n\nWhat the person allows the crew in this project, on top of the "
+                "grants for every project. Their words, dated.\n\n") if p else ""
+        return {"all": OLD_TEAM_DOC + team if team else "", "project": head + own if own else ""}
 
     def put_grant(kind: str, words: str, uid: str | None, pid: str | None, areas: list[str],
                   needs_lead: bool, by: str) -> tuple[dict, bool]:

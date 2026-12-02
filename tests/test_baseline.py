@@ -378,6 +378,9 @@ def grants_docs(sdb, where):
                                          ("doc_spec", "spec", "- \"not a grant\" (2026-01-01)\n", "p_shop")):
             c.execute(text("INSERT INTO docs (id, kind, title, body, made_by) VALUES (:i, :k, :i, :b, :m)"),
                       {"i": did, "k": kind, "b": body, "m": made_by})
+        # p_shop and p_blog exist; p_shop2 was deleted, and its link to doc_shop was left behind
+        for pid in ("p_shop", "p_blog"):
+            c.execute(text("INSERT INTO projects (id, name) VALUES (:i, :i)"), {"i": pid})
         for project, doc in (("p_shop", "doc_shared"), ("p_shop", "doc_shop"), ("p_shop2", "doc_shop"),
                              ("p_blog", "doc_empty"), ("p_shop", "doc_spec")):
             c.execute(text("INSERT INTO project_docs (project, doc) VALUES (:p, :d)"), {"p": project, "d": doc})
@@ -406,11 +409,9 @@ def grants_docs(sdb, where):
             ("team", None, "run the tests"): ("G8", "active", "2026-01-02"),
             ("team", None, "deploy to staging"): ("G9", "active", "2026-01-05"),
             ("project", "p_shop", "merge PR 7"): ("G10", "active", "2026-02-03"),
-            ("project", "p_shop", "no day on this one"): ("G11", "active", today),
-            ("project", "p_shop2", "merge PR 7"): ("G12", "active", "2026-02-03"),
-            ("project", "p_shop2", "no day on this one"): ("G13", "active", today),
-            ("project", "p_shop2", "revoked before"): ("G14", "active", "2026-02-04")}
-    ck(f"{where}: each document line with no row is a row, numbered on from the highest", rows == want,
+            ("project", "p_shop", "no day on this one"): ("G11", "active", today)}
+    ck(f"{where}: each document line with no row is a row, numbered on from the highest; a deleted project's none",
+       rows == want,
        sorted(rows.items(), key=lambda kv: int(kv[1][0][1:])))
     ck(f"{where}: a new row is in effect, given by no one, with no areas or consents",
        raw is not None and (raw[0], raw[1], raw[2], raw[3]) == ("[]", "[]", None, None), raw)

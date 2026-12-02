@@ -788,7 +788,36 @@ const until = async (fn, tries = 40) => {
         ck(`not an admin: ${address} opens the Crew page's Autonomy tab`, new URL(p.url()).pathname === "/crew"
            && new URL(p.url()).search === "?tab=autonomy" && (await p.getByTestId("settings-admin-only").count()) === 0, p.url());
       }
+      // What you allowed moved too (TR-1860): a key that may only read sees the grants and changes none of them
+      await p.goto(`${BASE}/settings?tab=allowed`, { waitUntil: "load" });
+      await p.getByTestId("crew-grants").waitFor();
+      await settle(p);
+      ck("not an admin: /settings?tab=allowed opens the Grants tab, the grants listed",
+         new URL(p.url()).pathname === "/crew" && (await p.getByTestId("grant").count()) >= 10, p.url());
+      ck("a read key: no Add a grant and no Revoke", (await p.getByTestId("grant-add").count()) === 0
+         && (await p.getByTestId("grant-revoke").count()) === 0, `${await p.getByTestId("grant-revoke").count()}`);
       await n.ctx.close();
+      // a read key of the cell's own person, who gave a grant: their own view, and still nothing to change
+      const owner = (await api(TOKEN, "POST", "/api/keys", { name: "owner-admin", scopes: ["admin"], person_id: "local" })).body;
+      const given = await api(owner.secret, "POST", "/api/grants", { words: "Builders may rerun a flaky check once", scope: "all" });
+      const reader = (await api(TOKEN, "POST", "/api/keys", { name: "owner-reader", scopes: ["read"], person_id: "local" })).body;
+      const k = await newPage(1440, { token: reader.secret });
+      await k.page.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
+      await k.page.getByTestId("crew-grants").waitFor();
+      await settle(k.page);
+      ck("a person's read key: What you allowed, their own grant listed, with no Add a grant and no Revoke",
+         given.status === 201 && (await text(k.page, "crew-grants-title")) === "What you allowed"
+         && /rerun a flaky check/.test(await k.page.getByTestId("grants").innerText())
+         && (await k.page.getByTestId("grant-add").count()) === 0 && (await k.page.getByTestId("grant-revoke").count()) === 0,
+         `${given.status} title=${await text(k.page, "crew-grants-title")} add=${await k.page.getByTestId("grant-add").count()} revoke=${await k.page.getByTestId("grant-revoke").count()} first=${(await k.page.getByTestId("grants").innerText()).slice(0, 80)}`);
+      await checkWords(k.page, ck, "read key grants");
+      await k.ctx.close();
+      const ok = await newPage(1440, { token: owner.secret });
+      await ok.page.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
+      await ok.page.getByTestId("crew-grants").waitFor();
+      await settle(ok.page);
+      ck("(control) the same person's admin key may revoke it", (await ok.page.getByTestId("grant-revoke").count()) >= 1);
+      await ok.ctx.close();
       const sm = await newPage(1440, { sampleFlag: true });
       await sm.page.goto(`${BASE}/settings?sample=busy&tab=crew`, { waitUntil: "load" });
       await sm.page.getByTestId("crew-autonomy").waitFor();
