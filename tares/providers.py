@@ -137,16 +137,26 @@ PLATFORM_ID = "platform"
 
 
 def _platform_env() -> dict | None:
-    """The provider the platform hands a hosted cell: an OpenAI-compatible endpoint (Tares Cloud's
-    LiteLLM) reached with a per-cell key that carries the trial budget. Seeded from the
-    environment, like the OpenAI entry; named by the platform so the console says whose it is."""
+    """The provider the platform hands a cell: an endpoint reached with a per-cell key. By default
+    an OpenAI-compatible one (Tares Cloud's LiteLLM, the key carries the trial budget);
+    `TARES_PLATFORM_PROVIDER_KIND=anthropic` makes it an Anthropic Messages API gateway, which a
+    private install points at its own. Seeded from the environment, like the OpenAI entry; named
+    by the platform so the console says whose it is."""
     url = os.getenv("TARES_PLATFORM_PROVIDER_URL", "").strip().rstrip("/")
     if not url:
         return None
-    return {"id": PLATFORM_ID, "kind": "openai_compatible",
-            "name": os.getenv("TARES_PLATFORM_PROVIDER_NAME", "").strip() or "Platform",
-            "key": os.getenv("TARES_PLATFORM_PROVIDER_KEY", "").strip(), "base_url": url,
-            "source": "env:TARES_PLATFORM_PROVIDER_URL"}
+    key = os.getenv("TARES_PLATFORM_PROVIDER_KEY", "").strip()
+    kind = os.getenv("TARES_PLATFORM_PROVIDER_KIND", "").strip().lower() or "openai_compatible"
+    if kind not in ("openai_compatible", "anthropic"):
+        print(f"taresd: TARES_PLATFORM_PROVIDER_KIND={kind!r} is not openai_compatible or anthropic; using openai_compatible")
+        kind = "openai_compatible"
+    entry = {"id": PLATFORM_ID, "kind": kind,
+             "name": os.getenv("TARES_PLATFORM_PROVIDER_NAME", "").strip() or "Platform",
+             "key": key, "base_url": url, "source": "env:TARES_PLATFORM_PROVIDER_URL",
+             "model": os.getenv("TARES_PLATFORM_PROVIDER_MODEL", "").strip()}
+    if kind == "anthropic":
+        entry["headers"] = {"anthropic-version": "2023-06-01", "x-api-key": key} if key else {}
+    return entry
 
 
 def _entries(store) -> list[dict]:
@@ -354,7 +364,7 @@ async def refresh_models(store, provider_id: str) -> dict:
     if current["id"] == PLATFORM_ID:
         platform = _platform_env()
         if platform:
-            probe = {**probe, "kind": "openai_compatible", "key": platform["key"], "base_url": platform["base_url"]}
+            probe = {**probe, **{k: platform.get(k) for k in ("kind", "key", "base_url", "headers")}}
     try:
         models = await discover_models(probe)
         current["models"], current["models_error"] = models, ""
@@ -475,7 +485,7 @@ async def discover_env_entries(store) -> None:
     is read when it is saved; an environment one has no such moment, and without this the picker
     stays empty until someone presses refresh. Failures are recorded on the entry, never raised."""
     for e in await asyncio.to_thread(_entries, store):   # the settings off the event loop (TR-1829)
-        if e.get("stored") or e["kind"] == "anthropic" or e.get("models_at"):
+        if e.get("stored") or e["id"] == "anthropic" or e.get("models_at"):
             continue
         if not _configured(e):
             continue
@@ -499,7 +509,11 @@ def default_model_for(store, provider_id: str | None) -> str:
     the agent must then name one."""
     pid = provider_id or default_id(store)
     e = entry(store, pid) if pid else None
-    if e is None or e["kind"] == "anthropic":
+    if e is None:
+        return MODEL
+    if e.get("model"):      # a model the deployment named for its platform entry
+        return e["model"]
+    if e["kind"] == "anthropic":
         return MODEL
     if _model_env() and pid == default_id(store):
         return MODEL
