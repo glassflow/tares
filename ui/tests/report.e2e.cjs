@@ -5,7 +5,7 @@
  * TR-1684 (its Budget section).
  *
  * A scratch factory cell seeded by tests/seed-factory-report.py (8 weeks hold 9 merged tickets, 4 weeks
- * 5). Checked: the menu entry; the page from one read of GET /api/factory/report; the seven section
+ * 5). Checked: the menu entry; the page from one read of GET /api/factory/report; the eight section
  * headings, the "cannot see" line and the "API-equivalent" label; each range and each kind of scope
  * changing the address and the figures; Merges' ledger, weekly counts by level, current levels, CSV
  * download and empty state; a copied address opening the same view; two dates; a range with
@@ -176,7 +176,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
                  `9 tickets merged. ${waited(14)} ${said(first)} to ${said(plus(ids.monday, 6))}, in weeks that start on Monday (UTC). This week is not over yet.`);
       ck("frame: what the report cannot see, in full", (await text(page, "report-cannot-see")) === CANNOT_SEE,
          await text(page, "report-cannot-see"));
-      ck("frame: seven section headings in order", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
+      ck("frame: eight section headings in order", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("frame: no empty line while tickets were merged", (await count(page, "report-empty")) === 0);
       ck("frame: every section is built",
          (await page.locator('[data-testid^="report-section-"]').filter({ hasText: "This section is not built yet." }).count()) === 0
@@ -299,7 +299,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          (await text(page, "report-empty")).includes("No ticket was merged in these weeks")
          && !(await text(page, "report-summary")).includes("merged.")
          && !(await text(page, "report-summary")).includes("Waiting on a person"), await text(page, "report-summary"));
-      ck("empty: the seven sections stay under that line", (await sections(page)).join("|") === SECTIONS.join("|")
+      ck("empty: the eight sections stay under that line", (await sections(page)).join("|") === SECTIONS.join("|")
          && await page.evaluate(() => {
            const line = document.querySelector('[data-testid="report-empty"]');
            const first = document.querySelector('[data-testid^="report-section-"]');
@@ -1519,7 +1519,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       const { ctx, page } = await fresh(390);
       await open(page, "/report?range=4w");
       await says(page, "390: the page reads", "5 tickets merged.");
-      ck("390: seven section headings", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
+      ck("390: eight section headings", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("390: no horizontal scroll", (await overflow(page)) <= 0 && await inside(page), `${await overflow(page)}px over`);
       const at = await Promise.all(["merged", "milestones", "projects", "start-to-merge"].map((id) => page.getByTestId(`delivered-${id}`).boundingBox()));
       ck("390: the tiles sit two to a row",
@@ -1556,7 +1556,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       await says(page, `${tag}: the page reads`, "5 tickets merged.");
       ck(`${tag}: no header, the desktop's theme`, (await count(page, "edition-header")) === 0
          && (await attr(page, "data-embed")) === "desktop" && (await attr(page, "data-theme")) === theme);
-      ck(`${tag}: the title, pickers and seven headings are there`,
+      ck(`${tag}: the title, pickers and eight headings are there`,
          await page.getByRole("heading", { level: 1, name: "Report", exact: true }).isVisible()
          && await page.getByTestId("report-pickers").isVisible() && (await sections(page)).join("|") === SECTIONS.join("|"));
       if (width === 390) {
@@ -1703,7 +1703,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
         });
         ck("print: no table row or list row is cut across pages", kept.rows > 30 && kept.broken === 0, JSON.stringify(kept));
         ck("print: a section's title stays whole and with its body, and so do captions and headings",
-           kept.titles.length === 7 && kept.titles.every((t) => t === "avoid avoid 16px") && kept.captions === 0 && kept.bodies === 0,
+           kept.titles.length === 8 && kept.titles.every((t) => t === "avoid avoid 16px") && kept.captions === 0 && kept.bodies === 0,
            JSON.stringify(kept));
         ck("print: the one-column grids are stacked, so nothing is painted over after a page break", kept.grids === 0, `${kept.grids} grids`);
 
