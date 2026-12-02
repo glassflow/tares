@@ -27,10 +27,10 @@ from tares.session_store.types import UTCDateTime  # noqa: E402
 from tares.store import Store, StoreUnavailable  # noqa: E402
 
 PG = os.environ.get("TARES_TEST_PG")
-HEAD = "0009_main_commits"        # the newest revision: tests that count revisions move with it
-REVISIONS = 8                     # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
-                                  # 0005_grants_rows, 0006_standup_sends, 0008_pr_facts, 0009_main_commits
-                                  # (0007 is #1091)
+HEAD = "0010_main_commits"        # the newest revision: tests that count revisions move with it
+REVISIONS = 10                    # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
+                                  # 0005_grants_rows, 0006_standup_sends, 0007_project_budget, 0008_plan_by_person,
+                                  # 0009_pr_facts, 0010_main_commits
 FAILS = []
 
 
@@ -263,6 +263,7 @@ ALL_TABLES = SESSION_TABLES + ["settings"] + ACCOUNT_TABLES + ["sessions",
                                "report_weeks", "report_texts", "merge_records",
                                "integration_keys", "pr_events",                     # TR-1807
                                "pull_requests",                                     # TR-1833
+                               "plan_readings",                                     # TR-1857
                                "pull_request_files", "pull_request_reads",          # TR-1679
                                "main_commits", "main_reads"]                        # TR-1681
 

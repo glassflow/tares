@@ -1,6 +1,6 @@
 import type {
   ApiKey, Person, Whoami, GithubAppTest, GithubCredential, ModelUsage, Project,
-  ProjectSummary, Area, ClaudeCodeUsage, CrewSettingField, CrewSettingsView, Usage,
+  ProjectSummary, Area, CrewSettingField, CrewSettingsView, Usage,
   ModelProviders,
 } from "./types";
 import { ENTERPRISE_URL, licenceSentence, licenceWordsOn } from "./licenceWords";
@@ -399,7 +399,6 @@ export const api = {
     request<CrewSettingsView>("/api/crew/settings", { method: "PUT", body: JSON.stringify(body) }),
   askStationContext: (name: string, crew?: string | null) =>
     request<{ session: string | null; asked_at: string }>(`/api/crew/${encodeURIComponent(name)}/context${crew ? `?crew=${encodeURIComponent(crew)}` : ""}`, { method: "POST" }),
-  claudeCodeUsage: (days = 7) => request<ClaudeCodeUsage>(`/api/claude-code/usage?days=${days}`),
   pauseProject: (id: string, sources = false) =>
     request<Project>(`/api/projects/${encodeURIComponent(id)}/pause`, { method: "POST", body: JSON.stringify({ sources }) }),
   resumeProject: (id: string) =>

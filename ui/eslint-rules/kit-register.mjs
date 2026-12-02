@@ -46,7 +46,6 @@ export const KIT_REGISTER = {
   'src/components/edition/ProgressBar.tsx': RUNTIME,
   'src/components/edition/Skeleton.tsx': RUNTIME,
   'src/ee/home/Sender.tsx': RUNTIME,
-  'src/ee/home/Side.tsx': RUNTIME,
 
   'src/editions/Shell.tsx': NO_PRIMITIVE,
   'src/editions/StartChecklist.tsx': NO_PRIMITIVE,

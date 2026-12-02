@@ -1,7 +1,8 @@
 // TR-1723: Home for a person joining a factory someone else set up, on a licensed scratch daemon seeded by
 // seed-factory-home-joiner.py: the welcome, what the team already set, the three steps with their done
 // states, the team's crews, and the usual Home for everyone else. TR-1646: the "Your team" panel, first on
-// Home both with the steps and without them while the person is joining. The states a real daemon can send but the
+// Home both with the steps and without them while the person is joining. TR-1684: the monthly budget warnings on
+// that Home. The states a real daemon can send but the
 // seed cannot make are the real answer with one part changed on its way to the page.
 //   node tests/factory-home-joiner.e2e.cjs     (needs ../ui/dist and the repo .venv; TARES_E2E_PORT for the port)
 const fs = require("fs");
@@ -46,8 +47,11 @@ const until = async (cond, timeout) => {
 const written = (loc) => loc.evaluateAll((els) => els.map((e) => e.textContent.replace(/\s+/g, " ").trim()));
 const idsOf = (loc) => loc.evaluateAll((els) => els.map((e) => e.dataset.id));
 /** The panel opens the main column: nothing stands before it there, and that column is the one before the side. */
+// the first thing of the first column, which is no side column (the joiner's steps have none since the team's
+// crews left Home, TR-1857; Home's own has one after it)
 const opensMain = (panel) => panel.evaluate((e) => e.previousElementSibling === null
-  && e.parentElement.previousElementSibling === null && e.parentElement.nextElementSibling?.tagName === "ASIDE");
+  && e.parentElement.previousElementSibling === null && e.parentElement.tagName !== "ASIDE"
+  && [undefined, "ASIDE"].includes(e.parentElement.nextElementSibling?.tagName));
 /** The tops of the given elements, in the order given, go down the page. */
 const downThePage = async (...locs) => {
   const tops = [];
@@ -216,13 +220,40 @@ const downThePage = async (...locs) => {
          && (await m.id("joiner-start").getByRole("button", { name: /connect/i }).count()) === 0
          && (await m.id("joiner-start").getByRole("link", { name: /connect/i }).count()) === 0);
       ck(t("nothing waits, so no waiting section"), (await m.id("waiting-row").count()) === 0 && (await m.id("waiting-team").count()) === 0);
-      ck(t("the team's crews stand beside the steps"), (await m.id("team-crews").count()) === 1
-         && (await m.id("team-crew-row").filter({ hasText: "Robin" }).count()) >= 1);
-      same(t("and nothing else stands there"), await m.page.locator("[data-testid=joiner-start] aside > *").count(), 1);
+      ck(t("no team's crews beside the steps: they are the Crew page's (TR-1857)"), (await m.id("team-crews").count()) === 0
+         && (await m.page.locator("[data-testid=joiner-start] aside").count()) === 0);
       await shot(m.page, "first", width);
       await checkWords(m.page, ck, t("first visit"));
       await checkPaper(m.page, ck, t("first visit"));
       ck(t("no sideways scroll"), (await overflow(m.page)) <= 0, String(await overflow(m.page)));
+      await m.ctx.close();
+    }
+
+    // ── monthly budget warnings (TR-1684) stand on a joining person's Home too, in the cell's order ──
+    {
+      const m = await open("sam");
+      const row = (key, icon, spent, state, unpriced) => ({ project: { id: ids.projects[key], name: key, icon }, month: "2026-12",
+        budget_usd: 100, spent_usd: spent, left_usd: Math.max(0, 100 - spent), state, unpriced, at: "2026-12-01T10:00:00+00:00" });
+      m.ctl.alter = (h) => { h.budgets = [row("search", "\u{1F50E}", 1234.5, "over", 2), row("checkout", null, 80, "warning", 0)]; };
+      await m.go();
+      const banners = m.id("home-budget");
+      same("budgets: one banner each, those the cell put first kept first, with their tones",
+           await banners.evaluateAll((all) => all.map((b) => [b.dataset.state, b.getAttribute("role"),
+             // the kit Banner says its tone in its classes only
+             b.className.includes("bg-err-soft") ? "error" : b.className.includes("bg-muted") ? "warn" : "note",
+             b.innerText.replace(/\s+/g, " ").trim()])),
+           [["over", "alert", "error", "Budget reached on \u{1F50E}search: $1,234.50 spent of $100.00 in Dec 2026 (1,234% used), API-equivalent. "
+             + "2 replies have no price and are not counted."],
+            ["warning", "status", "warn", "Budget warning on checkout: $80.00 spent of $100.00 in Dec 2026 (80% used), API-equivalent."]]);
+      same("budgets: each links to its project",
+           await m.id("home-budget-project").evaluateAll((all) => all.map((a) => a.getAttribute("href"))),
+           [`/projects/${ids.projects.search}`, `/projects/${ids.projects.checkout}`]);
+      await checkWords(m.page, ck, "budget warnings");
+      await checkPaper(m.page, ck, "budget warnings");
+      await shot(m.page, "budgets", 1440);
+      m.ctl.alter = (h) => { delete h.budgets; };
+      await m.go();
+      same("budgets: an answer with none says nothing of them", await m.id("home-budgets").count(), 0);
       await m.ctx.close();
     }
 
@@ -575,7 +606,7 @@ const downThePage = async (...locs) => {
       ck("hidden: your team opens the main column", (await m.id("your-team").count()) === 1 && await opensMain(m.id("your-team")));
       const order = await downThePage(m.id("start-hidden"), m.id("your-team"), m.page.getByRole("region", { name: "Waiting for you" }));
       ck("hidden: under the offer and above what waits", order.ok, order.tops);
-      ck("hidden: the team's crews stay at the side", (await m.id("team-crews").count()) === 1);
+      ck("hidden: no team's crews at the side either", (await m.id("team-crews").count()) === 0);
       await m.go("/", "factory-home");
       same("hidden: Home is read plainly again", m.reads().at(-1), "");
       ck("hidden: still offered after a reload", (await m.id("start-hidden").count()) === 1);

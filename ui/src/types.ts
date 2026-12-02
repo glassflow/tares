@@ -186,23 +186,6 @@ export interface ContextReading {
   skills: { count: number; tokens: number; largest: { name: string | null; tokens: number }[] };
   agents: { count: number; tokens: number };
 }
-export interface PlanLimit {
-  kind: string; label: string; percent: number; resets_at: string | null; severity: string | null;
-  active: boolean; at: string | null; from: "usage" | "status line"; reset: boolean;
-}
-export interface ClaudePlan {
-  limits: PlanLimit[];
-  extra_usage: { is_enabled: boolean | null; monthly_limit: number | null; used_credits: number | null; utilization: number | null; currency: string | null } | null;
-  at: string | null;
-}
-export interface ProjectUsage extends UsageTotals {
-  project: string | null; kind: "project" | "crew" | "other"; name: string; sessions: number; share: number | null;
-}
-export interface ClaudeCodeUsage {
-  plan: ClaudePlan | null;
-  window: { since: string; until: string | null; projects: ProjectUsage[] };
-  days: number; projects: ProjectUsage[]; now: string;
-}
 export interface CrewSettings {
   autonomy: "L3-review" | "L4-ship" | null;
   releaser: boolean | null;

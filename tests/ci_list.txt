@@ -232,6 +232,7 @@ test_pr_sync_from_table
 test_pricing
 test_private_any_licence
 test_project_access_single
+test_project_budget
 test_project_icon
 test_project_keys
 test_project_later
@@ -246,6 +247,7 @@ test_release_changelog
 test_remove_person
 test_report_api
 test_report_demo_seed
+test_report_health
 test_report_reads_same
 test_report_weeks
 test_report_words
@@ -303,5 +305,6 @@ test_tickets_tares
 test_tool_sizes
 test_usage
 test_usage_hourly
+test_usage_labels
 test_waiting_slack
 test_words_sync

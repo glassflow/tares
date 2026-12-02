@@ -38,9 +38,10 @@ export interface CrewGrants {
   next_before: string | null;
 }
 
-export const factoryCrewGrants = (person?: string, before?: string) => {
+export const factoryCrewGrants = (person?: string, before?: string, crew?: string) => {
   const q = new URLSearchParams();
   if (person) q.set("person", person);
+  if (crew) q.set("crew", crew);
   if (before) q.set("before", before);
   const s = q.toString();
   return request<CrewGrants>(`/api/factory/crew/grants${s ? `?${s}` : ""}`);

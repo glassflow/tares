@@ -1,14 +1,14 @@
 import * as React from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
-import { Banner, Button, Collapse, LoadingBlocks, ProgressBar, Skeleton, StatusDot, toneOf } from "../../components/edition";
+import { Banner, Button, Collapse, LoadingBlocks, ProgressBar, Skeleton, StatusDot, Tabs, toneOf } from "../../components/edition";
 import { ApiError } from "../../api";
 import { cn } from "@/lib/utils";
 import { usePagePolling } from "../usePagePolling";
 import { useSample } from "../sample";
 import {
   crewMember, crewToolOutput, decideRule, endCrew, factoryCrew, factoryCrewOpened, factoryCrewRules, markEnded, readMemoryAgain,
-  type ConvoItem, type CrewBuilders, type CrewLine, type CrewMember, type CrewOpened, type CrewPage, type CrewProposal,
+  type ConvoItem, type CrewBuilders, type CrewLine, type CrewMember, type CrewOpened, type CrewPage, type CrewPlan, type CrewProposal,
   type CrewRules, type HeldTicket, type MemberDetail,
 } from "./FactoryCrew.api";
 import { Conversation } from "./CrewConversation";
@@ -24,7 +24,7 @@ import { isSample, sampleDetail, sampleLoad, sampleOpened, sampleRules, sampleTo
 // The factory Crew page (TR-1856, TR-1859), in tabs, each read only while it is open. Above them, whose
 // crews (CrewPerson.tsx: the reader's by default, another person's or every crew, kept in the address as
 // ?person=), which the Crew, Autonomy and Grants tabs follow. Crew: a line per crew, and an opened crew's members,
-// each crew read on its own when it is opened; the Claude plan beside them. Autonomy
+// each crew read on its own when it is opened; the chosen person's Claude plan beside them (TR-1857). Autonomy
 // (?tab=autonomy, CrewAutonomy.tsx): the chosen person's crew settings, or the team's ceiling. Grants
 // (?tab=grants, FactoryCrewGrants.tsx, TR-1860): what the crew may do without asking again. Rules the
 // crew proposes (?tab=rules): the open rule proposals and where an accepted rule goes. Standup (?tab=standup,
@@ -450,12 +450,14 @@ function Proposals({ data, actions, reload }: { data: CrewRules; actions: CrewAc
   );
 }
 
-function Plan({ plan }: { plan: CrewPage["plan"] }) {
-  if (!plan?.known || !(plan.limits ?? []).length) return null;
+function Plan({ plan }: { plan: CrewPlan }) {
   return (
     <section data-testid="crew-plan">
-      <SectionHead title="Claude plan" />
+      <SectionHead title={plan.title} />
       <div className={CARD}>
+        {plan.empty_text && (
+          <div className="border-b border-border px-4 py-3 text-[13px] text-muted-foreground last:border-b-0" data-testid="crew-plan-empty">{plan.empty_text}</div>
+        )}
         {plan.limits.map((l) => (
           <div key={l.kind} className="border-b border-border px-4 py-3">
             <div className="mb-1.5 flex justify-between gap-3 text-[13px]"><span>{l.label}</span><span>{l.text}</span></div>
@@ -480,34 +482,6 @@ function Plan({ plan }: { plan: CrewPage["plan"] }) {
 export type CrewTab = "crew" | "autonomy" | "grants" | "rules" | "standup";
 /** The tabs that follow the person dropdown above them. */
 const BY_PERSON: CrewTab[] = ["crew", "autonomy", "grants"];
-
-/** The tabs, each its own address; the Rules tab's count from whichever read is there. The tabs that
- *  follow the person dropdown keep its choice. Standup, last, is an admin's (TR-1858). */
-function CrewTabs({ on, rules, person, standup }: { on: CrewTab; rules: number | undefined; person: string; standup: boolean }) {
-  const keep = person ? `person=${encodeURIComponent(person)}` : "";
-  const tabs = [
-    { key: "crew", label: "Crew", n: undefined, to: `/crew${keep ? `?${keep}` : ""}` },
-    { key: "autonomy", label: "Autonomy", n: undefined, to: `/crew?tab=autonomy${keep ? `&${keep}` : ""}` },
-    { key: "grants", label: "Grants", n: undefined, to: `/crew?tab=grants${keep ? `&${keep}` : ""}` },
-    { key: "rules", label: "Rules the crew proposes", n: rules, to: "/crew?tab=rules" },
-    { key: "standup", label: "Standup", n: undefined, to: "/crew?tab=standup" },
-  ] as const;
-  return (
-    // five tabs are wider than a phone: they scroll inside their row, never the page
-    <div className="min-w-0 overflow-x-auto">
-      <nav aria-label="Crew" className="flex w-max min-w-full gap-1 border-b border-border" data-testid="crew-tabs">
-        {tabs.filter((t) => standup || t.key !== "standup").map((t) => (
-          <Link key={t.key} to={t.to} aria-current={on === t.key ? "page" : undefined} data-testid={`crew-tab-${t.key}`}
-                className={cn("-mb-px flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-[14px] text-foreground no-underline hover:bg-row-hover",
-                              on === t.key && "border-b-brand font-semibold")}>
-            {t.label}
-            {t.n !== undefined && t.n > 0 && <span className="font-mono text-xs font-normal text-muted-foreground" data-testid="crew-tab-count">{t.n}</span>}
-          </Link>
-        ))}
-      </nav>
-    </div>
-  );
-}
 
 function LoadFailed({ reload, what }: { reload: () => void; what: string }) {
   return (
@@ -534,7 +508,7 @@ export function CrewTabView({ data, error, reload, actions }: {
                 : data.mine || data.person === "all" ? <NotStarted />
                 : <div className={cn(CARD, "px-4 py-5 text-muted-foreground")} data-testid="crew-none-shown">No crew of theirs has reported yet.</div>}
             </div>
-            {data.crews_total > 0 && data.plan?.known && (data.plan.limits ?? []).length > 0 && (
+            {data.plan && (
               <div className="grid min-w-0 flex-[1_1_300px] gap-6"><Plan plan={data.plan} /></div>
             )}
           </div>
@@ -557,11 +531,16 @@ export function RulesTabView({ data, error, reload, actions }: {
   );
 }
 
-export function FactoryCrewView({ tab, person, rulesCount, picker, standup = false, children }: {
-  tab: CrewTab; person: string; rulesCount: number | undefined; picker?: React.ReactNode;
-  /** The Standup tab is shown: the viewer is an admin. */
-  standup?: boolean;
-  children: React.ReactNode;
+/** The page: its heading, the person dropdown (`picker`, over the tabs that follow it) and the tabs, each
+ *  its own address (?tab=autonomy, ?tab=grants, ?tab=rules, ?tab=standup), and each drawn only while it is open (the kit's tabs mount
+ *  the open one alone), so each reads its own data only then. The Rules tab's count comes from whichever
+ *  read is there. Standup, the last, is there only when `standup` is given: for an admin (TR-1858). */
+export function FactoryCrewView({ tab, onTab, rulesCount, picker, crew, autonomy, grants, rules, standup, notice }: {
+  tab: CrewTab; onTab: (t: CrewTab) => void; rulesCount: number | undefined; picker?: React.ReactNode;
+  crew: React.ReactNode; autonomy: React.ReactNode; grants: React.ReactNode; rules: React.ReactNode;
+  standup?: React.ReactNode;
+  /** Said above the tabs: why a tab is not shown when the cell could not say who this is. */
+  notice?: React.ReactNode;
 }) {
   return (
     <div className="grid gap-6 md:gap-8" data-testid="factory-crew">
@@ -569,9 +548,18 @@ export function FactoryCrewView({ tab, person, rulesCount, picker, standup = fal
         <h1 className="m-0 mb-1.5 text-[22px] md:text-[28px]">Crew</h1>
         <p className="m-0 max-w-[640px] text-[15px] text-muted-foreground">Who is working, what each is doing and the crew's autonomy.</p>
       </div>
+      <Collapse>{notice}</Collapse>
       {BY_PERSON.includes(tab) && picker}
-      <CrewTabs on={tab} rules={rulesCount} person={person} standup={standup} />
-      {children}
+      <Tabs aria-label="Crew" value={tab}
+            onValueChange={(v) => onTab(v === "rules" || v === "autonomy" || v === "grants" || (v === "standup" && standup) ? v : "crew")}
+            data-testid="crew-tabs"
+            items={[
+              { value: "crew", label: "Crew", content: crew },
+              { value: "autonomy", label: "Autonomy", content: autonomy },
+              { value: "grants", label: "Grants", content: grants },
+              { value: "rules", label: rulesCount ? `Rules the crew proposes ${rulesCount}` : "Rules the crew proposes", content: rules },
+              ...(standup ? [{ value: "standup", label: "Standup", content: standup }] : []),
+            ]} />
     </div>
   );
 }
@@ -622,7 +610,8 @@ export default function FactoryCrew() {
   const asked = params.get("tab");
   // the Standup tab is an admin's (TR-1858): a sample shows it, anyone else gets the Crew tab and reads none
   // of it; until the cell has said who this is, an address that asks for it waits
-  const { admin, loaded } = useWho();
+  // when the cell did not say who this is, the page says the tab is hidden and offers Retry
+  const { admin, loaded, failed, reload: askWho } = useWho();
   const standup = !!sample || admin === true;
   const waiting = asked === "standup" && !standup && !loaded;
   // `allowed` is the Grants tab's other address (Settings, What you allowed, TR-1860)
@@ -632,23 +621,32 @@ export default function FactoryCrew() {
   // a link to one crew (Home's "Open in Crew": ?crew=<id>&member=<station>) opens it; choosing a person drops it
   const crew = params.get("crew") ?? "";
   const [count, setCount] = React.useState<number>();
-  // a new choice keeps the tab: the tabs below the dropdown all follow it; a link's crew is dropped
+  // a new choice keeps the tab: the tabs below the dropdown all follow it
   const onPerson = React.useCallback((p: string) => setParams((q) => {
     const n = new URLSearchParams(q);
     n.set("person", p);
     for (const k of ["crew", "member"]) n.delete(k);
     return n;
   }), [setParams]);
+  const onTab = (t: CrewTab) => setParams((q) => {
+    const n = new URLSearchParams(q);
+    if (t === "crew") n.delete("tab"); else n.set("tab", t);
+    return n;
+  });
   const actions = sample ? SAMPLE_ACTIONS : LIVE_ACTIONS;
   return (
-    <FactoryCrewView tab={tab} person={person} rulesCount={count} standup={standup}
-                     picker={<CrewPersonPicker sample={sample} person={person} crew={crew} onPerson={onPerson} />}>
-      {tab === "standup" ? (waiting ? <LoadingBlocks data-testid="standup-loading" count={4} widths={["35%", "60%", "80%"]} />
-                                    : <StandupTabLoad sample={sample} />)
-        : tab === "rules" ? <RulesTabLoad sample={sample} onCount={setCount} actions={actions} />
-        : tab === "autonomy" ? <AutonomyTabLoad key={person} sample={sample} person={person} />
-        : tab === "grants" ? <GrantsTabLoad key={person} sample={sample} person={person} />
-        : <CrewTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} onCount={setCount} actions={actions} />}
-    </FactoryCrewView>
+    <FactoryCrewView tab={tab} onTab={onTab} rulesCount={count}
+      picker={<CrewPersonPicker sample={sample} person={person} crew={crew} onPerson={onPerson} />}
+      crew={<CrewTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} onCount={setCount} actions={actions} />}
+      autonomy={<AutonomyTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} />}
+      grants={<GrantsTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} />}
+      rules={<RulesTabLoad sample={sample} onCount={setCount} actions={actions} />}
+      notice={!sample && failed ? (
+        <Banner tone="error" data-testid="crew-who-failed" action={<Button variant="secondary" onClick={() => void askWho()}>Retry</Button>}>
+          <b>The Standup tab is not shown.</b> <span className="text-foreground">The cell did not say whether this key may change settings. Try again in a moment.</span>
+        </Banner>
+      ) : undefined}
+      standup={standup || waiting ? (waiting ? <LoadingBlocks data-testid="standup-loading" count={4} widths={["35%", "60%", "80%"]} />
+                                             : <StandupTabLoad sample={sample} />) : undefined} />
   );
 }

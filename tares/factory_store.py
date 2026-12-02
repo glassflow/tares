@@ -12,7 +12,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import (Integer, Text, and_, bindparam, case, cast, delete, false, func, insert,
                         literal, null, or_, select, true, tuple_, type_coerce, union, union_all, update)
@@ -134,6 +134,8 @@ def _json_value(v):
         except ValueError:
             return None
     return v
+# where a grant with no given_at sorts on the Crew page's Grants tab, and the cursor that reaches it (TR-1860)
+GRANT_NO_DAY = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # the monitoring integrations kept in the tracing settings (TR-866)
 MONITORING_NAMES = ("off", "rius", "otlp")
 
@@ -426,16 +428,23 @@ class FactoryStore:
         a machine; with several it can't be told which. One transaction."""
         t = crews_table
         with self.sessions_db.begin() as conn:
+            hourly.hold(self, conn)   # the hourly totals' gate first, then the crews' lock (TR-1857)
             self._lock_numbering(conn, "tares_crews")
             groups: dict = {}
             for r in conn.execute(select(t)).fetchall():
                 groups.setdefault((r.person_id, r.name), []).append(r)
+            merges = []
             for crews in groups.values():
                 bare = [c for c in crews if not c.machine]
                 named = [c for c in crews if c.machine]
-                if len(named) != 1 or not bare:
-                    continue
-                keep = named[0]
+                if len(named) == 1 and bare:
+                    merges.append((named[0], bare))
+            # the sessions that change crew, read and locked before anything is written, so their
+            # hourly totals are labelled with the crew they moved to in this same transaction
+            moved = conn.execute(select(session_stations.c.session).where(session_stations.c.crew_id.in_(
+                [b.id for _, bare in merges for b in bare]))).scalars().all() if merges else []
+            covered = hourly.lock_covered(self, conn, moved)
+            for keep, bare in merges:
                 firsts = [c.first_seen for c in [keep, *bare] if c.first_seen is not None]
                 lasts = [c.last_seen for c in [keep, *bare] if c.last_seen is not None]
                 for b in bare:
@@ -445,6 +454,7 @@ class FactoryStore:
                 conn.execute(update(t).where(t.c.id == keep.id).values(
                     first_seen=min(firsts) if firsts else None,
                     last_seen=max(lasts) if lasts else None))
+            hourly.relabel(conn, covered)
 
     def _first_override_entries(self) -> None:
         """An override kept before the log existed is its first entry (TR-640). One with no time of
@@ -474,8 +484,15 @@ class FactoryStore:
         if bare:
             cid = self._crew_id("crew", "local", "", now_utc())
             with self.sessions_db.begin() as conn:
-                conn.execute(update(session_stations).where(session_stations.c.crew_id.is_(None))
-                             .values(crew_id=cid))
+                hourly.hold(self, conn)
+                joined = conn.execute(select(session_stations.c.session).where(
+                    session_stations.c.crew_id.is_(None))).scalars().all()
+                covered = hourly.lock_covered(self, conn, joined)
+                for i in range(0, len(joined), 500):   # those read and locked, a chunk at a time
+                    conn.execute(update(session_stations).where(
+                        session_stations.c.session.in_(joined[i:i + 500]), session_stations.c.crew_id.is_(None))
+                        .values(crew_id=cid))
+                hourly.relabel(conn, covered)   # their usage counts for that crew (TR-1857)
         self._merge_split_crews()
         self._first_override_entries()
         t, n = tickets_table, numbers_table
@@ -869,33 +886,47 @@ class FactoryStore:
 
         with self.sessions_db.begin() as conn:
             self._lock_numbering(conn, "tares_crews")
-            r = conn.execute(select(t.c.id, t.c.last_seen).where(
-                t.c.person_id == person_id, t.c.name == name, t.c.machine == machine)).first()
-            if r:
-                seen(conn, r.id, r.last_seen)
-                return r.id
-            # A crew recorded without its machine (a cell with no licence keeps none) and the same
-            # crew named with one (once a licence is on, or off again) are one crew (TR-1223): the
-            # line joins the person's only other crew of that name, and a crew without a machine
-            # takes the one this line names. With several machines it can't be told which one it
-            # was: a new crew is made.
-            others = conn.execute(select(t.c.id, t.c.last_seen, t.c.machine).where(
-                t.c.person_id == person_id, t.c.name == name)).fetchall()
-            bare = [o for o in others if not o.machine]
-            named = [o for o in others if o.machine]
-            pick = None
-            if machine and bare and not named:
-                pick = bare[0]
-                conn.execute(update(t).where(t.c.id == pick.id).values(machine=machine))
-            elif not machine and len(named) == 1:
-                pick = named[0]
+            pick, adopt = self._choose_crew(conn, person_id, name, machine)
             if pick is not None:
+                if adopt:   # a crew without a machine takes the one this line names
+                    conn.execute(update(t).where(t.c.id == pick.id).values(machine=machine))
                 seen(conn, pick.id, pick.last_seen)
                 return pick.id
             cid = "c_" + uuid.uuid4().hex[:10]
             conn.execute(insert(t).values(id=cid, name=name, person_id=person_id, machine=machine,
                                           first_seen=at, last_seen=at))
             return cid
+
+    @staticmethod
+    def _choose_crew(conn, person_id: str, name: str, machine: str):
+        """(the crew row (id, last_seen, machine) a line of (person, name, machine) belongs to, or None;
+        whether that crew, recorded without a machine, takes this one): the one rule of which crew is
+        which, shared by a station line (`_crew_id`) and an assign (`find_crew`). The exact match first.
+        Else a crew recorded without its machine (a cell with no licence keeps none) and the same crew
+        named with one (once a licence is on, or off again) are one crew (TR-1223): the line joins the
+        person's only other crew of that name, and a crew without a machine takes the one this line
+        names. With several machines it can't be told which one it was: None."""
+        t = crews_table
+        r = conn.execute(select(t.c.id, t.c.last_seen, t.c.machine).where(
+            t.c.person_id == person_id, t.c.name == name, t.c.machine == machine)).first()
+        if r:
+            return r, False
+        others = conn.execute(select(t.c.id, t.c.last_seen, t.c.machine).where(
+            t.c.person_id == person_id, t.c.name == name)).fetchall()
+        bare = [o for o in others if not o.machine]
+        named = [o for o in others if o.machine]
+        if machine and bare and not named:
+            return bare[0], True
+        if not machine and len(named) == 1:
+            return named[0], False
+        return None, False
+
+    def find_crew(self, person_id: str, name: str, machine: str) -> str | None:
+        """The id of the crew a line of (person, name, machine) would be filed under (`_choose_crew`),
+        or None; never makes or changes one (TR-1856: an assign names the holder's crew by it)."""
+        with self.sessions_db.read() as conn:
+            pick, _ = self._choose_crew(conn, person_id, (name or "").strip() or "crew", (machine or "").strip())
+        return pick.id if pick is not None else None
 
     def resolve_crew(self, name: str | None, person_id: str | None, machine: str | None,
                      at) -> str:
@@ -934,15 +965,22 @@ class FactoryStore:
             "runtime": func.coalesce(x.runtime, t.c.runtime),
             "model": func.coalesce(x.model, t.c.model)})
         with self.sessions_db.begin() as conn:
+            # the session's usage counts for its crew, and the station's project, from here on and back to
+            # its first reply (TR-1857): its hourly totals are labelled again in this transaction, under
+            # the gate and its lock, taken before anything is read or written
+            hourly.hold(self, conn)
+            covered = hourly.lock_covered(self, conn, [session])
             new = conn.execute(select(t.c.session).where(t.c.session == session)).first() is None
             conn.execute(stmt)
             if crew_id:
                 self._station_reported(conn, session, station, crew_id, new)
+            hourly.relabel(conn, covered)
 
     def _station_reported(self, conn, session: str, station: str, crew_id: str, new: bool) -> None:
         """A station's session reported in (TR-1856). Its crew runs again when that session is the
-        station's newest and has not ended, and a session reporting for the first time takes over the
-        open tickets its station holds in that crew, so the Crew page finds them by crew and session."""
+        station's newest and has not ended, and a session reporting for the first time, when it is the
+        station's newest, takes over the open tickets its station holds in that crew, so the Crew page
+        finds them by crew and session."""
         cr, st, tk = crews_table, session_states, tickets_table
         nw = session_stations.alias("newest")
         newest = (select(nw.c.session).where(nw.c.crew_id == crew_id, nw.c.station == station,
@@ -952,9 +990,9 @@ class FactoryStore:
             cr.c.id == crew_id, cr.c.ended_at.is_not(None), newest == session,
             ~select(st.c.session).where(st.c.session == session, st.c.state.in_(ENDED_STATES)).exists())
             .values(ended_at=None))
-        if new:
+        if new:   # a late first line of an older session takes nothing over: only the station's newest
             conn.execute(update(tk).where(
-                tk.c.holder_crew_id == crew_id, tk.c.holder == station,
+                newest == session, tk.c.holder_crew_id == crew_id, tk.c.holder == station,
                 or_(tk.c.status.is_(None), tk.c.status.not_in(("done", "canceled"))),
                 or_(tk.c.stage.is_(None), tk.c.stage.not_in(("merged", "shipped"))))
                 .values(holder_session=session))
@@ -1386,7 +1424,7 @@ class FactoryStore:
                         "state_at": stt.state_at if stt else None, "crew_id": crew_id,
                         "runtime": h["runtime"], "model": h["model"],
                         "stored_state": stt.state if stt else None, "own_project": h["project"],
-                        "named_any": named_any,
+                        "named_any": named_any, "linked": sorted({r.project for r in links.get(sid, [])}),
                         "meters": ({"status": _json_value(mt.status), "status_at": mt.status_at,
                                     "context": _json_value(mt.context), "context_at": mt.context_at,
                                     "context_asked_at": mt.context_asked_at} if mt else None)})
@@ -1414,17 +1452,33 @@ class FactoryStore:
             conn.execute(update(cr).where(cr.c.id == crew, cr.c.ended_at.is_not(None), newest == session)
                          .values(ended_at=None))
             return
+        self._mark_crew_ended(conn, crew, at)
+
+    def _mark_crew_ended(self, conn, crew, at) -> None:
+        """Mark the crew `crew` (its id, or an expression of it) ended at `at` when no station's newest
+        session still runs (TR-1856). The crew's row is locked first, so two stations ending at once
+        take turns: the second sees the first's end and marks the crew (on SQLite the write lock does
+        this already)."""
+        cr, st = crews_table, session_states
+        conn.execute(select(cr.c.id).where(cr.c.id == crew).with_for_update())
         names = self._crew_station_names(crew)
         nw = session_stations.alias("newest")
         newest = (select(nw.c.session).where(nw.c.crew_id == crew, nw.c.station == names.c.station,
                                              nw.c.seen_at.is_not(None))
                   .order_by(nw.c.seen_at.desc()).limit(1).correlate(names).scalar_subquery())
         its_state = select(st.c.state).where(st.c.session == newest).correlate(names).scalar_subquery()
+        # a name whose rows have no seen_at has no newest session (crew_heads skips it too): it runs nothing
         running = (select(literal(1)).select_from(names)
-                   .where(names.c.station.is_not(None),
+                   .where(names.c.station.is_not(None), newest.is_not(None),
                           func.coalesce(its_state, type_coerce(literal(""), Text)).not_in(ENDED_STATES)))
         conn.execute(update(cr).where(cr.c.id == crew, cr.c.ended_at.is_(None), ~running.exists())
                      .values(ended_at=at or now_utc()))
+
+    def settle_crew(self, crew_id: str, at) -> None:
+        """Run the ended rule for the crew `crew_id` now (TR-1856): a crew whose stations all ended
+        without its mark (ended before the mark existed, or a race lost) gets it."""
+        with self.sessions_db.begin() as conn:
+            self._mark_crew_ended(conn, crew_id, at)
 
     def crew_named(self, person_id: str, name: str, machine: str) -> str | None:
         """The id of the crew (person, name, machine), as resolve_crew files a station line under it, or
@@ -1433,6 +1487,22 @@ class FactoryStore:
         with self.sessions_db.read() as conn:
             return conn.execute(select(t.c.id).where(
                 t.c.person_id == person_id, t.c.name == name, t.c.machine == machine)).scalar()
+
+    def crews_named(self, person_id: str, name: str) -> list[str]:
+        """The ids of the person's crews of that name, on any machine (TR-1856)."""
+        t = crews_table
+        with self.sessions_db.read() as conn:
+            return list(conn.execute(select(t.c.id).where(t.c.person_id == person_id, t.c.name == name)
+                                     .order_by(t.c.id)).scalars())
+
+    def crews_with_station(self, station: str) -> list[str]:
+        """The ids of the crews not ended that have had a station of that name (TR-1856): for each such
+        crew, one lookup of the index on (crew_id, station, seen_at), never every row of that name."""
+        ss, cr = session_stations, crews_table
+        has = select(ss.c.session).where(ss.c.crew_id == cr.c.id, ss.c.station == station).limit(1)
+        with self.sessions_db.read() as conn:
+            return list(conn.execute(select(cr.c.id).where(cr.c.ended_at.is_(None), has.exists())
+                                     .order_by(cr.c.id)).scalars())
 
     def station_live_session(self, crew_id: str, station: str) -> str | None:
         """The newest session of the crew's station when it has not ended, else None: one index lookup
@@ -1447,20 +1517,19 @@ class FactoryStore:
 
     def tickets_held_in(self, crew_id: str, sessions: list[str]) -> list[dict]:
         """The open tickets the crew's stations hold in `sessions` (TR-1856), from the index on
-        (holder_crew_id, holder_session): {id, identifier, number, project, title, stage, repo, pr,
-        holder, holder_session}, in the order the tickets were last changed, newest first. The Crew page
-        names each builder's ticket and its pull request from these rows (TR-1899), so it reads no other."""
+        (holder_crew_id, holder_session): each as list_tickets gives a ticket, in the order the tickets
+        were last changed, newest first. The Crew page names each builder's ticket
+        and its pull request from these rows (TR-1899), so it reads no other."""
         if not sessions:
             return []
         t = tickets_table
-        q = (select(t.c.id, t.c.identifier, t.c.number, t.c.project, t.c.title, t.c.stage, t.c.repo, t.c.pr,
-                    t.c.holder, t.c.holder_session)
+        q = (select(t)
              .where(t.c.holder_crew_id == crew_id, t.c.holder_session.in_(sorted(set(sessions))),
                     or_(t.c.status.is_(None), t.c.status.not_in(("done", "canceled"))),
                     or_(t.c.stage.is_(None), t.c.stage.not_in(("merged", "shipped"))))
              .order_by(t.c.updated_at.desc().nulls_last(), t.c.id))
         with self.sessions_db.read() as conn:
-            return [dict(r._mapping) for r in conn.execute(q)]
+            return [self._ticket_row(r) for r in conn.execute(q)]
 
     def heads_usage(self, sessions: list[str]) -> dict[str, dict]:
         """For a crew's current sessions (TR-1856): {session: {"replies": {project or None: [replies,
@@ -1486,16 +1555,37 @@ class FactoryStore:
                 out[sid]["linked"].append(project)
         return out
 
-    def reply_project(self, stamped, station_project, role, linked) -> str | None:
+    @staticmethod
+    def reply_project(stamped, station_project, role, linked, deleted) -> str | None:
         """The project a reply counts for, by `_replies_by_project`'s rule, from what the caller has read:
         the one it was stamped with, else its station's project, else, for a session that is no crew
-        station's, the lowest project it is linked to that is not a deleted private one, else none."""
+        station's, the lowest project it is linked to that is not in `deleted` (the deleted private
+        ones, read once by the caller), else none."""
         if stamped or station_project:
             return stamped or station_project
         if role in CREW_USAGE_ROLES:
             return None
-        deleted = set(self.deleted_private_projects())
         return min((p for p in linked if p not in deleted), default=None)
+
+    def ticket_holder(self, ticket: str) -> tuple:
+        """(holder_crew_id, holder_session) the ticket records of its holder (TR-1856), each None when unknown."""
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(t.c.holder_crew_id, t.c.holder_session).where(t.c.id == ticket)).first()
+        return (r[0], r[1]) if r else (None, None)
+
+    def get_crew(self, crew_id: str) -> dict | None:
+        """One crew by its id, as list_crews gives it, or None: a read of that one row (TR-1856)."""
+        t = crews_table
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(t).where(t.c.id == crew_id)).first() if crew_id else None
+        if r is None:
+            return None
+        r = r._mapping
+        ref = self._person_refs([r["person_id"]]).get(r["person_id"])
+        return {"id": r["id"], "name": r["name"], "machine": r["machine"] or "", "first_seen": r["first_seen"],
+                "last_seen": r["last_seen"], "ended_at": r["ended_at"], "person_id": r["person_id"],
+                "person": ref or {"id": r["person_id"], "name": None}}
 
     def open_rule_count(self, hidden=frozenset()) -> int:
         """How many rule proposals are open, by the index on (state, created_at) (TR-1856); those of a
@@ -2552,11 +2642,27 @@ class FactoryStore:
                 t.c.number.asc().nulls_last())).fetchall()
         return self._dk_people([self._dk_row(r) for r in rows])
 
+    def open_desk_asked_by(self, projects: list[str], asked_by: str, items: list[str]) -> list[dict]:
+        """The open desk items of `projects` that `asked_by` asked or whose id is in `items`: the
+        budget pass's own questions and the ones its projects' marks name (TR-1684). Cut in SQL on
+        the (state, project) index, so what comes back is a few rows however long the open desk is."""
+        if not projects:
+            return []
+        t = desk_table
+        keep = t.c.asked_by == asked_by
+        if items:
+            keep = or_(keep, t.c.id.in_(items))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(t).where(
+                t.c.state == "open", t.c.project.in_(projects), keep).order_by(
+                t.c.created_at.asc().nulls_last(), t.c.number.asc().nulls_last())).fetchall()
+        return self._dk_people([self._dk_row(r) for r in rows])
+
     def report_desk(self, projects: list[str]) -> list[dict]:
         """The desk items of `projects` and of no project, in list_desk's order, each with only
         what the Report's pass uses (TR-1867). One statement."""
         t = desk_table.c
-        q = (select(t.number, t.project, t.question, t.command, t.tickets, t.blocking, t.state,
+        q = (select(t.number, t.project, t.question, t.tickets, t.blocking, t.state,
                     t.created_at, t.closed_at, t.to_person_id)
              .where(or_(t.project.is_(None), t.project.in_(sorted({*projects, ""}))))
              .order_by(t.blocking.desc().nulls_last(), t.created_at.asc().nulls_last(),
@@ -2590,11 +2696,14 @@ class FactoryStore:
                 t.c.number.asc().nulls_last())).fetchall()
         return self._dk_people([self._dk_row(r) for r in rows])
 
-    def close_desk_item(self, did: str, state: str, reason: str | None, at) -> None:
+    def close_desk_item(self, did: str, state: str, reason: str | None, at,
+                        only_open: bool = False) -> None:
+        """`only_open`: an item that is no longer open stays as it is, for a close that may meet an
+        answer given since the desk was read (budget.py)."""
         t = desk_table
+        cond = [t.c.id == did] + ([t.c.state == "open"] if only_open else [])
         with self._swrite, self.sessions_db.begin() as conn:
-            conn.execute(update(t).where(t.c.id == did).values(
-                state=state, reason=reason, closed_at=at))
+            conn.execute(update(t).where(*cond).values(state=state, reason=reason, closed_at=at))
 
     def add_decision(self, project: str | None, desk_item: str, question: str, words: str,
                      choice: str, standing: bool, scope: str, matched: bool, session: str | None,
@@ -3225,7 +3334,9 @@ class FactoryStore:
     # ── every morning status that went out (TR-1858) ──────────────────────────
     def add_standup_send(self, row: dict) -> None:
         """Keep one send: {id, sent_at, trigger, person_id, since, until, slack_channel, email_to,
-        failures, text, reason}. No row is changed or deleted afterwards."""
+        failures, text, reason}. No row is changed or deleted afterwards. ValueError without `sent_at`."""
+        if row.get("sent_at") is None:
+            raise ValueError("a standup sent needs the time it went")
         t = standup_sends_table
         with self._swrite, self.sessions_db.begin() as conn:
             conn.execute(insert(t).values(
@@ -3390,12 +3501,18 @@ class FactoryStore:
                     before: tuple | None = None) -> tuple[list[dict], int]:
         """A page of the grants in effect and waiting (TR-1860), newest first (given_at, then id), and
         how many there are in all, in one statement: the team's, every project's but those in
-        `hidden`, and `person`'s personal ones (none when `person` is None). `before` is the
-        (given_at, number) of the last grant of the page before."""
+        `hidden` and every deleted one, and `person`'s personal ones (none when `person` is None). `before` is the
+        (given_at, number) of the last grant of the page before. A grant with no given_at sorts as
+        given at GRANT_NO_DAY (the start of 1970), in the order and in the cursor alike, so the pages
+        reach it too."""
         t = grants_table
         num = cast(func.substr(t.c.id, 2), Integer)
+        given = func.coalesce(t.c.given_at, literal(GRANT_NO_DAY, UTCDateTime))
         visible = or_(t.c.project.is_(None), t.c.project.not_in(sorted(hidden))) if hidden else true()
-        parts = [t.c.kind == "team", and_(t.c.kind == "project", visible)]
+        from .session_store.tables import projects as projects_t
+        # a project grant holds only while its project does: one of a deleted project is neither listed nor counted
+        alive = t.c.project.in_(select(projects_t.c.id))
+        parts = [t.c.kind == "team", and_(t.c.kind == "project", visible, alive)]
         if person:
             parts.append(and_(t.c.kind == "personal", t.c.holder_person_id == person, visible))
         cond = and_(t.c.state.in_(list(self.LIVE_GRANT_STATES)), or_(*parts))
@@ -3403,8 +3520,9 @@ class FactoryStore:
         q = select(t, total_q.label("total")).where(cond)
         if before is not None:
             at, n = before
-            q = q.where(or_(t.c.given_at < at, and_(t.c.given_at == at, num < n)))
-        q = q.order_by(t.c.given_at.desc().nulls_last(), num.desc()).limit(limit)
+            at = literal(at or GRANT_NO_DAY, UTCDateTime)
+            q = q.where(or_(given < at, and_(given == at, num < n)))
+        q = q.order_by(given.desc(), num.desc()).limit(limit)
         with self.sessions_db.read() as conn:
             rows = conn.execute(q).fetchall()
             if not rows and before is not None:   # past the last page: the total still counts them all

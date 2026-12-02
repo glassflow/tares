@@ -12,6 +12,7 @@ from collections.abc import Mapping
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -52,8 +53,10 @@ from .session_store.tables import pending_writeback as writeback_table
 from .session_store.tables import session_archive_parts, session_files, session_said
 from .session_store.tables import sessions as sessions_table
 
-# the setting that remembers the deleted private projects (Store.deleted_private_projects)
-_DELETED_PRIVATE = "deleted_private_projects"
+# the setting that remembers the deleted private projects (Store.deleted_private_projects); the hourly
+# usage labels read it too (claude_usage_hourly.labels)
+from . import claude_usage_hourly as hourly  # noqa: E402
+from .claude_usage_hourly import DELETED_PRIVATE as _DELETED_PRIVATE  # noqa: E402
 _DELETED_PRIVATE_LOCK = threading.Lock()   # two deletes at once must not lose one
 
 
@@ -148,6 +151,13 @@ BOUNCE_COLUMNS = ("bounce_count", "bounce_reason", "ladder_step")
 reads.define("settings", lambda scope: select(settings_table.c.key, settings_table.c.value))
 reads.define("projects", lambda scope: select(projects_table).order_by(
     projects_table.c.created_at, projects_table.c.id))
+# the projects with a budget, or a budget question still marked (budget.py, TR-1684)
+reads.define("budget_projects", lambda scope: select(
+    *Store._project_cols(), projects_table.c.budget_asked_month, projects_table.c.budget_desk_item)
+    .where(or_(projects_table.c.budget_usd.is_not(None),
+               projects_table.c.budget_asked_month.is_not(None),
+               projects_table.c.budget_desk_item.is_not(None)))
+    .order_by(projects_table.c.created_at, projects_table.c.id))
 reads.define("people", lambda scope: select(people_table).order_by(
     people_table.c.created_at, people_table.c.id))
 reads.define("members", lambda scope: select(members_table).order_by(
@@ -474,13 +484,14 @@ class Store(FactoryStore, ClaudeUsageStore):
     def _project_row(r) -> dict:
         return {"id": r["id"], "name": r["name"], "status": r["status"], "created_at": r["created_at"],
                 "updated_at": r["updated_at"], "goal": r["goal"], "kind": r["kind"],
-                "lead_person_id": r["lead_person_id"], "scope": r["scope"] or "team", "icon": r["icon"]}
+                "lead_person_id": r["lead_person_id"], "scope": r["scope"] or "team", "icon": r["icon"],
+                "budget_usd": r["budget_usd"]}
 
     @staticmethod
     def _project_cols():
         t = projects_table
         return (t.c.id, t.c.name, t.c.status, t.c.created_at, t.c.updated_at, t.c.goal, t.c.kind,
-                t.c.lead_person_id, t.c.scope, t.c.icon)
+                t.c.lead_person_id, t.c.scope, t.c.icon, t.c.budget_usd)
 
     def _projects(self) -> list[dict]:
         """Every project's row, oldest first, from the request's `projects` set."""
@@ -591,6 +602,47 @@ class Store(FactoryStore, ClaudeUsageStore):
         with self._swrite, self.sessions_db.begin() as conn:
             conn.execute(update(projects_table).where(projects_table.c.id == uid).values(
                 icon=icon or None))
+
+    def set_project_budget(self, uid: str, budget_usd: float | None) -> None:
+        """Set a project's monthly budget in dollars (budget.py), or clear it with None. A budget
+        is a finite number above 0. Not `updated_at`, as for the icon."""
+        if budget_usd is not None:
+            wrong = ValueError("a budget is a number of dollars above 0, or null to clear it")
+            if isinstance(budget_usd, bool) or not isinstance(budget_usd, (int, float)):
+                raise wrong
+            try:
+                budget_usd = float(budget_usd)
+            except OverflowError:   # a whole number too long for a float
+                raise wrong from None
+            if not (math.isfinite(budget_usd) and budget_usd > 0):
+                raise wrong
+        with self._swrite, self.sessions_db.begin() as conn:
+            conn.execute(update(projects_table).where(projects_table.c.id == uid).values(
+                budget_usd=budget_usd))
+
+    def budget_projects(self, uid: str | None = None) -> list[dict]:
+        """The rows of the projects that have a budget or a budget question still marked
+        (budget.py), each with `budget_asked_month` and `budget_desk_item`; `uid` gives that
+        project's alone."""
+        if uid is not None:
+            # one project: its own row, cut in SQL, not the whole set of budgeted projects
+            t = projects_table
+            with self.sessions_db.read() as conn:
+                found = conn.execute(select(*self._project_cols(), t.c.budget_asked_month, t.c.budget_desk_item).where(
+                    t.c.id == uid, or_(t.c.budget_usd.is_not(None), t.c.budget_asked_month.is_not(None),
+                                       t.c.budget_desk_item.is_not(None)))).fetchall()
+            rows = [r._mapping for r in found]
+        else:
+            rows = self._rows("budget_projects").all
+        return [{**self._project_row(r), "budget_asked_month": r["budget_asked_month"],
+                 "budget_desk_item": r["budget_desk_item"]} for r in rows]
+
+    def set_project_budget_mark(self, uid: str, month: str | None, desk_item: str | None) -> None:
+        """The month ("YYYY-MM") the budget question was last asked in and its desk item; both
+        None once the project is no longer over."""
+        with self._swrite, self.sessions_db.begin() as conn:
+            conn.execute(update(projects_table).where(projects_table.c.id == uid).values(
+                budget_asked_month=month, budget_desk_item=desk_item))
 
     def set_project_scope(self, uid: str, scope: str) -> None:
         if scope not in ("team", "private"):
@@ -743,10 +795,17 @@ class Store(FactoryStore, ClaudeUsageStore):
         self._usage_forget_project(uid, private)   # before a team project's links go, below
         over = sorted({uid, *self.deleted_private_projects()})   # their links keep no state
         with self.sessions_db.begin() as conn:
+            hourly.hold(self, conn)
             # a private project's session links stay (TR-1708): they mark what its sessions
             # recorded as not to be read, by the same tests as while it was there
             if not private:
+                # the sessions that counted for it through a link count by their other links now: their
+                # hourly totals are labelled again in this transaction (TR-1857)
+                unlinked = conn.execute(select(project_sessions.c.session).where(
+                    project_sessions.c.project == uid)).scalars().all()
+                covered = hourly.lock_covered(self, conn, unlinked)
                 conn.execute(delete(project_sessions).where(project_sessions.c.project == uid))
+                hourly.relabel(conn, covered)
             # its weekly figures (report.py); a pass running now sees the project gone, above
             conn.execute(delete(report_weeks).where(report_weeks.c.project == uid))
             conn.execute(delete(merge_records).where(merge_records.c.project == uid))
@@ -1446,7 +1505,14 @@ class Store(FactoryStore, ClaudeUsageStore):
             project=project, session=session, repo=repo, linked_at=now_utc()
         ).on_conflict_do_nothing(index_elements=["project", "session"])
         with self.sessions_db.begin() as conn:
-            return conn.execute(stmt).rowcount == 1
+            # its replies may count for this project now (TR-1857): its hourly totals are labelled again
+            # in this transaction, whether the link is new or not (a driver's rowcount for an insert
+            # that does nothing on conflict is not one to trust on every database)
+            hourly.hold(self, conn)
+            covered = hourly.lock_covered(self, conn, [session])
+            new = conn.execute(stmt).rowcount == 1
+            hourly.relabel(conn, covered)
+        return new
 
     def sessions_of_projects(self, projects: list[str]) -> list[str]:
         """The sessions linked to any of the projects."""

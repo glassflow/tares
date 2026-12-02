@@ -36,6 +36,7 @@ from . import memory_route
 from . import merge_ready as merge_ready_mod
 from . import metrics
 from . import report as report_mod
+from . import report_week
 from . import team as team_mod
 from .integrations import hooks as integrations_hooks
 from .integrations import registry as integrations_registry
@@ -1017,8 +1018,10 @@ def register(app, h: Deps) -> SimpleNamespace:
         return [grant_out(g, refs) for g in rows]
 
     def visible_grant(g: dict, request: Request) -> bool:
-        """May this caller read this grant? Personal: its holder. Project: whoever can see the
-        project. Team: anyone."""
+        """May this caller read this grant through the grants routes? Personal: its holder. Project:
+        whoever can see the project. Team: anyone. The Crew page's Grants tab (TR-1860) also shows a
+        person's personal grants, read only, to whoever may see that person's view, as the ticket
+        decided; this check is for the grants routes, and for settling and revoking."""
         person = h.current_person(request)
         if g["kind"] == "personal":
             return bool(person and g["holder_person_id"] == person["id"])
@@ -1044,11 +1047,13 @@ def register(app, h: Deps) -> SimpleNamespace:
         consents, waiting_for, in_effect}, those in effect first. Revoked ones are left out. The
         crew's watch builds each station's grants from the team and project ones in effect
         (TR-1860). `waiting_for_me` holds the grants of any project that wait for the caller's
-        consent (the caller may not see that project). Only the grants that apply are read, by
-        index, never every grant ever given."""
-        uid = None
+        consent (the caller may not see that project). `all` and `project` are kept for the crew
+        engine of a 2.0.0 or 2.0.1 CLI, for one release (`old_engine_texts`). Only the grants that
+        apply are read, by index, never every grant ever given."""
+        uid, p = None, None
         if project.strip():
-            uid = h.project_or_404(h.resolve_project(project.strip()))["id"]
+            p = h.project_or_404(h.resolve_project(project.strip()))
+            uid = p["id"]
         person = h.current_person(request)
         mine = person["id"] if person else None
         team = team_mod.get()
@@ -1059,7 +1064,28 @@ def register(app, h: Deps) -> SimpleNamespace:
         waiting = [settled.get(g["id"]) or team.settle_grant(c, g, request) for g in waiting]
         rows = [g for g in rows if g["state"] != "revoked"]
         mine_to_consent = team.grants_waiting_for_me(c, waiting, request)
-        return {"grants": grants_view(rows), "waiting_for_me": grants_view(mine_to_consent)}
+        return {"grants": grants_view(rows), "waiting_for_me": grants_view(mine_to_consent),
+                **old_engine_texts(rows, p)}
+
+    # KEPT FOR 2.0.x CLIs (TR-1860), to remove in the release after: a crew engine of the 2.0.0 or 2.0.1 CLI builds
+    # each station's grants from GET /api/grants's `all` and `project`, the texts of the old grants documents. They
+    # are made from the rows in effect, in those documents' shape (heading, introduction, one `- "words" (day)` line
+    # per grant), so an old engine's fingerprint mostly stays what it was before the upgrade. Where a grants document
+    # held lines in another shape (an `(added by X)` note, a line edited by hand), the text differs and that engine's
+    # watch restarts those stations once, with all their grants.
+    OLD_TEAM_DOC = ("# Grants\n\nWhat the person allows a tares-factory crew to do in every project, in their own "
+                    "words with the day they said it. Only the person's words become a grant.\n\n")
+
+    def old_engine_texts(rows: list[dict], p: dict | None) -> dict:
+        """{all, project}: the team's and the project `p`'s grants in effect as the old grants documents held
+        them; "" for one with no grant in effect (an old cell that had none had no document)."""
+        def lines(kind):
+            return "".join(f'- {factory_mod.grant_line(g["words"], g["given_at"].date().isoformat())}\n'
+                           for g in rows if g["kind"] == kind and g["state"] == "active" and g.get("given_at"))
+        team, own = lines("team"), lines("project") if p else ""
+        head = (f"# Grants for {p['name']}\n\nWhat the person allows the crew in this project, on top of the "
+                "grants for every project. Their words, dated.\n\n") if p else ""
+        return {"all": OLD_TEAM_DOC + team if team else "", "project": head + own if own else ""}
 
     def put_grant(kind: str, words: str, uid: str | None, pid: str | None, areas: list[str],
                   needs_lead: bool, by: str) -> tuple[dict, bool]:
@@ -1325,7 +1351,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             out = [s for s in out if project in s["projects"]]
         return in_crew_order(out)
 
-    def crew_stations(crew: dict, whole: bool = False) -> dict:
+    def crew_stations(crew: dict, whole: bool = False, meters: bool = False, keep_session: bool = False) -> dict:
         """One crew's stations, each from its newest session only (store.crew_heads, TR-1856):
         {"rows": what the caller may see, as `stations()` words a row, "all": every station of the
         crew, those hidden from the caller included, each {name, role, state, session}}. `all` is what
@@ -1334,7 +1360,9 @@ def register(app, h: Deps) -> SimpleNamespace:
         `rows` (TR-629, TR-1708 on that session); the reason of a newest session that touched one is
         taken off its row, for the crew's own person too; and the session is blanked for a caller who
         must not read it and is not the crew's own person (TR-1704). `whole` leaves the session on,
-        for a write that acts on it."""
+        for a write that acts on it. `meters` keeps each row's meter readings as read (`meters`), for a
+        caller that shows them, so they are not read again. `keep_session` keeps each row's session id as
+        `_session` even when the row is blanked, for a reader that looks things up by it and never shows it."""
         now = now_utc()
         hidden = h.hidden_ids()
         every = store.crew_heads(h.cc_source(), crew["id"])
@@ -1345,22 +1373,27 @@ def register(app, h: Deps) -> SimpleNamespace:
 
         everything = [{"name": x["station"], "role": x["role"], "state": shown(x), "session": x["session"]}
                       for x in every]
-        heads = [x for x in every if (x["own_project"] or x["named_any"]) not in hidden] if hidden else every
+        # a station is left out when its newest session worked only in projects the caller cannot see: its
+        # own project and every project it is linked to (Ashish's rule on TR-629 for the newest session)
+        def worked(x) -> set:
+            return {p for p in (x["own_project"], *x["linked"]) if p}
+        heads = [x for x in every if not (worked(x) and worked(x) <= hidden)] if hidden else every
         own = bool(own_crew_ids(h, [crew])) if hidden else True
         codex = {x["session"] for x in heads if x.get("runtime") == "codex"}
         # which project each reply of the current sessions counts for, from their own rows: what the
         # caller may read of a session and of its cost (TR-1696, TR-1704), and a Codex station's tokens
         used = store.heads_usage([x["session"] for x in heads if hidden or x["session"] in codex])
+        deleted = set(store.deleted_private_projects()) if used else set()
         unread, no_cost, touched, tokens = set(), set(), set(), {}
         for x in heads:
             u = used.get(x["session"])
-            if x["own_project"] in hidden:
+            if x["own_project"] in hidden or set(x["linked"]) & hidden:
                 touched.add(x["session"])
             if u is None:
                 continue
             counts: dict = {}
             for stamped, (n, total) in u["replies"].items():
-                p = store.reply_project(stamped, x["own_project"], x["role"], u["linked"])
+                p = store.reply_project(stamped, x["own_project"], x["role"], u["linked"], deleted)
                 counts.setdefault(p, [0, 0])
                 counts[p][0] += n
                 counts[p][1] += total
@@ -1369,11 +1402,11 @@ def register(app, h: Deps) -> SimpleNamespace:
                 no_cost.add(x["session"])
             if seen_hidden or set(u["linked"]) & hidden:
                 touched.add(x["session"])
-            if not own and x["session"] in touched:
-                unread.add(x["session"])
             if x["session"] in codex:
                 kept = [v for p, v in counts.items() if p not in hidden]
                 tokens[x["session"]] = {"replies": sum(v[0] for v in kept), "tokens": sum(v[1] for v in kept)}
+        if not own:   # a session that touched a project the caller cannot see is not read (TR-1704)
+            unread = set(touched)
         names = {p["id"]: p["name"] for p in store.list_projects()}
         out = []
         for x in heads:
@@ -1392,22 +1425,29 @@ def register(app, h: Deps) -> SimpleNamespace:
             if row["context"] and x["session"] in no_cost:
                 row["context"]["cost_usd"] = None
             row["claude_version"] = claude_usage.code_version(x["meters"])
+            if meters:
+                row["meters"] = x["meters"] or {}
             if row["runtime"] != "codex":
                 row["model"] = (row["context"] or {}).get("model") or None
             out.append(row)
         for row in out:
             row["children"] = sorted(c["name"] for c in out if c["parent"] == row["name"])
+            if keep_session:
+                row["_session"] = row["session"]
             if row["session"] in unread and not whole:
                 blank_session(row)
         return {"rows": out, "all": everything}
 
     def crew_of_id(crew_id: str | None) -> dict | None:
         """The crew whose id is `crew_id`, from the crews table; None for none."""
-        return next((c for c in store.list_crews() if c["id"] == crew_id), None) if crew_id else None
+        return store.get_crew(crew_id) if crew_id else None
 
-    def may_end(request: Request, crew: dict) -> None:
+    def may_end(request: Request, crew: dict,
+                refused: str = "this station belongs to another person's crew: only its owner or an admin "
+                               "ends it") -> None:
         """Who may mark a crew's sessions ended (TR-1856): the crew's own person or an admin; the system
-        credential too. A key with no person is refused: it is nobody's, not the person `local`."""
+        credential too. A key with no person is refused: it is nobody's, not the person `local`.
+        `refused` is what a caller who is neither is told."""
         if h.is_system(request):
             return
         person = h.current_person(request)
@@ -1415,8 +1455,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             h.err(PermissionError(NO_PERSON), 403)
         owner = (crew.get("person") or {}).get("id") or crew.get("person_id")
         if owner != person["id"] and not h.is_admin(request):
-            h.err(PermissionError("this station belongs to another person's crew: only its owner "
-                                  "or an admin ends it"), 403)
+            h.err(PermissionError(refused), 403)
 
     def crew_runtime(asked: str = "") -> str:
         """The runtime whose limits pace the crew: the one the caller names (a crew knows what it runs on),
@@ -1426,12 +1465,20 @@ def register(app, h: Deps) -> SimpleNamespace:
             return asked
         return integrations_resolve.effective("runtime", None, store=store).integration
 
-    def pace(request: Request | None = None, runtime: str = "") -> dict:
-        """The pace under the caller's settings (a person's own `pace` over the cell's). A crew on Codex is
-        paced from the Codex account's limits (tares/codex_usage.py), never from Claude's plan."""
+    def pace(request: Request | None = None, runtime: str = "", person: str | None = None) -> dict:
+        """The pace under the caller's settings (a person's own `pace` over the cell's), against the
+        caller's person's Claude plan (TR-1857): a crew is paced on its own person's reading, never on
+        another person's. `person` asks for that person's pace instead (their settings and their plan;
+        the Crew page shows another person's crews). A crew on Codex is paced from the Codex account's
+        limits (tares/codex_usage.py), never from Claude's plan."""
+        if person is None:
+            mine = settings(request)
+            who = caller_person_id(request) if request is not None else "local"
+        else:
+            mine, who = crew_settings(store, {"id": person}), person
         if crew_runtime(runtime) == "codex":
-            return codex_usage.pace(store, settings(request), now_utc(), factory_mod.pace_now)
-        return factory_mod.pace_now(settings(request), claude_usage.plan(store), now_utc())
+            return codex_usage.pace(store, mine, now_utc(), factory_mod.pace_now)
+        return factory_mod.pace_now(mine, claude_usage.plan_for(store, who), now_utc())
 
     def caller_person_id(request: Request) -> str:
         """The person whose crews the caller means by "mine". A recording with no person (the
@@ -1534,6 +1581,20 @@ def register(app, h: Deps) -> SimpleNamespace:
         rows.sort(key=lambda s: (((s["person"] or {}).get("id") != me), -_ts(s["last_at"])))
         return rows[0]
 
+    def station_of(name: str, request: Request, crew: str | None = None, whole: bool = False,
+                   meters: bool = False) -> dict:
+        """The station called `name`: through its crew's newest sessions (`crew_stations`) when `crew` is a
+        crew's id, as the Crew page sends it, so the read is that crew's alone (TR-1856); else
+        `pick_station`, among every station, as before. 404 for a name the crew has not."""
+        c = crew_of_id(crew)
+        if c is None:
+            return pick_station(name, request, crew, whole=whole)
+        st = next((r for r in crew_stations(c, whole=whole, meters=meters, keep_session=True)["rows"]
+                   if r["name"] == name), None)
+        if st is None:
+            h.err(KeyError(f"no station {name!r} has reported to Tares in crew {crew!r}"), 404)
+        return {**st, "_via_crew": True}
+
     @app.get("/api/crew")
     @reads.route(reads.OPEN)
     def get_crew(request: Request, mine: bool = False):
@@ -1604,6 +1665,10 @@ def register(app, h: Deps) -> SimpleNamespace:
         a limit is full and has not reset; `state` is off, ok, slow, hold or limit; `until` is when
         the limits behind it reset; `known` is false when no plan reading has arrived. The factory
         watch reads this (TR-674); a person's own `pace` setting counts for that person.
+
+        The limits are those of the caller's person (TR-1857): their newest status line report that
+        carried the plan's limits, and the factory watch's /usage reading when they sent it. Another
+        person's reading never paces this crew.
 
         `runtime` (a query parameter) names the runtime the asking crew runs on; without it the
         cell's own runtime counts. For `codex` the pace comes from the Codex account's limits (TR-1597)
@@ -1867,10 +1932,18 @@ def register(app, h: Deps) -> SimpleNamespace:
         from an earlier answer) reads the lines before that point instead, for "Show earlier". `since`
         reads from that line to the newest, at most SINCE_MAX lines (the newest when there are more), so a
         reader who loaded earlier lines refreshes without a gap; `conversation_from` says where it starts."""
-        st = pick_station(name, request, crew)
+        st = station_of(name, request, crew, meters=True)
         held = []
         hidden = h.hidden_ids()
-        mine = store.tickets_held_by(name)       # one read at the station's scope (TR-1828)
+        if st.pop("_via_crew", False):
+            # the tickets this crew's station holds in its session (TR-1856), never a same-named station's
+            # of another crew; the session's id is the one from before a blanked row (TR-1704) lost it
+            session = st.pop("_session", None)
+            mine: dict = {}
+            for t in (store.tickets_held_in(crew, [session]) if session else []):
+                mine.setdefault(t["project"], []).append(t)
+        else:
+            mine = store.tickets_held_by(name)       # one read at the station's scope (TR-1828)
         for p in store.list_projects():
             if p["id"] in hidden:
                 continue
@@ -1888,7 +1961,9 @@ def register(app, h: Deps) -> SimpleNamespace:
             lines, where = store.key_events_from(h.cc_source(), st["session"], limit=n,
                                                  offset=max((st["lines"] or 0) - n, 0), tail={})
             read.append(where)
-        m = (store.session_meters([st["session"]]).get(st["session"]) or {}) if st["session"] else {}
+        kept = st.pop("meters", None)   # read with the crew's stations when the call named the crew's id
+        m = ((kept if kept is not None else store.session_meters([st["session"]]).get(st["session"]) or {})
+             if st["session"] else {})
         convo = {}
         c = min(max(conversation, 0), 500)
         if c and st["session"]:
@@ -1913,7 +1988,7 @@ def register(app, h: Deps) -> SimpleNamespace:
     def station_tool(name: str, tool_id: str, request: Request, crew: str | None = None):
         """One tool call's whole result in the station's current session (TR-1177): what a card on
         the Crew page loads when it is opened and the list held only the start of it."""
-        st = pick_station(name, request, crew)
+        st = station_of(name, request, crew)
         b, where = (store.key_tool_result_from(h.cc_source(), st["session"], tool_id)
                     if st["session"] else (None, "events"))
         if b is None:
@@ -1965,7 +2040,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         crew's machine reads it (no model call) within a few seconds, if it runs. `session` is
         null for a caller who must not read that session (TR-1710); the ask is recorded all the
         same."""
-        st = pick_station(name, request, crew, whole=True)
+        st = station_of(name, request, crew, whole=True)
         # the reading is taken on its owner's machine: nobody else asks it (the system credential may)
         if not h.is_system(request) and (st["person"] or {}).get("id") != caller_person_id(request):
             h.err(PermissionError(f"{name} belongs to another person's crew: only its owner "
@@ -2056,34 +2131,55 @@ def register(app, h: Deps) -> SimpleNamespace:
         holder = str(body.get("holder") or "").strip()[:factory_mod.MAX_NAME]
         if not holder:
             h.err(ValueError("name the station that holds it (holder)"))
-        crew_id = holder_crew(request)
-        # the station's session when it already runs in that crew (its next ticket); a station not
-        # started yet gets it when its session first reports in (store.set_session_station)
-        session = store.station_live_session(crew_id, holder) if crew_id else None
-        fields = {"holder": holder, "holder_crew_id": crew_id, "holder_session": session}
+        crew_id = holder_crew(request, holder)
+        if crew_id is None and holder == t["holder"]:
+            # the same holder again, and nothing says which crew's station it is: what the ticket says of
+            # its crew and session stays
+            crew_id, session = store.ticket_holder(t["id"])
+            fields = {}
+        else:
+            # the station's session when it already runs in that crew (its next ticket); a station not
+            # started yet gets it when its session first reports in (store.set_session_station)
+            session = store.station_live_session(crew_id, holder) if crew_id else None
+            fields = {"holder": holder, "holder_crew_id": crew_id, "holder_session": session}
         if not t["stage"]:
             fields["stage"] = "todo"
-        store.update_ticket(t["id"], **fields)
+        if fields:
+            store.update_ticket(t["id"], **fields)
+        if crew_id and session is None and "holder" in fields:
+            # the station's first report may have landed between the read above and the write: read
+            # its newest session again, so the ticket does not wait for a report that came already
+            session = store.station_live_session(crew_id, holder)
+            if session:
+                store.update_ticket(t["id"], touch=False, holder_session=session)
         by, role = who(request, body)
         store.add_ticket_history(t["id"], uid, "holder", holder, None, by, role, now_utc(),
                                  person_of(request), holder_crew_id=crew_id, holder_session=session)
         return h.ticket_out(uid, ticket_or_404(uid, t["id"]), with_doc=False)
 
-    def holder_crew(request: Request) -> str | None:
-        """The crew an assign comes from, so the ticket names whose station holds it (TR-1856): the
-        caller's person, the crew's name (X-Tares-Crew) and its machine (X-Tares-Machine), as a station
-        line files them. None when the call names no machine (a plugin from before TR-1856), or no crew
-        has those three."""
-        machine = (request.headers.get("x-tares-machine") or "").strip()
-        if not machine:
-            return None
-        try:
-            name = crew_name_of(request)
-        except ValueError:
-            return None
-        person = caller_person_id(request)
-        name, machine = team_mod.get().resolve_crew(name, person, machine)
-        return store.crew_named(person, (name or "").strip() or "crew", (machine or "").strip())
+    def holder_crew(request: Request, holder: str) -> str | None:
+        """The crew whose station `holder` is, for an assign (TR-1856), never the caller's own default crew.
+        A call that carries a station's identity (X-Tares-Station or X-Tares-Crew: an orchestrator) names
+        its crew: the caller's person, the crew's name and its machine (X-Tares-Machine), as a station line
+        files them; with no machine (a plugin from before TR-1856), the person's only crew of that name.
+        Any other call (the console) gives the crew of the station that holds the ticket: the one crew not
+        ended that has a station of that name. None when that is not one crew."""
+        if (request.headers.get("x-tares-station") or "").strip() or (request.headers.get("x-tares-crew") or "").strip():
+            try:
+                name = crew_name_of(request)
+            except ValueError:
+                return None
+            person = caller_person_id(request)
+            machine = (request.headers.get("x-tares-machine") or "").strip()
+            if machine:
+                # by the rule a station line is filed by (store._choose_crew): a team that dropped the
+                # machine, a licence that lapsed, still finds the crew recorded with one
+                name, machine = team_mod.get().resolve_crew(name, person, machine)
+                return store.find_crew(person, name, machine)
+            ids = store.crews_named(person, name)
+            return ids[0] if len(ids) == 1 else None
+        ids = store.crews_with_station(holder)   # crews not ended only
+        return ids[0] if len(ids) == 1 else None
 
     @app.post("/api/projects/{uid}/tickets/{ref}/stage")
     async def set_stage(uid: str, ref: str, request: Request, body: dict = Body(...)):
@@ -3951,20 +4047,13 @@ def register(app, h: Deps) -> SimpleNamespace:
         rows = repo_rows(uid, ho.get("repos") or [])
         return {"repos": [r for r in rows if r["path"] or r["name"]]}
 
-    @app.get("/api/factory/report")
-    def report_read(request: Request, scope: str = "factory", to: str | None = None,
-                    from_: str | None = Query(None, alias="from")):
-        """The Report page in one read, from the weekly figures: {range, scope, cannot_see,
-        pr_facts, sections}. The pull request figures of Delivered and `pr_facts` (when the pull
-        requests were last read from GitHub, and the repositories the cell cannot read) come from
-        what the cell has kept: a page load asks GitHub for nothing.
-        `from` and `to` are days (year-month-day) widened to whole ISO weeks in UTC;
-        with neither it is the last 8 weeks. `scope` is factory (default), mine (Home's rule),
-        team:<person id> (what that person leads) or project:<id>. Every scope counts only the
-        projects the caller can read, so a private one is not in it and, asked for by name, is
-        unknown. What is stuck now lists a desk question of no project only in the factory scope,
-        and only one the caller is asked (desk_is_mine). Needs the read scope; a project key is
-        refused."""
+    # looked up when a model call is recorded, so a Deps without it (a test's) still registers
+    paragraphs = report_week.Paragraphs(store, lambda *a, **kw: h.record_model_usage(*a, **kw))
+
+    def report_page(request: Request, scope: str, from_: str | None, to: str | None,
+                    paragraph) -> dict:
+        """The report as this caller reads it; `paragraph` (a Paragraphs method) answers for the
+        range's last finished week."""
         hidden = h.hidden_ids()
         projects = [p for p in store.list_projects() if p["id"] not in hidden]
         me, o = answerer(request), owners_mod.Owners(store)
@@ -3977,11 +4066,44 @@ def register(app, h: Deps) -> SimpleNamespace:
             return report_mod.page(
                 store, projects, lambda: my_projects(request), o, scope, from_, to,
                 asks_me=lambda d: me is not None and desk_is_mine(d, me, o),
-                accepted_rules=accepted_rules)
+                accepted_rules=accepted_rules,
+                paragraph=lambda *about: paragraph(report_week.subject(*about)))
         except report_mod.UnknownScope as e:
             raise HTTPException(404, str(e))
         except ValueError as e:
             raise HTTPException(400, str(e))
+
+    @app.get("/api/factory/report")
+    def report_read(request: Request, scope: str = "factory", to: str | None = None,
+                    from_: str | None = Query(None, alias="from")):
+        """The Report page in one read, from the weekly figures: {range, scope, cannot_see,
+        pr_facts, sections}. The pull request figures of Delivered and `pr_facts` (when the pull
+        requests were last read from GitHub, and the repositories the cell cannot read) come from
+        what the cell has kept: a page load asks GitHub for nothing.
+        `from` and `to` are days (year-month-day) widened to whole ISO weeks in UTC;
+        with neither it is the last 8 weeks. `scope` is factory (default), mine (Home's rule),
+        team:<person id> (what that person leads) or project:<id>. Every scope counts only the
+        projects the caller can read, so a private one is not in it and, asked for by name, is
+        unknown. What is stuck now lists a desk question of no project only in the factory scope,
+        and only one the caller is asked (desk_is_mine). `sections.paragraph` is a few sentences
+        on the last finished week of the range (report_week.py), null with none: {week, writing,
+        source, written_at, stale, can_rewrite, segments: [{text, figure?, week?}]}. Needs the
+        read scope; a project key is refused."""
+        return report_page(request, scope, from_, to, paragraphs.read)
+
+    @app.post("/api/factory/report/paragraph/rewrite", status_code=202)
+    def report_paragraph_rewrite(request: Request, scope: str = "factory", to: str | None = None,
+                                 from_: str | None = Query(None, alias="from")):
+        """Write the weekly paragraph of this scope and range again, from today's figures. Answers
+        at once with `sections.paragraph` as GET /api/factory/report says it: the kept text and
+        `writing`. Needs the admin scope, as every write does; a station is refused."""
+        if caller(request)["station"]:
+            h.err(PermissionError("a person asks for the paragraph again, not a station"), 403)
+        with reads.reading():       # it reads the report as the GET does, and writes in the background
+            out = report_page(request, scope, from_, to, paragraphs.rewrite)["sections"]["paragraph"]
+        if out is None:
+            h.err(ValueError("these weeks have no finished week to write about"), 409)
+        return out
 
     @app.get("/api/factory/report/outside-queue.csv")
     def report_outside_queue_csv(request: Request, scope: str = "factory", to: str | None = None,
@@ -4011,7 +4133,7 @@ def register(app, h: Deps) -> SimpleNamespace:
 
     fx = SimpleNamespace(stations=stations, station_states=station_states, crew_stations=crew_stations,
                          may_end=may_end, queue=queue_all, pace=pace,
-                         settings=settings,
+                         pace_of=lambda person: pace(None, person=person), settings=settings,
                          team_home=team_home, project_waiting=project_waiting,
                          waiting_for_person=waiting_for_person,
                          own_stations=own_stations,
@@ -4027,7 +4149,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         default, the scope `PUT /api/crew/settings` writes. A screen that shows the crew's
         settings reads them through this, or it shows the default and the control snaps back."""
         return SimpleNamespace(**{**vars(fx), "settings": lambda: settings(request),
-                                  "pace": lambda: pace(request)})
+                                  "pace": lambda: pace(request),
+                                  "pace_of": lambda person: pace(request, person=person)})
 
     fx.for_request = for_request
     return fx

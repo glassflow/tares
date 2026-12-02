@@ -619,13 +619,7 @@
   "open_crew": null,
   "pacing": null,
   "person": "p_1",
-  "plan": {
-   "by_project": [],
-   "known": false,
-   "limits": [],
-   "share_text": null,
-   "title": "Claude plan"
-  },
+  "plan": null,
   "rules_open": 0
  },
  "guardrail_rules": {
@@ -699,6 +693,7 @@
  },
  "home": {
   "areas": [],
+  "budgets": [],
   "crew": {
    "desk_open": 0,
    "heard": null,
@@ -718,10 +713,6 @@
    "team": "you approve each merge",
    "text": "The team allows up to merge. Yours can be stricter, not looser."
   },
-  "crews": [],
-  "crews_quiet": [
-   "A crew"
-  ],
   "edition": "factory",
   "finished_count": 0,
   "headline": "The crew is not running. Nothing waits for you.",
@@ -770,12 +761,6 @@
     "name": "",
     "version": ""
    }
-  },
-  "plan": {
-   "known": false,
-   "limits": [],
-   "share_text": null,
-   "title": "Claude plan"
   },
   "plan_command": "tares factory spec",
   "project_count": 3,
@@ -851,8 +836,10 @@
   "messages": []
  },
  "project": {
+  "budget": null,
   "calls_first": null,
   "calls_open": 0,
+  "can_edit_budget": true,
   "can_edit_icon": true,
   "can_join": true,
   "can_later": false,

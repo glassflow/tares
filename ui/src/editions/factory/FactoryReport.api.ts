@@ -3,8 +3,29 @@
 // Project and team names are a person's own text, and the page shows every string as text.
 
 import { ApiError, request, requestText } from "../../api";
+import type { ProjectBudget } from "./FactoryProject.api";
 
-export type SectionKey = "delivered" | "time" | "review" | "cost" | "merges" | "outside_queue" | "architecture";
+export type SectionKey = "health" | "delivered" | "time" | "review" | "cost" | "budget" | "merges" | "outside_queue" | "architecture";
+
+/** How a project is doing (tares/report_health.py `judge`). */
+export type HealthState = "on_track" | "slipping" | "stuck";
+
+/** One software factory project as of the cell's last pass: its state, in a word the cell sends too,
+ *  and one reason. `merged` and `spend` are of the week of that pass; `milestone` is the next one with
+ *  an open ticket, null with none. A project the pass did not see yet has only the reason. */
+export interface HealthRow {
+  project: { id: string; name: string };
+  state: HealthState | null;
+  state_words: string | null;
+  reason: string;
+  merged: number | null;
+  milestone: { name: string; target: string | null } | null;
+  spend: Money | null;
+}
+
+/** `sections.health` (tares/report_health.py `shown`), whatever the range. `rows` come stuck first,
+ *  then slipping; `at` is null before the cell's first pass. */
+export interface HealthData { at: string | null; rows: HealthRow[] }
 
 /** What was delivered in some weeks. Durations are in hours, null with no ticket to say them from. */
 export interface DeliveredFigures {
@@ -80,9 +101,7 @@ export interface TimeData {
   /** As of the cell's last pass, whatever the range; null before the first one. */
   stuck: null | {
     at: string;
-    /** `kind`, on a question of no project: how Home files it, "permission" (a request to run a command)
-     *  or "question", so a link names Home's row. Older passes leave it out: read as "question". */
-    questions: StuckList<StuckRow & { text: string; kind?: "question" | "permission" }>;
+    questions: StuckList<StuckRow & { text: string }>;
     tickets: StuckList<StuckRow & { title: string; stage: Stage }>;
   };
 }
@@ -120,6 +139,15 @@ export interface CostData {
     untied: Money & { no_project: Money | null };
   };
 }
+
+/** One calendar month (UTC) of a project against its budget. `state` compares the month's spend with
+ *  the budget set now, which is `budget_usd`; `unpriced` replies have no price and are not counted. */
+export interface BudgetRow extends Omit<ProjectBudget, "at" | "left_usd"> { project: string; name: string }
+
+/** `sections.budget` (tares/budget.py `report_section`). `rows` holds the months of the range with spend
+ *  kept for a project that has a budget, by name then month. `at` is when the cell last read the spend,
+ *  null before it has. */
+export interface BudgetData { at: string | null; months: string[]; rows: BudgetRow[] }
 
 /** The autonomy level pull requests are merged at. */
 export type MergeLevel = "L3-review" | "L4-ship";
@@ -187,6 +215,24 @@ export interface ArchitectureRepo extends DecisionList {
  *  findings; `unplaced` holds the decisions whose tickets have no pull request. */
 export interface ArchitectureData { repos: ArchitectureRepo[]; unplaced: DecisionList }
 
+/** Why the sentences are what they are: a model wrote them, or they are the cell's plain ones because no
+ *  model key is set, the model's text held a number that is in no figure, or the model did not answer. */
+export type ParagraphSource = "model" | "template" | "template:no-key" | "template:rejected";
+
+export type ParagraphFigure = "merged" | "start_to_merge" | "first_pass" | "rounds" | "cost" | "stuck_tickets" | "stuck_questions";
+
+/** A piece of the paragraph. One with a `figure` is a number: the figure it came from, and the Monday of
+ *  its week, null for a figure counted as of now. */
+export interface ParagraphSegment { text: string; figure?: ParagraphFigure; week?: string | null }
+
+/** `sections.paragraph` (tares/report_week.py): sentences on `week`, the Monday of the range's last
+ *  finished week. `written_at` is null for plain sentences that are not kept, `stale` when a figure it
+ *  states changed since it was written. */
+export interface ReportParagraph {
+  week: string; writing: boolean; source: ParagraphSource; written_at: string | null;
+  can_rewrite: boolean; stale: boolean; segments: ParagraphSegment[];
+}
+
 export interface ReportData {
   /** The weeks the read covers: `from` is a Monday, `to` a Sunday, `weeks` the Mondays, oldest first.
    *  `running_week` is the Monday of the week that is not over, when the range holds it. */
@@ -198,8 +244,9 @@ export interface ReportData {
   /** The reads of the scope's pull requests, null with none: `read_at` is when one was last read, null
    *  before the first read; `unreadable` names the repos the cell cannot read. */
   pr_facts: { read_at: string | null; unreadable: string[] } | null;
-  /** A section is here once the cell builds its figures. */
-  sections: Partial<Record<SectionKey, unknown>>;
+  /** A section is here once the cell builds its figures. `paragraph` is null when the range has no finished
+   *  week or the scope no project. */
+  sections: Partial<Record<SectionKey, unknown>> & { paragraph?: ReportParagraph | null };
 }
 
 /** The cell would not read what the address asks for: 400 a bad date or scope, 404 a project or team
@@ -215,6 +262,10 @@ export const factoryReport = (query: string): Promise<ReportData | ReportRefused
     if (e instanceof ApiError && (e.status === 400 || e.status === 404)) return { refused: e.status, message: e.message };
     throw e;
   });
+
+/** Writes the paragraph of this read's weeks and scope again. It answers at once, with `writing`. */
+export const rewriteParagraph = (query: string) =>
+  request<ReportParagraph>(`/api/factory/report/paragraph/rewrite?${query}`, { method: "POST", body: JSON.stringify({}) });
 
 /** Every commit outside the merge queue in a scope and range, as CSV. The page lists the newest 100
  *  and asks for the file only when the person downloads it (TR-1681). */

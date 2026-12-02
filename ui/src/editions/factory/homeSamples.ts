@@ -73,21 +73,11 @@ const QUIET_CREW: HomeCrew = {
   members: MEMBERS.map((m) => ({ ...m, state: "not heard", since: "1 hour ago", doing: "" })),
 };
 
-const PLAN: HomeData["plan"] = {
-  known: true,
-  limits: [
-    { kind: "session", label: "Current 5 hours", pct: 1, resets: "21:50", resets_at: "2026-11-02T21:50:00Z", text: "1% used · resets 21:50" },
-    { kind: "weekly_all", label: "This week", pct: 11, resets: "Fri", resets_at: "2026-11-06T10:00:00Z", text: "11% used · resets Fri" },
-  ],
-  share_text: "This week: project-x 20%, project-y 72%",
-  title: "Your Claude plan",
-};
-
 const BASE: HomeData = {
   edition: "factory",
   headline: "4 things wait for you. 2 projects are building and 1 is ready to close.",
   waiting_for_you: BUSY_WAITING, waiting_total: BUSY_WAITING.length,
-  project_count: 5, finished_count: 4, crew: CREW, plan: PLAN, now: NOW,
+  project_count: 5, finished_count: 4, crew: CREW, now: NOW,
 };
 
 const LONG_GOAL =
@@ -125,7 +115,6 @@ export const empty: HomeData = {
     members: [{ station: "crew-lead", role: "orchestrator", name: "Lead", state: "ended", since: "",
                 doing: "Starts when you hand over a project", memory_pct: null, memory: null }],
   },
-  plan: { known: false, limits: [], share_text: null, title: "Your Claude plan" },
   plan_command: "tares factory spec",
 };
 

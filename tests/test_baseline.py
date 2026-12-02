@@ -12,6 +12,7 @@ With Postgres:
     TARES_TEST_PG=postgresql://postgres:pg@127.0.0.1:55499/postgres .venv/bin/python tests/test_baseline.py
 Without TARES_TEST_PG the Postgres half is skipped.
 """
+import json
 import os
 import sys
 import tempfile
@@ -39,7 +40,7 @@ TABLES = [
     "guardrail_rules", "handover_overrides", "handovers", "integration_choices", "integration_connections",
     "integration_keys", "main_commits", "main_reads", "merge_queue", "merge_records", "milestone_acceptances", "milestone_check_results",
     "milestones", "model_usage", "pending_memory", "pending_writeback", "people",
-    "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
+    "plan_readings", "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
     "project_merge_method", "project_required_checks", "project_secrets", "project_sessions", "project_skills",
     "projects", "pull_request_files", "pull_request_reads", "pull_requests", "repo_map_history", "repo_maps", "report_texts", "report_weeks",
     "review_findings", "reviews", "rule_proposals", "session_archive_parts", "session_commands",
@@ -53,7 +54,8 @@ VERSION_TABLE = "session_store_version"
 # Every revision, oldest first. 0001_baseline is frozen since 2.0.0-rc.1 shipped; a schema change is a
 # new revision appended here (tests/test_revisions_frozen.py fails on an edit of a shipped one).
 REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_milestone_target", "0004_crew_holders",
-             "0005_grants_rows", "0006_standup_sends", "0008_pr_facts", "0009_main_commits"]
+             "0005_grants_rows", "0006_standup_sends", "0007_project_budget", "0008_plan_by_person",
+             "0009_pr_facts", "0010_main_commits"]
 HEAD = REVISIONS[-1]
 
 # The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,
@@ -292,13 +294,16 @@ def ended_crews(sdb, where):
         command.upgrade(cfg, "0002_rc1_stores")
     tickets = {col["name"] for col in inspect(sdb.engine).get_columns("tickets")}
     with sdb.engine.begin() as c:
-        for cid in ("c_done", "c_live", "c_none", "c_x1", "c_x2"):
-            c.execute(text("INSERT INTO crews (id, name, person_id, machine) VALUES (:i, :i, 'local', '')"), {"i": cid})
+        for cid in ("c_done", "c_live", "c_none", "c_x1", "c_x2", "c_notime"):
+            c.execute(text("INSERT INTO crews (id, name, person_id, machine, last_seen) VALUES (:i, :i, 'local', '', :at)"),
+                      {"i": cid, "at": "2026-11-23 09:00:00+00:00"})
         rows = (("s1", "c_done", "k-orchestrator", "2026-11-20 10:00:00+00:00", "ended", "2026-11-21 10:00:00+00:00"),
                 ("s0", "c_done", "k-builder", "2026-11-19 10:00:00+00:00", "working", "2026-11-19 11:00:00+00:00"),
                 ("s2", "c_done", "k-builder", "2026-11-20 12:00:00+00:00", "ended", "2026-11-22 08:00:00+00:00"),
                 ("s3", "c_live", "l-orchestrator", "2026-11-20 10:00:00+00:00", "ended", "2026-11-21 10:00:00+00:00"),
-                ("s4", "c_live", "l-reviewer", "2026-11-20 10:00:00+00:00", "idle", "2026-11-21 10:00:00+00:00"))
+                ("s4", "c_live", "l-reviewer", "2026-11-20 10:00:00+00:00", "idle", "2026-11-21 10:00:00+00:00"),
+                # every station ended, but no time of it is known
+                ("s5", "c_notime", "n-orchestrator", "2026-11-20 10:00:00+00:00", "ended", None))
         for sid, cid, station, seen, state, at in rows:
             c.execute(text("INSERT INTO session_stations (session, station, crew_id, seen_at) VALUES (:s, :st, :c, :at)"),
                       {"s": sid, "st": station, "c": cid, "at": seen})
@@ -325,6 +330,8 @@ def ended_crews(sdb, where):
         got = {r[0]: r[1] for r in c.execute(text("SELECT id, ended_at FROM crews"))}
     ck(f"{where}: a crew whose stations all ended has ended_at, the last one's end",
        str(got.get("c_done"))[:16] == "2026-11-22 08:00", got)
+    ck(f"{where}: a crew whose stations all ended with no time known has its last_seen as ended_at (review of TR-1856)",
+       str(got.get("c_notime"))[:16] == "2026-11-23 09:00", got)
     ck(f"{where}: a crew with a station still running, and one with none, have no ended_at",
        got.get("c_live") is None and got.get("c_none") is None, got)
 
@@ -372,6 +379,9 @@ def grants_docs(sdb, where):
                                          ("doc_spec", "spec", "- \"not a grant\" (2026-01-01)\n", "p_shop")):
             c.execute(text("INSERT INTO docs (id, kind, title, body, made_by) VALUES (:i, :k, :i, :b, :m)"),
                       {"i": did, "k": kind, "b": body, "m": made_by})
+        # p_shop and p_blog exist; p_shop2 was deleted, and its link to doc_shop was left behind
+        for pid in ("p_shop", "p_blog"):
+            c.execute(text("INSERT INTO projects (id, name) VALUES (:i, :i)"), {"i": pid})
         for project, doc in (("p_shop", "doc_shared"), ("p_shop", "doc_shop"), ("p_shop2", "doc_shop"),
                              ("p_blog", "doc_empty"), ("p_shop", "doc_spec")):
             c.execute(text("INSERT INTO project_docs (project, doc) VALUES (:p, :d)"), {"p": project, "d": doc})
@@ -400,11 +410,9 @@ def grants_docs(sdb, where):
             ("team", None, "run the tests"): ("G8", "active", "2026-01-02"),
             ("team", None, "deploy to staging"): ("G9", "active", "2026-01-05"),
             ("project", "p_shop", "merge PR 7"): ("G10", "active", "2026-02-03"),
-            ("project", "p_shop", "no day on this one"): ("G11", "active", today),
-            ("project", "p_shop2", "merge PR 7"): ("G12", "active", "2026-02-03"),
-            ("project", "p_shop2", "no day on this one"): ("G13", "active", today),
-            ("project", "p_shop2", "revoked before"): ("G14", "active", "2026-02-04")}
-    ck(f"{where}: each document line with no row is a row, numbered on from the highest", rows == want,
+            ("project", "p_shop", "no day on this one"): ("G11", "active", today)}
+    ck(f"{where}: each document line with no row is a row, numbered on from the highest; a deleted project's none",
+       rows == want,
        sorted(rows.items(), key=lambda kv: int(kv[1][0][1:])))
     ck(f"{where}: a new row is in effect, given by no one, with no areas or consents",
        raw is not None and (raw[0], raw[1], raw[2], raw[3]) == ("[]", "[]", None, None), raw)
@@ -438,6 +446,93 @@ def grants_docs_postgres():
             c.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
 
 
+def plan_by_person(sdb, where):
+    """A store at 0006_standup_sends with hourly totals and status line reports. 0008_plan_by_person labels
+    each bucket with its session's crew and the project its replies count for, by the rule of
+    `_replies_by_project`, and saves each person's newest report that carried the plan's limits (TR-1857)."""
+    with sdb.begin() as conn:
+        cfg = sdb._config()
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "0006_standup_sends")
+    hour = "2026-11-30 10:00:00+00:00"
+    with sdb.engine.begin() as c:
+        c.execute(text("INSERT INTO settings (key, value) VALUES ('deleted_private_projects', :v)"),
+                  {"v": json.dumps({"p_gone": {"name": "x"}})})
+        # the one /usage report the cell kept until now, Lee's
+        c.execute(text("INSERT INTO settings (key, value) VALUES ('claude_plan', :v)"), {"v": json.dumps(
+            {"at": "2026-11-30T07:00:00+00:00", "person_id": "lee", "plan": {"limits": [{"kind": "session", "percent": 12}]}})})
+        for sid, role, crew, project in (("s_b", "builder", "c1", None), ("s_o", "orchestrator", "c1", None),
+                                         ("s_p", "builder", "c2", "p_x"), ("s_e", "builder", "c2", "")):
+            c.execute(text("INSERT INTO session_stations (session, station, role, crew_id, project) "
+                           "VALUES (:s, :s, :r, :c, :p)"), {"s": sid, "r": role, "c": crew, "p": project})
+        for project, sid in (("p_gone", "s_b"), ("p_z", "s_b"), ("p_y", "s_o"), ("p_y", "s_none"), ("p_w", "s_e")):
+            c.execute(text("INSERT INTO project_sessions (project, session) VALUES (:p, :s)"), {"p": project, "s": sid})
+        for sid, stamped in (("s_b", ""), ("s_b", "p_s"), ("s_o", ""), ("s_p", ""), ("s_none", ""), ("s_alone", ""),
+                             ("s_e", "")):
+            c.execute(text("INSERT INTO session_usage_hourly (session, hour, project, replies, input_tokens, "
+                           "output_tokens, cache_write_tokens, cache_read_tokens, cost_usd, unpriced) "
+                           "VALUES (:s, :h, :p, 1, 0, 0, 0, 0, 1.0, 0)"), {"s": sid, "h": hour, "p": stamped})
+        limits = {"five_hour": {"used_percentage": 40, "resets_at": 1}}
+        for sid, person, at, st in (("m1", "kim", "2026-11-30 09:00:00+00:00", {"rate_limits": {**limits}}),
+                                    ("m2", "kim", "2026-11-30 11:00:00+00:00", {"rate_limits": {"five_hour": {
+                                        "used_percentage": 70, "resets_at": 2}}}),
+                                    ("m3", "kim", "2026-11-30 12:00:00+00:00", {"rate_limits": None}),
+                                    ("m4", None, "2026-11-30 08:00:00+00:00", {"rate_limits": {**limits}}),
+                                    ("m5", "lee", "2026-11-30 08:00:00+00:00", {"model": {}})):
+            c.execute(text("INSERT INTO session_meters (session, status, status_at, status_person) "
+                           "VALUES (:s, :st, :at, :p)"), {"s": sid, "st": json.dumps(st), "at": at, "p": person})
+    sdb.upgrade()
+    ck(f"{where}: 0008_plan_by_person brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [],
+       differences(sdb))
+    with sdb.engine.begin() as c:
+        got = {(r[0], r[1]): (r[2], r[3]) for r in c.execute(text(
+            "SELECT session, project, crew_id, counts_for FROM session_usage_hourly"))}
+        read = {r[0]: (json.loads(r[1]) if r[1] else None, str(r[2])[:16] if r[2] else None,
+                       json.loads(r[3]) if r[3] else None, str(r[4])[:16] if r[4] else None)
+                for r in c.execute(text("SELECT person_id, rate_limits, at, usage_report, usage_at FROM plan_readings"))}
+    ck(f"{where}: a builder with no project counts for its lowest link that is no deleted private one",
+       got[("s_b", "")] == ("c1", "p_z"), got)
+    ck(f"{where}: a stamped bucket counts for its stamp", got[("s_b", "p_s")] == ("c1", "p_s"), got)
+    ck(f"{where}: a crew member's unstamped bucket counts for no project", got[("s_o", "")] == ("c1", None), got)
+    ck(f"{where}: a builder counts for its station's project", got[("s_p", "")] == ("c2", "p_x"), got)
+    ck(f"{where}: a session no station plays has no crew, and counts for its link",
+       got[("s_none", "")] == (None, "p_y") and got[("s_alone", "")] == (None, None), got)
+    ck(f"{where}: a station's empty project is none: the builder counts for its link",
+       got[("s_e", "")] == ("c2", "p_w"), got)
+    ck(f"{where}: each person's newest report with the limits is saved, one with no person under local",
+       {k: v[:2] for k, v in read.items()} == {
+           "kim": ({"five_hour": {"used_percentage": 70, "resets_at": 2}}, "2026-11-30 11:00"),
+           "local": (limits, "2026-11-30 08:00"), "lee": (None, None)}, read)
+    ck(f"{where}: the cell's one /usage report is its sender's, Lee's, and nobody else's",
+       read["lee"][2:] == ({"limits": [{"kind": "session", "percent": 12}]}, "2026-11-30 07:00")
+       and read["kim"][2:] == (None, None) and read["local"][2:] == (None, None), read)
+
+
+def plan_by_person_sqlite():
+    print("== the plan by person and the hourly labels, on SQLite ==")
+    sdb = SessionStore(tempfile.mkdtemp())
+    plan_by_person(sdb, "SQLite")
+    sdb.close()
+
+
+def plan_by_person_postgres():
+    print("== the plan by person and the hourly labels, on Postgres ==")
+    if not PG:
+        print("  skip  TARES_TEST_PG is not set")
+        return
+    import psycopg
+    schema = "pp_" + uuid.uuid4().hex[:12]
+    with psycopg.connect(PG, autocommit=True) as c:
+        c.execute(f"CREATE SCHEMA {schema}")
+    try:
+        sdb = SessionStore(tempfile.mkdtemp(), f"{PG}?options=-csearch_path%3D{schema}")
+        plan_by_person(sdb, "Postgres")
+        sdb.close()
+    finally:
+        with psycopg.connect(PG, autocommit=True) as c:
+            c.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+
+
 if __name__ == "__main__":
     one_revision()
     sqlite()
@@ -449,5 +544,7 @@ if __name__ == "__main__":
     ended_postgres()
     grants_docs_sqlite()
     grants_docs_postgres()
+    plan_by_person_sqlite()
+    plan_by_person_postgres()
     print("FAIL " + ", ".join(FAILS) if FAILS else "OK")
     sys.exit(1 if FAILS else 0)

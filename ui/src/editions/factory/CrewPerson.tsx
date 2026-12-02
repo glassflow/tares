@@ -32,22 +32,21 @@ export function PersonFilter({ data, onPerson }: { data: CrewPeople; onPerson: (
   );
 }
 
-/** The dropdown with its read: `person` is the address's ?person=, empty for the reader. */
+/** The dropdown with its read: `person` is the address's ?person=, empty for the reader, and `crew` its
+ *  ?crew= (a link to one crew, whose person it then shows when no person is named). */
 export function CrewPersonPicker({ sample, person, crew = "", onPerson }: {
-  sample: string | null; person: string;
-  /** A link's crew (?crew=), so the dropdown chooses as the Crew tab does. */
-  crew?: string; onPerson: (p: string) => void;
+  sample: string | null; person: string; crew?: string; onPerson: (p: string) => void;
 }) {
   const { data, error, reload } = usePagePolling<CrewPeople>(
     () => (sample ? samplePeople(sample, person) : factoryCrewPeople(person || undefined, crew || undefined)), POLL_MS,
   );
   // a new choice reads again at once; the dropdown keeps showing the last answer meanwhile
-  const asked = React.useRef(person);
+  const asked = React.useRef(`${person}/${crew}`);
   React.useEffect(() => {
-    if (asked.current === person) return;
-    asked.current = person;
+    if (asked.current === `${person}/${crew}`) return;
+    asked.current = `${person}/${crew}`;
     reload();
-  }, [person, reload]);
+  }, [person, crew, reload]);
   if (data) return <PersonFilter data={data} onPerson={onPerson} />;
   if (error) {
     return (

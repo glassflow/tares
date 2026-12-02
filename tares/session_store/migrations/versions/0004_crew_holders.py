@@ -9,7 +9,8 @@
 - `rule_proposals (state, created_at)`: the open proposals, without a scan of every decided one.
 - `crews.ended_at`: when every station of the crew had ended its newest session, NULL while one runs.
   The Crew page puts a crew away under its ended crews by this column alone. It is filled here for the
-  crews whose stations all ended already, with the time the last of them ended.
+  crews whose stations all ended already, with the time the last of them ended, else the crew's
+  last_seen, else the time of the upgrade.
 
 An open ticket assigned before this revision gets the holder crew when its `holder` is the name of a station
 of exactly one crew, and that crew's station's newest session as its holder session, so a builder shows
@@ -17,8 +18,11 @@ the ticket it works on. When crews share the name, both stay empty: nothing says
 it, and the next assign or session fills them.
 
 Revision ID: 0004_crew_holders
-Revises: 0003_milestone_target
+Revises: 0003_milestone_target (both began as the third revision; main took 0003_milestone_target first, so
+this one follows it and keeps its id, which the revisions after it name)
 """
+from datetime import datetime, timezone
+
 from alembic import op
 import sqlalchemy as sa
 
@@ -32,9 +36,10 @@ _ENDED = ("ended", "replaced")
 
 
 def _ended_crews(bind) -> list:
-    """(crew id, when its last station ended) of each crew whose stations' newest sessions all ended."""
+    """(crew id, when its last station ended) of each crew whose stations' newest sessions all ended: the
+    latest of their state times, else the crew's last_seen, else now, when no time is known."""
     out = []
-    for (crew,) in bind.execute(sa.text("SELECT id FROM crews")).fetchall():
+    for crew, last_seen in bind.execute(sa.text("SELECT id, last_seen FROM crews")).fetchall():
         stations = [r[0] for r in bind.execute(sa.text(
             "SELECT DISTINCT station FROM session_stations WHERE crew_id = :c AND station IS NOT NULL"),
             {"c": crew}).fetchall()]
@@ -54,8 +59,8 @@ def _ended_crews(bind) -> list:
                 break
             if row[1] is not None and (last is None or row[1] > last):
                 last = row[1]
-        if ended and last is not None:
-            out.append((crew, last))
+        if ended:
+            out.append((crew, last or last_seen or datetime.now(timezone.utc)))
     return out
 
 

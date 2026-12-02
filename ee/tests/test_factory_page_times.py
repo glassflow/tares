@@ -176,7 +176,6 @@ ROUTES = [
     ("settings_providers", "/api/settings/providers", lambda d: d["providers"]),
     ("settings_usage", "/api/usage", lambda d: d["events"]),
     ("settings_usage_model", "/api/usage/model?days=30", lambda d: d["total"]["calls"] and d["days"]),
-    ("settings_claude_usage", "/api/claude-code/usage?days=7", lambda d: d["projects"]),
     ("settings_keys", "/api/keys", lambda d: d["keys"]),
     ("projects_list", "/api/projects", lambda d: d["projects"]),               # the keys tab (ApiKeysPanel.tsx)
     ("areas", "/api/areas", lambda d: d[0]["repo"]),

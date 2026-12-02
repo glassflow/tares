@@ -15,11 +15,12 @@ worded for people. A station's own name (what `tares factory crew attach` takes)
 
 What a member did lately, and the command that opens it in a terminal, come from the routes that
 already exist (GET /api/crew/{station}, POST /api/crew/{station}/context, and POST
-/api/crew/{station}/end for "Mark as ended"). "Mark crew as ended" (POST /api/factory/crew/{crew_id}/end)
-ends every station's newest session, those the caller does not see included. The Autonomy tab saves
-through PUT /api/crew/settings (a person's own) and PUT /api/crew/settings/team (the team's ceiling, an
-admin's, tares/factory_api.py). The Grants tab (GET /api/factory/crew/grants, TR-1860) adds and revokes
-through POST /api/grants and POST /api/grants/{gid}/revoke.
+/api/crew/{station}/end for "Mark as ended"). The one write route of its own is "Mark crew as ended"
+(POST /api/factory/crew/{crew_id}/end), which ends every station's newest session, those the caller
+does not see included. The Autonomy tab saves through PUT /api/crew/settings (a person's own) and PUT
+/api/crew/settings/team (the team's ceiling, an admin's, tares/factory_api.py). The Grants tab (GET
+/api/factory/crew/grants, TR-1860) adds and revokes through POST /api/grants and POST
+/api/grants/{gid}/revoke.
 """
 from __future__ import annotations
 
@@ -33,12 +34,14 @@ from .. import factory_home
 from .. import factory as factory_mod
 from .. import morning_status as morning_mod
 from .. import read_sets as reads
+from .. import team as team_mod
+from ..factory_store import GRANT_NO_DAY
 from ..envelope import now_utc
+from ..factory_api import (CREW_SETTING, caller, cell_wide, crew_settings, own_crew_ids, readable_offers,
+                           stored_crew_setting, team_requires)
 from ..integrations import resolve
-from ..factory_api import (CREW_SETTING, caller, cell_wide, crew_settings, own_crew_ids, readable_offers, team_requires,
-                           stored_crew_setting)
-from ..factory_home import (_STALE_MINUTES, _count, _dt, _how_far, _minutes, _plan,
-                            _resets, crew_member, for_caller, heard_ago, plain_wait)
+from ..factory_home import (_STALE_MINUTES, _count, _dt, _how_far, _iso, _minutes, _resets, crew_member,
+                            for_caller, heard_ago, plain_wait)
 from .factory_docs import ago
 from .factory_settings import challenger_note
 from ..deps import Deps
@@ -46,6 +49,9 @@ from ..deps import Deps
 _SHOWN_ROLES = ("orchestrator", "reviewer", "releaser", "builder")
 _NO_PROJECT = {"id": None, "name": "Not on a project yet"}
 _MAX_BY_PROJECT = 6
+_LIMITS = {"session": "Current 5 hours", "weekly_all": "This week"}   # the plan's limits the page shows
+NO_READING = "No Claude plan reading from this crew yet."
+NOTHING_YET = "Nothing to show from this crew's plan yet."   # a reading with no limit shown, and no week
 GRANTS_PAGE = 50   # the Grants tab's page (TR-1860)
 SENDS_PAGE = 20    # the Standup tab's page of standups sent (TR-1858)
 _DESK_ANSWER = re.compile(r"^(D\d+)(?:\s+\S{1,20})?$")   # a grant that only answers a desk question
@@ -165,7 +171,7 @@ def register(app, h: Deps):
     def by_project(names: dict, week: list[dict]) -> list[dict]:
         out = []
         for r in week:
-            if r.get("kind") != "project" or r.get("project") not in names or r.get("share") is None:
+            if r.get("project") not in names or r.get("share") is None:
                 continue
             if round(r["share"] * 100) < 1:
                 continue
@@ -173,6 +179,38 @@ def register(app, h: Deps):
                         "cost_text": _cost(r.get("cost_usd")), "_share": r["share"]})
         out.sort(key=lambda x: -x["_share"])
         return [{k: v for k, v in x.items() if k != "_share"} for x in out[:_MAX_BY_PROJECT]]
+
+    def plan_limits(plan: dict | None, now) -> list[dict]:
+        """The 5-hour window and the week of a plan as the section says them."""
+        out = []
+        for x in (plan or {}).get("limits") or []:
+            if x["kind"] not in _LIMITS:
+                continue
+            at = None if x.get("reset") else claude_usage._when(x.get("resets_at"))
+            pct = 0 if x.get("reset") else round(x.get("percent") or 0)
+            resets = _resets(at, now)
+            out.append({"kind": x["kind"], "label": _LIMITS[x["kind"]], "pct": pct, "resets": resets,
+                        "resets_at": _iso(at), "text": f"{pct}% used" + (f", resets {resets}" if resets else "")})
+        return out
+
+    def plan_of(person: str, crews: list[dict], me, names: dict, hidden, now) -> dict:
+        """One person's Claude plan (TR-1857): the limits of their own saved reading, titled with their
+        name or "Your", and what their crews spent over 7 days by project, from the hourly totals of
+        those crews alone."""
+        name = next(((c.get("person") or {}).get("name") for c in crews if (c.get("person") or {}).get("name")), None)
+        if me and person == me:
+            title = "Your Claude plan"
+        else:
+            title = f"{name}'s Claude plan" if name else "Claude plan"
+        plan = claude_usage.plan_for(store, person)
+        week = claude_usage.crews_week(store, [c["id"] for c in crews], now, hidden) or []
+        limits, spent = plan_limits(plan, now), by_project(names, week)
+        # "no reading" only when there is none at all: a reading with neither the window nor the week
+        # (a model's own week from /usage) is a reading, and shows no limit; with no week either, the
+        # section says there is nothing to show yet rather than draw an empty card
+        empty = NO_READING if plan is None else NOTHING_YET if not limits and not spent else None
+        return {"person": person, "title": title, "known": plan is not None, "limits": limits,
+                "empty_text": empty, "by_project": spent}
 
     def viewer(request) -> str | None:
         """Whose crews are "your crews": the caller's person, `local` with auth off and for the system
@@ -207,12 +245,11 @@ def register(app, h: Deps):
 
     def whose(request, person: str = "", crew: str = "") -> dict:
         """Whose crews the page is about (TR-1856, TR-1859), from `crews` and `people` alone: {me, crews,
-        by_person, people, chosen}. `people` is the reader first (when they are a person, even with no
-        crew yet), then every other person with a crew, by name; `local` is never listed as another.
-        `chosen` is the person asked for when listed, or `all`; else the reader, or `all` for a reader
-        who is no person. `crew=<id>` (a link to one crew, such as Home's "Open in Crew") chooses that
-        crew's person when `person` names none, or `all` when that person is not listed; it comes back as
-        `opened`."""
+        by_person, people, chosen, opened}. `people` is the reader first (when they are a person, even with
+        no crew yet), then every other person with a crew, by name; `local` is never listed as another.
+        `chosen` is the person asked for when listed, or `all`; else, for a link to one crew (`crew`), that
+        crew's person when listed, or `all`; else the reader, or `all` for a reader who is no person (the
+        cell's own credential, `local`, on a cell with people; on a cell of one `local` is the reader)."""
         me = viewer(request)
         crews = store.list_crews()
         by_person: dict = {}
@@ -221,6 +258,7 @@ def register(app, h: Deps):
         people = []
         if me:
             people.append({"id": me, "name": None, "crews": len(by_person.get(me, [])), "you": True})
+        # every other person with a crew, by name; the cell's own `local` is never listed as another
         others = [{"id": pid, "name": (cs[0].get("person") or {}).get("name") or None, "crews": len(cs),
                    "you": False} for pid, cs in by_person.items() if pid not in (me, "local", None)]
         people += sorted(others, key=lambda x: (str(x["name"] or "~").lower(), str(x["id"])))
@@ -233,14 +271,18 @@ def register(app, h: Deps):
             # a link to one crew (Home's "Open in Crew"): its person's crews, else every crew when that
             # person is not listed (the cell's own `local`, for anyone else)
             chosen = opened["person_id"] if opened["person_id"] in listed else "all"
+        elif me == "local" and not store.only_local_person():
+            # the cell's own credential on a cell with people is no person: every crew (TR-1859)
+            chosen = "all"
         else:
             chosen = me or "all"
         return {"me": me, "crews": crews, "by_person": by_person, "people": people, "chosen": chosen,
                 "opened": opened}
 
     def build(request, person: str = "", crew: str = "") -> dict:
-        """The Crew tab (TR-1856): the chosen person's crew lines, and the crew's plan. It reads `crews`
-        and `people`, never a session of a crew line, and nothing of the standup (TR-1858)."""
+        """The Crew tab (TR-1856): the chosen person's crew lines, and that person's Claude plan (TR-1857).
+        It reads `crews` and `people`, the person's one saved plan reading and their crews' hourly totals
+        of the last 7 days, never a session of a crew line, and nothing of the standup (TR-1858)."""
         now = now_utc()
         fx_ = for_caller(fx, request)
         w = whose(request, person, crew)
@@ -252,17 +294,24 @@ def register(app, h: Deps):
         lines.sort(key=lambda c: (c["ended"], -(datetime.fromisoformat(c["last_seen"]).timestamp()
                                                  if c["last_seen"] else float("-inf")), c["id"]))
         hidden = h.hidden_ids()
-        names = {p["id"]: p["name"] for p in store.list_projects(kind="software_factory", exclude_ids=hidden)}
-        week = claude_usage.week_by_project(store, now, hidden)   # once for both blocks that show it
-        plan = _plan(store, now, names, hidden, week=week)
-        for lim in plan["limits"]:
-            lim["text"] = f"{lim['pct']}% used" + (f", resets {lim['resets']}" if lim["resets"] else "")
-        plan["by_project"] = by_project(names, week)
+        # whose plan: the chosen person's, or under All crews the one person they all belong to (TR-1857);
+        # none for crews of more than one person, and none for a person with no crew
+        owners = {c.get("person_id") for c in picked}
+        person = next(iter(owners)) if picked and len(owners) == 1 else None
+        plan = pacing = None
+        if person is not None:
+            names = {p["id"]: p["name"] for p in store.list_projects(kind="software_factory", exclude_ids=hidden)}
+            plan = plan_of(person, picked, me, names, hidden, now)
+            pacing = _pacing(fx_.pace() if me and person == me else fx_.pace_of(person), now)
+        elif me and any(c.get("person_id") == me for c in picked):
+            # All crews of more than one person: no plan, but the caller's own crews among them still say
+            # when the caller's plan paces them
+            pacing = _pacing(fx_.pace(), now)
         shown = {c["id"] for c in lines}
         return {"person": chosen, "mine": bool(me) and chosen == me, "crews_total": len(crews), "crews": lines,
                 "open_crew": opened["id"] if opened is not None and opened["id"] in shown else None,
                 "rules_open": rules_open(hidden),
-                "pacing": _pacing(fx_.pace(), now), "plan": plan,
+                "pacing": pacing, "plan": plan,
                 "now": now.isoformat()}
 
     def build_people(request, person: str = "", crew: str = "") -> dict:
@@ -271,24 +320,25 @@ def register(app, h: Deps):
         return {"person": w["chosen"], "people": w["people"], "crews_total": len(w["crews"]),
                 "now": now_utc().isoformat()}
 
-    def build_autonomy(request, person: str = "") -> dict:
-        """The Autonomy tab (TR-1859): the chosen person's crew settings, or the team's ceiling for every
-        crew. It reads the settings (the cell's default and that person's own) and, for another person,
-        their name; no crew, no session and no plan."""
+    def build_autonomy(request, person: str = "", crew: str = "") -> dict:
+        """The Autonomy tab (TR-1859): the crew settings of the person the dropdown chose (by its own rule,
+        `whose`), or the team's ceiling for every crew. It reads the crews and people the dropdown reads and
+        the settings (the cell's default and that person's own); no session and no plan."""
         now = now_utc()
-        me = viewer(request)
-        asked = (person or "").strip()
-        other = None
-        if asked and asked not in ("all", "local", me):
-            other = store.get_person(asked)
-        if asked == "all" or (not me and other is None):
-            kind, chosen = "team", "all"
-        elif other is not None:
-            kind, chosen = "person", other["id"]
+        w = whose(request, person, crew)
+        me, chosen = w["me"], w["chosen"]
+        named = {x["id"]: x["name"] for x in w["people"]}
+        if chosen == "all" or (chosen == "local" and not store.only_local_person()):
+            # every crew, or the cell's own credential on a cell with people: its settings are the team's
+            kind = "team"
+        elif chosen == me:
+            kind = "mine"
         else:
-            kind, chosen = "mine", me
+            kind = "person"
         team = stored_crew_setting(store, CREW_SETTING)
-        up_to = _UP_TO.get(team.get("autonomy") or "L3-review", _UP_TO["L3-review"])
+        # an unset team autonomy is no limit (TR-1859 review): no team line, nothing locked, no choice picked
+        up_to = _UP_TO.get(team.get("autonomy"))
+        locked = {"merge_on_its_own": None, "second_check_off": None}
         if kind == "team":
             settings = crew_settings(store, None)
             can_change = h.is_admin(request)
@@ -298,42 +348,50 @@ def register(app, h: Deps):
                             "rest is a default each person can change for their own crews."),
                    "team_line": None, "read_only": None if can_change else "Only an admin can change these."}
         elif kind == "person":
-            name = other.get("name") or "This person"
-            settings = crew_settings(store, {"id": other["id"]})
+            name = named.get(chosen)
+            settings = crew_settings(store, {"id": chosen})
             can_change = False
-            out = {"title": f"{name}'s autonomy", "lead": f"These apply to all of {name}'s crews.",
-                   "team_line": f"The team allows {up_to}. Theirs can be stricter, not looser.",
-                   "read_only": f"Only {name} can change these."}
+            team_line = f"The team allows {up_to}. Theirs can be stricter, not looser." if up_to else None
+            out = ({"title": f"{name}'s autonomy", "lead": f"These apply to all of {name}'s crews.",
+                    "team_line": team_line, "read_only": f"Only {name} can change these."} if name else
+                   {"title": "Their autonomy", "lead": "These apply to all their crews.",
+                    "team_line": team_line, "read_only": "Only they can change these."})
         else:
-            caller = h.current_person(request)
             settings = for_caller(fx, request).settings()
             if me == "local":
-                # the cell's own person changes the cell's default (writes_default in factory_api.py)
-                can_change = cell_wide(h.is_system(request), caller, lambda: h.is_admin(request))
+                # the cell's own person on a cell of one changes the cell's default (writes_default in
+                # factory_api.py): there is no team above it
+                can_change = cell_wide(h.is_system(request), h.current_person(request), lambda: h.is_admin(request))
             else:
                 scopes = getattr(request.state, "scopes", None)
                 can_change = scopes is None or bool({"ingest", "admin"} & set(scopes))
+                # what the team's ceiling holds the person to: those choices are off, and say why
+                if team.get("autonomy") == "L3-review":
+                    locked["merge_on_its_own"] = "The team requires you to approve each merge."
+                if team.get("challenger"):
+                    locked["second_check_off"] = "The team requires the second check."
             out = {"title": "Your autonomy", "lead": "These apply to all your crews.",
-                   "team_line": (None if me == "local"
+                   "team_line": (None if me == "local" or not up_to
                                  else f"The team allows {up_to}. Yours can be stricter, not looser."),
                    "read_only": None if can_change else "Your key can look but not change these."}
         controls = _autonomy(settings)
-        # A Codex crew has no second check (TR-1853): the row says so, and the team's value can hold the viewer to it
+        if kind == "team" and team.get("autonomy") not in factory_mod.AUTONOMY:
+            # the team set no autonomy: none of the two is its choice yet, and picking one saves it
+            controls["how_far"]["value"] = None
+        # A Codex crew has no second check (TR-1853): the row says so, and the team's value can hold the reader
+        # to it, as Settings, How it works said
         try:
             runtime = resolve.effective("runtime", None, store=store).integration or "claude_code"
-        except Exception:
+        except Exception:   # noqa: BLE001 - a factory with no runtime choice runs on Claude Code
             runtime = "claude_code"
         required = False
         if kind == "mine":
             caller_ = h.current_person(request)
             own = bool(caller_ and caller_.get("id") and caller_.get("id") != "local")
-            try:
-                required = "challenger" in team_requires(store, caller_, own and h.is_system(request))
-            except Exception:
-                required = False
+            required = "challenger" in team_requires(store, caller_, own and h.is_system(request))
         controls.update(runtime=runtime, challenger_required=required,
                         challenger_note=challenger_note(runtime, controls["challenger"], required))
-        return {"person": chosen, "whose": kind, **out, "can_change": can_change,
+        return {"person": chosen, "whose": kind, **out, "can_change": can_change, "locked": locked,
                 **controls, "now": now.isoformat()}
 
     def all_quiet(every: list[dict]) -> bool:
@@ -438,8 +496,6 @@ def register(app, h: Deps):
             else:
                 summary = f"Running, last heard {heard}" if heard else "Running"
         releaser = None if settings.get("releaser") is False else first("releaser")
-        members = [m for m in (first("orchestrator"), first("reviewer"), releaser) if m] + [
-            m for g in groups_list for m in g["members"]]
         quiet = all_quiet(read["all"])
         return {"id": crew["id"], "ended": crew.get("ended_at") is not None, "summary": summary,
                 "talk_to": first("orchestrator"), "reviewer": first("reviewer"), "releaser": releaser,
@@ -466,21 +522,24 @@ def register(app, h: Deps):
         return {"rule_proposals": proposals, "rules_href": f"/docs?doc={agents}" if agents else "/docs",
                 "now": now.isoformat()}
 
-    def grants_view_of(request, person: str) -> tuple[str, str | None, bool]:
-        """Whose grants the Grants tab shows (TR-1860), from the person dropdown: (`chosen`, the person
-        whose personal grants are listed or None, `editable`). `all` is the team's and the projects'
+    def grants_view_of(request, person: str, crew: str = "") -> tuple[str, str | None, bool]:
+        """Whose grants the Grants tab shows (TR-1860): the person the dropdown chose, by its own rule
+        (`whose`, as the Crew and Autonomy tabs choose: `?person=`, a link to one crew `?crew=`, the
+        reader), as (`chosen`, the person whose personal grants are listed or None, `editable`). `all`
+        (every crew, and the cell's own credential on a cell with people) is the team's and the projects'
         grants, read only but for an admin; another person's view adds their personal grants, read
-        only; the viewer's own (the default whenever they are a person, with a crew or not) adds
-        theirs, and they add and revoke as POST /api/grants and its revoke allow."""
-        me = viewer(request)
-        asked = (person or "").strip()
-        if asked == "all" or (not asked and not me):
-            return "all", None, h.is_admin(request)
-        if asked and asked not in (me, "local") and store._person_refs([asked]).get(asked):
-            return asked, asked, False
-        if me:
-            return me, me, True
-        return "all", None, h.is_admin(request)
+        only; the reader's own adds theirs, and they add and revoke as POST /api/grants and its revoke
+        allow. A key that may only read (no write or admin scope) changes nothing anywhere: those
+        routes refuse it."""
+        w = whose(request, person, crew)
+        me, chosen = w["me"], w["chosen"]
+        scopes = getattr(request.state, "scopes", None)
+        writes = scopes is None or bool({"ingest", "admin"} & set(scopes))
+        if chosen == "all" or (chosen == "local" and not store.only_local_person()):
+            return "all", None, writes and h.is_admin(request)
+        if chosen == me:
+            return me, me, writes
+        return chosen, chosen, False
 
     def grant_line(g: dict, out: dict, names: dict, leads: dict, me_pid, admin: bool, editable: bool,
                    whose: str, questions: dict, now) -> dict:
@@ -509,13 +568,13 @@ def register(app, h: Deps):
             line["question"] = questions[a.group(1)]
         return line
 
-    def build_grants(request, person: str = "", before: str = "") -> dict:
+    def build_grants(request, person: str = "", before: str = "", crew: str = "") -> dict:
         """The Grants tab (TR-1860): one page of the grants in effect and waiting, newest first, and
         how many there are, in one statement of the grants table; then the questions of only the
         grants on the page that answer a desk label. No read per project, of every decision or of
         a crew or session."""
         now = now_utc()
-        chosen, holder, editable = grants_view_of(request, person)
+        chosen, holder, editable = grants_view_of(request, person, crew)
         hidden = h.hidden_ids()
         cursor = None
         if before:
@@ -525,6 +584,9 @@ def register(app, h: Deps):
             except ValueError:
                 h.err(ValueError("before is the next_before of the page before"))
         rows, total = store.grants_page(holder, hidden, GRANTS_PAGE, cursor)
+        # a grant still waiting with nobody left to wait for takes effect, as GET /api/grants settles it
+        team, c = team_mod.get(), h.team_reader()
+        rows = [team.settle_grant(c, g, request) if g["state"] == "waiting" else g for g in rows]
         projects = store.list_projects()
         names = {p["id"]: p["name"] for p in projects}
         leads = {p["id"]: p.get("lead_person_id") for p in projects}
@@ -537,7 +599,7 @@ def register(app, h: Deps):
         refs = store._person_refs([holder]) if holder else {}
         if chosen == "all":
             title, whose = "What the team allowed", "its holder's"
-        elif editable:
+        elif holder == viewer(request):   # the reader's own, whether or not their key may change them
             title, whose = "What you allowed", "your"
         else:
             name = (refs.get(holder) or {}).get("name") or "this person"
@@ -545,10 +607,11 @@ def register(app, h: Deps):
         lines = [grant_line(g, outs.get(g["id"], {}), names, leads, me_pid, admin, editable, whose, questions, now)
                  for g in rows]
         last = rows[-1] if rows and len(rows) == GRANTS_PAGE else None
+        # "Add a grant" makes a grant for every project, which only an admin gives (as on Settings before)
         return {"person": chosen, "title": title, "editable": editable,
-                "can_add": editable and (chosen != "all" or admin), "grants": lines, "total": total,
-                "next_before": (f"{last['given_at'].isoformat()}|{last['id'][1:]}"
-                                if last is not None and last.get("given_at") else None),
+                "can_add": editable and admin, "grants": lines, "total": total,
+                "next_before": (f"{(last.get('given_at') or GRANT_NO_DAY).isoformat()}|{last['id'][1:]}"
+                                if last is not None else None),
                 "now": now.isoformat()}
 
     @app.get("/api/factory/crew")
@@ -557,18 +620,28 @@ def register(app, h: Deps):
         """The Crew tab of the Crew page (TR-1856). `person` is whose crews `crews` holds, as GET
         /api/factory/crew/people chooses it: the one asked (`?person=<id>`, or `all` for every crew),
         else the caller's when they are a person, even with no crew yet (TR-1859), else `all`; `mine` is
-        true when that is the caller's own.
-        `crews_total` counts every crew on the cell. Each crew line is {id, person {id, name}, machine,
+        true when that is the caller's own. `crews_total` counts every crew on the cell. Each crew line is {id, person {id, name}, machine,
         name, mine, machine_shown, ended, last_active, last_seen}, from the crews table alone: the running
         ones first, then those whose stations all ended (`ended`), each newest activity first.
         `last_active` is "Last active 3 hours ago"; `machine_shown` is true when that person has more than
-        one crew. What a crew's members do is read when it is opened: GET /api/factory/crew/{crew_id}.
+        one crew. A line reads no station, so a crew whose stations all worked only in projects the caller
+        cannot see keeps its line (name, person, machine, last active, never a project); opened, it shows
+        only the members the caller may see. What a crew's members do is read when it is opened: GET /api/factory/crew/{crew_id}.
         `rules_open` counts the open rule proposals (the Rules tab's own read is GET
-        /api/factory/crew/rules). `pacing` is a sentence while the plan presses on the crew, else null.
-        The standup is the Standup tab's (GET /api/factory/crew/standup): nothing of it is read here. `crew=<id>` (a link to one crew, such as Home's "Open in
-        Crew") chooses that crew's person when `person` names none, every crew when that person is not
-        listed, and gives the crew back as `open_crew`, for the page to open; else `open_crew` is null.
-        Read afresh on every call (TR-1828)."""
+        /api/factory/crew/rules). `plan` is the Claude plan of the person whose crews are shown (TR-1857):
+        {person, title ("Your Claude plan", "Kim's Claude plan"), known, limits (the 5-hour window and the
+        week from that person's newest reading, each {kind, label, pct, resets, resets_at, text}),
+        empty_text ("No Claude plan reading from this crew yet." while there is none, "Nothing to show from
+        this crew's plan yet." for a reading with no limit shown and no week, else null),
+        by_project (what that person's crews spent over 7 days, the largest first, each {name,
+        share_text, cost_text})}; null under All crews when the crews belong to more than one person,
+        and for a person with no crew. `pacing` is a sentence while that person's plan presses on
+        their crews under their settings, else null; under All crews of more than one person it is the
+        caller's own, when the caller has crews among them.
+        The standup is the Standup tab's (GET /api/factory/crew/standup): nothing of it is read here.
+        `crew=<id>` (a link to one crew, such as Home's "Open in Crew") chooses that crew's person when
+        `person` names none, every crew when that person is not listed, and gives the crew back as
+        `open_crew`, for the page to open; else `open_crew` is null. Read afresh on every call (TR-1828)."""
         return build(request, person, crew)
 
     @app.get("/api/factory/crew/rules")
@@ -589,30 +662,37 @@ def register(app, h: Deps):
         even with no crew yet, then every other person with a crew by name ({id, name, crews, you
         false}); `local` is never listed as another person. `person` is the one chosen: the one asked
         (`?person=<id>` when listed, or `all`), else the caller, else `all` for a caller who is no person.
-        `crews_total` counts every crew on the cell. `crew=<id>` chooses as the Crew tab does (GET
-        /api/factory/crew). Reads `crews` and `people` only."""
+        `crew=<id>` (a link to one crew) chooses that crew's person when `person` names none, as GET
+        /api/factory/crew does. `crews_total` counts every crew on the cell. Reads `crews` and `people` only."""
         return build_people(request, person, crew)
 
     @app.get("/api/factory/crew/autonomy")
     @reads.route(reads.OPEN)
-    def get_crew_autonomy(request: Request, person: str = ""):
-        """The Autonomy tab of the Crew page (TR-1859), for the person the dropdown chose. `whose` is
-        `mine` (the caller's own settings, for all their crews, changed with PUT /api/crew/settings),
-        `person` (another person's, read only) or `team` (`?person=all`, or a caller who is no person: the
-        team's ceiling, the cell's default every person is held to, changed by an admin with PUT
-        /api/crew/settings/team). `person` is the id shown, or `all`. `title`, `lead`, `team_line` (null
-        for the team and for the cell's own person, whose settings are the team's) and `read_only` (why
-        the controls are off, or null) are sentences; `can_change` says whether the caller may save.
-        The controls: `how_far` {value, releases}, `release_profile`, `releases_text`, `builders_max`,
-        `builders_text`, `challenger`, `pace`, `pace_text`. Reads the settings, and for another person
-        their name; never a crew, a session or the plan."""
-        return build_autonomy(request, person)
+    def get_crew_autonomy(request: Request, person: str = "", crew: str = ""):
+        """The Autonomy tab of the Crew page (TR-1859), for the person the dropdown chooses (`person` and
+        `crew` as GET /api/factory/crew/people takes them, by the same rule). `whose` is `mine` (the caller's
+        own settings, for all their crews, changed with PUT /api/crew/settings), `person` (another
+        person's, read only) or `team` (All crews, a caller who is no person, or the cell's own credential
+        on a cell with people: the team's ceiling, the cell's default every person is held to, changed by
+        an admin with PUT /api/crew/settings/team). `person` is the id shown, or `all`. `title`, `lead`,
+        `team_line` (null for the team, for the cell's own person on a cell of one, whose settings are the
+        team's, and while the team set no autonomy, which is no limit) and `read_only` (why the controls are off, or null) are sentences; `can_change` says
+        whether the caller may save. `locked` says which of the caller's own choices the team's ceiling
+        forbids, each a sentence or null: `merge_on_its_own` (the team has each merge approved) and
+        `second_check_off` (the team requires the second check). The controls: `how_far` {value,
+        releases} (on the team's view `value` is null while the team set no autonomy: neither is picked), `release_profile`, `releases_text`, `builders_max`, `builders_text`, `challenger`,
+        `pace`, `pace_text`, and for the Second check row on a factory whose crews start on Codex (TR-1853)
+        `runtime`, `challenger_required` (the team's value holds the caller to it) and `challenger_note` (what
+        it being on means there, or null). Reads the crews and people (the dropdown's rule), the settings and
+        the factory's runtime choice; never a session or the plan."""
+        return build_autonomy(request, person, crew)
 
     @app.get("/api/factory/crew/grants")
     @reads.route(reads.OPEN)
-    def get_crew_grants(request: Request, person: str = "", before: str = ""):
+    def get_crew_grants(request: Request, person: str = "", before: str = "", crew: str = ""):
         """The Grants tab of the Crew page (TR-1860): what the crew may do without asking again.
-        `person` follows the person dropdown: the caller's own (the default whenever the caller is a
+        `person` (and `crew`, a link to one crew) follows the person dropdown, chosen as GET
+        /api/factory/crew/people chooses it: the caller's own (the default whenever the caller is a
         person) lists the team's grants, every project's the caller can see and the caller's personal
         ones, and the caller adds and revokes as POST /api/grants and POST /api/grants/{gid}/revoke
         allow; another person's id adds that person's personal grants instead, read only; `all` lists
@@ -622,9 +702,9 @@ def register(app, h: Deps):
         "Only on your machine"), given, state (active or waiting), state_text ("given 3 days ago",
         "waiting for <name>"), question (when the words only answer a desk question), can_revoke};
         `total` counts them all; `next_before` is passed as `before` for the next page, null on the
-        last. A private project the caller cannot see shows none of its grants. Reads no crew or
-        session."""
-        return build_grants(request, person, before)
+        last. A private project the caller cannot see shows none of its grants. Reads the crews and
+        people the dropdown reads, and no session."""
+        return build_grants(request, person, before, crew)
 
     def send_line(r: dict) -> dict:
         """One standup that went out, as the Standup tab lists it."""
@@ -638,8 +718,7 @@ def register(app, h: Deps):
         emails = [e.get("email") for e in r.get("email_to") or [] if e.get("email")]
         if emails:
             where.append("Email to " + ", ".join(emails))
-        failed = [f"{'Slack' if f.get('to') == 'slack' else 'Email'} failed: {f.get('error') or 'unknown'}"
-                  for f in r.get("failures") or []]
+        failed = [morning_mod.failure_words(f) for f in r.get("failures") or []]
         if r.get("reason"):
             failed.insert(0, r["reason"])
         at = r.get("sent_at")
@@ -654,7 +733,7 @@ def register(app, h: Deps):
         if before:
             at, _, rid = before.partition("|")
             try:
-                when = datetime.fromisoformat(at)
+                when = datetime.fromisoformat(at[:-1] + "+00:00" if at.endswith("Z") else at)
             except ValueError:
                 raise HTTPException(400, "before is not a place in the list") from None
             after = (when if when.tzinfo else when.replace(tzinfo=timezone.utc), rid)
@@ -662,7 +741,9 @@ def register(app, h: Deps):
         more, rows = len(rows) > SENDS_PAGE, rows[:SENDS_PAGE]
         last = rows[-1] if rows else None
         return {"sends": [send_line(r) for r in rows],
-                "next_before": f"{last['sent_at'].isoformat()}|{last['id']}" if more and last else None}
+                # UTC with Z: a "+" in an address that is not encoded reads as a space
+                "next_before": (f"{last['sent_at'].astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')}|{last['id']}"
+                                if more and last else None)}
 
     @app.get("/api/factory/crew/standup")
     def get_crew_standup(request: Request):
@@ -700,10 +781,11 @@ def register(app, h: Deps):
         usage_text, stopped, can_end}; a quiet member's `state_text` says what it was last doing ("Not
         heard from in 1 week, last seen working") and `can_end` is true when the caller may mark it ended
         (the crew's own person or an admin). `summary` says whether the crew runs; `all_quiet` is true
-        when every member not ended is quiet, `can_end` when the caller may then end the crew, and
-        Each station is read from its newest
-        session alone, one row per station name. 404 for a crew the cell does not have."""
-        crew = next((c for c in store.list_crews() if c["id"] == crew_id), None)
+        when every station of the crew that has not ended is quiet, those hidden from the caller and the
+        helpers included, and `can_end` when the caller may then mark the crew ended (POST
+        /api/factory/crew/{crew_id}/end). Each station is read from its newest session alone, one row per
+        station name. 404 for a crew the cell does not have."""
+        crew = store.get_crew(crew_id)
         if crew is None:
             raise HTTPException(404, "no such crew")
         return build_crew(request, crew)
@@ -713,17 +795,27 @@ def register(app, h: Deps):
         """"Mark crew as ended" (TR-1856): every station of the crew whose newest session has not ended
         has it marked ended, the stations hidden from the caller and the helpers included, so the crew
         moves under the ended crews at once. Only while every one of them is quiet (409 otherwise: a
-        station still runs), and only for the crew's own person or an admin (the system credential too);
-        a key with no person is refused. A session that is still alive turns its row back with its next
-        line. Answers the opened crew, as GET /api/factory/crew/{crew_id} does."""
+        station still runs; 404 for a crew with no station); a crew whose stations have all ended already
+        gets its mark. Only for the crew's own person or an admin (the system credential too); a key with
+        no person is refused. A session that is still alive turns its row back with its next line.
+        Answers the opened crew, as GET /api/factory/crew/{crew_id} does."""
         why = factory_mod.may(caller(request), "end_station")   # the role check POST /api/crew/{name}/end runs
         if why:
             raise HTTPException(403, why)
-        crew = next((c for c in store.list_crews() if c["id"] == crew_id), None)
+        crew = store.get_crew(crew_id)
         if crew is None:
             raise HTTPException(404, "no such crew")
-        fx.may_end(request, crew)
+        fx.may_end(request, crew, "this crew belongs to another person: only its owner or an admin marks it ended")
         every = fx.crew_stations(crew, whole=True)["all"]
+        if not every:
+            raise HTTPException(404, "this crew has no stations")
+        if all(x["state"] == "ended" for x in every):
+            # nothing runs, yet the crew has no mark (it ended before the mark existed, or a race): the
+            # ended rule marks it now
+            if crew.get("ended_at") is None:
+                store.settle_crew(crew_id, now_utc())
+                factory_home.clear_cache()
+            return build_crew(request, store.get_crew(crew_id) or crew)
         if not all_quiet(every):
             raise HTTPException(409, "a station of this crew is still running: only a crew whose stations "
                                      "are all quiet is marked ended")
@@ -732,7 +824,7 @@ def register(app, h: Deps):
             if x["state"] != "ended" and x["session"]:
                 store.set_session_state(x["session"], "ended", "marked ended", at, force=True)
         factory_home.clear_cache()   # Home shows it ended on the next read
-        crew = next((c for c in store.list_crews() if c["id"] == crew_id), crew)
+        crew = store.get_crew(crew_id) or crew
         return build_crew(request, crew)
 
     @app.get("/api/factory/crew/{crew_id}/{station}/sessions")

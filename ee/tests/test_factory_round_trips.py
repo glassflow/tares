@@ -21,6 +21,10 @@ The reads run with TARES_READS_STRICT=1: an ask a route's scope does not cover (
 raises, so the route answers 500 and fails, and a loop that reads per row cannot hide behind a wide
 statement.
 
+Two projects of both cells, the anchor and one other, have a monthly budget their spend is close to,
+kept by the budget's pass (TR-1684), so Home, the project pages and the report have budgets to show.
+After the reads, the routes in WRITES are called: a write the console makes, counted like a read.
+
 The rules:
 - BUDGET holds each route's (statements, round trips). Over either fails. Far under fails too, so the
   budget follows the code: a route more than SLACK under its round trips asks for the budget to be lowered.
@@ -34,12 +38,16 @@ The rules:
   route that makes fewer there is printed: a branch the grown cell's data does not reach.
 
 - SAME_ON_GROWN: the routes that must make exactly the same statements on the grown cell, compared
-  with IN lists folded (`statement_shape`): the Projects list and Home (TR-1831), and the routes the
-  crew polls every minute (TR-1846, TR-1847).
+  with IN lists folded (`statement_shape`): the Projects list and Home (TR-1831), the routes the
+  crew polls every minute (TR-1846, TR-1847), and what shows or changes a budget (TR-1684).
 
 - The waiting list of a project's page (TR-1832): the statements `factory_home.project_waiting` runs
   inside the project routes (WAITING), held to WAITING_BUDGET on both cells, each one naming its
   project, so the list costs the same however many projects the cell has.
+
+- The Report's health lines (TR-1676): every Report route answers with lines, and the whole factory's
+  with lines for more projects on the grown cell, from the same statements (SAME_ON_GROWN): the page
+  reads the lines the last pass saved as one setting.
 
 Postgres only: without TARES_TEST_PG it prints a line and passes. The two cells are seeded and read in
 two child processes at once (`--cell factory` and `--cell grown`), each writing its counts to a file.
@@ -71,6 +79,7 @@ MORE_CONSOLE_ROUTES = [
     ("report_mine", "/api/factory/report?scope=mine", lambda d: isinstance(d, dict)),
     ("report_outside_csv", "/api/factory/report/outside-queue.csv",
      lambda d: isinstance(d, str) and d.startswith("Committed at (UTC),")),
+    ("report_rewrite", "POST /api/factory/report/paragraph/rewrite", lambda d: d["segments"]),
     ("factory_integrations", "/api/factory/integrations", lambda d: isinstance(d, dict)),
 ]
 
@@ -103,6 +112,11 @@ CREW_ROUTES = [
     ("crew_project", "/api/projects/{p}", lambda d: isinstance(d, dict)),
     ("crew_project_crew", "/api/projects/{p}/crew", lambda d: isinstance(d, dict)),
 ]
+
+# Routes that write, called with PUT after every read: {name: the body, from the cell's budgets}.
+# Each call sends what is already there, so the three tries do the same work.
+WRITES = {"budget_put": lambda budgets, ids: {"budget_usd": budgets[ids["p"]]}}
+WRITE_ROUTES = [("budget_put", "/api/projects/{p}/budget", lambda d: d["budget"]["spent_usd"])]
 
 # The budget of each group of routes (TARES-2-DB-PLAN.md 1.3): the routes the crew polls, the ones it
 # calls once per ticket or launch, and every other one (the console's).
@@ -152,33 +166,40 @@ GROWS: dict = {}
 # what they depend on in one statement, never every ticket; the Reviews page reads the pull requests
 # in review with their tickets (TR-1849). The Report, of the whole factory and of the caller's own
 # projects, reads the weekly rows, merges and decisions of its range, and only its merges' tickets (TR-1867),
-# and it reads each of its sections in the same statements: the commits outside the queue are counted
-# grouped (TR-1681).
+# the health lines the last full pass saved as one setting (TR-1676), and one kept paragraph (TR-1675).
+# A budget (TR-1684) is shown from the spend the pass keeps, on Home, the project pages and the
+# report; setting one reads that project's replies alone. The report reads each of its sections in the
+# same statements: the commits outside the queue are counted grouped (TR-1681).
 SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine",
-                 "report", "report_plain", "report_outside_csv", "tickets", "tickets_list", "project_tickets",
-                 "project_tickets_list", "reviews", "reviews_project"}
+                 "report", "report_plain", "report_rewrite", "report_outside_csv",
+                 "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project",
+                 "project", "project_big", "budget_put"}
+
+# The routes read on a cell with a model, so the Report's weekly paragraph reads its kept text: the
+# model is a stand-in, and the paragraph is written once before the route is counted. The write itself runs
+# in the background, off the request, so its statements are not counted here: the request only reads the kept text.
+WITH_MODEL = {"report", "report_plain", "report_mine", "report_rewrite"}
 
 # The Crew page's reads of session_stations (TR-1856), measured with EXPLAIN ANALYZE (ee/tests/pg_rows.py):
 # the crew lines and the Rules tab read none of its rows ("none"); an opened crew reads one row per station
 # name the crew has had ("stations"), and at most ENTRIES_PER_STATION index entries per name (the walk from
 # name to name, and each name's newest), never the crew's sessions. Checked on both cells: the grown cell's
-# crews have had no fewer sessions. The Claude plan's share by project, which the Crew tab also shows, is
-# TR-1857's read and is left out of the check (TR-1857 replaces it); what it reads is printed.
+# crews have had no fewer sessions. The Claude plan beside the crew lines reads none either (TR-1857): the
+# chosen person's crews' week comes from the hourly totals, each labelled with its crew and project.
 ROWS = {"crew": "none", "crew_person": "none", "crew_all": "none", "crew_rules": "none", "crew_open": "stations",
         "crew_people": "none", "crew_autonomy": "none", "crew_autonomy_person": "none", "crew_autonomy_team": "none",
         "crew_grants_tab": "none", "crew_grants_all": "none"}
 ENTRIES_PER_STATION = 3
+# The routes whose reads are printed table by table, rows and index entries from EXPLAIN ANALYZE (TR-1857)
+EXPLAINED = {"crew", "crew_person", "crew_all", "home"}
 
 # The tables a Crew page read may name, and nothing else (TR-1859): the person dropdown reads the crews and
-# the people; the Autonomy tab reads the settings (the cell's default and the chosen person's own) and, for
-# another person, their name; the caller's key is every route's.
+# the people; the Autonomy tab chooses its person by the dropdown's rule (the same crews and people) and
+# reads the settings (the cell's default and the chosen person's own); the caller's key is every route's.
+# TR-1853: and the factory's runtime choice, for the Second check row on a factory whose crews start on Codex.
+_AUTONOMY = {"api_keys", "crews", "people", "settings", "integration_choices", "integration_connections"}
 ONLY_TABLES = {"crew_people": {"api_keys", "crews", "people"},
-               # TR-1853: the runtime choice, for the Second check row on a Codex factory
-               "crew_autonomy": {"api_keys", "people", "settings", "integration_choices", "integration_connections"},
-               "crew_autonomy_person": {"api_keys", "people", "settings", "integration_choices",
-                                        "integration_connections"},
-               "crew_autonomy_team": {"api_keys", "people", "settings", "integration_choices",
-                                      "integration_connections"},
+               "crew_autonomy": _AUTONOMY, "crew_autonomy_person": _AUTONOMY, "crew_autonomy_team": _AUTONOMY,
                # TR-1858: the Standup tab reads the setting and the newest standup sent; its list reads only the
                # standups sent, with the name of who pressed Send one now
                "crew_standup_tab": {"api_keys", "people", "settings", "standup_sends"},
@@ -187,7 +208,19 @@ ONLY_TABLES = {"crew_people": {"api_keys", "crews", "people"},
 # The Crew tab makes none of the standup's reads since its standup line went (TR-1858): no ticket history (the
 # scan of the last day), no ticket, milestone or hand-over of the open projects, no desk, no standup sent.
 CREW_TAB = ("crew", "crew_person", "crew_all")
-NOT_ON_CREW_TAB = {"ticket_history", "tickets", "milestones", "handovers", "desk_items", "standup_sends"}
+NOT_ON_CREW_TAB = {"ticket_history", "tickets", "milestones", "handovers", "desk_items", "standup_sends",
+                   # TR-1857: the plan is the person's one saved reading, never a search of the meters, and their
+                   # crews' week is the hourly totals by crew, never the stations' or the project links' rows
+                   "session_meters", "project_sessions", "session_usage"}
+# Home reads neither the Claude plan nor the 7-day usage (TR-1857): no saved reading, and the meters and the
+# hourly totals once each, the stations' roll-up of "Your crew" (twice before: the plan's search of the meters
+# and the week by project)
+NOT_ON_HOME = {"plan_readings"}
+HOME_ONCE = ("session_meters", "session_usage_hourly")
+
+# The Report's routes, whose health lines are counted: {route: whether it is the whole factory's, which
+# has a line for every project and so more of them on the grown cell}.
+HEALTH = {"report": True, "report_plain": True, "report_mine": False}
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
 _IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
@@ -204,8 +237,9 @@ def statement_shape(sql: str) -> str:
 # Routes that read a table in more than one statement, against rule 2 ("one statement per table per
 # request"): {route: {table: (statements, why)}}. A route reading a table more often than named here fails.
 REPEATS: dict = {
-    "home": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
-    "crew_crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
+    "home": {"projects": (2, "the private projects the caller cannot see, and the budgeted projects, each by its own filter (TR-1684)")},
+    "budget_put": {"projects": (2, "the project's row to check who may change it, and its budget row again once the new budget is written (TR-1684)"),
+                   "settings": (2, "the deleted private projects the replies leave out, and the kept spend (report.budgets) it adds this project's month to")},
     "project": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
                 "tickets": (2, "the project's tickets (a set), and the Milestones box's current milestone's own tickets, by milestone (TR-1839)")},
     "project_big": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
@@ -226,8 +260,12 @@ REPEATS: dict = {
                      "main_commits": (2, "the commits counted grouped, and those outside the queue listed (TR-1681)")},
     "report_mine": {"merge_records": (2, "the week's merges, and which queue rows have a record"),
                     "main_commits": (2, "the commits counted grouped, and those outside the queue listed (TR-1681)")},
-    "crew_member": {"session_lines": (2, "how many lines the session has, and the page of them")},
-    "crew_tool": {"session_lines": (2, "how many lines the session has, and the page of them")},
+    "report_rewrite": {"merge_records": (2, "the week's merges, and which queue rows have a record"),
+                       "main_commits": (2, "the commits counted grouped, and those outside the queue listed (TR-1681)")},
+    "crew_member": {"session_lines": (2, "how many lines the session has, and the page of them"),
+                    "sessions": (2, "the crew's newest sessions with their lines (TR-1856: the station found by its crew's index), and the session's own line count before its page")},
+    "crew_tool": {"session_lines": (2, "how many lines the session has, and the page of them"),
+                  "sessions": (2, "the crew's newest sessions with their lines (TR-1856: the station found by its crew's index), and the session's own line count before its tool call")},
     "settings_usage_model": {"model_usage": (5, "five sums: in all, by surface, by key, by provider and by day")},
     "crew_my_work": {"tickets": (2, "the person's open tickets, then the tickets they depend on, by id (TR-1847)")},
     "crew_brief": {"tickets": (2, "the project's tickets, and the tickets of the pull request's repo (a rule-2 miss the report names)"),
@@ -244,7 +282,9 @@ BUDGET: dict = {
     "capabilities": (2, 2),
     "brain": (5, 5),
     "setup_progress": (10, 10),
-    "home": (18, 18),
+    # TR-1857: Home reads neither the Claude plan nor the 7-day usage by project (18 before);
+    # TR-1684 adds the one read of the budgeted projects
+    "home": (15, 15),
     "answers": (5, 5),
     "answer_item": (5, 5),
     "projects": (7, 7),
@@ -275,33 +315,39 @@ BUDGET: dict = {
     "reviews": (10, 10),
     # TR-1679: two more statements, the pull request figures of the scope (the rows of the range, one
     # statement, each part served by an index) and the per-repository reads the pass keeps (a row per
-    # project and repository)
+    # project and repository). TR-1675: with a model set, the report reads its kept weekly paragraph
+    # (one more of each)
     # TR-1681: "outside the queue" adds three statements to the Report on every cell: how each
     # repo's reads stand, the counts of the range grouped, and the commits it lists
-    "report": (17, 21),
+    "report": (18, 22),
     # TR-1856: the Crew tab reads the crews and people, never the stations; one crew opened reads its
     # stations' newest sessions by index; the Rules tab reads the open proposals. TR-1858: no standup line,
-    # so no ticket history, tickets, milestones, hand-overs or desk (14 before)
+    # so no ticket history, tickets, milestones, hand-overs or desk (14 before). TR-1857: the plan is the person's
+    # one saved reading and their crews' hourly totals, the same count as the search and the join it replaces;
+    # All crews of more than one person reads no plan, only the caller's own pacing when the caller has crews
+    # among them: their settings and their one saved reading (9 before)
     "crew": (9, 9),
     "crew_person": (9, 9),
-    "crew_all": (9, 9),
+    "crew_all": (8, 8),
     "crew_open": (9, 9),
     "crew_rules": (4, 4),
-    # TR-1859: the person dropdown above the tabs reads the crews and people; the Autonomy tab only the
-    # settings, and another person's name. TR-1853: plus the factory's runtime choice (one statement), so the
-    # Second check row can say a Codex crew has none (2 before, 3 for another person)
+    # TR-1859: the person dropdown above the tabs reads the crews and people; the Autonomy tab the same,
+    # to choose its person by the dropdown's rule, the settings, and (TR-1853) the runtime choice in one
     "crew_people": (3, 3),
-    "crew_autonomy": (3, 3),
-    "crew_autonomy_person": (4, 4),
-    "crew_autonomy_team": (3, 3),
+    "crew_autonomy": (5, 5),
+    "crew_autonomy_person": (5, 5),
+    "crew_autonomy_team": (5, 5),
     # TR-1860: the Grants tab reads one page of the grants, and the questions of only that page's desk labels
-    "crew_grants_tab": (5, 5),
-    "crew_grants_all": (5, 5),
+    # (integ review) the person is chosen as the dropdown chooses it, from the crews and people: one more
+    "crew_grants_tab": (6, 6),
+    "crew_grants_all": (6, 6),
     # TR-1858: the Standup tab reads the setting and the newest standup sent; its list one page, in one statement
     "crew_standup_tab": (3, 3),
     "crew_standup_sends": (2, 2),
-    "crew_member": (11, 13),
-    "crew_tool": (10, 12),
+    # TR-1856 (review): with the crew's id the station is found through that crew's newest sessions, one
+    # row per station name, in two statements, instead of the roll-up of every session of the cell in one
+    "crew_member": (12, 14),
+    "crew_tool": (11, 13),
     "docs": (5, 5),
     "doc": (6, 6),
     "people": (5, 5),
@@ -316,7 +362,6 @@ BUDGET: dict = {
     "settings_providers": (2, 2),
     "settings_usage": (1, 1),
     "settings_usage_model": (6, 6),
-    "settings_claude_usage": (6, 6),
     "settings_keys": (5, 5),
     "projects_list": (7, 7),
     "areas": (3, 3),
@@ -330,11 +375,13 @@ BUDGET: dict = {
     "slack_signing_secret": (2, 2),
     "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
-    "report_plain": (17, 21),
+    "report_plain": (18, 22),
     # TR-1845: "mine" reads the project members instead of every ticket of the cell (12 before,
-    # served from that walk); of tickets the report reads only its merges' (TR-1867)
+    # served from that walk); of tickets the report reads only its merges' (TR-1867). TR-1675 adds
+    # the one kept-paragraph read to each Report route; TR-1679 adds the two statements of "report" above.
     # TR-1681: the same three statements more
-    "report_mine": (18, 22),
+    "report_mine": (19, 23),
+    "report_rewrite": (18, 22),
     # TR-1681: the file of the commits outside the queue reads the repos' reads, the visible projects and
     # every listed commit in one statement; it is asked for on its own, never with the page
     "report_outside_csv": (6, 6),
@@ -371,12 +418,14 @@ BUDGET: dict = {
     "crew_integrations_effective": (4, 4),
     "crew_project": (6, 6),
     "crew_project_crew": (8, 8),
+    # TR-1684: the project, its budget row, the settings, this month's replies and the kept spend
+    "budget_put": (8, 12),
 }
 
 
 def routes():
     import test_factory_page_times as pt
-    return pt.ROUTES + MORE_CONSOLE_ROUTES + CREW_ROUTES
+    return pt.ROUTES + MORE_CONSOLE_ROUTES + CREW_ROUTES + WRITE_ROUTES
 
 
 # ── the cell in a child process ────────────────────────────────────────────────────────────────
@@ -402,6 +451,34 @@ def grown_shape(base: dict) -> dict:
 
 import contextvars as _cv
 WAITING_SEEN: _cv.ContextVar = _cv.ContextVar("waiting_seen", default=None)
+
+
+def set_budgets(store, uid: str) -> dict:
+    """A budget a little over this month's spend for `uid` and for one other open factory project
+    that spent, kept by the budget's pass: {project: budget in dollars}."""
+    from tares import budget
+    open_ = [p["id"] for p in store.list_projects(kind="software_factory", status_not_in=("done", "later"))]
+    for u in open_:
+        store.set_project_budget(u, 1)
+    status = budget.month_status(store, store.budget_projects())
+    uids = [uid, min(u for u in open_ if u != uid and status[u]["spent_usd"] > 0)]
+    budgets = {u: round(max(status[u]["spent_usd"], 0.9) / 0.9, 2) for u in uids}
+    for u in open_:
+        store.set_project_budget(u, budgets.get(u))
+    budget.run_pass(store)
+    return budgets
+
+
+async def budgets_shown(cx, ids: dict) -> dict:
+    """The budgets the pages show: {page: {project: (spent, state)}}."""
+    home = (await cx.get("/api/home")).json()["budgets"]
+    rep = (await cx.get("/api/factory/report")).json()["sections"]["budget"]["rows"]
+    out = {"home": {r["project"]["id"]: (r["spent_usd"], r["state"]) for r in home},
+           "report": {r["project"]: (r["spent_usd"], r["state"]) for r in rep}, "project": {}}
+    for uid in sorted(out["home"]):
+        got = (await cx.get(f"/api/factory/projects/{uid}")).json()["budget"]
+        out["project"][uid] = (got["spent_usd"], got["state"])
+    return out
 
 
 def table_names() -> set:
@@ -473,7 +550,6 @@ async def read_cell(which: str, out_path: str) -> None:
     counter: contextvars.ContextVar = contextvars.ContextVar("round_trip_statements", default=None)
     waiting: contextvars.ContextVar = contextvars.ContextVar("waiting_statements", default=None)
     explained: contextvars.ContextVar = contextvars.ContextVar("explained_statements", default=None)
-    in_plan: contextvars.ContextVar = contextvars.ContextVar("plan_statements", default=None)
 
     def seen(conn, cursor, statement, parameters, context, executemany):
         got = counter.get()
@@ -481,8 +557,7 @@ async def read_cell(which: str, out_path: str) -> None:
             got.append(statement)
         e = explained.get()
         if e is not None:
-            p = in_plan.get()
-            (p if p is not None else e).append((statement, parameters))
+            e.append((statement, parameters))
         w = waiting.get()
         if w is not None:
             w.append((statement, repr(parameters)))
@@ -503,22 +578,6 @@ async def read_cell(which: str, out_path: str) -> None:
             if took is not None:
                 took.extend(spent)
     fh.project_waiting = counted_waiting
-
-    # the Claude plan's share by project on the Crew tab (TR-1857's read, which TR-1857 replaces): its
-    # statements are kept apart from the Crew page's own reads that ROWS checks
-    from tares import claude_usage
-    real_week = claude_usage.week_by_project
-
-    def plan_week(*a, **kw):
-        token = in_plan.set([]) if explained.get() is not None else None
-        try:
-            return real_week(*a, **kw)
-        finally:
-            if token is not None:
-                plan_seen.extend(in_plan.get())
-                in_plan.reset(token)
-    plan_seen: list = []
-    claude_usage.week_by_project = plan_week
 
     known = table_names()
     root = {"Authorization": f"Bearer {pt.TOKEN}"}
@@ -568,8 +627,23 @@ async def read_cell(which: str, out_path: str) -> None:
             # the crew's autonomy, which a station's launch spec needs (the seed sets none)
             r = await cx.put("/api/crew/settings", json={"autonomy": "L4-ship"})
             assert r.status_code == 200, r.text[:300]
+            budgets = await asyncio.to_thread(set_budgets, store, ids["p"])
+            result["budgets"] = {"set": budgets, "shown": await budgets_shown(cx, ids)}
+            from tares import report_words
+            written = asyncio.Event()     # a paragraph's write waits here while its route is counted
+
+            async def said(kind, facts, **kw):
+                await written.wait()
+                return report_words.TEMPLATES[kind](facts), "model"
+            report_words.figures_text = said
             for name, template, has in routes():
-                path = template.format(**ids)
+                method, _, path = template.format(**ids).rpartition(" ")
+                if name in WITH_MODEL:
+                    os.environ["ANTHROPIC_API_KEY"] = "not-a-" + "key"
+                    written.set()
+                    await cx.get("/api/factory/report" + ("?" + path.split("?")[1] if "?" in path else ""))
+                else:
+                    os.environ.pop("ANTHROPIC_API_KEY", None)
                 best = None
                 seen: set = set()
                 for attempt in range(3):
@@ -590,9 +664,14 @@ async def read_cell(which: str, out_path: str) -> None:
                     w_token = WAITING_SEEN.set(in_waiting)
                     loop_token = session_store.ON_LOOP_HERE.set(here)
                     token = counter.set(stmts)
+                    if name in WITH_MODEL:
+                        written.clear()
                     before = wire.counts()
                     try:
-                        resp = await cx.get(path)
+                        if name in WRITES:
+                            resp = await cx.put(path, json=WRITES[name](budgets, ids))
+                        else:
+                            resp = await cx.request(method or "GET", path)
                     finally:
                         counter.reset(token)
                         WAITING_SEEN.reset(w_token)
@@ -603,7 +682,12 @@ async def read_cell(which: str, out_path: str) -> None:
                     # pings are what reached Postgres beyond the statements the app ran
                     trips["ping"] = trips["ping"] + trips["statement"] - len(stmts)
                     trips["statement"] = len(stmts)
-                    bad = pt.answers_with_content(resp, has)
+                    written.set()
+                    if method == "POST":     # accepted, and answers with what the page shows meanwhile
+                        bad = None if resp.status_code == 202 and has(resp.json()) else \
+                            f"status {resp.status_code}: {resp.text[:200]}"
+                    else:
+                        bad = pt.answers_with_content(resp, has)
                     on_loop = sorted(set(here))
                     rec = {"path": path, "status": resp.status_code, "bad": bad, "on_loop": on_loop,
                            "statements": len(stmts),
@@ -615,6 +699,8 @@ async def read_cell(which: str, out_path: str) -> None:
                                        for t, n in rec["per_table"].items() if n > 1}
                     if name in SAME_ON_GROWN:
                         rec["shapes"] = [statement_shape(x) for x in stmts]
+                    if name in HEALTH and resp.status_code == 200:
+                        rec["health_lines"] = len(resp.json()["sections"]["health"]["rows"])
                     if name in WAITING:
                         uid = ids[WAITING[name]]
                         rec["waiting"] = {"statements": len(in_waiting),
@@ -624,7 +710,7 @@ async def read_cell(which: str, out_path: str) -> None:
                     seen.add((rec["round_trips"], rec["statements"]))
                     if best is None or (rec["round_trips"], rec["statements"]) < (best["round_trips"], best["statements"]):
                         best = rec
-                if name in ROWS:
+                if name in ROWS or name in EXPLAINED:
                     for _, clear in caches:
                         clear()
                     await quiet_wire()
@@ -633,7 +719,6 @@ async def read_cell(which: str, out_path: str) -> None:
                     with store.sessions_db.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as c:
                         c.exec_driver_sql("VACUUM session_stations")
                     stmts = []
-                    plan_seen.clear()
                     token = explained.set(stmts)
                     try:
                         await cx.get(path)
@@ -641,8 +726,11 @@ async def read_cell(which: str, out_path: str) -> None:
                         explained.reset(token)
                     with store.sessions_db.engine.connect() as c:
                         best["session_stations"] = pg_rows.table_reads(c, stmts, "session_stations")
-                        best["plan_session_stations"] = pg_rows.table_reads(c, list(plan_seen), "session_stations")
-                        if ROWS[name] == "stations":
+                        if name in EXPLAINED:
+                            best["reads"] = {t: pg_rows.table_reads(c, stmts, t)
+                                             for t in tables_of([x for x, _ in stmts], known)}
+                            best["read_statements"] = [" ".join(x.split()) for x, _ in stmts]
+                        if ROWS.get(name) == "stations":
                             best["station_names"] = c.exec_driver_sql(
                                 "SELECT count(DISTINCT station) FROM session_stations WHERE crew_id = %(c)s",
                                 {"c": ids["crew"]}).scalar()
@@ -707,6 +795,12 @@ def check(cells: dict) -> None:
         print(f"grown cell: {cells['grown']['rows']} (seeded in {cells['grown']['seed_seconds']} s)")
     ck("the factory cell has 21 projects handed over, 14 of them finished",
        base["rows"]["handovers"] == 21 and base["rows"]["handovers_finished"] == 14, str(base["rows"]))
+    for which, cell in cells.items():
+        made = cell["budgets"]
+        uids, shown = set(made["set"]), made["shown"]
+        ck(f"the {which} cell has two budgeted projects with spend, shown on Home, their pages and the report",
+           len(uids) == 2 and all(set(shown[page]) >= uids and all(shown[page][u][0] > 0 for u in uids)
+                                  for page in ("home", "report", "project")), str(made))
     names = [r[0] for r in routes()]
     ck("ROUTES names each route once", len(names) == len(set(names)))
     ck("BUDGET names only routes of ROUTES", set(BUDGET) <= set(names), str(sorted(set(BUDGET) - set(names))))
@@ -775,6 +869,24 @@ def check(cells: dict) -> None:
             got = set((cell["routes"].get(name) or {}).get("tables") or [])
             ck(f"[{which}] {name} names none of {', '.join(sorted(NOT_ON_CREW_TAB))}", got and not got & NOT_ON_CREW_TAB,
                sorted(got & NOT_ON_CREW_TAB))
+    print("\n  Home reads no Claude plan and no usage (TR-1857)")
+    for which, cell in cells.items():
+        got = set((cell["routes"].get("home") or {}).get("tables") or [])
+        ck(f"[{which}] home names none of {', '.join(sorted(NOT_ON_HOME))}", got and not got & NOT_ON_HOME,
+           sorted(got & NOT_ON_HOME))
+        per = (cell["routes"].get("home") or {}).get("per_table") or {}
+        for t in HOME_ONCE:
+            ck(f"[{which}] home reads {t} in one statement, the stations' roll-up", per.get(t, 0) <= 1, per.get(t))
+    print("\n  what the Crew tab and Home read, table by table (TR-1857; printed, EXPLAIN ANALYZE)")
+    for which, cell in cells.items():
+        for name in sorted(EXPLAINED):
+            r = cell["routes"].get(name) or {}
+            for t, got in sorted((r.get("reads") or {}).items()):
+                print(f"  [{which}] {name:<10} {t:<22} {got['statements']:>2} statements {got['rows']:>6} rows "
+                      f"{got['entries']:>6} index entries")
+            if which == "factory":
+                for x in r.get("read_statements") or []:
+                    print(f"      {name}: {x[:220]}")
     print("\n  the Crew page's reads of session_stations (TR-1856)")
     for which, cell in cells.items():
         for name, kind in ROWS.items():
@@ -785,10 +897,6 @@ def check(cells: dict) -> None:
                 continue
             print(f"  [{which}] {name:<14} {got['rows']:>5} rows {got['entries']:>5} index entries  "
                   + "; ".join(got["scans"]))
-            plan = r.get("plan_session_stations") or {}
-            if plan.get("statements"):
-                print(f"  [{which}] {name:<14} and the plan's share by project (TR-1857's read, not checked): "
-                      f"{plan['rows']} rows")
             if kind == "none":
                 ck(f"[{which}] {name} reads no row of session_stations", got["rows"] == 0 and got["entries"] == 0,
                    got["scans"])
@@ -802,6 +910,10 @@ def check(cells: dict) -> None:
         print("\n  statements on the event loop during the run (a route's or a background job's), by where:")
         for where, n in sorted(base["on_loop_anywhere"].items(), key=lambda x: -x[1]):
             print(f"    {n:>5}  {where}")
+    for name in sorted(WITH_MODEL):
+        r = base["routes"].get(name) or {}
+        ck(f"{name} reads one kept paragraph (TR-1675)", (r.get("per_table") or {}).get("report_texts") == 1,
+           str(r.get("per_table")))
     print("\n  the project page's waiting list (TR-1832)")
     for name, budget in WAITING_BUDGET.items():
         r = base["routes"].get(name) or {}
@@ -819,6 +931,15 @@ def check(cells: dict) -> None:
             ck(f"{name}: the waiting list runs as many statements on the grown cell",
                g["statements"] == w["statements"], f"{w['statements']} on the factory cell, {g['statements']} on the grown one")
     grown = cells.get("grown")
+    print("\n  the Report's health lines (TR-1676)")
+    for name, whole in HEALTH.items():
+        a = (base["routes"].get(name) or {}).get("health_lines")
+        b = ((grown or {}).get("routes", {}).get(name) or {}).get("health_lines")
+        print(f"  {name:<28} {a} lines on the factory cell, {b} on the grown one")
+        ck(f"{name} answers with health lines", bool(a), f"{a} lines")
+        if grown is not None and whole:
+            ck(f"{name} has health lines for more projects on the grown cell", bool(a) and bool(b) and b > a,
+               f"{a} lines on the factory cell, {b} on the grown one")
     if grown is None:
         return
     print("\n  growth: factory cell / grown cell (round trips)")

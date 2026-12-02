@@ -21,7 +21,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import claude_usage, factory_api, guardrails_api, guard, integrations_api, licence
+from . import factory_api, guardrails_api, guard, integrations_api, licence
 from . import read_sets as reads
 from . import loop as loop_mod
 from . import main_commits
@@ -433,8 +433,6 @@ def make_app() -> FastAPI:
     guardrails_api.register(app, deps)
     project_secrets.register(app, deps)   # TR-775
     app.include_router(home_routes.router(deps))
-    # what the Claude Code sessions spend: the plan's limits and tokens by project
-    claude_usage.register(app, deps)
 
     # ── the team seam (TR-914): the order every route registration follows ──
     # FastAPI answers with the first route that matches, so the order is the contract:

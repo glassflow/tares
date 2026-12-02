@@ -106,7 +106,7 @@ async def main():
             keys["adam-crew"] = {"Authorization": f"Bearer {r.json()['secret']}"}
             uid = (await cx.post("/api/projects", json={"name": "proj", "goal": "Build it",
                                                         "kind": "software_factory"})).json()["id"]
-            for title in ("Ashish's ticket", "Adam's ticket"):
+            for title in ("Ashish's ticket", "Adam's ticket", "Console ticket", "Remote ticket"):
                 r = await cx.post(f"/api/projects/{uid}/tickets", json={"title": title})
                 assert r.status_code < 300, r.text
 
@@ -157,6 +157,28 @@ async def main():
                 for t in t}
         ck("each ticket names the crew and the session of the builder that holds it",
            sorted(t["holder_session"] for t in held.values()) == ["a-b", "d-b"], held)
+        t1 = next(t["id"] for t in held.values() if t["holder_session"] == "a-b")
+        before = store.ticket_holder(t1)
+        async with mk() as cx:   # the console, with no crew and no machine of the orchestrator's
+            r = await cx.post(f"/api/projects/{uid}/tickets/T1/assign", json={"holder": "proj-build-m1"})
+        ck("a console reassign to the same builder keeps the crew and session the ticket names (review of TR-1856)",
+           r.status_code == 200 and store.ticket_holder(t1) == before and before[1] == "a-b", (r.text[:200], before))
+        adams_crew = next(c["id"] for c in store.list_crews() if c["machine"] == "adam-mbp")
+        ashish_crew = next(c["id"] for c in store.list_crews() if c["machine"] == "ashish-mbp")
+        tid = lambda ref: next(t["id"] for t in store.list_tickets(uid) if f"T{t['number']}" == ref)
+        async with mk(keys["ashish"]) as cx:   # Ashish, from the console, gives a ticket to Adam's builder
+            r = await cx.post(f"/api/projects/{uid}/tickets/T3/assign", json={"holder": "vault-build-m1"})
+        ck("a console assign to another person's builder files it under that builder's crew, never the caller's",
+           r.status_code == 200 and store.ticket_holder(tid("T3")) == (adams_crew, "d-v"), store.ticket_holder(tid("T3")))
+        hdr = {**keys["ashish"], "X-Tares-Station": "crew-orchestrator", "X-Tares-Role": "orchestrator",
+               "X-Tares-Crew": "crew"}
+        async with mk(hdr) as cx:   # Ashish's orchestrator on a cell elsewhere: its plugin sends no machine
+            r = await cx.post(f"/api/projects/{uid}/tickets/T4/assign", json={"holder": "proj-build-m1"})
+        ck("an orchestrator's assign with no machine finds the person's only crew of that name",
+           r.status_code == 200 and store.ticket_holder(tid("T4")) == (ashish_crew, "a-b"), store.ticket_holder(tid("T4")))
+        d = await get("ashish", "/api/crew/proj-build-m1", crew=adams_crew)
+        ck("a member's detail of Adam's builder lists Adam's ticket alone, not the same-named builder's of Ashish",
+           [t["title"] for t in d["tickets"]] == ["Adam's ticket"], d["tickets"])
 
         page = await get("ashish", "/api/factory/crew")
         ck("the page opens on the caller's crews", page["person"] == pid["ashish"] and page["mine"] is True
@@ -195,11 +217,11 @@ async def main():
            linked["person"] == pid["adam"] and linked["open_crew"] == theirs_id
            and [c["id"] for c in linked["crews"]] == [theirs_id], linked)
         plain = await get("bo", "/api/factory/crew")
-        ck("without the link Bo's page opens on his own crews, none yet, and none to open (TR-1859)",
-           plain["person"] == pid["bo"] and plain["crews"] == [] and plain["open_crew"] is None,
-           (plain["person"], plain["open_crew"]))
-        people = await get("bo", "/api/factory/crew/people", crew=theirs_id)
-        ck("the person dropdown chooses as the linked Crew tab does", people["person"] == pid["adam"], people["person"])
+        ck("without the link Bo's page opens on his own crews, none yet, none to open (TR-1859)", plain["person"] == pid["bo"]
+           and plain["crews"] == [] and plain["open_crew"] is None, (plain["person"], plain["open_crew"]))
+        ck("and the dropdown follows the link the same way",
+           (await get("bo", "/api/factory/crew/people", crew=theirs_id))["person"] == pid["adam"]
+           and (await get("bo", "/api/factory/crew/autonomy", crew=theirs_id))["person"] == pid["adam"])
         mine = await get("ashish", f"/api/factory/crew/{mine_id}")
         theirs = await get("ashish", f"/api/factory/crew/{theirs_id}")
         ck("Ashish's crew runs: its own orchestrator is working",
@@ -247,6 +269,17 @@ async def main():
            r.status_code == 200 and (store.session_state("d-v") or {}).get("state") == "ended"
            and "vault-build-m1" not in r.text, r.text[:300])
         every = await get("ashish", "/api/factory/crew", person="all")
+        async with mk(keys["ashish"]) as cx:   # Adam's crew has ended: a console reassign to the shared name
+            r = await cx.post(f"/api/projects/{uid}/tickets/T3/assign", json={"holder": "proj-build-m1"})
+        ck("a console reassign to a name an ended crew also ran goes to the crew still running (review)",
+           r.status_code == 200 and store.ticket_holder(tid("T3")) == (ashish_crew, "a-b"), store.ticket_holder(tid("T3")))
+        from sqlalchemy import text as sql_text
+        with store.sessions_db.begin() as c:   # as if it ended before the mark existed
+            c.execute(sql_text("UPDATE crews SET ended_at = NULL WHERE id = :c"), {"c": theirs_id})
+        async with mk(keys["adam"]) as cx:
+            r = await cx.post(f"/api/factory/crew/{theirs_id}/end")
+        ck("Mark crew as ended on a crew with nothing running but no mark gives it the mark, not 409",
+           r.status_code == 200 and r.json()["ended"] is True, r.text[:200])
         ck("his crew is ended at once, and goes after the running ones",
            [(c["person"]["name"], c["ended"]) for c in every["crews"]] == [("Ashish", False), ("Adam", True)],
            every["crews"])
@@ -261,8 +294,29 @@ async def main():
         ck("on Your crews each person sees their own, which a key that may write changes",
            [(au[w]["whose"], au[w]["person"], au[w]["can_change"]) for w in ("ashish", "adam", "bo")]
            == [("mine", pid["ashish"], True), ("mine", pid["adam"], True), ("mine", pid["bo"], False)]
-           and au["bo"]["read_only"] == "Your key can look but not change these."
-           and au["adam"]["team_line"] == "The team allows up to merge. Yours can be stricter, not looser.", au)
+           and au["bo"]["read_only"] == "Your key can look but not change these.", au)
+        # a fresh cell: the team set no autonomy, which is no limit (second review of TR-1859)
+        ck("the team set no autonomy: no team line, nothing locked",
+           au["adam"]["team_line"] is None and au["adam"]["locked"] == {"merge_on_its_own": None, "second_check_off": None}, au["adam"])
+        async with mk(keys["adam"]) as cx:
+            r = await cx.put("/api/crew/settings", json={"autonomy": "L4-ship"})
+        ck("so Adam's own may merge on its own", r.status_code == 200
+           and (await get("adam", "/api/factory/crew/autonomy"))["how_far"]["value"] == "L4-ship", r.text)
+        fresh = await get("ashish", "/api/factory/crew/autonomy", person="all")
+        ck("on All crews neither choice is picked while the team set none", fresh["how_far"]["value"] is None, fresh["how_far"])
+        async with mk(keys["ashish"]) as cx:
+            r = await cx.put("/api/crew/settings/team", json={"autonomy": "L3-review"})
+        team_now = await get("ashish", "/api/factory/crew/autonomy", person="all")
+        held = await get("adam", "/api/factory/crew/autonomy")
+        ck("picking You approve each merge there saves the ceiling, and Adam's own is then held to it, locked",
+           r.status_code == 200 and json.loads(store.get_setting("crew_settings"))["autonomy"] == "L3-review"
+           and team_now["how_far"]["value"] == "L3-review" and held["how_far"]["value"] == "L3-review"
+           and held["locked"]["merge_on_its_own"] == "The team requires you to approve each merge."
+           and held["team_line"] == "The team allows up to merge. Yours can be stricter, not looser.", (team_now["how_far"], held))
+        async with mk(keys["ashish"]) as cx:
+            r = await cx.put("/api/crew/settings/team", json={"clear": ["autonomy"]})
+        ck("and cleared again, it is no limit once more", r.status_code == 200
+           and (await get("adam", "/api/factory/crew/autonomy"))["locked"]["merge_on_its_own"] is None, r.text)
         async with mk(keys["adam"]) as cx:
             r = await cx.put("/api/crew/settings", json={"challenger": True, "builders_max": 2})
         ck("Adam saves his own, for all his crews", r.status_code == 200, r.text)
@@ -271,7 +325,7 @@ async def main():
            theirs_au["whose"] == "person" and theirs_au["title"] == "Adam's autonomy"
            and theirs_au["challenger"] is True and theirs_au["builders_max"] == 2
            and theirs_au["can_change"] is False and theirs_au["read_only"] == "Only Adam can change these."
-           and theirs_au["team_line"] == "The team allows up to merge. Theirs can be stricter, not looser.", theirs_au)
+           and theirs_au["team_line"] is None, theirs_au)
         ck("and Ashish's own are untouched", (await get("ashish", "/api/factory/crew/autonomy"))["challenger"] is False)
         team_ashish = await get("ashish", "/api/factory/crew/autonomy", person="all")
         team_adam = await get("adam", "/api/factory/crew/autonomy", person="all")
@@ -288,6 +342,30 @@ async def main():
         ck("Ashish, an admin, turns the team's second check on; then no person may turn theirs off",
            r.status_code == 200 and r2.status_code == 400 and "looser" in r2.text, (r.text, r2.text))
         ck("every crew is held to it", (await get("bo", "/api/factory/crew/autonomy"))["challenger"] is True)
+        held = await get("bo", "/api/factory/crew/autonomy")
+        ck("and the second check is locked on, with why, while merging on its own is not yet",
+           held["locked"] == {"merge_on_its_own": None, "second_check_off": "The team requires the second check."}, held["locked"])
+        async with mk(keys["ashish"]) as cx:
+            r = await cx.put("/api/crew/settings/team", json={"autonomy": "L3-review"})
+        held = await get("adam", "/api/factory/crew/autonomy")
+        ck("the team has each merge approved again: merging on its own is locked too",
+           r.status_code == 200 and held["locked"]["merge_on_its_own"] == "The team requires you to approve each merge.", held)
+        ck("the team's own view and another person's lock nothing: they are not the caller's own",
+           (await get("ashish", "/api/factory/crew/autonomy", person="all"))["locked"] == {"merge_on_its_own": None, "second_check_off": None}
+           and (await get("ashish", "/api/factory/crew/autonomy", person=pid["adam"]))["locked"]["second_check_off"] is None)
+        # the tab and the dropdown choose the person by one rule (review of TR-1859)
+        for asked in ("", "all", pid["adam"], pid["bo"], "nobody", "local"):
+            d = await get("ashish", "/api/factory/crew/people", person=asked)
+            a = await get("ashish", "/api/factory/crew/autonomy", person=asked)
+            ck(f"person={asked or '(none)'}: the Autonomy tab shows whom the dropdown shows", a["person"] == d["person"], (a["person"], d["person"]))
+        async with mk() as cx:
+            r_people, r_page = await cx.get("/api/factory/crew/people"), await cx.get("/api/factory/crew")
+            r = await cx.get("/api/factory/crew/autonomy")
+        ck("the cell's own credential on a cell with people is no person: the dropdown and the Crew tab open on All crews",
+           r_people.json()["person"] == "all" and r_page.json()["person"] == "all" and r_page.json()["mine"] is False,
+           (r_people.json()["person"], r_page.json()["person"]))
+        ck("the cell's own credential on a cell with people sees the team's ceiling, not 'Your autonomy'",
+           r.json()["whose"] == "team" and r.json()["title"] == "The team's ceiling" and r.json()["can_change"] is True, r.text)
 
         # the cell's own crew (the system credential's lines are filed under `local`), and a key that is
         # bound to nobody: on a cell of several people it is nobody, not `local` (review of TR-1856)
@@ -320,6 +398,39 @@ async def main():
         page = await get("ashish", "/api/factory/crew")
         people = await get("ashish", "/api/factory/crew/people")
         ck("and the dropdown counts both", people["people"][0]["crews"] == 2 and len(page["crews"]) == 2, people["people"])
+
+        # a person row whose name is empty (the console never writes one, an older cell may hold one)
+        from sqlalchemy import update
+        from tares.session_store.tables import people as people_table
+        with store.sessions_db.begin() as conn:
+            conn.execute(update(people_table).where(people_table.c.id == pid["adam"]).values(name=""))
+        nameless = await get("ashish", "/api/factory/crew/autonomy", person=pid["adam"])
+        ck("a person with no name has sentences of their own",
+           (nameless["title"], nameless["lead"], nameless["read_only"])
+           == ("Their autonomy", "These apply to all their crews.", "Only they can change these."), nameless)
+
+        # Adam's crew on a second machine: its orchestrator's newest session linked Proj (Ashish sees it), then
+        # Vault (he does not): it worked in a project he sees, so it stays, with nothing of Vault (review)
+        await push("adam", [st_line("e-o", "crew-orchestrator", "orchestrator", "adam-box", ago=15),
+                            say("e-o", "crew-orchestrator", "handing out work", 2), state("e-o", "working", 2)])
+        store.link_session(uid, "e-o", None)
+        store.link_session("uc_vault", "e-o", None)
+        box = next(c["id"] for c in store.list_crews() if c["machine"] == "adam-box")
+        boxed = await get("ashish", f"/api/factory/crew/{box}")
+        ck("an orchestrator whose newest session also worked in a private project stays listed, naming none of it",
+           boxed["talk_to"] is not None and boxed["summary"] != "Not started"
+           and "Vault" not in json.dumps(boxed) and "uc_vault" not in json.dumps(boxed), boxed)
+        mine_box = await get("adam", f"/api/factory/crew/{box}")
+        ck("its own person, on the project, sees it the same", mine_box["talk_to"] is not None, mine_box["summary"])
+
+        # Adam's builder's session also worked in Vault, which Bo is not on: his fold of it blanks the
+        # session, and still lists only that crew's station's tickets (review of TR-1856)
+        store.link_session(uid, "d-b", None)
+        store.link_session("uc_vault", "d-b", None)
+        fold = await get("bo", "/api/crew/proj-build-m1", crew=adams_crew)
+        ck("Bo's fold of Adam's builder has no session, and no ticket of Ashish's same-named builder",
+           fold.get("session") is None and "Ashish's ticket" not in json.dumps(fold["tickets"])
+           and [t["title"] for t in fold["tickets"]] == ["Adam's ticket"], (fold.get("session"), fold["tickets"]))
 
     print(f"{P} passed, {F} failed")
     return F

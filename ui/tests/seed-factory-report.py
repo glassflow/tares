@@ -23,6 +23,9 @@ For the Cost section (TR-1671): in the last two weeks $23.00 was spent and one r
 $17.00 of it 1 week ago. Three merged tickets have a cost ($10.00, $7.00 and $3.00 beside the reply
 with no price), the first two of them in the milestone accepted 1 week ago; $3.00 is tied to no
 ticket, $2.25 of it of no project.
+For the Budget section (TR-1684): project-a has a budget of $20.00 a month and project-b one of
+$3.00, project-c none; the pass keeps their spend by calendar month, so the month of 1 week ago
+holds project-a's $17.00 (85%) and the month of 2 weeks ago project-b's $3.75 (125%).
 For the Merges section (TR-1672): project-a is handed over at L4-ship. Its two reviewed merged
 tickets went through the merge queue 1 week ago (one at L3-review, approved by Ada, one at L4-ship),
 project-b's reviewed one 2 weeks ago, merged outside Tares, and one more of project-b has a merged
@@ -82,7 +85,7 @@ sys.path.insert(0, os.getcwd())
 sys.path.insert(0, os.path.join(os.getcwd(), "tests"))
 from session_helpers import seed_station, seed_usage  # noqa: E402
 from sqlalchemy import insert  # noqa: E402
-from tares import factory, merge_ledger, report  # noqa: E402
+from tares import budget, factory, merge_ledger, report  # noqa: E402
 from tares.pr_facts import UNREADABLE  # noqa: E402
 from tares.session_store.tables import main_commits, main_reads  # noqa: E402
 from tares.store import Store  # noqa: E402
@@ -314,6 +317,12 @@ store = Store(home)
 offer = next(o for o in offers if o["repo"] == REPO and o["kind"] == "missing test")
 store.decide_rule_proposal(offer["id"], "accepted", offer["text"], now)
 report.rebuild_all(store)
+# project-b's question of this month is marked as asked, so no desk item is added for the other
+# sections to count on a day when the month of 2 weeks ago is still this one
+store.set_project_budget_mark(b, f"{today:%Y-%m}", None)
+for uid, limit in ((a, 20.0), (b, 3.0)):
+    budget.set_budget(store, uid, limit)
+budget.run_pass(store)     # the months before this one
 store.close()
 
 ids["monday"] = monday.isoformat()
