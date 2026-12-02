@@ -474,16 +474,19 @@ def register(app, h: Deps):
         whose personal grants are listed or None, `editable`). `all` is the team's and the projects'
         grants, read only but for an admin; another person's view adds their personal grants, read
         only; the viewer's own (the default whenever they are a person, with a crew or not) adds
-        theirs, and they add and revoke as POST /api/grants and its revoke allow."""
+        theirs, and they add and revoke as POST /api/grants and its revoke allow. A key that may only
+        read (no write or admin scope) changes nothing anywhere: those routes refuse it."""
         me = viewer(request)
         asked = (person or "").strip()
+        scopes = getattr(request.state, "scopes", None)
+        writes = scopes is None or bool({"ingest", "admin"} & set(scopes))
         if asked == "all" or (not asked and not me):
-            return "all", None, h.is_admin(request)
+            return "all", None, writes and h.is_admin(request)
         if asked and asked not in (me, "local") and store._person_refs([asked]).get(asked):
             return asked, asked, False
         if me:
-            return me, me, True
-        return "all", None, h.is_admin(request)
+            return me, me, writes
+        return "all", None, writes and h.is_admin(request)
 
     def grant_line(g: dict, out: dict, names: dict, leads: dict, me_pid, admin: bool, editable: bool,
                    whose: str, questions: dict, now) -> dict:

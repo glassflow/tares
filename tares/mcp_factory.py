@@ -5,7 +5,6 @@ as tares/mcp_server.py, which imports this module at its end.
 from __future__ import annotations
 
 import json
-import re
 
 from .mcp_server import (LIST_CAP, TARESD, _caller, _clip, _cx, _default_project, _fingerprint, _fit,
                          _out, _person_in, _project_id, mcp, writable)

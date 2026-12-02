@@ -780,7 +780,28 @@ const until = async (fn, tries = 40) => {
         ck(`not an admin: ${address} opens the Crew page's Autonomy tab`, new URL(p.url()).pathname === "/crew"
            && new URL(p.url()).search === "?tab=autonomy" && (await p.getByTestId("settings-admin-only").count()) === 0, p.url());
       }
+      // What you allowed moved too (TR-1860): a key that may only read sees the grants and changes none of them
+      await p.goto(`${BASE}/settings?tab=allowed`, { waitUntil: "load" });
+      await p.getByTestId("crew-grants").waitFor();
+      await settle(p);
+      ck("not an admin: /settings?tab=allowed opens the Grants tab, the grants listed",
+         new URL(p.url()).pathname === "/crew" && (await p.getByTestId("grant").count()) >= 10, p.url());
+      ck("a read key: no Add a grant and no Revoke", (await p.getByTestId("grant-add").count()) === 0
+         && (await p.getByTestId("grant-revoke").count()) === 0, `${await p.getByTestId("grant-revoke").count()}`);
       await n.ctx.close();
+      // a read key of a person: their own view, and still nothing to change
+      const bound = (await api(TOKEN, "POST", "/api/keys", { name: "reader-kim", scopes: ["read"],
+                                                             person: { email: "kim-reader@example.com", name: "Kim Reader" } })).body;
+      const k = await newPage(1440, { token: bound.secret });
+      await k.page.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
+      await k.page.getByTestId("crew-grants").waitFor();
+      await settle(k.page);
+      ck("a person's read key: What you allowed, with no Add a grant and no Revoke",
+         (await text(k.page, "crew-grants-title")) === "What you allowed" && (await k.page.getByTestId("grant-add").count()) === 0
+         && (await k.page.getByTestId("grant-revoke").count()) === 0 && (await k.page.getByTestId("grant").count()) >= 10,
+         await text(k.page, "crew-grants-title"));
+      await checkWords(k.page, ck, "read key grants");
+      await k.ctx.close();
       const sm = await newPage(1440, { sampleFlag: true });
       await sm.page.goto(`${BASE}/settings?sample=busy&tab=crew`, { waitUntil: "load" });
       await sm.page.getByTestId("crew-autonomy").waitFor();

@@ -792,7 +792,7 @@ async function waitFor(url, tries = 100) {
     // 14b. the Grants tab a page at a time: a failed Show more says so and Retry reads it; the pages read stay
     // through a poll
     {
-      for (let i = 0; i < 55; i++) {
+      for (let i = 0; i < 59; i++) {
         await api("/api/grants", { method: "POST", body: JSON.stringify({ words: `Builders may run batch job ${i}`, scope: "all" }) });
       }
       const { ctx: c, page: p } = await newPage(1440);
@@ -800,7 +800,7 @@ async function waitFor(url, tries = 100) {
       await p.getByTestId("crew-grants").waitFor();
       await settle(p);
       const g = p.getByTestId("grant");
-      ck("a page of 50, with how many there are", (await g.count()) === 50 && /Showing the newest 50 of 56\./.test(await p.getByTestId("grants-more").innerText()),
+      ck("a page of 50, with how many there are", (await g.count()) === 50 && /Showing the newest 50 of 60\./.test(await p.getByTestId("grants-more").innerText()),
          `${await g.count()} ${await p.getByTestId("grants-more").innerText()}`);
       await p.route(/\/api\/factory\/crew\/grants\?.*before=/, (r) => r.fulfill({ status: 500, body: "{}" }));
       await p.getByTestId("grants-show-more").click();
@@ -810,14 +810,24 @@ async function waitFor(url, tries = 100) {
       await checkWords(p, ck, "grants show more failed");
       await p.unroute(/\/api\/factory\/crew\/grants\?.*before=/);
       await p.getByTestId("grants-more-failed").getByRole("button", { name: "Retry" }).click();
-      await p.waitForFunction(() => document.querySelectorAll("[data-testid=grant]").length === 56);
+      await p.waitForFunction(() => document.querySelectorAll("[data-testid=grant]").length === 60);
       ck("Retry reads the next page, and the banner goes", (await p.getByTestId("grants-more-failed").count()) === 0
          && (await p.getByTestId("grants-more").count()) === 0);
       const polled = p.waitForRequest((r) => new URL(r.url()).pathname === "/api/factory/crew/grants");
       await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));   // the page reads again, as a poll does
       await polled;
       await settle(p);
-      ck("a poll keeps the page read with Show more", (await g.count()) === 56, `${await g.count()}`);
+      ck("a poll keeps the page read with Show more", (await g.count()) === 60, `${await g.count()}`);
+      for (const w of ["Builders may run batch job 59", "Builders may run batch job 60"]) {
+        await api("/api/grants", { method: "POST", body: JSON.stringify({ words: w, scope: "all" }) });
+      }
+      const polled2 = p.waitForRequest((r) => new URL(r.url()).pathname === "/api/factory/crew/grants");
+      await p.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));   // a poll after 2 were added elsewhere
+      await polled2;
+      await p.waitForFunction(() => document.querySelectorAll("[data-testid=grant]").length === 62, null, { timeout: 10000 }).catch(() => undefined);
+      ck("2 added elsewhere: a poll shows all 62, the 2 new first and none lost or twice",
+         (await g.count()) === 62 && /batch job 60/.test(await g.first().innerText())
+         && new Set(await g.allInnerTexts()).size === 62, `${await g.count()}`);
       await c.close();
     }
 

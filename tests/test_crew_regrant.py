@@ -90,16 +90,39 @@ OLD = ("# Grants\n\nWhat the person allows a tares-factory crew to do in every p
        "@project What the person allows the crew in this project, on top of the grants for every project.\n@project \n"
        "@project " + B + "@project \n")
 NEW = A + "\n@project " + B + "@project \n"
-paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop"}})
+paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop", "sessionId": "abc"}})
 (paths.home / "stations").mkdir(exist_ok=True)
 paths.station_file("s", "grants").write_bytes(OLD.encode())   # LF, as launch writes it
 check("the same grants without the old heading and introduction are no change",
       not regrant.regranted(paths, Client(NEW), "s"))
-check("... the new fingerprint is kept, so the next round has nothing to compare",
+check("... and reading it writes nothing (crew status reads it too)",
+      state.stations_get("s", "grants", paths=paths) == str(grants_sum(OLD))
+      and paths.station_file("s", "grants").read_bytes() == OLD.encode())
+check("the watch's regrant step does not restart it", not regrant.regrant_due(paths, Client(NEW), "s"))
+check("... and keeps the new fingerprint, so the next round has nothing to compare",
       state.stations_get("s", "grants", paths=paths) == str(grants_sum(NEW)))
-check("... and so is the new text, which the guard hook reads",
+check("... and the new text, which the guard hook reads",
       paths.station_file("s", "grants").read_bytes() == NEW.encode())
+check("... under the station's lock, let go after", not paths.lock_dir("s").exists())
 check("... and the next round is no change either", not regrant.regranted(paths, Client(NEW), "s"))
+paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop", "sessionId": "abc"}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_bytes(OLD.encode())
+paths.lock_dir("s").mkdir(parents=True)
+(paths.lock_dir("s") / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")   # held by a live command
+check("a station another command holds is left for the next round",
+      not regrant.regrant_due(paths, Client(NEW), "s")
+      and state.stations_get("s", "grants", paths=paths) == str(grants_sum(OLD)))
+(paths.lock_dir("s") / "pid").unlink()
+paths.lock_dir("s").rmdir()
+NOTED = '- "may label pull requests" (2026-02-03) (added by Ann)\n- "deploy to staging" (2026-01-05) (added by Ann)\n'
+paths = crew({"s": {"grants": str(grants_sum(NOTED))}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_bytes(NOTED.encode())
+check("a grant kept with an old (added by X) note reads as the same grant",
+      not regrant.regranted(paths, Client(A + '- "deploy to staging" (2026-01-05)\n'), "s"))
+check("... and one whose words changed is a change",
+      regrant.regranted(paths, Client(A + '- "deploy to production" (2026-01-05)\n'), "s"))
 paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop"}})
 (paths.home / "stations").mkdir(exist_ok=True)
 paths.station_file("s", "grants").write_bytes(OLD.encode())   # LF, as launch writes it

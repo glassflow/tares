@@ -3361,7 +3361,7 @@ class FactoryStore:
                     before: tuple | None = None) -> tuple[list[dict], int]:
         """A page of the grants in effect and waiting (TR-1860), newest first (given_at, then id), and
         how many there are in all, in one statement: the team's, every project's but those in
-        `hidden`, and `person`'s personal ones (none when `person` is None). `before` is the
+        `hidden` and every deleted one, and `person`'s personal ones (none when `person` is None). `before` is the
         (given_at, number) of the last grant of the page before. A grant with no given_at sorts as
         given at GRANT_NO_DAY (the start of 1970), in the order and in the cursor alike, so the pages
         reach it too."""
@@ -3369,7 +3369,10 @@ class FactoryStore:
         num = cast(func.substr(t.c.id, 2), Integer)
         given = func.coalesce(t.c.given_at, literal(GRANT_NO_DAY, UTCDateTime))
         visible = or_(t.c.project.is_(None), t.c.project.not_in(sorted(hidden))) if hidden else true()
-        parts = [t.c.kind == "team", and_(t.c.kind == "project", visible)]
+        from .session_store.tables import projects as projects_t
+        # a project grant holds only while its project does: one of a deleted project is neither listed nor counted
+        alive = t.c.project.in_(select(projects_t.c.id))
+        parts = [t.c.kind == "team", and_(t.c.kind == "project", visible, alive)]
         if person:
             parts.append(and_(t.c.kind == "personal", t.c.holder_person_id == person, visible))
         cond = and_(t.c.state.in_(list(self.LIVE_GRANT_STATES)), or_(*parts))
