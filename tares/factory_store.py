@@ -2632,6 +2632,22 @@ class FactoryStore:
                 t.c.number.asc().nulls_last())).fetchall()
         return self._dk_people([self._dk_row(r) for r in rows])
 
+    def open_desk_asked_by(self, projects: list[str], asked_by: str, items: list[str]) -> list[dict]:
+        """The open desk items of `projects` that `asked_by` asked or whose id is in `items`: the
+        budget pass's own questions and the ones its projects' marks name (TR-1684). Cut in SQL on
+        the (state, project) index, so what comes back is a few rows however long the open desk is."""
+        if not projects:
+            return []
+        t = desk_table
+        keep = t.c.asked_by == asked_by
+        if items:
+            keep = or_(keep, t.c.id.in_(items))
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(t).where(
+                t.c.state == "open", t.c.project.in_(projects), keep).order_by(
+                t.c.created_at.asc().nulls_last(), t.c.number.asc().nulls_last())).fetchall()
+        return self._dk_people([self._dk_row(r) for r in rows])
+
     def report_desk(self, projects: list[str]) -> list[dict]:
         """The desk items of `projects` and of no project, in list_desk's order, each with only
         what the Report's pass uses (TR-1867). One statement."""
@@ -2670,11 +2686,14 @@ class FactoryStore:
                 t.c.number.asc().nulls_last())).fetchall()
         return self._dk_people([self._dk_row(r) for r in rows])
 
-    def close_desk_item(self, did: str, state: str, reason: str | None, at) -> None:
+    def close_desk_item(self, did: str, state: str, reason: str | None, at,
+                        only_open: bool = False) -> None:
+        """`only_open`: an item that is no longer open stays as it is, for a close that may meet an
+        answer given since the desk was read (budget.py)."""
         t = desk_table
+        cond = [t.c.id == did] + ([t.c.state == "open"] if only_open else [])
         with self._swrite, self.sessions_db.begin() as conn:
-            conn.execute(update(t).where(t.c.id == did).values(
-                state=state, reason=reason, closed_at=at))
+            conn.execute(update(t).where(*cond).values(state=state, reason=reason, closed_at=at))
 
     def add_decision(self, project: str | None, desk_item: str, question: str, words: str,
                      choice: str, standing: bool, scope: str, matched: bool, session: str | None,

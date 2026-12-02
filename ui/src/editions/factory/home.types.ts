@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { StartBlock } from "../StartChecklist.api";
+import type { ProjectBudget } from "./FactoryProject.api";
 
 // The body of GET /api/home on a factory cell (tares/factory_home.py). Every string is worded for
 // people and shown as it is.
@@ -259,8 +260,14 @@ export interface HomeData {
   onboarding?: HomeOnboarding;
   // Absent in older answers and in samples.
   joiner?: HomeJoiner;
+  /** The open projects at 80% of their monthly budget or more, those over first (tares/budget.py);
+   *  absent in older answers and in samples. */
+  budgets?: HomeBudget[];
   now: string;
 }
+
+/** A project's month against its budget, as Home warns of it. */
+export interface HomeBudget extends ProjectBudget { project: HomeRef }
 
 /** What the team's part of the home gives the page: the agree and decline buttons, and sending the
  *  answer to a question a project's spec asked. `act` says whether it took the action. */

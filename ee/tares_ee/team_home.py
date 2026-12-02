@@ -15,9 +15,10 @@ from __future__ import annotations
 from . import areas as areas_mod
 from . import grants as grants_mod
 from tares import factory as factory_mod, factory_home as fh, factory_waiting as fw
-from tares import factory_owners as owners_mod
+from tares import budget as budget_mod, factory_owners as owners_mod
 
 YOUR_CREW = {"crew": True, "name": "Your crew"}
+TARES = {"name": "Tares"}   # who a desk item Tares put there itself comes from (budget.py)
 
 
 class HomeRead:
@@ -208,7 +209,10 @@ def _desk_from(t: HomeRead, d: dict) -> dict | None:
     """Whom a desk item comes from, from its own columns (TR-1835): the person's own crew when
     the crew that asked is theirs, else the person whose crew asked (`crew_person_id`, written
     when it was asked); an item no crew is known for comes from the person who put it on the
-    desk, else from the person's crew. No read of the Crew page's roll-up."""
+    desk, else from the person's crew. No read of the Crew page's roll-up. Tares's own question
+    about a budget comes from Tares."""
+    if budget_mod.is_ours(d):
+        return TARES
     crew_person = d.get("crew_person_id")
     if crew_person:
         if crew_person == t.me["id"]:

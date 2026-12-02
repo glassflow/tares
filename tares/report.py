@@ -55,9 +55,11 @@ from typing import Callable
 
 from sqlalchemy import delete, select
 
+from . import budget as budget_mod
 from . import factory as factory_mod
 from . import merge_ledger
 from . import report_cost
+from . import report_health
 from .claude_usage_store import TICKET_ROLES
 from .envelope import now_utc
 from .session_store.tables import report_weeks
@@ -434,8 +436,7 @@ def _stuck(read: dict, at: datetime) -> dict:
     live = {p["id"]: p for p in read["projects"]}
     clean = {pid: cleaner(read["handovers"].get(pid)) for pid in live}
     resting = {pid for pid, p in live.items()
-               if p["status"] in ("done", "later")
-               or (read["handovers"].get(pid) or {}).get("finished")}
+               if report_health.rests(p, read["handovers"].get(pid))}
     questions: dict[str, list[dict]] = defaultdict(list)
     unfiled = []
     for d in read["desk"]:
@@ -609,8 +610,7 @@ def _costs(store, read: dict, weekly: dict[tuple[str, date], dict], at: datetime
                            "unpriced": len(no_price.get(ticket, ())),
                            "rounds": rounds.get(ticket, 0),
                            "hours": hours(first.get((ticket, "doing")), done)})
-    milestones = {m["id"]: m for rows in store.milestones_by_project(sorted(live)).values()
-                  for m in rows}
+    milestones = {m["id"]: m for rows in read["milestones"].values() for m in rows}
     accepted = []
     for mid, acceptance in store.milestone_acceptances(list(milestones)).items():
         if not acceptance["at"]:
@@ -717,17 +717,20 @@ def _write(store, rows: dict[tuple[str, date], dict], only: tuple[str, date] | N
 
 def rebuild_all(store) -> dict:
     """Work out every week of every project again, what is stuck now, the findings that recur,
-    the ticket costs and each ticket's repository. Returns {rows, changed, removed} of the weekly
-    rows."""
+    the ticket costs, each ticket's repository and each project's health line. Returns {rows,
+    changed, removed} of the weekly rows."""
     with _PASS:
         at = now_utc()
         read = _read(store)
+        # the ticket costs and the health lines both go by the milestones: read once for the two
+        read["milestones"] = store.milestones_by_project(sorted(p["id"] for p in read["projects"]))
         rows = _compute(store, read=read)
         out = _write(store, rows)
         for key, value in ((STUCK_SETTING, _stuck(read, at)),
                            (RECURRING_SETTING, _recurring(store, read, at)),
                            (COST_SETTING, _costs(store, read, rows, at)),
-                           (TICKET_REPOS_SETTING, _ticket_repos(read["tickets"]))):
+                           (TICKET_REPOS_SETTING, _ticket_repos(read["tickets"])),
+                           (report_health.SETTING, report_health.snapshot(read, rows, at))):
             store.set_setting(key, json.dumps(value, sort_keys=True, separators=(",", ":")))
         return out
 
@@ -1138,10 +1141,14 @@ def architecture(store, visible: dict[str, dict], ids: list[str], weeks: list[da
 # of as many weeks just before the range, in the same scope: f(rows, weeks, before). A builder
 # reads nothing else; page() itself adds what is not a week's figure: the last pass's "stuck now"
 # to the time section, its recurring findings to the review section and its ticket costs to the
-# cost section. Two sections have no builder here, because page() builds them whole: `merges` has
-# no weekly figure, and `architecture` also reads the decisions and weeks before the range.
+# cost section. Four sections have no builder here, because page() builds them whole: `health` is
+# the last pass's line per project, whatever the range (report_health), `budget` goes by calendar
+# month, `merges` has no weekly figure, and `architecture` also reads the decisions and weeks before
+# the range.
 COMPARED = {"delivered", "review"}
 SECTIONS: dict[str, Callable[..., dict] | None] = {
+    "health": None,
+
     "delivered": delivered,
 
     "time": time_spent,
@@ -1149,6 +1156,8 @@ SECTIONS: dict[str, Callable[..., dict] | None] = {
     "review": review,
 
     "cost": spend,
+
+    "budget": None,
 
     "merges": None,
 
@@ -1199,13 +1208,17 @@ def range_weeks(from_: str | None, to: str | None, today: date) -> list[date]:
 def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
          scope: str = "factory", from_: str | None = None, to: str | None = None,
          today: date | None = None, asks_me: Callable[[dict], bool] | None = None,
-         accepted_rules: Callable[[], set[tuple]] = set) -> dict:
+         accepted_rules: Callable[[], set[tuple]] = set,
+         paragraph: Callable[..., dict] | None = None) -> dict:
     """What GET /api/factory/report answers. `projects` are the ones the caller can read, and no
     other is ever named or counted. `mine` gives the ids that are the caller's own (None: nothing
     narrows them) and is asked for the "mine" scope only. `owners` (factory_owners.Owners) says
     who is here to lead a team. `asks_me` says whether the caller reads a desk question that
     belongs to no project (None: none). `accepted_rules` gives the (repo, kind) of each accepted
-    rule the caller sees (none by default), which marks the recurring findings.
+    rule the caller sees (none by default), which marks the recurring findings. `paragraph`
+    answers `sections["paragraph"]` for the newest week of the range that is over, from (scope,
+    ids, rest, rows, week, stuck over projects only) (report_week.subject); null with no such
+    week or nothing in the scope, and no such section without it.
 
     A team is the projects one person leads, named by that person's id; a cell of one person has
     none. The "" rows (cost no project claims) belong to the whole factory only."""
@@ -1257,8 +1270,17 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         {**p, "name": visible[p["project"]]["name"] if p["project"] else "No project"}
         for p in sections["cost"]["projects"]]
     sections["cost"]["by_ticket"] = _costs_now(store, visible, ids, weeks, rest)
+    sections["health"] = report_health.shown(store, factory_projects, ids)
+    # by calendar month: the months of the asked dates (of the weeks, when none is asked)
+    sections["budget"] = budget_mod.report_section(
+        store, visible, ids, _day(from_) if from_ else weeks[0],
+        min(_day(to), today) if to else today)
     sections["merges"] = merges(store, visible, ids, weeks)
     sections["architecture"] = architecture(store, visible, ids, weeks, read, finished)
+    if paragraph:
+        sections["paragraph"] = paragraph(
+            scope, ids, rest, read, finished, _stuck_now(store, visible, ids, None)
+        ) if finished >= weeks[0] and (ids or rest) else None
     return {
         "range": {"from": weeks[0].isoformat(),
                   "to": (weeks[-1] + timedelta(days=6)).isoformat(),
@@ -1291,9 +1313,11 @@ async def run(store, stop: asyncio.Event, every: float = EVERY, first: float = F
         except asyncio.TimeoutError:
             pass
         delay = every
-        try:
-            await asyncio.to_thread(refresh, store)
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            print(f"taresd: report pass failed ({type(e).__name__}: {e})", flush=True)
+        # the budgets go with the report's pass, each failing on its own (budget.py, TR-1684)
+        for name, step in (("report", refresh), ("budget", budget_mod.run_pass)):
+            try:
+                await asyncio.to_thread(step, store)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                print(f"taresd: {name} pass failed ({type(e).__name__}: {e})", flush=True)

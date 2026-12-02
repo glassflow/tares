@@ -317,7 +317,7 @@ async def main():
                           "counts", "moving", "moving_total", "tickets_href", "next", "milestones_now", "milestones_total",
                           "calls_open", "calls_first", "decisions_total", "decisions_first", "docs", "linked", "now",
                           "people_count", "can_join", "docs_total", "later", "can_later", "prs_total", "prs_recent", "waiting_others",
-                          "prs_counts", "repos"}, sorted(a))
+                          "prs_counts", "repos", "budget", "can_edit_budget"}, sorted(a))
             ck("the repos handed over, by name only", a["repos"] == [REPO], a["repos"])
             ck("pull requests counted by state", set(a["prs_counts"]) == {"open", "merged", "closed"}
                and sum(a["prs_counts"].values()) == a["prs_total"], a["prs_counts"])

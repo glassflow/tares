@@ -128,6 +128,23 @@ export interface ProjectPeople {
   people: ProjectPerson[];
 }
 
+/** "warning" from 80% of the budget, "over" from 100%. The cell decides it (tares/budget.py). */
+export type BudgetState = "ok" | "warning" | "over";
+
+/** One calendar month (UTC) against a project's monthly budget, in dollars at API list prices. */
+export interface ProjectBudget {
+  /** "2026-12" */
+  month: string;
+  budget_usd: number;
+  spent_usd: number;
+  left_usd: number;
+  state: BudgetState;
+  /** replies of the month with no price, which add nothing to the spend */
+  unpriced: number;
+  /** when the spend was read; null while nothing has been read for the month */
+  at: string | null;
+}
+
 export interface FactoryProjectData {
   id: string;
   name: string;
@@ -186,6 +203,10 @@ export interface FactoryProjectData {
   people_count?: number;
   /** A team project the caller is not on and may join (the Overview's Join button). */
   can_join?: boolean;
+  /** This month against the monthly budget; null with none. A sample leaves both out. */
+  budget?: ProjectBudget | null;
+  /** The caller may set the budget: an admin, or the project's lead. */
+  can_edit_budget?: boolean;
   now: string;
 }
 
@@ -199,6 +220,10 @@ export const setProjectLead = (id: string, personId: string) =>
 
 export const setProjectIcon = (id: string, icon: string | null) =>
   request<unknown>(`/api/projects/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ icon }) });
+
+/** Set the project's monthly budget in dollars, or clear it with null. */
+export const setProjectBudget = (id: string, budgetUsd: number | null) =>
+  request<unknown>(`/api/projects/${encodeURIComponent(id)}/budget`, { method: "PUT", body: JSON.stringify({ budget_usd: budgetUsd }) });
 
 export const addProjectMember = (id: string, personId: string) =>
   request<unknown>(`/api/projects/${encodeURIComponent(id)}/members`, { method: "POST", body: JSON.stringify({ person_id: personId }) });

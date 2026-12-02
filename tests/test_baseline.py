@@ -53,8 +53,8 @@ TABLES = [
 VERSION_TABLE = "session_store_version"
 # Every revision, oldest first. 0001_baseline is frozen since 2.0.0-rc.1 shipped; a schema change is a
 # new revision appended here (tests/test_revisions_frozen.py fails on an edit of a shipped one).
-REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_milestone_target", "0004_crew_holders", "0005_grants_rows",
-             "0006_standup_sends", "0007_plan_by_person"]
+REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_milestone_target", "0004_crew_holders",
+             "0005_grants_rows", "0006_standup_sends", "0007_project_budget", "0008_plan_by_person"]
 HEAD = REVISIONS[-1]
 
 # The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,
@@ -446,7 +446,7 @@ def grants_docs_postgres():
 
 
 def plan_by_person(sdb, where):
-    """A store at 0006_standup_sends with hourly totals and status line reports. 0007_plan_by_person labels
+    """A store at 0006_standup_sends with hourly totals and status line reports. 0008_plan_by_person labels
     each bucket with its session's crew and the project its replies count for, by the rule of
     `_replies_by_project`, and saves each person's newest report that carried the plan's limits (TR-1857)."""
     with sdb.begin() as conn:
@@ -481,7 +481,7 @@ def plan_by_person(sdb, where):
             c.execute(text("INSERT INTO session_meters (session, status, status_at, status_person) "
                            "VALUES (:s, :st, :at, :p)"), {"s": sid, "st": json.dumps(st), "at": at, "p": person})
     sdb.upgrade()
-    ck(f"{where}: 0007_plan_by_person brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [],
+    ck(f"{where}: 0008_plan_by_person brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [],
        differences(sdb))
     with sdb.engine.begin() as c:
         got = {(r[0], r[1]): (r[2], r[3]) for r in c.execute(text(

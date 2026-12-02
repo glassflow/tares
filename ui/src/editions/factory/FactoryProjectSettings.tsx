@@ -2,7 +2,8 @@ import * as React from "react";
 import { Link } from "react-router-dom";
 
 import { ApiError } from "../../api";
-import { Button, useToast } from "../../components/edition";
+import { Button, Input, useToast } from "../../components/edition";
+import { formatUSD } from "../../lib/number";
 import { cn } from "../../lib/utils";
 import { CloseProject, DeleteProject } from "./FactoryProject";
 import type { FactoryProjectData } from "./FactoryProject.api";
@@ -11,10 +12,15 @@ import { PageHead, ProjectShell, type ProjectActions } from "./ProjectShell";
 import { sampleClose } from "./projectSamples";
 
 // /projects/:id/settings (TR-1245): the project's icon, its plan, where its tickets live, the repos
-// handed over to the crew, keeping it for later, then Close (TR-1832) and Delete, last.
+// handed over to the crew, its monthly budget (TR-1684), keeping it for later, then Close (TR-1832)
+// and Delete, last.
 
 const NOT_SAVED = "That was not saved. Try again in a moment.";
+const NOT_REACHED = "Could not reach the cell. Try again in a moment.";
 const LINK = "text-foreground underline";
+/** "250", "99.50", "$1,250": dollars to the cent at most, commas only between thousands. */
+const AMOUNT = /^\$?\s*((\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?|\.\d{1,2})$/;
+const NOT_AN_AMOUNT = "Enter a number of dollars above 0, like 250 or 99.50.";
 
 function Part({ title, testid, children }: { title: string; testid: string; children: React.ReactNode }) {
   return (
@@ -51,6 +57,82 @@ function Icon({ d, act }: { d: FactoryProjectData; act: ProjectActions }) {
   );
 }
 
+/** The typed amount as a number of dollars above 0, or null when it is not one. An endless number
+ *  would reach the cell as null, which clears the budget, so it is refused here. */
+function amountOf(typed: string): number | null {
+  const text = typed.trim();
+  if (!AMOUNT.test(text)) return null;
+  const n = Number(text.replace(/[$,\s]/g, ""));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function Budget({ d, act }: { d: FactoryProjectData; act: ProjectActions }) {
+  const { toast } = useToast();
+  const now = d.budget?.budget_usd ?? null;
+  // what was just saved, shown at once and until the page's data has caught up with it
+  const [saved, setSaved] = React.useState<number | null | undefined>(undefined);
+  React.useEffect(() => setSaved(undefined), [now]);
+  const budget = saved === undefined ? now : saved;
+  // what is typed and not saved yet; null shows the budget as it is
+  const [typed, setTyped] = React.useState<string | null>(null);
+  const [error, setError] = React.useState("");
+  const [busy, setBusy] = React.useState<"save" | "remove" | null>(null);
+  const text = typed ?? (budget === null ? "" : formatUSD(budget).slice(1));
+
+  const send = async (next: number | null) => {
+    if (!act.budget) return;
+    setBusy(next === null ? "remove" : "save");
+    setError("");
+    try {
+      await act.budget(next);
+      setSaved(next);
+      setTyped(null);
+      toast(next === null ? "Budget removed." : "Budget saved.");
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : NOT_REACHED);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const save = (e: React.FormEvent) => {
+    e.preventDefault();
+    const next = amountOf(text);
+    if (next === null) setError(NOT_AN_AMOUNT);
+    else void send(next);
+  };
+
+  return (
+    <>
+      <p className="m-0">
+        A monthly budget in dollars, API-equivalent: what the replies would cost at API list prices, not what a
+        subscription charges. It counts by calendar month in UTC. From 80% a warning shows on Home and on the
+        project's Overview. Nothing stops at 100%.
+      </p>
+      {d.can_edit_budget && act.budget ? (
+        <form className="grid min-w-0 gap-2" noValidate onSubmit={save} data-testid="budget-form">
+          <div className="min-w-0 max-w-[320px]">
+            <Input label="Monthly budget in US dollars (API-equivalent)" inputMode="decimal" autoComplete="off"
+                   value={text} error={error || undefined} data-testid="budget-input"
+                   onChange={(e) => { setTyped(e.target.value); setError(""); }} />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" busy={busy === "save"} disabled={busy !== null} data-testid="budget-save">Save budget</Button>
+            {budget !== null && (
+              <Button variant="secondary" busy={busy === "remove"} disabled={busy !== null} onClick={() => void send(null)}
+                      data-testid="budget-remove">Remove budget</Button>
+            )}
+          </div>
+        </form>
+      ) : (
+        <>
+          <p className="m-0" data-testid="budget-now">{budget === null ? "No budget set." : `Budget: ${formatUSD(budget)} a month.`}</p>
+          <p className="m-0 text-muted-foreground" data-testid="budget-who">The project's lead or an admin can change it.</p>
+        </>
+      )}
+    </>
+  );
+}
+
 function Later({ d, act }: { d: FactoryProjectData; act: ProjectActions }) {
   const { toast } = useToast();
   const [busy, setBusy] = React.useState(false);
@@ -60,7 +142,7 @@ function Later({ d, act }: { d: FactoryProjectData; act: ProjectActions }) {
       await act.later(on);
       toast(on ? `${d.name} is kept for later. It is off your home until you start it.` : `${d.name} is started again. It is back on your home.`);
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : "Could not reach the cell. Try again in a moment.");
+      toast(err instanceof ApiError ? err.message : NOT_REACHED);
     } finally {
       setBusy(false);
     }
@@ -113,6 +195,9 @@ export default function FactoryProjectSettings() {
                   </ul>
                 )}
               </Part>
+              {d.can_edit_budget !== undefined && (
+                <Part title="Budget" testid="settings-budget"><Budget key={d.id} d={d} act={act} /></Part>
+              )}
               <Part title="Later" testid="settings-later"><Later d={d} act={act} /></Part>
             </div>
             <div className={cn("grid min-w-0 gap-5")}>

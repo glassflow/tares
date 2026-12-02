@@ -18,8 +18,8 @@
 
 A downgrade drops the table, the index and the two columns.
 
-Revision ID: 0007_plan_by_person
-Revises: 0006_standup_sends
+Revision ID: 0008_plan_by_person
+Revises: 0007_project_budget
 """
 import json
 from datetime import datetime, timezone
@@ -27,8 +27,8 @@ from datetime import datetime, timezone
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0007_plan_by_person"
-down_revision = "0006_standup_sends"
+revision = "0008_plan_by_person"
+down_revision = "0007_project_budget"
 branch_labels = None
 depends_on = None
 

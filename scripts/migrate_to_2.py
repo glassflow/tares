@@ -188,11 +188,11 @@ CHECKSUMS = (("projects", ("id",), "updated_at"), ("tickets", ("id",), "updated_
 
 def fill_plan_readings(out) -> int:
     """`plan_readings` from the copied `session_meters` and `claude_plan` setting, by the revision that
-    makes the table (0007_plan_by_person's `_fill_readings`), loaded from this checkout. Returns how many
+    makes the table (0008_plan_by_person's `_fill_readings`), loaded from this checkout. Returns how many
     people have a reading."""
     import importlib.util
-    path = MIGRATIONS / "versions" / "0007_plan_by_person.py"
-    spec = importlib.util.spec_from_file_location("tares_revision_0007", path)
+    path = MIGRATIONS / "versions" / "0008_plan_by_person.py"
+    spec = importlib.util.spec_from_file_location("tares_revision_0008", path)
     rev = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rev)
     with out.engine.begin() as conn:
@@ -1621,7 +1621,7 @@ class Copier:
             self.expected["session_rollup_state"] = self.out.count("session_rollup_state")
             say(f"  built session_usage_hourly for {n(k)} session(s): "
                 f"{n(self.expected['session_usage_hourly'])} rows")
-            # each person's Claude plan readings (TR-1857), as 0007_plan_by_person fills them on a 2.0
+            # each person's Claude plan readings (TR-1857), as 0008_plan_by_person fills them on a 2.0
             # store: the newest status line report with the limits of each person, and the /usage report
             # the cell kept, for the person who sent it
             k = fill_plan_readings(self.out)

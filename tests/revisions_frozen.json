@@ -5,5 +5,6 @@
  "0004_crew_holders.py": "e64da527c5dd4d148f91b895bf06ba52568143dfae8e54026edc60714b07f3c1",
  "0005_grants_rows.py": "8f6771efe4f442b41c7a37c5796bc711de5a8deb3c0ea5c158c6b1e3e17e251a",
  "0006_standup_sends.py": "ed65359020e1bb73aaf6e46e45ac19e85d8145005e625ca3b33b3dfa07ed4b93",
- "0007_plan_by_person.py": "0e6c98f0789012baea500dce674f58a33e1044c6ea0b5c51bd8af90656331ea7"
+ "0007_project_budget.py": "23568c57bfd3a1f85ca403ef0faeaff2cb5b9a65aaf63d6de428a59278f59b2e",
+ "0008_plan_by_person.py": "76787e4a2a78a29aa757e5a51c2913e2c405b5250fc35b04f8c3aa1f08ffbed3"
 }

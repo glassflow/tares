@@ -389,24 +389,43 @@ class ClaudeUsageStore:
                     found.c.session.in_(chunk))).scalars())
         return out
 
-    def _replies_by_project(self, rows=None):
+    def _replies_by_project(self, rows=None, among=None):
         """(the replies (`rows`: anything with a session and a stamped project, session_usage
         when None) joined to their station and the project their session worked in, the
         project each reply counts for, whether it is a crew station's). The one definition of
         which project a reply belongs to: the one it was stamped with, else the station's project,
         else, for a session that is no crew station, the (lowest) one it worked in, else none.
         A deleted private project keeps its links, for what they hide, and no new reply counts
-        for it through one."""
+        for it through one. `among` (project ids): the caller reads only what can count for one
+        of them, so only the links of the sessions that worked in one are looked up (all of such
+        a session's, so the lowest is the same)."""
         u, ss, ps = session_usage if rows is None else rows, session_stations, project_sessions
         deleted = sorted(self.deleted_private_projects())
-        worked = select(ps.c.session, func.min(ps.c.project).label("project")).where(
-            ps.c.project.not_in(deleted)).group_by(ps.c.session).subquery()
+        links = select(ps.c.session, func.min(ps.c.project).label("project")).where(
+            ps.c.project.not_in(deleted))
+        if among is not None:
+            theirs = ps.alias("theirs")
+            links = links.where(ps.c.session.in_(
+                select(theirs.c.session).where(theirs.c.project.in_(among))))
+        worked = links.group_by(ps.c.session).subquery()
         is_crew = ss.c.role.in_(CREW_ROLES)
         project = func.coalesce(u.c.project, ss.c.project,
                                 case((is_crew, None), else_=worked.c.project))
         replies = (u.outerjoin(ss, ss.c.session == u.c.session)
                    .outerjoin(worked, worked.c.session == u.c.session))
         return replies, project, is_crew
+
+    @staticmethod
+    def _may_count_for(rows, table, unstamped, projects) -> list:
+        """`rows` (a select of `table`'s replies or hourly totals) as the two selects that hold
+        between them every reply that can count for one of `projects`, and no reply twice: those
+        stamped with one, and those with no project (`unstamped`) of a session linked to one, as
+        its station's project or as one it worked in (`_replies_by_project`)."""
+        ss, ps = session_stations, project_sessions
+        linked = union(select(ss.c.session).where(ss.c.project.in_(projects)),
+                       select(ps.c.session).where(ps.c.project.in_(projects)))
+        return [rows.where(table.c.project.in_(projects)),
+                rows.where(unstamped, table.c.session.in_(linked))]
 
     def _replies_outside(self, projects):
         """(`_replies_by_project`'s join, the condition that keeps the replies that count for no
@@ -475,42 +494,73 @@ class ClaudeUsageStore:
                  "replies": int(x[3]), "cost_usd": float(x[4] or 0), "unpriced": int(x[5])}
                 for x in rows]
 
-    def usage_by_project(self, since=None) -> list[dict]:
-        """Replies since `since` (all when None) by the project they count for: the project the
-        reply was stamped with, else the station's project (a builder), else the project the
-        session worked in. The crew's own stations serve every project, so their unstamped replies
-        are the crew's (`kind` crew); anything else unclaimed is `other`."""
+    def usage_by_project(self, since=None, until=None, projects=None) -> list[dict]:
+        """Replies from `since` (all when None) up to, not at, `until` (no end when None) by the
+        project they count for: the project the reply was stamped with, else the station's project
+        (a builder), else the project the session worked in. The crew's own stations serve every
+        project, so their unstamped replies are the crew's (`kind` crew); anything else unclaimed
+        is `other`. With `projects` (ids) the answer is those projects' rows alone, the same as
+        without it, and only what can count for one of them is read (`_may_count_for`)."""
+        if projects is not None:
+            projects = sorted(set(projects))
+            if not projects:
+                return []
         u, h = session_usage, session_usage_hourly
         if hourly.ready(self):
-            # the kept hourly totals from the first whole hour of the window on, and the replies of
-            # the partial hour before it from the rows (TR-1632); one query, one snapshot
-            parts = []
+            # the kept hourly totals of the whole hours in the window, and the replies of a partial
+            # hour at either end from the rows (TR-1632); one query, one snapshot
             first = hourly.first_whole_hour(since) if since is not None else None
+            last = hourly.hour_of(until) if until is not None else None   # where whole hours end
             b = select(h.c.session, h.c.replies, h.c.input_tokens, h.c.output_tokens,
                        h.c.cache_write_tokens, h.c.cache_read_tokens, h.c.cost_usd, h.c.unpriced,
                        func.nullif(h.c.project, "").label("project"))
-            parts.append(b if first is None else b.where(h.c.hour >= first))
-            if since is not None and first > since:
-                parts.append(select(
+            if first is not None:
+                b = b.where(h.c.hour >= first)
+            if last is not None:
+                # a reply with no time is in no window that has an end
+                b = b.where(h.c.hour < last, h.c.hour > hourly.NO_TIME)
+            # "no project" is asked so that no index on `project` can answer it: it is most of
+            # the totals, and the linked sessions are what narrows them
+            parts = [b] if projects is None else self._may_count_for(
+                b, h, func.nullif(h.c.project, "").is_(None), projects)
+
+            def rows_between(frm, to):
+                q = select(
                     u.c.session, literal(1, BigInteger), u.c.input_tokens, u.c.output_tokens,
                     u.c.cache_write_tokens, u.c.cache_read_tokens, u.c.cost_usd,
-                    case((u.c.cost_usd.is_(None), 1), else_=0), u.c.project)
-                    .where(u.c.replied_at >= since, u.c.replied_at < first))
+                    case((u.c.cost_usd.is_(None), 1), else_=0), u.c.project
+                ).where(u.c.replied_at >= frm, u.c.replied_at < to)
+                return [q] if projects is None else self._may_count_for(
+                    q, u, u.c.project.is_(None), projects)
+            if since is not None and first > since:
+                parts += rows_between(since, first if until is None else min(first, until))
+            if until is not None and last < until:
+                parts += rows_between(last if first is None else max(last, first), until)
             src = (parts[0] if len(parts) == 1 else union_all(*parts)).subquery("src")
-            replies, project, is_crew = self._replies_by_project(src)
+            replies, project, is_crew = self._replies_by_project(src, projects)
             q = select(src.c.session, src.c.replies, src.c.input_tokens, src.c.output_tokens,
                        src.c.cache_write_tokens, src.c.cache_read_tokens, src.c.cost_usd,
                        src.c.unpriced, project.label("proj"),
                        is_crew.label("crew")).select_from(replies)
+            if projects is not None:
+                q = q.where(project.in_(projects))
             r = q.cte("r")
             n_replies, n_unpriced = func.sum(r.c.replies), func.sum(r.c.unpriced)
         else:
-            replies, project, is_crew = self._replies_by_project()
-            q = select(u.c.session, u.c.input_tokens, u.c.output_tokens, u.c.cache_write_tokens,
-                       u.c.cache_read_tokens, u.c.cost_usd, project.label("proj"),
-                       is_crew.label("crew")).select_from(replies)
-            if since is not None:
-                q = q.where(u.c.replied_at >= since)
+            window = ([] if since is None else [u.c.replied_at >= since]) + (
+                [] if until is None else [u.c.replied_at < until])
+            src = u
+            if projects is not None:
+                src = union_all(*self._may_count_for(
+                    select(u).where(*window), u, u.c.project.is_(None), projects)).subquery("src")
+                window = []
+            replies, project, is_crew = self._replies_by_project(src, projects)
+            q = select(src.c.session, src.c.input_tokens, src.c.output_tokens,
+                       src.c.cache_write_tokens, src.c.cache_read_tokens, src.c.cost_usd,
+                       project.label("proj"),
+                       is_crew.label("crew")).select_from(replies).where(*window)
+            if projects is not None:
+                q = q.where(project.in_(projects))
             r = q.cte("r")
             n_replies, n_unpriced = func.count(), func.count().filter(r.c.cost_usd.is_(None))
         kind = case((r.c.proj.is_not(None), "project"),

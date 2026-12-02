@@ -693,6 +693,7 @@
  },
  "home": {
   "areas": [],
+  "budgets": [],
   "crew": {
    "desk_open": 0,
    "heard": null,
@@ -835,8 +836,10 @@
   "messages": []
  },
  "project": {
+  "budget": null,
   "calls_first": null,
   "calls_open": 0,
+  "can_edit_budget": true,
   "can_edit_icon": true,
   "can_join": true,
   "can_later": false,

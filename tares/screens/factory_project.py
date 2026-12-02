@@ -7,7 +7,10 @@ that move now (`moving`: changes asked, in review, in progress, blocked, at most
 first not done, by its `done_at`) with its count line and how many milestones there are, how many
 crew answers wait and how many decisions there are (with the first of each), the project's
 documents, and where the tickets live. The full ticket list is the project's Tickets page, which
-`tickets_href` opens. The tickets are read once.
+`tickets_href` opens. The tickets are read once. `budget` is this month against the project's
+monthly budget (budget.kept_status's entry, from the spend the budget pass keeps; null with no
+budget) and `can_edit_budget` says whether the caller may change it
+(PUT /api/projects/{uid}/budget).
 
 Three tabs read their own (they are not in the Overview's answer): GET .../{uid}/people, People and
 access (TR-1843); GET .../{uid}/calls, Crew questions: the decisions and the crew answers with their
@@ -34,6 +37,7 @@ import re
 
 from fastapi import HTTPException, Request
 
+from .. import budget as budget_mod
 from .. import factory as factory_mod
 from .. import factory_api
 from .. import factory_github
@@ -619,6 +623,7 @@ def register(app, h: Deps):
         lead_id = p.get("lead_person_id")
         people_count = (1 if lead_id else 0) + sum(1 for x in added if x != lead_id)
         can_join, _ = join_flags(p, request, added)
+        me = h.current_person(request)
         # the Pull requests box and the sidebar count: the project's rows of the pull request table,
         # with the tickets the page read already (TR-1838)
         prs = pr_items(store.project_pull_requests(uid), tickets)
@@ -628,6 +633,14 @@ def register(app, h: Deps):
         return {"id": p["id"], "name": p["name"], "icon": p.get("icon"),
                 # changing the icon is an edit of the project (PUT /api/projects/{id}): admin
                 "can_edit_icon": h.is_admin(request),
+                # this month against the monthly budget, null with none (budget.py): the spend
+                # the budget pass keeps, no usage query
+                "budget": budget_mod.kept_status(store, [p], now).get(uid),
+                # setting it (PUT /api/projects/{id}/budget): an admin, or the project's lead with
+                # a key that writes
+                "can_edit_budget": h.is_admin(request) or bool(
+                    me and me["id"] == lead_id
+                    and "ingest" in (getattr(request.state, "scopes", None) or [])),
                 "goal": clean(p.get("goal")),
                 "stage": stage, "stage_label": STAGE_LABEL[stage],
                 "state": state, "state_label": STATE_LABEL[state],

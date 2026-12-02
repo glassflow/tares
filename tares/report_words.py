@@ -1,12 +1,14 @@
 """Short report texts written from figures (TR-1645): the summary under an accepted milestone, and
-later the weekly paragraph (TR-1675).
+the weekly paragraph at the top of the Report (TR-1675).
 
 A caller computes a dict of figures (nested dicts and lists). `figures_text` asks the cell's default
 model to write from those figures only, and shows what it wrote only when `numbers_ok` finds every
 number of it in the figures. With no model, or a text that fails the check, fixed template sentences
 say the same figures.
 
-A new kind of report adds one line to PROMPTS and one function to TEMPLATES.
+A new kind of report adds one line to PROMPTS and one function to TEMPLATES. A kind that needs
+its text in one shape, or refuses more than an unbacked number, adds that to SHAPES and CHECKS.
+`backing` is the same check with, for each number, the keys of the figures it stands for.
 
 What the number check reads (the same reading for the text and for the strings of the figures):
 - money ($12.50, 12 dollars, 12 USD), percents (46%, 46 percent), durations (1.3 h, 90 s,
@@ -53,6 +55,24 @@ PROMPTS: dict[str, str] = {
         "exactly as the facts give it; do not add up, count or convert numbers yourself. Do not "
         "use words of praise or judgement (such as great, smooth, significant, successfully, "
         "quickly) that the facts do not show."),
+    "week": (
+        "You write one short paragraph about the last finished week of work, for a manager. Use "
+        "only the facts in the JSON. Never invent work, numbers, names or reasons. Write at most "
+        "six sentences of plain words in one paragraph: no headings, no bullets, no markdown, no "
+        "emoji, no em dashes, no dates and no week numbers. Say in turn what was delivered, how "
+        "fast it was, the review quality, the cost, what is stuck, and the biggest change against "
+        "the week before, which is the figure that changed_most_against_week_before names (say "
+        "nothing about a biggest change when the facts name none). A key with week_before is the "
+        "week before. What is stuck is the tickets in a stage now and the blocking project "
+        "questions open now: these are as of the time of writing, not the end of the week, so "
+        "say so and name them as tickets in a stage and blocking project questions. Write every "
+        "number in digits exactly as the facts give it, never as a word, and write a time in the "
+        "words the facts give for it. Do not add up, count, compare as a new "
+        "number or convert anything. In each sentence name what a number measures next to it. "
+        "Call money API-equivalent cost, and write at least before an amount when the facts say "
+        "so. Leave out a figure the facts do not have, or say it is not known. Do not use words "
+        "of praise or judgement (such as great, smooth, significant, successfully, quickly) or "
+        "adjectives that the figures do not support."),
 }
 
 
@@ -122,7 +142,66 @@ def _milestone_template(f: dict) -> str:
     return "\n".join([first, second, third])
 
 
-TEMPLATES: dict[str, Callable[[dict], str]] = {"milestone": _milestone_template}
+def _week_pair(f: dict, now: str, before: str, said: Callable[[Any], str],
+               name: str) -> str:
+    """"<name> was X, from Y the week before", with what is not known said in words."""
+    a, b = f.get(now), f.get(before)
+    if a is None:
+        was = "" if b is None else f"; it was {said(b)} the week before"
+        return f"{name} is not known for this week{was}"
+    return f"{name} was {said(a)}" + ("" if b is None else f", from {said(b)} the week before")
+
+
+def _week_template(f: dict) -> str:
+    """Six sentences: delivered, speed, quality, cost, stuck, the biggest change."""
+    n, before = f.get("merged_tickets"), f.get("merged_tickets_week_before")
+    if n is None:
+        delivered = "The number of merged tickets is not known."
+    else:
+        was = "" if before is None else f", from {before:,} in the week before"
+        delivered = f"{_count(n, 'ticket')} {'was' if n == 1 else 'were'} merged{was}."
+
+    speed = _week_pair(f, "start_to_merge_median", "start_to_merge_median_week_before", str,
+                       "The median time from start to merge") + "."
+
+    first = _week_pair(f, "first_round_pass_pct", "first_round_pass_week_before_pct",
+                       lambda v: f"{v:,}%", "First-round review pass")
+    rounds = _week_pair(f, "review_rounds_per_ticket", "review_rounds_per_ticket_week_before",
+                        lambda v: f"{v:,}", "the number of review rounds per ticket")
+    quality = f"{first}; {rounds}."
+
+    def money(key: str) -> Callable[[Any], str]:
+        def said(v: Any) -> str:
+            least = f.get(key)
+            amount = f"{v:.2f}" if v >= 1 else f"{v:.4f}" if v else "0"   # as the page prints it
+            return f"{least} ${amount}" if least else f"${amount}"
+        return said
+
+    now_money, before_money = money("api_equivalent_cost_is"), money("api_equivalent_cost_week_before_is")
+    a, b = f.get("api_equivalent_cost_usd"), f.get("api_equivalent_cost_week_before_usd")
+    if a is None:
+        cost = "API-equivalent cost is not known for this week."
+    else:
+        was = "" if b is None else f", from {before_money(b)} the week before"
+        cost = f"API-equivalent cost was {now_money(a)}{was}."
+
+    tickets, questions = f.get("tickets_in_a_stage_now"), f.get("blocking_project_questions_open_now")
+    if tickets is None or questions is None:
+        stuck = "What is stuck is not worked out yet."
+    else:
+        stuck = (f"Stuck now, as of the last pass: {_count(tickets, 'ticket')} "
+                 f"{'was' if tickets == 1 else 'were'} in a stage and "
+                 f"{_count(questions, 'blocking project question')} "
+                 f"{'was' if questions == 1 else 'were'} open.")
+
+    most = f.get("changed_most_against_week_before")
+    change = (f"The biggest change against the week before: {most}." if most
+              else "There is no biggest change against the week before to name.")
+    return " ".join([delivered, speed, quality, cost, stuck, change])
+
+
+TEMPLATES: dict[str, Callable[[dict], str]] = {"milestone": _milestone_template,
+                                               "week": _week_template}
 
 
 # ── reading numbers ──────────────────────────────────────────────────────────
@@ -133,6 +212,8 @@ class Mention(NamedTuple):
     written: str
     parts: tuple       # a duration's ((amount, seconds per unit, decimals), ...)
     beside: tuple      # (the word before, the word after), "" where there is none worth comparing
+    start: int = 0     # where `written` stands in the text as read (number words turned into digits)
+    end: int = 0
 
 
 _NUM = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
@@ -249,30 +330,35 @@ def _unit(written: str) -> str:
     return u[0]   # s(econd), m(inute), h(our), d(ay), w(eek)
 
 
-def _durations(written: str) -> list[tuple[list, str]]:
-    """The durations in one matched run: parts join while each unit is smaller than the one before."""
-    out: list[tuple[list, str]] = []
+def _durations(written: str) -> list[tuple[list, str, int, int]]:
+    """The durations in one matched run: parts join while each unit is smaller than the one before.
+    Each with its text and where that starts and ends in the run."""
+    out: list[tuple[list, str, int, int]] = []
     start = end = 0
     parts: list = []
     for m in _PART_RE.finditer(written):
         value, places = _decimal(m.group("n"))
         per = _SECONDS[_unit(m.group("u"))]
         if parts and per >= parts[-1][1]:
-            out.append((parts, written[start:end]))
+            out.append((parts, written[start:end], start, end))
             parts = []
         if not parts:
             start = m.start()
         parts.append((value, per, places))
         end = m.end()
     if parts:
-        out.append((parts, written[start:end]))
+        out.append((parts, written[start:end], start, end))
     return out
 
 
 def mentions(text: str) -> list[Mention]:
     """Every number and name with digits in a text, in order."""
-    text = _digits(str(text))
-    found: list[tuple[str, Any, int, str, tuple, int, int]] = []
+    return _mentions(_digits(str(text)))
+
+
+def _mentions(text: str) -> list[Mention]:
+    """`mentions` of a text whose number words are digits already."""
+    found: list[tuple[str, Any, int, str, tuple, int, int, int, int]] = []
     words: list[tuple[int, int, str]] = []
 
     def signed(at: int, value: Decimal) -> Decimal:
@@ -280,8 +366,9 @@ def mentions(text: str) -> list[Mention]:
             return -value
         return value
 
-    def add(kind, value, places, written, start, end, parts=()):
-        found.append((kind, value, places, written, parts, start, end))
+    def add(kind, value, places, written, start, end, parts=(), own=None):
+        # `start` and `end` bound the words around it; `own` is where `written` itself stands
+        found.append((kind, value, places, written, parts, start, end, *(own or (start, end))))
 
     for m in _TOKEN.finditer(text):
         kind, got, start, end = m.lastgroup, m.group(m.lastgroup), m.start(), m.end()
@@ -290,9 +377,10 @@ def mentions(text: str) -> list[Mention]:
             add({"money2": "money", "grouped": "number"}.get(kind, kind), signed(start, value),
                 places, m.group(0), start, end)
         elif kind == "duration":
-            for parts, written in _durations(got):
+            for parts, written, first, last in _durations(got):
                 total = sum(v * per for v, per, _ in parts)
-                add("duration", signed(start, total), parts[-1][2], written, start, end, tuple(parts))
+                add("duration", signed(start, total), parts[-1][2], written, start, end, tuple(parts),
+                    (start + first, start + last))
         elif kind in ("stamp", "hash"):
             add("name", got.lower(), 0, got, start, end)
         else:
@@ -318,14 +406,14 @@ def mentions(text: str) -> list[Mention]:
                         start + n.start(), start + n.end())
 
     out = []
-    for i, (kind, value, places, written, parts, start, end) in enumerate(found):
+    for i, (kind, value, places, written, parts, start, end, first, last) in enumerate(found):
         # the words between this number and its neighbours: one number's words are not another's
         low = found[i - 1][6] if i else 0
         high = found[i + 1][5] if i + 1 < len(found) else len(text)
         before = next((_word(w) for s, e, w in reversed(words)
                        if low <= s and e <= start and _word(w)), "")
         after = next((_word(w) for s, e, w in words if s >= end and e <= high and _word(w)), "")
-        out.append(Mention(kind, value, places, written, parts, (before, after)))
+        out.append(Mention(kind, value, places, written, parts, (before, after), first, last))
     return out
 
 
@@ -343,10 +431,10 @@ def _figure_kind(key: str, value: Decimal) -> tuple[str, Decimal]:
     return "number", value
 
 
-def _read_figures(figures: Any) -> tuple[list[tuple[str, Decimal]], list[str]]:
-    """(every numeric figure with its kind, every string) of a nested dict or list. A key with a
-    digit in it is a string too."""
-    numbers: list[tuple[str, Decimal]] = []
+def _read_figures(figures: Any) -> tuple[list[tuple[str, str, Decimal]], list[str]]:
+    """(every numeric figure as its key, kind and value, every string) of a nested dict or list. A
+    key with a digit in it is a string too."""
+    numbers: list[tuple[str, str, Decimal]] = []
     strings: list[str] = []
 
     def walk(v: Any, key: str) -> None:
@@ -361,7 +449,7 @@ def _read_figures(figures: Any) -> tuple[list[tuple[str, Decimal]], list[str]]:
         elif isinstance(v, str):
             strings.append(v)
         elif isinstance(v, (int, float, Decimal)) and not isinstance(v, bool) and math.isfinite(v):
-            numbers.append(_figure_kind(key, Decimal(str(v))))
+            numbers.append((key, *_figure_kind(key, Decimal(str(v)))))
 
     walk(figures, "")
     return numbers, strings
@@ -400,22 +488,37 @@ def _counted(m: Mention, kind: str, figure: Decimal) -> bool:
     return whole and (seconds / last).to_integral_value(ROUND_DOWN) * last == written
 
 
-def unbacked(text: str, figures: Any) -> list[str]:
-    """The numbers of a text that the figures do not back, as written. Empty means all are."""
+class Backed(NamedTuple):
+    mention: Mention
+    ok: bool           # the figures back it
+    keys: tuple        # the keys of the numeric figures it stands for, in the figures' order
+
+
+def backing(text: str, figures: Any) -> tuple[str, list[Backed]]:
+    """The text as read (numbers written as words turned into digits) and, for each number and name
+    with digits in it, whether the figures back it and which numeric figures equal it. A mention's
+    `start` and `end` are offsets into the returned text."""
     numbers, strings = _read_figures(figures)
     quoted = [m for s in strings for m in mentions(s)]
     names = {m.value for m in quoted if m.kind == "name"}
-    said = " \n ".join(strings).lower()
-    bad: list[str] = []
-    for m in mentions(text):
+    read = _digits(str(text))
+    found: list[Backed] = []
+    for m in _mentions(read):
         if m.kind == "name":
-            ok = m.value in names
-        else:
-            ok = any(q.kind == m.kind and q.value == m.value
-                     and any(a and a == b for a, b in zip(m.beside, q.beside)) for q in quoted)
-            ok = ok or any(_counted(m, kind, figure) for kind, figure in numbers)
-        if not ok:
-            bad.append(m.written)
+            found.append(Backed(m, m.value in names, ()))
+            continue
+        keys = tuple(key for key, kind, figure in numbers if _counted(m, kind, figure))
+        ok = bool(keys) or any(q.kind == m.kind and q.value == m.value
+                               and any(a and a == b for a, b in zip(m.beside, q.beside))
+                               for q in quoted)
+        found.append(Backed(m, ok, keys))
+    return read, found
+
+
+def unbacked(text: str, figures: Any) -> list[str]:
+    """The numbers of a text that the figures do not back, as written. Empty means all are."""
+    bad = [b.mention.written for b in backing(text, figures)[1] if not b.ok]
+    said = " \n ".join(_read_figures(figures)[1]).lower()
     # "a dozen", "half": amounts with no digits to check
     bad += [w.group(0) for w in _VAGUE.finditer(str(text))
             if not re.search(rf"(?<![a-z]){re.escape(w.group(0).lower())}(?![a-z])", said)]
@@ -425,6 +528,28 @@ def unbacked(text: str, figures: Any) -> list[str]:
 def numbers_ok(text: str, figures: Any) -> bool:
     """Every number in the text is one of the figures' numbers, rounded as the page rounds."""
     return not unbacked(text, figures)
+
+
+# ── what one kind asks on top ────────────────────────────────────────────────
+def _one_paragraph(text: str) -> str:
+    """One line, numbers in digits: the page shows this text and links each number of it."""
+    return " ".join(_digits(text).split())
+
+
+def _week_problem(text: str, figures: dict) -> str:
+    """Why a weekly paragraph the number check passed is still not shown, "" when nothing is wrong."""
+    read, found = backing(text, figures)
+    money = "$" in read or any(b.mention.kind == "money" for b in found)
+    if money and "api-equivalent" not in read.lower():
+        return "money that is not called API-equivalent cost"
+    linked = {i for b in found if b.keys for i in range(b.mention.start, b.mention.end)}
+    if any(c.isdigit() and i not in linked for i, c in enumerate(read)):
+        return "a number that is no figure of the page"
+    return ""
+
+
+SHAPES: dict[str, Callable[[str], str]] = {"week": _one_paragraph}
+CHECKS: dict[str, Callable[[str, dict], str]] = {"week": _week_problem}
 
 
 # ── writing ──────────────────────────────────────────────────────────────────
@@ -472,6 +597,8 @@ async def figures_text(prompt_kind: str, figures: dict, *, store, record_usage=N
             log.exception("%s summary: could not record the model usage", prompt_kind)
 
     text = _tidy(reply.text)
+    if prompt_kind in SHAPES:
+        text = SHAPES[prompt_kind](text)
     if not text or reply.stop_reason in ("max_tokens", "length"):
         log.warning("%s summary: the model answer was empty or cut off, using the template", prompt_kind)
         return template(figures), TEMPLATE
@@ -482,5 +609,9 @@ async def figures_text(prompt_kind: str, figures: dict, *, store, record_usage=N
     if bad:
         log.warning("%s summary: numbers not in the figures (%s), using the template", prompt_kind,
                     ", ".join(bad[:5]))
+        return template(figures), REJECTED
+    problem = CHECKS[prompt_kind](text, figures) if prompt_kind in CHECKS else ""
+    if problem:
+        log.warning("%s summary: %s, using the template", prompt_kind, problem)
         return template(figures), REJECTED
     return text, MODEL

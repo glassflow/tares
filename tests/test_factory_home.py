@@ -231,7 +231,7 @@ async def main():
                and h["crew"]["members"] == [] and "plan" not in h, h)
             ck("every key of the shape", set(h) == {"edition", "headline", "waiting_for_you", "waiting_total",
                "project_count", "finished_count", "later_count", "crew", "plan_command", "start", "onboarding",
-               "joiner", "now"}, sorted(h))
+               "joiner", "now", "budgets"}, sorted(h))
 
             h = await get_home(cx)
             ck("a claude_code source with nothing reported yet shows no crew member", h["crew"]["members"] == [], h["crew"])

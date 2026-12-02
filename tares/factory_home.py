@@ -1,8 +1,8 @@
 """GET /api/home on a factory cell (TR-729): the frame of the factory home in one call.
 
-A headline, the things that wait for the person, the open projects, the crew and the connected
-tools, all worded for people: every string is shown as it is, so durations are in
-plain words ("6 days", never "9007 min") and tests/test_factory_home.py checks the body against
+A headline, the things that wait for the person, the open projects (and in `budgets` those at 80%
+of their monthly budget or more), the crew and the connected tools, all worded for people: every
+string is shown as it is, so durations are in plain words ("6 days", never "9007 min") and tests/test_factory_home.py checks the body against
 tares/words.py.
 
 The helpers below are shared by the screens that show part of this (`ctx.fx` is the crew readers
@@ -16,6 +16,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+from . import budget as budget_mod
 from . import factory as factory_mod
 from . import factory_owners as owners_mod
 from . import status_words
@@ -585,6 +586,8 @@ def home(store, fx, now, credential_key: str = "open", request=None, hidden=None
     body = {"edition": "factory",
             "headline": _headline(crew, open_ps, len(projects) - len(open_ps), working, waiting, silent),
             "waiting_for_you": waiting, "waiting_total": len(waiting), "project_count": len(open_ps),
+            # the open projects at 80% of their monthly budget or more (budget.py, TR-1684)
+            "budgets": budget_mod.home_rows(store, now, hidden),
             "finished_count": len(projects) - len(open_ps) - later_count, "later_count": later_count,
             "crew": crew,
             # how a project is planned with the crew: the home's empty Projects list shows it
