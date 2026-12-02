@@ -26,6 +26,7 @@ test_codex_record
 test_codex_reviews
 test_codex_round_marks
 test_codex_usage
+test_commit_as
 test_core_single_person
 test_crew_adopt
 test_crew_capabilities
@@ -243,6 +244,7 @@ test_release_changelog
 test_remove_person
 test_report_api
 test_report_demo_seed
+test_report_reads_same
 test_report_weeks
 test_report_words
 test_restart_cost

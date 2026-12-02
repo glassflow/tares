@@ -75,6 +75,11 @@ def _api(cred: dict) -> str:
     return (cred.get("api_url") or API_DEFAULT).rstrip("/")
 
 
+def on_github_com(cred: dict) -> bool:
+    """Whether a credential is for github.com: another host's token must never travel there."""
+    return (cred.get("api_url") or "").strip().rstrip("/").lower() in ("", API_DEFAULT)
+
+
 def _headers(token: str | None = None, bearer: str | None = None) -> dict:
     h = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
     if token or bearer:

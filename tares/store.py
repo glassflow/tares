@@ -1225,6 +1225,31 @@ class Store(FactoryStore, ClaudeUsageStore):
         by = self._rows("tickets", reads.ids(projects)).by("project")
         return {p: [self._ticket_row(r) for r in by.get(p, [])] for p in projects}
 
+    def report_tickets(self, projects: list[str]) -> dict[str, list[dict]]:
+        """{project: its tickets in the list's order}, each with only what the Report's pass uses
+        (TR-1867): id, identifier, number, title, stage, status, milestone and pr. One statement."""
+        t = tickets_table.c
+        out: dict[str, list[dict]] = {p: [] for p in projects}
+        q = (select(t.id, t.project, t.identifier, t.number, t.title, t.stage, t.status,
+                    t.milestone, t.pr)
+             .where(t.project.in_(sorted(out))).order_by(*self._ticket_order()))
+        with self.sessions_db.read() as conn:
+            for r in conn.execute(q):
+                out[r.project].append(dict(r._mapping))
+        return out
+
+    def merge_tickets(self, projects: list[str], tickets: list[str]) -> dict[str, dict]:
+        """{id: ticket} for those of the ids in `tickets` that sit in one of `projects`, each with
+        only what a merge row of the Report prints (TR-1867): id, identifier, number, title and pr.
+        One statement, none when no ticket is asked for."""
+        if not projects or not tickets:
+            return {}
+        t = tickets_table.c
+        q = (select(t.id, t.identifier, t.number, t.title, t.pr)
+             .where(t.id.in_(tickets), t.project.in_(projects)))
+        with self.sessions_db.read() as conn:
+            return {r.id: dict(r._mapping) for r in conn.execute(q)}
+
     def open_tickets_of(self, person_id: str | None, projects: list[str], led: list[str],
                         led_private: list[str]) -> list[tuple[dict, dict]]:
         """The open tickets of `projects` that may be person `person_id`'s, in one statement of

@@ -115,7 +115,8 @@ try:
     call(f"/api/projects/{px}/tickets/T2/stage", {"stage": "doing"})
     call(f"/api/projects/{px}/tickets/T3/assign", {"holder": "project-x-build-m2"}, headers=orch)
     call(f"/api/projects/{px}/tickets/T3/stage", {"stage": "doing"})
-    call(f"/api/projects/{px}/tickets/T3/stage", {"stage": "review"})
+    call(f"/api/projects/{px}/tickets/T3/stage", {"stage": "review",
+                                                   "pr": "https://github.com/example-org/docs-site/pull/41"})
     ingest([
         st_line("o1", "crew-orchestrator", "orchestrator"), state("o1", "working", 12), context("o1", 82), reply("o1", "o-1", 30),
         st_line("r1", "crew-reviewer", "reviewer"), state("r1", "idle", 70), context("r1", 41),

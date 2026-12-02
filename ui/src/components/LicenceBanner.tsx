@@ -17,7 +17,7 @@ export default function LicenceBanner() {
     ? `The enterprise licence ended on ${licenceDate(state.expires)}. Everything keeps working; adding people is paused until it is renewed.`
     : `This cell has ${state.used} people and the licence covers ${state.seats}. Adding people is paused.`;
   return (
-    <Banner tone="warn" data-testid="licence-banner" className="mb-4 border-x-0 border-t-0"
+    <Banner tone="warn" data-testid="licence-banner" data-print="hide" className="mb-4 border-x-0 border-t-0"
             action={<Link to={to} className="text-foreground! underline! decoration-border! underline-offset-[3px]" data-testid="licence-banner-link">Open the licence</Link>}>
       {words}
     </Banner>

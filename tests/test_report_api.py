@@ -467,7 +467,8 @@ async def scopes():
             report.rebuild_all(s)
             raw = ["all_stage_changes", "all_reviews", "all_review_findings", "usage_by_week",
                    "list_desk", "milestones_by_project", "milestone_acceptances", "tickets_by_project",
-                   "get_ticket", "repo_findings", "all_holder_changes", "ticket_replies"]
+                   "get_ticket", "repo_findings", "all_holder_changes", "ticket_replies",
+                   "report_tickets", "report_desk", "findings_since"]
             touched = []
 
             def trap(name):
@@ -931,6 +932,22 @@ async def stuck_rows():
         ck("the pull request row names the merge ask it took in; the batch is its own row (TR-1832)",
            took_in == {"prs_to_review": [merge_ask]}
            and any(i["id"] == f"question:{batch}" for i in shown), (took_in, [i["id"] for i in shown]))
+
+
+async def stuck_pass_kinds():
+    """The pass reads the desk through report_desk: an unfiled permission request keeps its command,
+    so the stored snapshot files it as `permission`, not `question` (TR-1867, the reviewer's F7)."""
+    async with cell() as (s, root, bare):
+        print("== the pass files an unfiled permission request as a permission ==")
+        now = datetime.now(timezone.utc)
+        plain = ask(s, None, "Which region?", now)
+        permission = ask(s, None, "May the crew read the build log?", now, command="gh run view 12")
+        report.rebuild_all(s)
+        r = await get(root)
+        rows = r.json()["sections"]["time"]["stuck"]["questions"]["rows"]
+        kinds = {q["label"]: q["kind"] for q in rows if not q["project"]}
+        ck("an unfiled permission is saved as permission and an unfiled question as question",
+           kinds == {permission: "permission", plain: "question"}, kinds)
 
 
 _NUMBERS = itertools.count(1)
@@ -1681,6 +1698,7 @@ def main():
     asyncio.run(time_section())
     asyncio.run(stuck())
     asyncio.run(stuck_rows())
+    asyncio.run(stuck_pass_kinds())
     asyncio.run(review_section())
     asyncio.run(recurring_rows())
     asyncio.run(cost_section())

@@ -243,9 +243,16 @@ person's) or the cell's own token, answers `{token, expires_at, kind, login, nam
 - A key that no credential following the repository may serve gets `403 repo_not_allowed`.
 - `login`, `name` and `email` say who to commit as: the App's bot, or the token's user. A field the
   cell cannot tell is null.
+- A person who set **Commit as** to themselves on the factory Setup screen gets their own GitHub user
+  token and identity instead (`kind` `user`), through a Tares Cloud connection that follows the
+  repository. It needs Tares Cloud, which sets `TARES_GITHUB_USER_LINK_URL`. A person's own key only:
+  the cell's own token always gets the bot or a stored token, as above.
 - Refusals: `404 no_credential` (no github.com credential), `403 repo_not_allowed` (the repository or
   the key does not qualify), `409 app_permissions_missing` (approve the permissions for the App on
-  GitHub), `400` (a `repo` that is not `owner/name`), `502` (GitHub or the token service failed).
+  GitHub), `409 user_not_linked` with a `link_url` (Commit as is you, and no token of yours can be
+  asked: no linked account, no email, or no Tares Cloud connection that follows the repository),
+  `400` (a `repo` that is not `owner/name`), `502` (GitHub or the token service failed). No other
+  token is handed out in place of yours.
 - With auth off, only a program that calls the cell by `localhost` or an IP address is answered:
   a request from a browser, or to any other host name, is refused.
 
