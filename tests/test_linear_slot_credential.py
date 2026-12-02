@@ -5,7 +5,8 @@ the live API. A key pasted in the tickets slot's form is saved there and is the 
 status move send; nothing reads a cell-level connection. A Tares Cloud sign-in is handed to the slot
 by the control plane; the slot's Disconnect on the cell leaves no Linear token behind, a renewal
 for it afterwards is refused with 410 (so the control plane drops its record), and the control
-plane's own disconnect clears the slot.
+plane's own disconnect clears the slot and moves the projects that picked it to the default. A sign-in
+that lands while a key save waits on Linear never leaves the slot with both.
 
 Run: .venv/bin/python tests/test_linear_slot_credential.py
 """
@@ -37,7 +38,9 @@ def ck(label, cond, detail=""):
 
 
 SLOT_KEY = "lin_api_pasted_in_the_slot"
+SLOW_KEY = "lin_api_checked_slowly"       # Linear answers for it only once GATE opens
 CLOUD_TOKEN = "cloud-access-slot"
+GATE: dict = {}                           # {"arrived": Event, "open": Event} while a key check is held
 SEEN: list[tuple[str, str]] = []          # (credential, first word of the query)
 STATES = [{"id": "s-todo", "name": "Todo", "type": "unstarted", "position": 0},
           {"id": "s-prog", "name": "In Progress", "type": "started", "position": 1},
@@ -54,7 +57,7 @@ def handler(request: httpx.Request) -> httpx.Response:
     body = json.loads(request.content)
     q = body["query"]
     SEEN.append((auth, "mutation" if q.lstrip().startswith("mutation") else "query"))
-    if auth not in (SLOT_KEY, f"Bearer {CLOUD_TOKEN}"):
+    if auth not in (SLOT_KEY, SLOW_KEY, f"Bearer {CLOUD_TOKEN}"):
         return httpx.Response(401, json={"errors": [{"message": "Authentication required"}]})
     if "viewer" in q:
         return httpx.Response(200, json={"data": {"viewer": {
@@ -75,7 +78,23 @@ def handler(request: httpx.Request) -> httpx.Response:
     return httpx.Response(400, json={"errors": [{"message": "unexpected query: " + q[:60]}]})
 
 
-linear._transport = httpx.MockTransport(handler)
+async def slow_handler(request: httpx.Request) -> httpx.Response:
+    """The key SLOW_KEY waits at Linear until the test opens GATE: a save held there while
+    something else writes the slot."""
+    if request.headers.get("authorization") == SLOW_KEY and GATE:
+        GATE["arrived"].set()
+        await GATE["open"].wait()
+    return handler(request)
+
+
+linear._transport = httpx.MockTransport(slow_handler)
+
+
+def credentials(store) -> list[str]:
+    """What credential the slot's Linear row holds: "key", "cloud", both or neither."""
+    s = store.stored_settings("tickets", "linear") or {}
+    return ([k for k in ("key",) if str(s.get("api_key") or "").strip()]
+            + [k for k in ("cloud",) if isinstance(s.get("cloud"), dict)])
 
 
 async def main():
@@ -133,6 +152,9 @@ async def main():
         SEEN.clear()
         await b.sync("p1")
         ck("the sync sends the sign-in's token", SEEN and all(a == f"Bearer {CLOUD_TOKEN}" for a, _ in SEEN), SEEN)
+        r = await cx.post("/api/projects/p1/integrations/tickets/test", json={"name": "linear", "settings": {}})
+        ck("a project's Test connection tries the slot's sign-in", r.status_code == 200 and r.json()["ok"]
+           and "Ada" in r.json()["message"], r.text)
         r = await cx.delete("/api/factory/integrations/tickets/connections/linear")
         ck("removed on the cell", r.status_code == 200 and linear.get_connection(store) is None, r.text)
         r = await cx.put(CLOUD, json={"token": "renewed", "expires_at": 4102444800,
@@ -144,11 +166,34 @@ async def main():
         r = await cx.put(CLOUD, json={"token": CLOUD_TOKEN, "expires_at": 4102444800, "sign_in": True,
                                       "account": {"name": "Ada", "org": "Acme"}})
         ck("signed in again", r.json()["connected"], r.text)
+        store.create_project("p2", "Payroll")
+        r1 = await cx.put("/api/projects/p1/integrations/tickets", json={"name": "linear", "settings": {}})
+        r2 = await cx.put("/api/projects/p2/integrations/tickets", json={"name": "tares", "settings": {}})
+        ck("one project picks Linear, another Tares", r1.status_code == 200 and r2.status_code == 200, r1.text + r2.text)
+        ck("a disconnect not done yet on Tares Cloud changes nothing on the cell",
+           store.get_project_choice("p1", "tickets")["name"] == "linear" and credentials(store) == ["cloud"])
         r = await cx.delete(CLOUD)
         ck("its disconnect leaves no token and no connection", r.status_code == 200
            and linear.get_connection(store) is None and store.get_connection("tickets", "linear") is None, r.text)
+        ck("the project that picked Linear follows the default now", store.get_project_choice("p1", "tickets") is None,
+           store.get_project_choice("p1", "tickets"))
+        ck("and the one that picked Tares keeps its pick", (store.get_project_choice("p2", "tickets") or {}).get("name") == "tares",
+           store.get_project_choice("p2", "tickets"))
         r = await cx.delete(CLOUD)
         ck("and is safe to repeat", r.status_code == 200 and r.json()["connected"] is False, r.text)
+
+        print("== a save with no key and no sign-in names only what the cell offers ==")
+        r = await cx.put("/api/factory/integrations/tickets", json={"name": "linear", "settings": {}})
+        ck("an open source cell asks for a key, and no Connect with Linear it has no button for",
+           r.status_code == 422 and r.json()["detail"] == "paste a Linear API key", r.text)
+        os.environ["TARES_WORKSPACE_API_URL"] = "https://workspaces.example.test"
+        os.environ["TARES_LINEAR_CONNECT_URL"] = "https://connect.example.test/linear"
+        try:
+            r = await cx.put("/api/factory/integrations/tickets", json={"name": "linear", "settings": {}})
+        finally:
+            del os.environ["TARES_WORKSPACE_API_URL"], os.environ["TARES_LINEAR_CONNECT_URL"]
+        ck("a Tares Cloud cell also says Connect with Linear",
+           r.status_code == 422 and r.json()["detail"] == "paste a Linear API key, or connect with Linear", r.text)
 
         print("== a first sign-in on a slot nothing was chosen for becomes the default ==")
         from tares.session_store.tables import integration_choices
@@ -158,6 +203,30 @@ async def main():
                                       "account": {"name": "Ada", "org": "Acme"}})
         ck("Linear is the default, as the connect form said", store.get_choice("tickets")["name"] == "linear",
            store.get_choice("tickets"))
+
+        print("== a sign-in that lands while a key save waits on Linear ==")
+        await cx.delete(CLOUD)
+        ck("the slot starts with no credential", credentials(store) == [], credentials(store))
+        GATE.update(arrived=asyncio.Event(), open=asyncio.Event())
+        save = asyncio.create_task(cx.put("/api/factory/integrations/tickets",
+                                          json={"name": "linear", "settings": {"api_key": SLOW_KEY}}))
+        await asyncio.wait_for(GATE["arrived"].wait(), 30)
+        r = await cx.put(CLOUD, json={"token": CLOUD_TOKEN, "expires_at": 4102444800, "sign_in": True,
+                                      "account": {"name": "Ada", "org": "Acme"}})
+        ck("the sign-in lands meanwhile", r.status_code == 200 and credentials(store) == ["cloud"], r.text)
+        GATE["open"].set()
+        r = await asyncio.wait_for(save, 30)
+        GATE.clear()
+        ck("the key save then goes through", r.status_code == 200, r.text)
+        ck("and the slot holds exactly one credential, the key", credentials(store) == ["key"], credentials(store))
+        ck("which every call sends", linear.get_connection(store)["token"] == SLOW_KEY)
+
+        print("== a save with the key left blank does not ask Linear again ==")
+        store.patch_connection("tickets", "linear", {"account": None})
+        SEEN.clear()
+        r = await cx.put("/api/factory/integrations/tickets", json={"name": "linear", "settings": {"api_key": ""}})
+        ck("the saved key, left blank, is kept", r.status_code == 200 and linear.get_connection(store)["token"] == SLOW_KEY, r.text)
+        ck("without a call to Linear, even with who it is not known", SEEN == [], SEEN)
         await cx.aclose()
 
 

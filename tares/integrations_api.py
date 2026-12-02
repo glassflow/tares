@@ -291,8 +291,8 @@ def register(app, h: Deps):
         no_station(request)
         h.require_admin(request)
         slot_of(slot)
-        licence.current(store)
-        cls, name, merged, stored, schema = checked(slot, body, None)
+        await asyncio.to_thread(licence.current, store)
+        cls, name, merged, stored, schema = await asyncio.to_thread(checked, slot, body, None)
         required_ok(refuse, schema, merged)
         make_default = body.get("default")
         if make_default is not None and not isinstance(make_default, bool):
@@ -342,9 +342,11 @@ def register(app, h: Deps):
     def put_linear_cloud(request: Request, body: dict = Body(...)):
         """From the control plane: {token, expires_at, account, scopes, sign_in: true} after a
         sign-in with the GlassFlow Linear app, the same without sign_in after a renewal, or
-        {error, account} when Linear refused to renew it. A sign-in connects Linear on the slot
-        (not as the default: the person saves it on the Tickets step); a renewal for a slot that
-        no longer holds a sign-in is 410, and the control plane then disconnects its record."""
+        {error, account} when Linear refused to renew it. A sign-in connects Linear on the slot,
+        replacing a saved key. It becomes the default only when nothing was chosen for the slot
+        yet (a first sign-in, as the connect form says); otherwise the default stays as it is. A
+        renewal for a slot that no longer holds a sign-in is 410, and the control plane then
+        disconnects its record."""
         no_station(request)
         h.require_admin(request)
         body = body if isinstance(body, dict) else {}
@@ -364,8 +366,9 @@ def register(app, h: Deps):
     @app.delete("/api/factory/integrations/tickets/linear/cloud")
     def delete_linear_cloud(request: Request):
         """From the control plane: it disconnected this workspace and revoked the token at Linear.
-        The sign-in goes from the slot, and the connection with it unless it is the default or a
-        project uses it."""
+        The sign-in goes from the slot. The projects that picked Linear move to the default, and
+        the connection goes too unless it is the default. Done here, once the disconnect is done,
+        so a disconnect cancelled on Tares Cloud changes nothing on the cell."""
         no_station(request)
         h.require_admin(request)
         _linear.clear_cloud_connection(store)
@@ -388,9 +391,10 @@ def register(app, h: Deps):
             except ValueError as e:
                 refuse(422, f"{f.name}: {e}")
         try:
-            # a test at the factory with no key posted tries the saved credential (Linear: the
-            # slot's sign-in); a project's test, and every other integration, test bare
-            bare = uid is not None or not hasattr(cls, "kept_settings")
+            # a test with no key posted tries the slot's saved credential (Linear: its Tares
+            # Cloud sign-in), at the factory and for a project alike, since the credential is the
+            # slot's; every other integration tests bare
+            bare = not hasattr(cls, "kept_settings")
             ok, message = await asyncio.wait_for(
                 (cls() if bare else cls(store)).check_connection(merged), TEST_SECONDS)
         except asyncio.TimeoutError:

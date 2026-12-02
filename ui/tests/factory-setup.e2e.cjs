@@ -689,11 +689,18 @@ async function waitFor(url, tries = 100) {
          && new URL(again.searchParams.get("return") || "", BASE).searchParams.get("step") === "tickets", again.href);
       await shot(page, "app-readonly-1440.png");
       await checkWords(page, ck, "app read-only");
+      const before = writes.length;
+      const since = () => writes.slice(before);
+      await lin.getByTestId("action-remove").click();
+      await page.getByTestId("confirm-no").click();
+      ck("a disconnect kept at the question changes nothing", since().length === 0 && (await page.getByTestId("connected-linear").count()) === 1, JSON.stringify(since()));
       await lin.getByTestId("action-remove").click();
       await page.getByTestId("confirm-yes").click();
       await page.waitForURL((u) => u.hostname === "connect.example.test");
       ck("Disconnect goes to Tares Cloud, which revokes it and clears it here",
-         new URL(sent).searchParams.get("action") === "disconnect" && writes.filter((w) => w.method === "DELETE").length === 0, sent);
+         new URL(sent).searchParams.get("action") === "disconnect", sent);
+      ck("and leaves the project that picks it alone: the cell moves it once Tares Cloud has disconnected it, so a disconnect cancelled there changes nothing",
+         since().length === 0, JSON.stringify(since()));
       await ctx.close();
     }
 

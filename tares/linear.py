@@ -203,8 +203,9 @@ def set_cloud_connection(store, body: dict, by: str = "tares-cloud") -> dict:
 
 def clear_cloud_connection(store) -> bool:
     """The control plane disconnected this workspace and revoked the token: the sign-in goes from
-    the slot. A slot left with no credential is removed too, unless it is the default or a project
-    uses it (it then shows as not connected). True when there was a sign-in."""
+    the slot. A slot left with no credential moves the projects that picked it to the default and
+    is removed too, unless it is the default (it then shows as not connected). True when there was
+    a sign-in."""
     had: dict = {}
 
     def build(stored: dict) -> dict | None:
@@ -215,6 +216,8 @@ def clear_cloud_connection(store) -> bool:
 
     store.patch_connection(SLOT, NAME, build)
     if had and not str(_settings(store).get("api_key") or "").strip():
+        # the disconnect is done: the projects that picked it follow the default from here
+        store.clear_project_picks_of(SLOT, NAME)
         try:
             store.delete_connection(SLOT, NAME)
         except ValueError:

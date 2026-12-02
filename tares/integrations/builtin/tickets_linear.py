@@ -18,8 +18,7 @@ waits that out for every call here (see MAX_WAIT and RATE_RETRIES in tares/linea
 
 The credential is the slot's own (TR-1878): a key saved in its form, or the Tares Cloud sign-in the
 control plane hands to it (tares/linear.py). The integration needs the cell's store:
-`TicketsLinear(store)`. Without one (a connection test builds it bare) only `check_connection` works,
-and only with a key.
+`TicketsLinear(store)`. Without one only `check_connection` works, and only with a key.
 
 `project` is a project dict or its id. `ticket` is a ticket dict as the store reads it (it holds
 the project), never a bare id, because a ticket is looked up inside its project.
@@ -28,11 +27,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 
 from .. import tickets
 from ..types import Field, Status, TicketRef
 from ... import factory as factory_mod
-from ... import linear
+from ... import licence, linear
 from ...envelope import now_utc
 
 log = logging.getLogger("tares.integrations.tickets_linear")
@@ -147,6 +147,12 @@ def _shows(now: dict, wanted: dict, status: Status, states: list[dict], retry: b
     return not any(o and o.get("id") == now.get("id") for o in others)
 
 
+def _app_offered() -> bool:
+    """The Tickets step offers Connect with Linear: a Tares Cloud cell with the GlassFlow Linear
+    app's connect address set (tares/screens/factory_setup.py, APPS)."""
+    return licence.hosted() and bool(os.getenv("TARES_LINEAR_CONNECT_URL", "").strip())
+
+
 class TicketsLinear(tickets.TicketBackend):
     name = "linear"
     title = "Linear"
@@ -186,24 +192,28 @@ class TicketsLinear(tickets.TicketBackend):
         raises ValueError (a 422). The slot holds one credential: a key, or the Tares Cloud
         sign-in. A key posted (a new one, or the same pasted again) is checked with Linear first and
         records who it belongs to, and clears a refused write; a key is refused while the sign-in
-        is kept, and a save with neither is refused."""
+        is kept, and a save with neither is refused. The saved key, left blank in the form, is not
+        checked again. An accepted key also clears a sign-in: one the control plane handed over
+        while Linear was being asked goes, so the slot never holds both (its renewal is then 410,
+        and the control plane drops its record)."""
         key = str(merged.get("api_key") or "").strip()
         cloud = stored.get("cloud") if isinstance(stored.get("cloud"), dict) else None
         if not key:
             if cloud is None:
-                raise ValueError("paste a Linear API key, or connect with Linear")
+                raise ValueError("paste a Linear API key, or connect with Linear" if _app_offered()
+                                 else "paste a Linear API key")
             return {}
         if cloud is not None:
             raise ValueError("Linear is connected with the Linear app: disconnect it first to use "
                              "an API key instead")
-        if not str((posted or {}).get("api_key") or "").strip() and stored.get("account"):
+        if not str((posted or {}).get("api_key") or "").strip() and str(stored.get("api_key") or "").strip():
             return {}         # the saved key, left blank in the form: nothing to check again
         try:
             account = await linear.account_of_key(key)
         except linear.LinearError as e:
             raise ValueError(str(e)) from e
         return {"account": account, "connected_at": now_utc().isoformat(),
-                "write_refused_at": None}
+                "write_refused_at": None, "cloud": None}
 
     # ── the interface ─────────────────────────────────────────────────────────
     # how often the sync runner calls sync() for each linked project (tares/integrations/sync.py)

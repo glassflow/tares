@@ -4844,6 +4844,16 @@ class FactoryStore:
             rows = conn.execute(q.order_by(t.c.updated_at.asc().nulls_last(), t.c.ticket)).fetchall()
         return [dict(r._mapping) for r in rows]
 
+    def clear_project_picks_of(self, slot: str, name: str) -> list[str]:
+        """Drop every project's own pick of integration `name` for the slot, so those projects
+        follow the factory's default again. Returns their ids."""
+        self._integration_slot(slot, PROJECT_SLOTS)
+        t = picks_table
+        with self._swrite, self.sessions_db.begin() as conn:
+            gone = conn.execute(delete(t).where(t.c.slot == slot, t.c.name == name)
+                                .returning(t.c.project_uid)).scalars().all()
+        return sorted(gone)
+
     def clear_project_choice(self, uid: str, slot: str) -> bool:
         """Drop the project's own choice, so the slot follows the factory's again. False when
         there was none."""

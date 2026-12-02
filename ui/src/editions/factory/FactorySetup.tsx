@@ -1165,13 +1165,14 @@ function Setup({ data, reload, first, mode = "setup" }: { data: SetupData; reloa
     if (!yes) { setAsking(null); return; }
     setBusy(true); setProblem(""); setNotice("");
     try {
-      // a project that picks it moves to the default first: the connection cannot go while a project uses it
-      for (const p of c.picked_by) await clearProjectPick(p.uid, slot);
       if (c.disconnect_url) {
-        // Tares Cloud revokes the sign-in at Linear and then clears it here; its page comes back to this step
+        // Tares Cloud revokes the sign-in at Linear and then clears it here, moving the projects that pick it to
+        // the default; its page comes back to this step. A disconnect cancelled there changes nothing.
         window.location.assign(cloudLinkHere(c.disconnect_url, { action: "disconnect" }));
         return;
       }
+      // a project that picks it moves to the default first: the connection cannot go while a project uses it
+      for (const p of c.picked_by) await clearProjectPick(p.uid, slot);
       await removeConnection(slot, c.id);
       setNotice(`${c.title} is ${c.via === "app" ? "disconnected" : "removed"}.`);
       setAsking(null);
