@@ -459,6 +459,14 @@ async def main():
         async with mk() as cx:
             r = await cx.post(f"/api/desk/{rq['label']}/reply", json={"words": "spaces", "choice": "spaces"})
         ck("the person answers it in the console", r.status_code == 200, r.text)
+        async with mk() as cx:
+            how = {d["label"]: d.get("answered_in") for d in
+                   (await cx.get("/api/desk", params={"state": "answered"})).json()["desk"]}
+            opened = (await cx.get("/api/desk")).json()["desk"]
+        ck("an answered item says how it was answered: in the console, or from the person's session "
+           "(D1, recorded by the orchestrator); an open one says nothing (TR-1896)",
+           how.get(rq["label"]) == "console" and how.get("D1") == "session"
+           and all("answered_in" not in d for d in opened), how)
         after = await answered(before["latest"])
         ck("one answer closed since the last look", after["count"] == 1 and after["latest"] > before["latest"], after)
         again = await answered(after["latest"])

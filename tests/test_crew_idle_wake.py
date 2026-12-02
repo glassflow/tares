@@ -380,6 +380,23 @@ with FakeTares(routes_own):
 ck("...and is not news once the orchestrator was active after it closed (its grant restarted it)",
    [p["key"] for p in s["pending"]] == ["ph:p2"], str(s))
 claude.station_updated = lambda *a, **k: 1777629600 + 3600   # back to 11:00 for what follows
+# TR-1896: an answer given in the console is news whatever the orchestrator did after it closed (in the pre-merge
+# run a turn started for a message 23 s after D2 closed, missed it, and the scan took it as seen); one a station
+# recorded from a session is not news after its last activity, as before, nor one from a Tares that does not say.
+DESK_HOW = {"desk": [
+    {"id": "d7", "label": "D7", "command": None, "closed_at": "2026-05-01T12:10:00Z", "answered_in": "console"},
+    {"id": "d8", "label": "D8", "command": None, "closed_at": "2026-05-01T12:20:00Z", "answered_in": "session"},
+    {"id": "d9", "label": "D9", "command": None, "closed_at": "2026-05-01T12:25:00Z"}]}
+routes_how = {"GET /api/desk?state=answered&mine=1": (200, DESK_HOW), "GET /api/crew/projects": (200, OP)}
+claude.station_updated = lambda *a, **k: 1777629600 + 3 * 3600   # 13:00: active after all three closed
+with FakeTares(routes_how):
+    c = client()
+    s = IW.scan_orchestrator(c, paths, "crew-orchestrator")
+    c.close()
+ck("active after they closed: a console answer is still pending; one recorded from a session, or from an older "
+   "Tares that does not say, is not (TR-1896)", [p["key"] for p in s["pending"]] == ["dk:d7", "ph:p2"]
+   and s["baseline"]["desk"] == "2026-05-01T12:25:00Z", str(s))
+claude.station_updated = lambda *a, **k: 1777629600 + 3600   # 11:00 again
 with FakeTares({"GET /api/desk?state=answered&mine=1": (200, DESK)}):
     c = client()
     try:
@@ -836,6 +853,20 @@ world["updated"] = S + 200   # a grant's restart made it active after the reques
 s = fl_scan(desk=OWN)
 ck("...but not once it was active after the request closed (its grant restarted it)", "dk:dp" not in
    [p["key"] for p in s["pending"]], str(s))
+# TR-1896 on the first look: an answer given in the console after its start counts though it was active after the
+# answer closed; one a station recorded from a session does not; one with no word on it (an older Tares) as before.
+fl_reset()
+world["updated"] = S + 200   # active after DC and DS closed
+HOW = {"desk": FL_DESK["desk"][:2] + [
+    {"id": "dc", "label": "DC", "command": None, "closed_at": iso(S + 182), "answered_in": "console"},
+    {"id": "ds", "label": "DS", "command": None, "closed_at": iso(S + 190), "answered_in": "session"}]}
+s = fl_scan(desk=HOW)
+keys = [p["key"] for p in s["pending"]]
+ck("first look: a console answer closed after its start is pending though it was active after; a session one, "
+   "and older ones, are not (TR-1896)", keys[:1] == ["dk:dc"] and not {"dk:ds", "dk:d0", "dk:dold"} & set(keys)
+   and s["baseline"]["desk"] == iso(S + 100), str(s))
+p = fl_plan(desk=HOW)
+ck("...and the plan wakes the orchestrator for it at once", p and p["work"] and p["keys"][:1] == ["dk:dc"], str(p))
 fl_reset(started=False)
 s = fl_scan()
 ck("a station row with no start recorded (older) keeps the old first look: nothing pending, the newest answer",

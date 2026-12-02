@@ -2686,6 +2686,19 @@ class FactoryStore:
                 t.c.number.asc().nulls_last())).fetchall()
         return self._dk_people([self._dk_row(r) for r in rows])
 
+    def answered_in(self, desk_ids: list) -> dict:
+        """{desk item id: "session" | "console"} for the items among `desk_ids` that have a decision: "session"
+        when the answer was found in a person's recorded session (a station recorded it through /answer, as the
+        orchestrator does for what its person typed), "console" when it was given any other way (/reply,
+        /allow, the feed). One statement (TR-1896)."""
+        ids = sorted({i for i in desk_ids if i})
+        if not ids:
+            return {}
+        d = decisions_table
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(d.c.desk_item, d.c.matched).where(d.c.desk_item.in_(ids))).fetchall()
+        return {r.desk_item: ("session" if r.matched else "console") for r in rows}
+
     def close_desk_item(self, did: str, state: str, reason: str | None, at,
                         only_open: bool = False) -> None:
         """`only_open`: an item that is no longer open stays as it is, for a close that may meet an

@@ -3237,7 +3237,9 @@ def register(app, h: Deps) -> SimpleNamespace:
     def desk_list(request: Request, state: str = "open", project: str = "",
                         mine: bool = False):
         """The desk, blockers first, then oldest. `mine=1` keeps the items addressed to the
-        caller's person (TR-634)."""
+        caller's person (TR-634). An answered item says how it was answered, `answered_in`:
+        "session" (a station recorded the person's words from their session) or "console" (any
+        other way); the orchestrator's idle wake reads it (TR-1896)."""
         st = state.strip().lower() or None
         if st and st not in factory_mod.DESK_STATES:
             h.err(ValueError("state is one of: " + ", ".join(factory_mod.DESK_STATES)))
@@ -3245,8 +3247,12 @@ def register(app, h: Deps) -> SimpleNamespace:
         hidden = h.hidden_ids()
         me = work_person(request)["id"] if mine else None
         o = owners_mod.Owners(store)
-        return {"desk": [desk_out(d) for d in store.list_desk(st, uid)
-                         if d["project"] not in hidden and (me is None or desk_is_mine(d, me, o))]}
+        items = [desk_out(d) for d in store.list_desk(st, uid)
+                 if d["project"] not in hidden and (me is None or desk_is_mine(d, me, o))]
+        if st == "answered":
+            how = store.answered_in([d["id"] for d in items])
+            items = [{**d, "answered_in": how.get(d["id"])} for d in items]
+        return {"desk": items}
 
     @app.get("/api/desk/answered")
     @reads.route(reads.OPEN)
