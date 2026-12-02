@@ -2636,7 +2636,7 @@ class FactoryStore:
         """The desk items of `projects` and of no project, in list_desk's order, each with only
         what the Report's pass uses (TR-1867). One statement."""
         t = desk_table.c
-        q = (select(t.number, t.project, t.question, t.command, t.tickets, t.blocking, t.state,
+        q = (select(t.number, t.project, t.question, t.tickets, t.blocking, t.state,
                     t.created_at, t.closed_at, t.to_person_id)
              .where(or_(t.project.is_(None), t.project.in_(sorted({*projects, ""}))))
              .order_by(t.blocking.desc().nulls_last(), t.created_at.asc().nulls_last(),
