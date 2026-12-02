@@ -44,7 +44,7 @@ SEED = 1124
 # log, Ask, triggers and agents are left out: Tares 2.0 makes none of them (TR-1810, TR-1811), and the
 # rows of the project parts table that named a source, a trigger or an agent with them. The tables
 # go by their 2.0 names (TR-1816): `projects`, `project_log`, and `project_docs` for the doc rows of
-# the project parts table. The cell's 12 grants docs are not seeded (TR-1860): 0004_grants_rows turns their
+# the project parts table. The cell's 12 grants docs are not seeded (TR-1860): 0005_grants_rows turns their
 # lines into grants rows and removes them, so a cell holds none (899 docs then, 887 now).
 SHAPE = {
     "date": "2026-11-24",

@@ -53,8 +53,8 @@ TABLES = [
 VERSION_TABLE = "session_store_version"
 # Every revision, oldest first. 0001_baseline is frozen since 2.0.0-rc.1 shipped; a schema change is a
 # new revision appended here (tests/test_revisions_frozen.py fails on an edit of a shipped one).
-REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_milestone_target", "0003_crew_holders", "0004_grants_rows",
-             "0005_standup_sends", "0006_plan_by_person"]
+REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_milestone_target", "0004_crew_holders", "0005_grants_rows",
+             "0006_standup_sends", "0007_plan_by_person"]
 HEAD = REVISIONS[-1]
 
 # The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,
@@ -285,7 +285,7 @@ def rc1_postgres():
 def ended_crews(sdb, where):
     """A store at 0002_rc1_stores with three crews: one whose stations' newest sessions all ended (an
     older session of a station still running does not count), one with a station whose newest session
-    still runs, one with no station. 0003_crew_holders gives the first its `ended_at`, the time the
+    still runs, one with no station. 0004_crew_holders gives the first its `ended_at`, the time the
     last of them ended, and leaves the others NULL (TR-1856)."""
     with sdb.begin() as conn:
         cfg = sdb._config()
@@ -318,7 +318,7 @@ def ended_crews(sdb, where):
             c.execute(text("INSERT INTO session_stations (session, station, crew_id, seen_at) VALUES (:s, 'x-builder', :c, :at)"),
                       {"s": sid, "c": cid, "at": "2026-11-20 10:00:00+00:00"})
     sdb.upgrade()
-    ck(f"{where}: 0003_crew_holders brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [])
+    ck(f"{where}: 0004_crew_holders brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [])
     with sdb.engine.begin() as c:
         held = {r[0]: (r[1], r[2]) for r in c.execute(text("SELECT id, holder_crew_id, holder_session FROM tickets"))}
     ck(f"{where}: an open ticket held by a station of one crew names that crew and its station's newest session",
@@ -361,14 +361,14 @@ def ended_postgres():
 
 
 def grants_docs(sdb, where):
-    """A store at 0003_crew_holders with the grants documents of before TR-1860: the shared one (named by the
+    """A store at 0004_crew_holders with the grants documents of before TR-1860: the shared one (named by the
     setting `global_grants`), a project's own included in two projects, and an empty one. Its lines become
     rows, except one that a row already has (a revoked one too); a line with no day is given now. Then the
     documents, their links and the two settings are gone, and every other doc stays (TR-1860)."""
     with sdb.begin() as conn:
         cfg = sdb._config()
         cfg.attributes["connection"] = conn
-        command.upgrade(cfg, "0003_crew_holders")
+        command.upgrade(cfg, "0004_crew_holders")
     shared = ("# Grants\n\nWhat the person allows.\n\n- \"run the tests\" (2026-01-02)\n"
               "- \"deploy to staging\" (2026-01-05) (added by Ann)\n- \"already a row\" (2026-01-06)\n")
     own = "# Grants for Shop\n\n- \"merge PR 7\" (2026-02-03)\n- no day on this one\n- \"revoked before\" (2026-02-04)\n"
@@ -390,7 +390,7 @@ def grants_docs(sdb, where):
                            " VALUES (:i, :k, :p, :w, :s, '[]', '[]', '2026-01-01 00:00:00+00:00')"),
                       {"i": gid, "k": kind, "p": project, "w": words, "s": state})
     sdb.upgrade()
-    ck(f"{where}: 0004_grants_rows brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [],
+    ck(f"{where}: 0005_grants_rows brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [],
        differences(sdb))
     with sdb.engine.begin() as c:
         rows = {(r[1], r[2], r[3]): (r[0], r[4], str(r[5])[:10]) for r in c.execute(text(
@@ -445,13 +445,13 @@ def grants_docs_postgres():
 
 
 def plan_by_person(sdb, where):
-    """A store at 0005_standup_sends with hourly totals and status line reports. 0006_plan_by_person labels
+    """A store at 0006_standup_sends with hourly totals and status line reports. 0007_plan_by_person labels
     each bucket with its session's crew and the project its replies count for, by the rule of
     `_replies_by_project`, and saves each person's newest report that carried the plan's limits (TR-1857)."""
     with sdb.begin() as conn:
         cfg = sdb._config()
         cfg.attributes["connection"] = conn
-        command.upgrade(cfg, "0005_standup_sends")
+        command.upgrade(cfg, "0006_standup_sends")
     hour = "2026-11-30 10:00:00+00:00"
     with sdb.engine.begin() as c:
         c.execute(text("INSERT INTO settings (key, value) VALUES ('deleted_private_projects', :v)"),
@@ -480,7 +480,7 @@ def plan_by_person(sdb, where):
             c.execute(text("INSERT INTO session_meters (session, status, status_at, status_person) "
                            "VALUES (:s, :st, :at, :p)"), {"s": sid, "st": json.dumps(st), "at": at, "p": person})
     sdb.upgrade()
-    ck(f"{where}: 0006_plan_by_person brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [],
+    ck(f"{where}: 0007_plan_by_person brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [],
        differences(sdb))
     with sdb.engine.begin() as c:
         got = {(r[0], r[1]): (r[2], r[3]) for r in c.execute(text(

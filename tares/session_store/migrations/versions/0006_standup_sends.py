@@ -10,14 +10,14 @@
 
 A downgrade drops the table.
 
-Revision ID: 0005_standup_sends
-Revises: 0004_grants_rows
+Revision ID: 0006_standup_sends
+Revises: 0005_grants_rows
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0005_standup_sends"
-down_revision = "0004_grants_rows"
+revision = "0006_standup_sends"
+down_revision = "0005_grants_rows"
 branch_labels = None
 depends_on = None
 

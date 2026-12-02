@@ -17,7 +17,7 @@ of exactly one crew, and that crew's station's newest session as its holder sess
 the ticket it works on. When crews share the name, both stay empty: nothing says which crew's station took
 it, and the next assign or session fills them.
 
-Revision ID: 0003_crew_holders
+Revision ID: 0004_crew_holders
 Revises: 0003_milestone_target (both began as the third revision; main took 0003_milestone_target first, so
 this one follows it and keeps its id, which the revisions after it name)
 """
@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0003_crew_holders"
+revision = "0004_crew_holders"
 down_revision = "0003_milestone_target"
 branch_labels = None
 depends_on = None
