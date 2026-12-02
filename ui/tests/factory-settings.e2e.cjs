@@ -661,7 +661,9 @@ const until = async (fn, tries = 40) => {
     await settle(page);
     ck("/settings?tab=allowed opens the Crew page's Grants tab", new URL(page.url()).pathname === "/crew"
        && new URL(page.url()).searchParams.get("tab") === "grants", page.url());
-    ck("the tab is titled What you allowed, as the cell's own credential sees it", (await text(page, "crew-grants-title")) === "What you allowed");
+    // the cell's own credential on a cell with people is no person: the team's view, as the dropdown chooses it
+    ck("the tab is the team's for the cell's own credential, as the dropdown chooses", (await text(page, "crew-grants-title")) === "What the team allowed",
+       await text(page, "crew-grants-title"));
     const grants = page.getByTestId("grant");
     ck("all 10 grants are shown", (await grants.count()) === 10 && (await page.getByTestId("grants-more").count()) === 0, `${await grants.count()}`);
     const first = await grants.first().innerText();
@@ -797,7 +799,8 @@ const until = async (fn, tries = 40) => {
       ck("a read key: no Add a grant and no Revoke", (await p.getByTestId("grant-add").count()) === 0
          && (await p.getByTestId("grant-revoke").count()) === 0, `${await p.getByTestId("grant-revoke").count()}`);
       await n.ctx.close();
-      // a read key of the cell's own person, who gave a grant: their own view, and still nothing to change
+      // a read key of the cell's own person, who gave a grant: on a cell with people that is the team's view,
+      // as the dropdown chooses it, and it still changes nothing
       const owner = (await api(TOKEN, "POST", "/api/keys", { name: "owner-admin", scopes: ["admin"], person_id: "local" })).body;
       const given = await api(owner.secret, "POST", "/api/grants", { words: "Builders may rerun a flaky check once", scope: "all" });
       const reader = (await api(TOKEN, "POST", "/api/keys", { name: "owner-reader", scopes: ["read"], person_id: "local" })).body;
@@ -805,8 +808,8 @@ const until = async (fn, tries = 40) => {
       await k.page.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
       await k.page.getByTestId("crew-grants").waitFor();
       await settle(k.page);
-      ck("a person's read key: What you allowed, their own grant listed, with no Add a grant and no Revoke",
-         given.status === 201 && (await text(k.page, "crew-grants-title")) === "What you allowed"
+      ck("a read key of the cell's own person: the team's view, its own grant listed, with no Add a grant and no Revoke",
+         given.status === 201 && (await text(k.page, "crew-grants-title")) === "What the team allowed"
          && /rerun a flaky check/.test(await k.page.getByTestId("grants").innerText())
          && (await k.page.getByTestId("grant-add").count()) === 0 && (await k.page.getByTestId("grant-revoke").count()) === 0,
          `${given.status} title=${await text(k.page, "crew-grants-title")} add=${await k.page.getByTestId("grant-add").count()} revoke=${await k.page.getByTestId("grant-revoke").count()} first=${(await k.page.getByTestId("grants").innerText()).slice(0, 80)}`);
