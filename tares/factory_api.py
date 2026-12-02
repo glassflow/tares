@@ -1735,6 +1735,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         got = {x["id"]: x for x in store.tickets_by_ids(deps, always=True)}   # one statement, whatever they depend on
         notes = store.working_doc_edits([(t["project"], t.get("working_doc")) for t, _ in rows if t["holder"]])
         ready, doing, bouncing = [], [], []
+        handed = None   # each project's hand-over time, read once a ticket is ready
         for t, b in rows:
             name = projects[t["project"]]["name"]
             if t["holder"]:
@@ -1747,8 +1748,16 @@ def register(app, h: Deps) -> SimpleNamespace:
             else:
                 mine = [got[d] for d in t.get("depends_on") or [] if d in got and got[d]["project"] == t["project"]]
                 if factory_mod.readiness([t, *mine])[t["id"]]["ready"]:
+                    # when it could start: the latest of its own last change, its dependencies' (the last one
+                    # delivered made it ready) and the hand-over. The watch's first look at a new orchestrator
+                    # wakes it for a ticket made ready after it last looked (TR-1861).
+                    if handed is None:
+                        handed = {u: as_utc(h.get("at")) for u, h in store.handovers_by_project(crew).items()}
+                    since = [x for x in [as_utc(t.get("updated_at")), handed.get(t["project"]),
+                                         *(as_utc(d.get("updated_at")) for d in mine)] if x]
                     ready.append({"project": name, "ticket": factory_mod.label(t),
-                                  "title": t["title"], "repo": t.get("repo") or ""})
+                                  "title": t["title"], "repo": t.get("repo") or "",
+                                  "ready_since": max(since).isoformat() if since else None})
             if b["step"] >= merge_queue.LADDER[0]:
                 bouncing.append({
                     "project": name, "ticket": factory_mod.label(t), "title": t["title"],
@@ -1781,7 +1790,8 @@ def register(app, h: Deps) -> SimpleNamespace:
     @reads.route(reads.HANDED)
     def my_work(request: Request, crew: str | None = None, project: str | None = None):
         """What belongs to the caller's person (TR-633), across the projects that have an open
-        hand-over and that the caller can see: `ready` (their tickets that can start),
+        hand-over and that the caller can see: `ready` (their tickets that can start, each with
+        `ready_since`, when it could start: TR-1861),
         `in_progress` (their tickets a station holds, each with its pull request's `head` and
         `updated_at`, the later of the ticket's last change and its working doc's, so a stage change or a
         check; a ticket with no assignee is its project
