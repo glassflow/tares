@@ -1,6 +1,6 @@
 [project]
 name = "tares"
-version = "2.0.1"
+version = "2.1.0"
 description = "Open-source software factory for Claude Code and Codex: from a spec to pull requests merged on main."
 readme = "README.md"
 keywords = ["tares", "software-factory", "claude-code", "codex", "autonomous-agents", "coding-agents", "multi-agent", "agent-orchestration", "mcp"]
