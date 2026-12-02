@@ -179,6 +179,24 @@ export interface ArchitectureRepo extends DecisionList {
  *  findings; `unplaced` holds the decisions whose tickets have no pull request. */
 export interface ArchitectureData { repos: ArchitectureRepo[]; unplaced: DecisionList }
 
+/** Why the sentences are what they are: a model wrote them, or they are the cell's plain ones because no
+ *  model key is set, the model's text held a number that is in no figure, or the model did not answer. */
+export type ParagraphSource = "model" | "template" | "template:no-key" | "template:rejected";
+
+export type ParagraphFigure = "merged" | "start_to_merge" | "first_pass" | "rounds" | "cost" | "stuck_tickets" | "stuck_questions";
+
+/** A piece of the paragraph. One with a `figure` is a number: the figure it came from, and the Monday of
+ *  its week, null for a figure counted as of now. */
+export interface ParagraphSegment { text: string; figure?: ParagraphFigure; week?: string | null }
+
+/** `sections.paragraph` (tares/report_week.py): sentences on `week`, the Monday of the range's last
+ *  finished week. `written_at` is null for plain sentences that are not kept, `stale` when a figure it
+ *  states changed since it was written. */
+export interface ReportParagraph {
+  week: string; writing: boolean; source: ParagraphSource; written_at: string | null;
+  can_rewrite: boolean; stale: boolean; segments: ParagraphSegment[];
+}
+
 export interface ReportData {
   /** The weeks the read covers: `from` is a Monday, `to` a Sunday, `weeks` the Mondays, oldest first.
    *  `running_week` is the Monday of the week that is not over, when the range holds it. */
@@ -187,8 +205,9 @@ export interface ReportData {
    *  may pick. */
   scope: { value: string; name: string | null; count: number; teams: { id: string; name: string }[]; projects: { id: string; name: string }[] };
   cannot_see: string[];
-  /** A section is here once the cell builds its figures. */
-  sections: Partial<Record<SectionKey, unknown>>;
+  /** A section is here once the cell builds its figures. `paragraph` is null when the range has no finished
+   *  week or the scope no project. */
+  sections: Partial<Record<SectionKey, unknown>> & { paragraph?: ReportParagraph | null };
 }
 
 /** The cell would not read what the address asks for: 400 a bad date or scope, 404 a project or team
@@ -204,3 +223,7 @@ export const factoryReport = (query: string): Promise<ReportData | ReportRefused
     if (e instanceof ApiError && (e.status === 400 || e.status === 404)) return { refused: e.status, message: e.message };
     throw e;
   });
+
+/** Writes the paragraph of this read's weeks and scope again. It answers at once, with `writing`. */
+export const rewriteParagraph = (query: string) =>
+  request<ReportParagraph>(`/api/factory/report/paragraph/rewrite?${query}`, { method: "POST", body: JSON.stringify({}) });
