@@ -219,6 +219,7 @@ test_people_single
 test_person_attribution
 test_personal_docs
 test_pickup
+test_platform_provider_kind
 test_plugin_challenger
 test_plugin_resume_ship
 test_plugin_shims
