@@ -259,6 +259,31 @@ async def upgrade_line():
     r3 = await m2.send_now()
     ck("the next kept send takes over, and the line leaves the setting", m2.page()["last_result"] == r3["result"]
        and "last_result" not in json.loads(store2.get_setting(ms.SETTING_KEY)), store2.get_setting(ms.SETTING_KEY))
+    # neither the row nor its line can be kept: the send went out, and still answers what it did
+    real_set = store2.set_setting
+
+    def broken_set(*a, **kw):
+        raise RuntimeError("the settings are down too")
+    store2.add_standup_send, store2.set_setting = broken_add, broken_set
+    m2.clock = lambda: utc(13, 8, 5)
+    try:
+        r4 = await m2.send_now()
+        ck("the row and the setting both fail: the send still answers with its result line",
+           r4["ok"] is True and r4["result"].startswith("Last sent Friday 09:05"), r4)
+    except Exception as e:  # noqa: BLE001
+        ck("the row and the setting both fail: the send still answers with its result line", False, repr(e))
+    # the row is kept but the old line cannot be cleared from the setting: the send answers all the same
+    store2.add_standup_send = real_add
+    store2.set_setting = real_set
+    store2.set_setting(ms.SETTING_KEY, json.dumps({**json.loads(store2.get_setting(ms.SETTING_KEY)), "last_result": old}))
+    store2.set_setting = broken_set
+    m2.clock = lambda: utc(14, 8, 5)
+    try:
+        r5 = await m2.send_now()
+        ck("a kept send whose old line cannot be cleared still answers", r5["ok"] is True and r5["result"].startswith("Last sent"), r5)
+    except Exception as e:  # noqa: BLE001
+        ck("a kept send whose old line cannot be cleared still answers", False, repr(e))
+    store2.set_setting = real_set
     try:
         store.add_standup_send({"id": "x", "sent_at": None, "trigger": "timer"})
         ck("a send with no time is refused", False)

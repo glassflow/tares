@@ -192,7 +192,7 @@ def fill_plan_readings(out) -> int:
     people have a reading."""
     import importlib.util
     path = MIGRATIONS / "versions" / "0007_plan_by_person.py"
-    spec = importlib.util.spec_from_file_location("tares_revision_0006", path)
+    spec = importlib.util.spec_from_file_location("tares_revision_0007", path)
     rev = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(rev)
     with out.engine.begin() as conn:

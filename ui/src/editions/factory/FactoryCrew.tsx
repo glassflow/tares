@@ -639,7 +639,7 @@ export default function FactoryCrew() {
       picker={<CrewPersonPicker sample={sample} person={person} crew={crew} onPerson={onPerson} />}
       crew={<CrewTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} onCount={setCount} actions={actions} />}
       autonomy={<AutonomyTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} />}
-      grants={<GrantsTabLoad key={person} sample={sample} person={person} />}
+      grants={<GrantsTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} />}
       rules={<RulesTabLoad sample={sample} onCount={setCount} actions={actions} />}
       notice={!sample && failed ? (
         <Banner tone="error" data-testid="crew-who-failed" action={<Button variant="secondary" onClick={() => void askWho()}>Retry</Button>}>

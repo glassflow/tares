@@ -17,7 +17,7 @@ const MAX_GRANT = 400;
 const CARD = "min-w-0 border border-border bg-card [overflow-wrap:anywhere]";
 
 export interface GrantActions {
-  load: (person?: string, before?: string) => Promise<CrewGrants>;
+  load: (person?: string, before?: string, crew?: string) => Promise<CrewGrants>;
   add: (words: string) => Promise<unknown>;
   revoke: (id: string) => Promise<unknown>;
 }
@@ -162,9 +162,17 @@ export function GrantsTabView({ data, more, error, moreError, reload, onAdd, onR
 }
 
 /** The Grants tab with its reads: the first page polled, the next ones read with Show more. */
-export function GrantsTabLoad({ sample, person }: { sample: string | null; person: string }) {
+/** One list of grants, each once, in the order given: the first time a grant comes it stays where it came. */
+function onceEach(grants: CrewGrant[]): CrewGrant[] {
+  const seen = new Set<string>();
+  return grants.filter((g) => (seen.has(g.id) ? false : (seen.add(g.id), true)));
+}
+
+export function GrantsTabLoad({ sample, person, crew = "" }: { sample: string | null; person: string; crew?: string }) {
   const actions = React.useMemo(() => (sample ? sampleGrantActions(sample) : LIVE_GRANT_ACTIONS), [sample]);
-  const { data, error, reload } = usePagePolling<CrewGrants>(() => actions.load(person || undefined), POLL_MS);
+  const load = React.useCallback((before?: string) => actions.load(person || undefined, before, crew || undefined),
+                                 [actions, person, crew]);
+  const { data, error, reload } = usePagePolling<CrewGrants>(() => load(), POLL_MS);
   const [more, setMore] = React.useState<CrewGrant[]>([]);
   const [next, setNext] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -172,7 +180,9 @@ export function GrantsTabLoad({ sample, person }: { sample: string | null; perso
   // The pages read with Show more stay through the polls (TR-1860). They start again after an add or a revoke
   // made here (the tab is drawn afresh for another person: its key is the person). When a poll's first page ends
   // on another grant than before (grants added or gone meanwhile), the pages after it are read again, up to as
-  // many grants as were shown, so the list neither loses grants nor skips any.
+  // many grants as were shown, so the list neither loses grants nor skips any. Each re-read and each Show more
+  // takes the next round (`round`): an answer of an older round is dropped, so the two never mix.
+  const round = React.useRef(0);
   const fresh = React.useRef(true);
   const firstLast = React.useRef<string | undefined>(undefined);
   const shownCount = React.useRef(0);
@@ -181,38 +191,43 @@ export function GrantsTabLoad({ sample, person }: { sample: string | null; perso
     if (!data) return undefined;
     const last = data.grants[data.grants.length - 1]?.id;
     if (fresh.current || more0) {
+      round.current += 1;   // a Show more still on its way belongs to the list before this one
       setMore([]); setNext(data.next_before); fresh.current = false; firstLast.current = last;
       return undefined;
     }
     if (last === firstLast.current) return undefined;   // the same first page: the pages after it still follow on
     firstLast.current = last;
     const want = shownCount.current;
-    let stop = false;
+    const mine = ++round.current;
+    const current = () => mine === round.current;
     void (async () => {
       let got: CrewGrant[] = [];
       let cursor = data.next_before;
       while (cursor && data.grants.length + got.length < want) {
-        const page = await actions.load(person || undefined, cursor);
-        if (stop) return;
+        const page = await load(cursor);
+        if (!current()) return;
         got = [...got, ...page.grants];
         cursor = page.next_before;
       }
-      if (!stop) { setMore(got); setNext(cursor); }
-    })().catch(() => { if (!stop) setMoreError("failed"); });
-    return () => { stop = true; };
-  }, [data, more0, actions, person]);
+      if (current()) { setMore(onceEach(got)); setNext(cursor); }
+    })().catch(() => { if (current()) setMoreError("failed"); });
+    return undefined;
+  }, [data, more0, load]);
   React.useEffect(() => { shownCount.current = (data?.grants.length ?? 0) + more.length; });
   const again = () => { fresh.current = true; setMoreError(undefined); reload(); };
   const onMore = async () => {
     if (!next) return;
     setBusy(true);
     setMoreError(undefined);
+    const mine = ++round.current;
     try {
-      const page = await actions.load(person || undefined, next);
-      setMore((m) => [...m, ...page.grants]);
-      setNext(page.next_before);
+      const page = await load(next);
+      if (mine === round.current) {   // a re-read that started meanwhile has the list now
+        setMore((m) => onceEach([...m, ...page.grants]));
+        setNext(page.next_before);
+      }
     } catch {
-      setMoreError("failed");
+      if (mine === round.current) setMoreError("failed");
     } finally {
       setBusy(false);
     }

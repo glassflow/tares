@@ -134,9 +134,9 @@ async def main():
                [s for s in seen if "grants" in s])
             ck("one of the desk items, for the questions of this page alone",
                sum(1 for s in seen if "from desk_items" in s) == 1, [s for s in seen if "desk_items" in s])
-            ck("no docs, no decisions, no crew or session read",
+            ck("no docs, no decisions and no session read (the crews and people only as the dropdown reads them)",
                not [s for s in seen if any(f"from {t}" in s or f"join {t}" in s for t in (
-                   "docs", "project_docs", "decisions", "crews", "session_stations", "sessions"))],
+                   "docs", "project_docs", "decisions", "session_stations", "sessions"))],
                [s for s in seen if "docs" in s or "decisions" in s or "session" in s])
 
             mia_read = key("mia-read", mia, scopes=("read",))
@@ -148,6 +148,24 @@ async def main():
                and not any(g["can_revoke"] for g in a["grants"]), a)
             r = await cx.get("/api/factory/crew/grants", params={"person": "all"}, headers=mia_read)
             ck("... and All crews read only too", r.json()["editable"] is False and r.json()["can_add"] is False)
+
+            print("== a link to one crew, and the cell's own credential ==")
+            from sqlalchemy import text as sql_text
+            with store.sessions_db.begin() as conn:
+                conn.execute(sql_text("INSERT INTO crews (id, name, person_id, machine) VALUES ('c_bo', 'bo', :p, 'bo-mbp')"),
+                             {"p": bo})
+            r = await cx.get("/api/factory/crew/grants", params={"crew": "c_bo"}, headers=mia_h)
+            a = r.json()
+            people = (await cx.get("/api/factory/crew/people", params={"crew": "c_bo"}, headers=mia_h)).json()
+            named = next((x["name"] for x in people["people"] if x["id"] == people["person"]), None)
+            ck("a link to Bo's crew (?crew=) shows Bo's grants, under the name the dropdown gives him",
+               r.status_code == 200 and a["person"] == bo == people["person"] and named == "Bo Berg"
+               and a["title"] == f"What {named} allowed" and g_bo["id"] in [g["id"] for g in a["grants"]]
+               and g_mia["id"] not in [g["id"] for g in a["grants"]] and a["editable"] is False, (a["title"], people))
+            a = (await cx.get("/api/factory/crew/grants")).json()
+            ck("the cell's own credential on a cell with people sees the team's view, as the dropdown does",
+               a["person"] == "all" and a["title"] == "What the team allowed"
+               and (await cx.get("/api/factory/crew/people")).json()["person"] == "all", (a["person"], a["title"]))
 
             print("== another person's grants ==")
             r = await cx.get("/api/factory/crew/grants", params={"person": bo}, headers=mia_h)

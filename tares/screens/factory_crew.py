@@ -522,24 +522,24 @@ def register(app, h: Deps):
         return {"rule_proposals": proposals, "rules_href": f"/docs?doc={agents}" if agents else "/docs",
                 "now": now.isoformat()}
 
-    def grants_view_of(request, person: str) -> tuple[str, str | None, bool]:
-        """Whose grants the Grants tab shows (TR-1860), from the person dropdown: (`chosen`, the person
-        whose personal grants are listed or None, `editable`). `all` is the team's and the projects'
+    def grants_view_of(request, person: str, crew: str = "") -> tuple[str, str | None, bool]:
+        """Whose grants the Grants tab shows (TR-1860): the person the dropdown chose, by its own rule
+        (`whose`, as the Crew and Autonomy tabs choose: `?person=`, a link to one crew `?crew=`, the
+        reader), as (`chosen`, the person whose personal grants are listed or None, `editable`). `all`
+        (every crew, and the cell's own credential on a cell with people) is the team's and the projects'
         grants, read only but for an admin; another person's view adds their personal grants, read
-        only; the viewer's own (the default whenever they are a person, with a crew or not) adds
-        theirs, and they add and revoke as POST /api/grants and its revoke allow. A key that may only
-        read (no write or admin scope) changes nothing anywhere: those routes refuse it."""
-        me = viewer(request)
-        asked = (person or "").strip()
+        only; the reader's own adds theirs, and they add and revoke as POST /api/grants and its revoke
+        allow. A key that may only read (no write or admin scope) changes nothing anywhere: those
+        routes refuse it."""
+        w = whose(request, person, crew)
+        me, chosen = w["me"], w["chosen"]
         scopes = getattr(request.state, "scopes", None)
         writes = scopes is None or bool({"ingest", "admin"} & set(scopes))
-        if asked == "all" or (not asked and not me):
+        if chosen == "all" or (chosen == "local" and not store.only_local_person()):
             return "all", None, writes and h.is_admin(request)
-        if asked and asked not in (me, "local") and store._person_refs([asked]).get(asked):
-            return asked, asked, False
-        if me:
+        if chosen == me:
             return me, me, writes
-        return "all", None, writes and h.is_admin(request)
+        return chosen, chosen, False
 
     def grant_line(g: dict, out: dict, names: dict, leads: dict, me_pid, admin: bool, editable: bool,
                    whose: str, questions: dict, now) -> dict:
@@ -568,13 +568,13 @@ def register(app, h: Deps):
             line["question"] = questions[a.group(1)]
         return line
 
-    def build_grants(request, person: str = "", before: str = "") -> dict:
+    def build_grants(request, person: str = "", before: str = "", crew: str = "") -> dict:
         """The Grants tab (TR-1860): one page of the grants in effect and waiting, newest first, and
         how many there are, in one statement of the grants table; then the questions of only the
         grants on the page that answer a desk label. No read per project, of every decision or of
         a crew or session."""
         now = now_utc()
-        chosen, holder, editable = grants_view_of(request, person)
+        chosen, holder, editable = grants_view_of(request, person, crew)
         hidden = h.hidden_ids()
         cursor = None
         if before:
@@ -689,9 +689,10 @@ def register(app, h: Deps):
 
     @app.get("/api/factory/crew/grants")
     @reads.route(reads.OPEN)
-    def get_crew_grants(request: Request, person: str = "", before: str = ""):
+    def get_crew_grants(request: Request, person: str = "", before: str = "", crew: str = ""):
         """The Grants tab of the Crew page (TR-1860): what the crew may do without asking again.
-        `person` follows the person dropdown: the caller's own (the default whenever the caller is a
+        `person` (and `crew`, a link to one crew) follows the person dropdown, chosen as GET
+        /api/factory/crew/people chooses it: the caller's own (the default whenever the caller is a
         person) lists the team's grants, every project's the caller can see and the caller's personal
         ones, and the caller adds and revokes as POST /api/grants and POST /api/grants/{gid}/revoke
         allow; another person's id adds that person's personal grants instead, read only; `all` lists
@@ -701,9 +702,9 @@ def register(app, h: Deps):
         "Only on your machine"), given, state (active or waiting), state_text ("given 3 days ago",
         "waiting for <name>"), question (when the words only answer a desk question), can_revoke};
         `total` counts them all; `next_before` is passed as `before` for the next page, null on the
-        last. A private project the caller cannot see shows none of its grants. Reads no crew or
-        session."""
-        return build_grants(request, person, before)
+        last. A private project the caller cannot see shows none of its grants. Reads the crews and
+        people the dropdown reads, and no session."""
+        return build_grants(request, person, before, crew)
 
     def send_line(r: dict) -> dict:
         """One standup that went out, as the Standup tab lists it."""

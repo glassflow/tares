@@ -293,8 +293,9 @@ BUDGET: dict = {
     "crew_autonomy_person": (5, 5),
     "crew_autonomy_team": (5, 5),
     # TR-1860: the Grants tab reads one page of the grants, and the questions of only that page's desk labels
-    "crew_grants_tab": (5, 5),
-    "crew_grants_all": (5, 5),
+    # (integ review) the person is chosen as the dropdown chooses it, from the crews and people: one more
+    "crew_grants_tab": (6, 6),
+    "crew_grants_all": (6, 6),
     # TR-1858: the Standup tab reads the setting and the newest standup sent; its list one page, in one statement
     "crew_standup_tab": (3, 3),
     "crew_standup_sends": (2, 2),

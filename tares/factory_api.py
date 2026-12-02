@@ -1069,7 +1069,9 @@ def register(app, h: Deps) -> SimpleNamespace:
     # KEPT FOR 2.0.x CLIs (TR-1860), to remove in the release after: a crew engine of the 2.0.0 or 2.0.1 CLI builds
     # each station's grants from GET /api/grants's `all` and `project`, the texts of the old grants documents. They
     # are made from the rows in effect, in those documents' shape (heading, introduction, one `- "words" (day)` line
-    # per grant), so an old engine's fingerprint stays what it was before the upgrade and its watch restarts nothing.
+    # per grant), so an old engine's fingerprint mostly stays what it was before the upgrade. Where a grants document
+    # held lines in another shape (an `(added by X)` note, a line edited by hand), the text differs and that engine's
+    # watch restarts those stations once, with all their grants.
     OLD_TEAM_DOC = ("# Grants\n\nWhat the person allows a tares-factory crew to do in every project, in their own "
                     "words with the day they said it. Only the person's words become a grant.\n\n")
 

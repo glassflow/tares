@@ -860,6 +860,34 @@ async function waitFor(url, tries = 100) {
          (await g.count()) === 62 && /batch job 60/.test(await g.first().innerText())
          && new Set(await g.allInnerTexts()).size === 62, `${await g.count()}`);
       await c.close();
+      // a Show more pressed while a poll's re-read is still on its way: the later one has the list, and no
+      // grant shows twice
+      for (let i = 61; i < 111; i++) {
+        await api("/api/grants", { method: "POST", body: JSON.stringify({ words: `Builders may run batch job ${i}`, scope: "all" }) });
+      }
+      const { ctx: c3, page: p3 } = await newPage(1440);
+      await p3.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
+      await p3.getByTestId("crew-grants").waitFor();
+      await settle(p3);
+      const g3 = p3.getByTestId("grant");
+      await p3.getByTestId("grants-show-more").click();
+      await p3.waitForFunction(() => document.querySelectorAll("[data-testid=grant]").length === 100);
+      for (const w of ["Builders may run batch job 111", "Builders may run batch job 112"]) {
+        await api("/api/grants", { method: "POST", body: JSON.stringify({ words: w, scope: "all" }) });
+      }
+      const slow = /\/api\/factory\/crew\/grants\?.*before=/;
+      await p3.route(slow, async (r) => { await new Promise((res) => setTimeout(res, 1500)); await r.continue(); });
+      const reread = p3.waitForRequest((r) => slow.test(r.url()));
+      await p3.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));   // a poll: the first page moved on
+      await reread;   // the re-read of the next page is on its way
+      await p3.getByTestId("grants-show-more").click();   // and Show more is pressed before it answers
+      await p3.waitForTimeout(4000);
+      await settle(p3);
+      const texts = await g3.allInnerTexts();
+      ck("a Show more pressed during a re-read: no grant shows twice", texts.length > 0 && new Set(texts).size === texts.length,
+         `${texts.length} shown, ${new Set(texts).size} different`);
+      await p3.unroute(slow);
+      await c3.close();
     }
 
     // 15. the Grants tab's samples: nothing allowed, long words, a second page, loading, failed

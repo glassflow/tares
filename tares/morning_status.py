@@ -359,13 +359,20 @@ class MorningStatus:
             self.store.add_standup_send(row)
         except Exception as e:  # noqa: BLE001 — the report has gone out already
             print(f"[tares] morning status: the send was not kept: {type(e).__name__}", flush=True)
-            with _lock:
-                _write(self.store, load(self.store), last_result=result_line(row, zone))
+            try:
+                with _lock:
+                    _write(self.store, load(self.store), last_result=result_line(row, zone))
+            except Exception as e2:  # noqa: BLE001 — nor its line: the send still answers what it did
+                print(f"[tares] morning status: the send's line was not kept either: {type(e2).__name__}",
+                      flush=True)
             return
         # the row says it now: a line the setting held goes
-        with _lock:
-            if legacy_line(self.store):
-                _write(self.store, load(self.store), last_result=None)
+        try:
+            with _lock:
+                if legacy_line(self.store):
+                    _write(self.store, load(self.store), last_result=None)
+        except Exception as e:  # noqa: BLE001 — the send is kept; an old line left behind is harmless
+            print(f"[tares] morning status: the old line was not cleared: {type(e).__name__}", flush=True)
 
     async def _send(self, cfg: dict, now: datetime, summary_timeout: int | None,
                     trigger: str = "timer", person_id: str | None = None) -> dict:
