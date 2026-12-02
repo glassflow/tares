@@ -217,11 +217,12 @@ export function sampleAutonomy(name: string, person: string): Promise<CrewAutono
       can_change: false, how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.",
     }));
   }
+  // a fresh team: it set no autonomy, which is no limit, so neither choice is picked
   if (name === "team" && (person === "all" || !person)) {
     return Promise.resolve(autonomy({
       person: "all", whose: "team", title: "The team's ceiling",
       lead: "Every person's crews start from these settings. Who merges and the second check are the most any crew may do: a person can choose stricter, never looser. The rest is a default each person can change for their own crews.",
-      how_far: { value: "L3-review", releases: true }, releases_text: "Releases wait for you.", builders_max: 3, builders_text: "Up to 3 builders at once",
+      how_far: { value: null, releases: true }, releases_text: "Releases wait for you.", builders_max: 3, builders_text: "Up to 3 builders at once",
     }));
   }
   if (name === "team") {

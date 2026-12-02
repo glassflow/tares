@@ -217,7 +217,8 @@ def register(app, h: Deps):
         by_person, people, chosen, opened}. `people` is the reader first (when they are a person, even with
         no crew yet), then every other person with a crew, by name; `local` is never listed as another.
         `chosen` is the person asked for when listed, or `all`; else, for a link to one crew (`crew`), that
-        crew's person when listed, or `all`; else the reader, or `all` for a reader who is no person."""
+        crew's person when listed, or `all`; else the reader, or `all` for a reader who is no person (the
+        cell's own credential, `local`, on a cell with people; on a cell of one `local` is the reader)."""
         me = viewer(request)
         crews = store.list_crews()
         by_person: dict = {}
@@ -239,6 +240,9 @@ def register(app, h: Deps):
             # a link to one crew (Home's "Open in Crew"): its person's crews, else every crew when that
             # person is not listed (the cell's own `local`, for anyone else)
             chosen = opened["person_id"] if opened["person_id"] in listed else "all"
+        elif me == "local" and not store.only_local_person():
+            # the cell's own credential on a cell with people is no person: every crew (TR-1859)
+            chosen = "all"
         else:
             chosen = me or "all"
         return {"me": me, "crews": crews, "by_person": by_person, "people": people, "chosen": chosen,
@@ -301,7 +305,8 @@ def register(app, h: Deps):
         else:
             kind = "person"
         team = stored_crew_setting(store, CREW_SETTING)
-        up_to = _UP_TO.get(team.get("autonomy") or "L3-review", _UP_TO["L3-review"])
+        # an unset team autonomy is no limit (TR-1859 review): no team line, nothing locked, no choice picked
+        up_to = _UP_TO.get(team.get("autonomy"))
         locked = {"merge_on_its_own": None, "second_check_off": None}
         if kind == "team":
             settings = crew_settings(store, None)
@@ -315,7 +320,7 @@ def register(app, h: Deps):
             name = named.get(chosen)
             settings = crew_settings(store, {"id": chosen})
             can_change = False
-            team_line = f"The team allows {up_to}. Theirs can be stricter, not looser."
+            team_line = f"The team allows {up_to}. Theirs can be stricter, not looser." if up_to else None
             out = ({"title": f"{name}'s autonomy", "lead": f"These apply to all of {name}'s crews.",
                     "team_line": team_line, "read_only": f"Only {name} can change these."} if name else
                    {"title": "Their autonomy", "lead": "These apply to all their crews.",
@@ -335,10 +340,13 @@ def register(app, h: Deps):
                 if team.get("challenger"):
                     locked["second_check_off"] = "The team requires the second check."
             out = {"title": "Your autonomy", "lead": "These apply to all your crews.",
-                   "team_line": (None if me == "local"
+                   "team_line": (None if me == "local" or not up_to
                                  else f"The team allows {up_to}. Yours can be stricter, not looser."),
                    "read_only": None if can_change else "Your key can look but not change these."}
         controls = _autonomy(settings)
+        if kind == "team" and team.get("autonomy") not in factory_mod.AUTONOMY:
+            # the team set no autonomy: none of the two is its choice yet, and picking one saves it
+            controls["how_far"]["value"] = None
         # A Codex crew has no second check (TR-1853): the row says so, and the team's value can hold the reader
         # to it, as Settings, How it works said
         try:
@@ -631,12 +639,12 @@ def register(app, h: Deps):
         person's, read only) or `team` (All crews, a caller who is no person, or the cell's own credential
         on a cell with people: the team's ceiling, the cell's default every person is held to, changed by
         an admin with PUT /api/crew/settings/team). `person` is the id shown, or `all`. `title`, `lead`,
-        `team_line` (null for the team and for the cell's own person on a cell of one, whose settings are
-        the team's) and `read_only` (why the controls are off, or null) are sentences; `can_change` says
+        `team_line` (null for the team, for the cell's own person on a cell of one, whose settings are the
+        team's, and while the team set no autonomy, which is no limit) and `read_only` (why the controls are off, or null) are sentences; `can_change` says
         whether the caller may save. `locked` says which of the caller's own choices the team's ceiling
         forbids, each a sentence or null: `merge_on_its_own` (the team has each merge approved) and
         `second_check_off` (the team requires the second check). The controls: `how_far` {value,
-        releases}, `release_profile`, `releases_text`, `builders_max`, `builders_text`, `challenger`,
+        releases} (on the team's view `value` is null while the team set no autonomy: neither is picked), `release_profile`, `releases_text`, `builders_max`, `builders_text`, `challenger`,
         `pace`, `pace_text`, and for the Second check row on a factory whose crews start on Codex (TR-1853)
         `runtime`, `challenger_required` (the team's value holds the caller to it) and `challenger_note` (what
         it being on means there, or null). Reads the crews and people (the dropdown's rule), the settings and

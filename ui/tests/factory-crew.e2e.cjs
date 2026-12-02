@@ -731,7 +731,19 @@ async function waitFor(url, tries = 100) {
         if (label === "codex") ck("sample: on Codex with it off, no Second check row", (await p.getByTestId("row-challenger").count()) === 0 && (await p.getByTestId("row-pace").count()) === 1);
         if (label === "codexon") ck("sample: on Codex and on, the row warns and keeps its switch to turn it off", /reviewer is the only check before the merge gate/.test(await p.getByTestId("row-challenger").innerText()) && (await p.getByTestId("toggle-challenger").getAttribute("aria-checked")) === "true");
         if (label === "codexteam") ck("sample: the team requires it on Codex: the row says so, with no switch", /^Second check\s+Your team requires a second check/.test((await p.getByTestId("row-challenger").innerText()).trim()) && (await p.getByTestId("toggle-challenger").count()) === 0, await p.getByTestId("row-challenger").innerText());
-        if (label === "the team") ck("sample: All crews is the team's ceiling", (await p.getByTestId("crew-autonomy-title").innerText()) === "The team's ceiling", text);
+        if (label === "the team") {
+          ck("sample: All crews is the team's ceiling, and with no autonomy set neither choice is picked",
+             (await p.getByTestId("crew-autonomy-title").innerText()) === "The team's ceiling"
+             && (await p.getByTestId("how-L3-review").getAttribute("aria-checked")) === "false"
+             && (await p.getByTestId("how-L4-ship").getAttribute("aria-checked")) === "false", text);
+          await p.getByTestId("how-L4-ship").click();
+          await p.getByTestId("confirm-ship").waitFor();
+          ck("sample: on the team's view the confirmation speaks of every crew",
+             /Let every crew merge on its own\?/.test(await p.getByTestId("confirm-ship").innerText())
+             && /Every crew without a setting of its own will merge a pull request .* without waiting for a person\./.test(await p.getByTestId("confirm-ship").innerText()),
+             await p.getByTestId("confirm-ship").innerText());
+          await p.getByRole("button", { name: "Keep approving" }).click();
+        }
         if (label === "L3") {
           ck("sample: a release profile shows the Releases switch with its words",
              (await p.getByTestId("toggle-releases").count()) === 1 && /The crew may ship a finished milestone when you say so\./.test(text), text);
