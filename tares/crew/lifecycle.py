@@ -486,12 +486,37 @@ def resume(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str
 # ---------- the commands ----------
 
 
+HELP_WORDS = ("-h", "--help")
+# `crew restart` is `crew update --force`: its own line says only "the same", so its help shows both
+HELP_SHOWS = {"crew restart": ("crew update", "crew restart")}
+
+
+def command_help(name: str) -> str:
+    """The lines of the crew's help (usage.USAGE) about one command ("restart", "crew update"): its line and
+    the lines under it that go on describing it. The whole help when it has none (TR-1863)."""
+    from .usage import USAGE
+    out: list = []
+    for word in HELP_SHOWS.get(name, (name,)):
+        head = f"  {ME} {word}"
+        taking = False
+        for line in USAGE.splitlines():
+            if line.startswith(f"  {ME} "):
+                taking = line == head or line.startswith(head + " ")
+            elif not line.startswith("    "):   # a blank line or a heading ends a command's lines
+                taking = False
+            if taking:
+                out.append(line)
+    return "\n".join(out) + "\n" if out else USAGE
+
+
 def _command(fn, *, local_only: bool, name: str = "", offline_ok: bool = False):
     """cmd_x(argv, env) for fn(client, paths, args, claude_bin=...). argv is everything after `tares factory`:
     the command word, or `crew` and its subcommand, then the arguments. A refusal prints its line to stderr
     and exits 1, as bash's die does. With --json (TR-1283) it runs the same and prints one result document
     named `name` on stdout (jsonrun.py). `offline_ok`: the command goes on with Tares down, from what an earlier
-    start kept (a revive or restart starts from the station's launch copy)."""
+    start kept (a revive or restart starts from the station's launch copy). `-h` or `--help` among the
+    arguments prints the command's lines of the help and exits 0, before anything is looked for: no crew
+    home, no Tares and no `claude` are needed for it (TR-1863)."""
     def body(argv: list, env: dict) -> int:
         words = 2 if argv[:1] == ["crew"] else 1
         paths = CrewPaths.from_env()
@@ -525,6 +550,10 @@ def _command(fn, *, local_only: bool, name: str = "", offline_ok: bool = False):
         print(e.line, file=sys.stderr)
 
     def run(argv: list, env: dict) -> int:
+        words = 2 if argv[:1] == ["crew"] else 1
+        if any(a in HELP_WORDS for a in argv[words:]):
+            sys.stdout.write(command_help(name or fn.__name__))
+            return 0
         return jsonrun.run(argv, name or fn.__name__, lambda a: body(a, env), text_fail=text_fail)
     run.__name__ = f"cmd_{fn.__name__}"
     run.__doc__ = fn.__doc__

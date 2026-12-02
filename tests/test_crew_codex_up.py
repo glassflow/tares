@@ -14,6 +14,9 @@ the fake codex, a `tares` for the guard's hook, and nothing else. The real Codex
  c. the station commands (`revive`, `restart`, `retire`) on a crew that has recorded no station yet: on a
     Codex cell they get past the look for `claude` and give their own answer; on a Claude Code cell, and with
     Tares down, they still say `claude` is missing;
+ c2. `--help` on the crew's commands prints their own lines of the help with no crew home, no Tares and no
+    `claude`; `crew update` and `crew restart` on a Codex crew (recorded, or a Codex cell with nothing started)
+    say they are for Claude Code stations and name `tares factory restart <station>` (TR-1863);
  d. `roster`: one line per station with its turn as its app-server says it and the Codex it runs; as JSON,
     the roster's shape, with `runtime` and `codex`; a station that does not run is `gone`;
  e. `doctor`: for a crew on Codex, no check of Claude Code's (no `claude`, session list, trust, plugins,
@@ -76,7 +79,7 @@ sys.path.insert(0, str(HERE / "factory"))
 import psutil  # noqa: E402
 
 from tares.crew import codex_station as cs  # noqa: E402
-from tares.crew import doctor, doctor_codex, lifecycle, proc, state, up, views  # noqa: E402
+from tares.crew import cc_update, doctor, doctor_codex, lifecycle, proc, state, up, views  # noqa: E402
 from tares.crew.client import TaresClient  # noqa: E402
 from tares.crew.paths import CrewPaths  # noqa: E402
 import launch_support as LS  # noqa: E402
@@ -302,6 +305,45 @@ tares.__exit__()
 tares, paths, env = crew("codex", {"health": False})
 code, out, err = run(lifecycle.cmd_retire, ["retire", REV])
 ck("and so does a command run with Tares down", code == 1 and "claude not found" in err, err[-300:])
+tares.__exit__()
+
+# ---------------------------------------------------------------------------------------------
+print("c2. --help, and crew update and crew restart on a Codex crew (TR-1863)")
+tares, paths, env = crew("codex", {"health": False})
+os.environ["FACTORY_CREW_HOME"] = str(SCRATCH / "no-crew-here")   # no crew home, Tares down, no claude
+for argv, fn, shows in ((["restart", "--help"], lifecycle.cmd_restart, "tares factory restart <role|station>"),
+                        (["crew", "restart", "--help"], cc_update.cmd_crew_restart, "tares factory crew update"),
+                        (["crew", "update", "-h"], cc_update.cmd_crew_update, "tares factory crew update"),
+                        (["revive", REV, "--help"], lifecycle.cmd_revive, "tares factory revive <station>"),
+                        (["crew", "down", "--help"], lifecycle.cmd_down, "tares factory crew down")):
+    code, out, err = run(fn, argv)
+    ck(f"{' '.join(argv)} prints its own lines of the help with no crew home, no Tares and no claude",
+       code == 0 and out.lstrip().startswith(shows) and "tares factory crew up " not in out and not err, out + err)
+code, out, err = run(cc_update.cmd_crew_restart, ["crew", "restart", "--help"])
+ck("crew restart's help shows crew update's lines too, since it is crew update for every station",
+   "tares factory crew update" in out and "tares factory crew restart" in out, out)
+ck("asking for help asks Tares nothing", not tares.log, tares.log)
+tares.__exit__()
+for recorded in (True, False):
+    tares, paths, env = crew("codex")
+    if recorded:
+        state.stations_put(ORCH, {"role": "orchestrator", "status": "active", "runtime": "codex", "sessionId": "t1"},
+                           paths)
+    how = "a crew with a station on Codex" if recorded else "a crew that has started nothing on a Codex cell"
+    code, out, err = run(cc_update.cmd_crew_restart, ["crew", "restart"])
+    ck(f"crew restart on {how} says it is for Claude Code stations and names restart <station>", code == 1
+       and "runs on Codex" in err and "tares factory restart <station>" in err and "keeps its conversation" in err
+       and "claude" not in err.replace("Claude Code", ""), err)
+    code, out, err = run(cc_update.cmd_crew_update, ["crew", "update"])
+    ck(f"crew update on {how} says the same in its own words", code == 1 and "runs on Codex" in err
+       and "nothing to move" in err and "tares factory restart <station>" in err
+       and "claude" not in err.replace("Claude Code", ""), err)
+    code, out, err = run(cc_update.cmd_crew_update, ["crew", "update", "--wait", "x"])
+    ck(f"a wrong argument is still said first on {how}", code == 1 and "--wait takes a number" in err, err)
+    tares.__exit__()
+tares, paths, env = crew("claude_code")
+code, out, err = run(cc_update.cmd_crew_restart, ["crew", "restart"])
+ck("on a Claude Code cell crew restart still says claude is missing", code == 1 and "claude not found" in err, err)
 tares.__exit__()
 
 # ---------------------------------------------------------------------------------------------
