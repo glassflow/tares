@@ -1,18 +1,22 @@
-"""The short texts written from figures, and the summary of an accepted milestone (TR-1645).
+"""The short texts written from figures: the summary of an accepted milestone (TR-1645) and the
+weekly paragraph at the top of the Report (TR-1675).
 
-Three parts: the number check, `figures_text` and its template, and the summary through the API
-(queued on acceptance, written on first read, once, "Write again", who may read).
+The number check, `figures_text` and its template, and the summary through the API (queued on
+acceptance, written on first read, once, "Write again", who may read). Then the paragraph: its
+facts, the figure each number links to, when it is written and kept, and who is counted in it.
 No model is ever called: a fake provider stands in, and the model settings are removed from the
 environment before anything is imported.
 
     python tests/test_report_words.py
 """
 import asyncio
+import json
 import os
+import re
 import sys
 import tempfile
 import uuid
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(__file__))
 from _env import scrub_os_environ  # noqa: E402
@@ -33,13 +37,15 @@ os.environ["TARES_EDITION"] = "factory"
 os.environ["TARES_PR_SYNC_SECONDS"] = "off"
 
 import httpx  # noqa: E402
+from sqlalchemy import select  # noqa: E402
 
+from tares import daemon, milestone_summary, report, report_week, report_words  # noqa: E402
 from tares import factory as factory_mod  # noqa: E402
-from tares import milestone_summary, report_words  # noqa: E402
 from tares.daemon import make_app  # noqa: E402
 from tares.envelope import now_utc  # noqa: E402
 from tares.models import ModelReply  # noqa: E402
 from tares.report_words import numbers_ok, unbacked  # noqa: E402
+from tares.session_store.tables import report_texts  # noqa: E402
 
 PG = os.environ.get("TARES_TEST_PG")
 P = F = 0
@@ -598,14 +604,541 @@ async def through_the_api(app, store, fake):
         ck("go with it, and only its own", kept(m1) is None and kept(old) is not None)
 
 
+# ── the weekly paragraph at the top of the Report (TR-1675) ──────────────────
+WEEK = date(2026, 11, 23)                      # a Monday, ISO week 48
+EARLIER = WEEK - timedelta(weeks=1)
+PAGE_FIGURES = {"merged", "start_to_merge", "first_pass", "rounds", "cost", "stuck_tickets",
+                "stuck_questions"}
+
+
+def weekly(week, project="uc_1", **cols):
+    """One row of report_weeks, as report.read_weeks gives it."""
+    return {"week": week, "project": project, "merged": 0, "start_to_merge": [], "reviewed": 0,
+            "passed_first": 0, "rounds": [], "cost_by_role": {}, "milestones_accepted": 0,
+            "findings": [], **cols}
+
+
+def spent(usd, unpriced=0):
+    return {"builder": {"cost_usd": usd, "unpriced": unpriced}}
+
+
+def stuck_at(tickets=0, questions=0, at="2026-11-30T00:00:00+00:00"):
+    return {"at": at, "tickets": {"count": tickets}, "questions": {"count": questions}}
+
+
+ROWS = [
+    weekly(WEEK - timedelta(weeks=2), merged=50),          # in neither week
+    weekly(EARLIER, merged=1, start_to_merge=[30.5], reviewed=4, passed_first=1,
+           rounds=[1, 2, 2, 1], cost_by_role=spent(1234.567, 2)),
+    weekly(WEEK, merged=2, start_to_merge=[1.5], reviewed=1, passed_first=1, rounds=[3, 2, 2],
+           cost_by_role=spent(0.00456)),
+    weekly(WEEK, "uc_2", merged=1, start_to_merge=[2.5], reviewed=1, rounds=[2]),
+]
+WEEK_FACTS = {
+    "merged_tickets": 3, "merged_tickets_week_before": 1,
+    "start_to_merge_median": "2 hours", "start_to_merge_median_s": 7200,
+    "start_to_merge_median_week_before": "1 day 6 hours",
+    "start_to_merge_median_week_before_s": 108000,
+    "first_round_pass_pct": 50, "first_round_pass_week_before_pct": 25,
+    "review_rounds_per_ticket": 2.3, "review_rounds_per_ticket_week_before": 1.5,
+    "api_equivalent_cost_usd": 0.0046, "api_equivalent_cost_week_before_usd": 1234.57,
+    "api_equivalent_cost_week_before_is": "at least",
+    "tickets_in_a_stage_now": 2, "blocking_project_questions_open_now": 1,
+    "changed_most_against_week_before": "API-equivalent cost",
+}
+# every figure the same value: only the words around a number say which it is
+SAME = {
+    **{k: 2 for k in report_week.LINKS},
+    "start_to_merge_median_s": 120, "start_to_merge_median_week_before_s": 120,
+    "start_to_merge_median": "2 minutes", "start_to_merge_median_week_before": "2 minutes",
+}
+BOTH = lambda said, figure: [(said, figure, 0), (said, figure, -1)]  # noqa: E731
+TEMPLATE_LINKS = [*BOTH("2", "merged"), *BOTH("2 minutes", "start_to_merge"),
+                  *BOTH("2%", "first_pass"), *BOTH("2", "rounds"), *BOTH("$2.00", "cost"),
+                  ("2", "stuck_tickets", None), ("2", "stuck_questions", None)]
+MODEL_TEXTS = [
+    ("one clause for each week",
+     "This week 2 tickets were merged; the week before it was 2. The median time from start to "
+     "merge was 2 minutes (week before: 2 minutes). Review rounds per ticket held at 2 against 2, "
+     "and first-round pass was 2% compared with 2%. API-equivalent cost came to $2.00, versus "
+     "$2.00 in the previous week. Right now 2 tickets are stuck in a stage, with 2 blocking "
+     "project questions open.",
+     [*BOTH("2", "merged"), *BOTH("2 minutes", "start_to_merge"), *BOTH("2", "rounds"),
+      *BOTH("2%", "first_pass"), *BOTH("$2.00", "cost"), ("2", "stuck_tickets", None),
+      ("2", "stuck_questions", None)]),
+    ("the week before said first, the questions before the tickets",
+     "The week before, 2 tickets were merged; this week it was 2. As of writing, 2 blocking "
+     "project questions are open and 2 tickets sit in a stage.",
+     [("2", "merged", -1), ("2", "merged", 0), ("2", "stuck_questions", None),
+      ("2", "stuck_tickets", None)]),
+    ("rounds said with the word ticket, then carried into the next sentence",
+     "The team delivered 2 tickets, compared with 2 previously. Each ticket needed 2 review "
+     "rounds. The week before needed 2.",
+     [*BOTH("2", "merged"), *BOTH("2", "rounds")]),
+    ("merged and stuck in one sentence",
+     "2 tickets merged and 2 tickets are stuck now.",
+     [("2", "merged", 0), ("2", "stuck_tickets", None)]),
+]
+
+
+def links(parts):
+    """The linked numbers of a paragraph: (as written, figure, week: 0, -1 or None)."""
+    of = {WEEK.isoformat(): 0, EARLIER.isoformat(): -1, None: None}
+    return [(p["text"], p["figure"], of[p["week"]]) for p in parts if "figure" in p]
+
+
+def said(parts):
+    return "".join(p["text"] for p in parts)
+
+
+def sent(call):
+    """The facts one model call was given."""
+    return json.loads(call["messages"][0]["content"].removeprefix("Facts:\n"))
+
+
+def loose_digits(parts):
+    return [p["text"] for p in parts if "figure" not in p and re.search(r"\d", p["text"])]
+
+
+def paragraph_facts():
+    print("== the weekly paragraph: its facts ==")
+    got = report_week.figures(ROWS, WEEK, stuck_at(2, 1))
+    ck("the page's figures of the week and the week before, rounded as it prints them",
+       got == WEEK_FACTS, got)
+    empty = {"merged_tickets": 0, "merged_tickets_week_before": 0, "api_equivalent_cost_usd": 0,
+             "api_equivalent_cost_week_before_usd": 0}
+    got = report_week.figures([], WEEK, None)
+    ck("an empty week with no stuck snapshot: no median, review, stuck or change", got == empty, got)
+    unreviewed = [weekly(EARLIER, merged=2, start_to_merge=[1.0]),
+                  weekly(WEEK, merged=4, reviewed=2, passed_first=2, rounds=[1, 1])]
+    got = report_week.figures(unreviewed, WEEK, None)
+    ck("a figure one week has no value for is left out for that week only",
+       "start_to_merge_median_s" not in got and "first_round_pass_week_before_pct" not in got
+       and "review_rounds_per_ticket_week_before" not in got
+       and got["start_to_merge_median_week_before_s"] == 3600
+       and got["first_round_pass_pct"] == 100, got)
+    tie = report_week.figures(
+        [weekly(EARLIER, merged=4, rounds=[1]), weekly(WEEK, merged=2, rounds=[2])], WEEK, None)
+    ck("of two equal changes the first named is the biggest",
+       tie["changed_most_against_week_before"] == "merged tickets", tie)
+
+    print("== the weekly paragraph: the template ==")
+    cases = {
+        "all figures": WEEK_FACTS,
+        "an empty week, nothing stuck worked out": empty,
+        "an empty week, nothing stuck": report_week.figures([], WEEK, stuck_at()),
+        "no review, one merge": report_week.figures(
+            [weekly(EARLIER, merged=1, start_to_merge=[30.0]),
+             weekly(WEEK, merged=1, cost_by_role=spent(0.0, 3))], WEEK, stuck_at(1, 1)),
+        "only this week's median": report_week.figures(
+            [weekly(WEEK, merged=1, start_to_merge=[0.001])], WEEK, stuck_at()),
+        "large counts": report_week.figures(
+            [weekly(WEEK, merged=1200, cost_by_role=spent(98765.4))], WEEK, stuck_at(1500, 2000)),
+        "all equal": SAME,
+    }
+    for label, facts in cases.items():
+        text = report_words.TEMPLATES["week"](facts)
+        parts, keys = report_week.segments(text, facts, WEEK)
+        ck(f"{label}: every number is one of the figures, and the check passes",
+           not report_words.unbacked(text, facts) and not report_words.CHECKS["week"](text, facts),
+           (text, report_words.unbacked(text, facts)))
+        ck(f"{label}: six sentences, no em dash, every digit inside a link to a figure",
+           len(re.split(r"(?<=\.) ", text)) == 6 and "\u2014" not in text and said(parts) == text
+           and not loose_digits(parts)
+           and {p["figure"] for p in parts if "figure" in p} <= PAGE_FIGURES, (text, parts))
+        ck(f"{label}: each link stands for the value written",
+           all(report_words.unbacked(p["text"], {k: facts[k] for k, (figure, off)
+                                                 in report_week.LINKS.items()
+                                                 if k in facts and figure == p["figure"] and p["week"]
+                                                 == (None if off is None else
+                                                     (WEEK + timedelta(weeks=off)).isoformat())}) == []
+               for p in parts if "figure" in p), parts)
+    parts, _ = report_week.segments(report_words.TEMPLATES["week"](WEEK_FACTS), WEEK_FACTS, WEEK)
+    ck("distinct values: each number links to its figure and week", links(parts) == [
+        ("3", "merged", 0), ("1", "merged", -1), ("2 hours", "start_to_merge", 0),
+        ("1 day 6 hours", "start_to_merge", -1), ("50%", "first_pass", 0),
+        ("25%", "first_pass", -1), ("2.3", "rounds", 0), ("1.5", "rounds", -1),
+        ("$0.0046", "cost", 0), ("$1234.57", "cost", -1), ("2", "stuck_tickets", None),
+        ("1", "stuck_questions", None)], links(parts))
+
+    print("== the weekly paragraph: equal values ==")
+    parts, _ = report_week.segments(report_words.TEMPLATES["week"](SAME), SAME, WEEK)
+    ck("the template: every number goes to its own figure and week",
+       links(parts) == TEMPLATE_LINKS, links(parts))
+    for label, text, want in MODEL_TEXTS:
+        parts, _ = report_week.segments(text, SAME, WEEK)
+        ck(f"a model's text, {label}: every number goes to its own figure and week",
+           not report_words.unbacked(text, SAME) and links(parts) == want, links(parts))
+    parts, _ = report_week.segments("Two tickets were merged.", SAME, WEEK)
+    ck("a number written as a word is shown in digits and linked",
+       said(parts) == "2 tickets were merged." and links(parts) == [("2", "merged", 0)], parts)
+
+    print("== the weekly paragraph: its key ==")
+    key = report_week.key_of
+    mine = key("factory", ["uc_b", "uc_a"], True, WEEK)
+    ck("the key says the scope and the ISO week", mine.startswith("factory|2026-W48|"), mine)
+    ck("the same projects in another order are the same text",
+       mine == key("factory", ["uc_a", "uc_b"], True, WEEK))
+    others = [key("factory", ["uc_a"], True, WEEK), key("factory", ["uc_a", "uc_b"], False, WEEK),
+              key("mine", ["uc_a", "uc_b"], True, WEEK),
+              key("factory", ["uc_a", "uc_b"], True, EARLIER)]
+    ck("other projects, no unfiled cost, another scope or week: another text",
+       len({mine, *others}) == 5, [mine, *others])
+
+    def final(stuck):
+        return report_week.subject("factory", ["uc_1"], True, [], WEEK, stuck).final
+    ck("a week is final once the full pass ran after it ended, not a second before",
+       not final(None) and not final(stuck_at(at="2026-11-29T23:59:59+00:00"))
+       and final(stuck_at(at="2026-11-30T00:00:00+00:00")))
+
+
+async def settled(paragraphs, about):
+    for _ in range(300):
+        if not paragraphs.writing(about.key):
+            return paragraphs.read(about)
+        await asyncio.sleep(0.01)
+    raise AssertionError("still writing")
+
+
+async def reached(fn):
+    for _ in range(300):
+        if fn():
+            return True
+        await asyncio.sleep(0.01)
+    return False
+
+
+async def paragraph_writing(store, fake):
+    print("== the weekly paragraph: what the model's text must pass ==")
+    report_words.resolve_provider = lambda s: (fake, "console")
+    template = report_words.TEMPLATES["week"](WEEK_FACTS)
+
+    async def ask(text):
+        fake.reset()
+        fake.text = text
+        return await report_words.figures_text("week", WEEK_FACTS, store=store)
+
+    got = await ask("Three tickets were merged,\nfrom 1 in the week before.\n\n"
+                    "API-equivalent cost was $0.0046.")
+    ck("a good text is kept as one paragraph in digits", got == (
+        "3 tickets were merged, from 1 in the week before. API-equivalent cost was $0.0046.",
+        "model"), got)
+    system = fake.calls[0]["system"]
+    ck("the model is told the shape and gets the facts only",
+       "short paragraph" in system and sent(fake.calls[0]) == WEEK_FACTS,
+       (system, fake.calls[0]["messages"][0]["content"]))
+    for label, text in (
+            ("an invented number", "3 tickets were merged and 17 bugs fixed."),
+            ("money not called API-equivalent", "3 tickets were merged. It cost $0.0046."),
+            ("digits the check cannot read", "3 tickets were merged, \uff13 of them today."),
+            ("seven sentences' worth of text", "3 tickets were merged. " * 80)):
+        got = await ask(text)
+        ck(f"{label}: the template, marked rejected", got == (template, "template:rejected"), got)
+
+    print("== the weekly paragraph: written once ==")
+    paragraphs = report_week.Paragraphs(store)
+    kept = lambda about: store.get_report_text("week", about.key)  # noqa: E731
+
+    def subject(name, rows=ROWS, stuck=None):
+        return report_week.subject(f"project:{name}", [name], False, rows, WEEK,
+                                   stuck or stuck_at(2, 1))
+
+    def shown_template(got, about):
+        return said(got["segments"]) == report_words.TEMPLATES["week"](about.facts)
+
+    early = subject("uc_early", stuck=stuck_at(2, 1, at="2026-11-29T12:00:00+00:00"))
+    fake.reset()
+    got = paragraphs.read(early)
+    await asyncio.sleep(0.05)
+    ck("before the pass after the week: the template, and nothing is asked or kept",
+       got["source"] == "template" and not got["writing"] and not got["can_rewrite"]
+       and got["written_at"] is None and shown_template(got, early) and not fake.calls
+       and await paragraphs.write(early) is None and kept(early) is None and not fake.calls,
+       (got, len(fake.calls)))
+
+    about = subject("uc_once")
+    report_words.resolve_provider = lambda s: (None, "")
+    got = paragraphs.read(about)
+    ck("no key: the template with the reason", got["source"] == "template:no-key"
+       and not got["writing"] and not got["can_rewrite"] and shown_template(got, about), got)
+    again = paragraphs.rewrite(about)
+    ck("no key: nothing is written or kept, also on write again",
+       await paragraphs.write(about) is None and again["source"] == "template:no-key"
+       and not again["writing"] and kept(about) is None and not fake.calls, again)
+    ck("no key before the pass: the reason too",
+       paragraphs.read(early)["source"] == "template:no-key")
+    report_words.resolve_provider = lambda s: (fake, "console")
+
+    fake.reset()
+    fake.gate = asyncio.Event()
+    fake.text = "3 tickets were merged, from 1 in the week before."
+    answers = [paragraphs.read(about) for _ in range(8)]
+    ck("the first reads show the template while it is written",
+       all(a["writing"] and a["source"] == "template" and shown_template(a, about)
+           for a in answers), answers[0])
+    await reached(lambda: bool(fake.calls))
+    await asyncio.sleep(0.05)
+    ck("eight first reads make one call", len(fake.calls) == 1, len(fake.calls))
+    fake.gate.set()
+    got = await settled(paragraphs, about)
+    row = kept(about)
+    ck("then the kept text, its time and links", got["source"] == "model" and got["written_at"]
+       and got["can_rewrite"] and not got["writing"] and not got["stale"]
+       and said(got["segments"]) == fake.text
+       and links(got["segments"]) == [("3", "merged", 0), ("1", "merged", -1)]
+       and got["week"] == WEEK.isoformat(), got)
+    ck("it is kept with the facts it was written from",
+       row and row["text"] == fake.text and row["figures"] == WEEK_FACTS, row)
+    paragraphs.read(about)
+    other = report_week.Paragraphs(store)          # as after a restart
+    second = other.read(about)
+    ck("read back with no second call", second["source"] == "model" and not second["writing"]
+       and len(fake.calls) == 1, (second, len(fake.calls)))
+    await other.write(about)
+    ck("a second write keeps the first text", len(fake.calls) == 1 and kept(about) == row)
+
+    print("== the weekly paragraph: stale, and written again ==")
+    unrelated = about._replace(facts={**about.facts, "review_rounds_per_ticket": 9})
+    ck("a figure the text does not name changed: not stale",
+       paragraphs.read(unrelated)["stale"] is False)
+    changed = about._replace(facts={**about.facts, "merged_tickets": 4})
+    got = paragraphs.read(changed)
+    ck("a figure the text names changed: stale, the kept text stays, no call",
+       got["stale"] and said(got["segments"]) == fake.text and len(fake.calls) == 1, got)
+    first = fake.text
+    fake.gate = asyncio.Event()
+    fake.text = "4 tickets were merged."
+    got = paragraphs.rewrite(changed)
+    ck("write again shows the kept text while writing",
+       got["writing"] and said(got["segments"]) == first, got)
+    paragraphs.rewrite(changed)
+    await reached(lambda: len(fake.calls) >= 2)
+    await asyncio.sleep(0.05)
+    ck("a second press starts no second write", len(fake.calls) == 2, len(fake.calls))
+    fake.gate.set()
+    got = await settled(paragraphs, changed)
+    ck("the new text replaces the old", said(got["segments"]) == "4 tickets were merged."
+       and not got["stale"] and got["written_at"] > row["written_at"], got)
+
+    print("== the weekly paragraph: rejected, and failures ==")
+    refused = subject("uc_refused")
+    used = []
+    recording = report_week.Paragraphs(store, lambda *a: used.append(a))
+    fake.reset()
+    fake.text = "17 tickets were merged."
+    recording.read(refused)
+    got = await settled(recording, refused)
+    ck("a rejected text never shows: the template does, with the reason",
+       got["source"] == "template:rejected" and shown_template(got, refused)
+       and "17" not in said(got["segments"]) and "17" not in kept(refused)["text"], got)
+    recording.read(refused)
+    ck("and the model is not asked again by a read", len(fake.calls) == 1, len(fake.calls))
+    ck("its usage is recorded", len(used) == 1 and used[0][1]["calls"] == 1, used)
+
+    down = subject("uc_down")
+    fake.reset()
+    fake.error = RuntimeError("overloaded")
+    paragraphs.read(down)
+    got = await settled(paragraphs, down)
+    ck("a model that fails: the template is kept with its time",
+       got["source"] == "template" and got["written_at"] and got["can_rewrite"]
+       and shown_template(got, down), got)
+
+    full = subject("uc_full")
+    put = store.put_report_text
+
+    def broken(*a, **kw):
+        raise OSError("disk full")
+    fake.reset()
+    store.put_report_text = broken
+    retry = report_week.RETRY_S
+    try:
+        paragraphs.read(full)
+        got = await settled(paragraphs, full)
+        paragraphs.read(full)
+        await asyncio.sleep(0.05)
+        ck("a write that fails is not started over by every read",
+           not got["writing"] and shown_template(got, full) and len(fake.calls) == 1,
+           (got, len(fake.calls)))
+        store.put_report_text = put
+        report_week.RETRY_S = 0
+        paragraphs.read(full)
+        got = await settled(paragraphs, full)
+        ck("after the wait a read tries again", got["source"] == "model" and len(fake.calls) == 2,
+           (got, len(fake.calls)))
+    finally:
+        store.put_report_text = put
+        report_week.RETRY_S = retry
+
+
+async def paragraph_through_the_api(fake):
+    daemon.DATA_DIR = os.path.join(tempfile.mkdtemp(dir=TMP), "paragraph")
+    app = daemon.make_app()
+    report_words.resolve_provider = lambda s: (fake, "console")
+    root = {"Authorization": f"Bearer {TOKEN}"}
+    station = {**root, "X-Tares-Station": "demo-build-m1", "X-Tares-Role": "builder"}
+    today = datetime.now(timezone.utc).date()
+    monday = today - timedelta(days=today.weekday())
+    last, earlier = monday - timedelta(weeks=1), monday - timedelta(weeks=2)
+    async with app.router.lifespan_context(app):
+        store = app.state.store
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as cx:
+            def project(uid, private=False):
+                store.create_project(uid, uid, goal="g")
+                store.set_project_kind(uid, "software_factory")
+                if private:
+                    store.set_project_scope(uid, "private")
+
+            def merge(uid, week):
+                when = datetime.combine(week, datetime.min.time(), timezone.utc) + timedelta(hours=12)
+                t = store.create_ticket(uid, "tares", "t")
+                store.add_ticket_history(t, uid, "stage", "doing", None, None, None,
+                                         when - timedelta(hours=2))
+                store.add_ticket_history(t, uid, "stage", "merged", None, None, None, when)
+
+            async def get(headers=root, **params):
+                r = await cx.get("/api/factory/report", params=params, headers=headers)
+                assert r.status_code == 200, r.text
+                return r.json()["sections"]["paragraph"]
+
+            async def written(headers=root, **params):
+                for _ in range(300):
+                    got = await get(headers, **params)
+                    if not got["writing"]:
+                        return got
+                    await asyncio.sleep(0.01)
+                raise AssertionError("still writing")
+
+            async def rewrite(headers=root, **params):
+                return await cx.post("/api/factory/report/paragraph/rewrite", params=params,
+                                     headers=headers)
+
+            def kept():
+                with store.sessions_db.begin() as conn:
+                    q = select(report_texts).where(report_texts.c.kind == "week")
+                    return [dict(r._mapping) for r in
+                            conn.execute(q.order_by(report_texts.c.key))]
+
+            project("uc_open")
+            project("uc_hidden", private=True)
+            merge("uc_open", earlier)
+            merge("uc_open", last)
+            merge("uc_open", last)
+            for _ in range(5):
+                merge("uc_hidden", last)
+            waiting = store.create_ticket("uc_hidden", "tares", "waiting")
+            store.update_ticket(waiting, stage="doing")
+            store.add_ticket_history(waiting, "uc_hidden", "stage", "doing", None, None, None,
+                                     now_utc() - timedelta(days=3))
+            r = await cx.post("/api/keys", json={"name": "reader", "scopes": ["read"]}, headers=root)
+            reader = {"Authorization": f"Bearer {r.json()['secret']}"}
+
+            print("== the weekly paragraph through the API: not before the figures are rebuilt ==")
+            fake.reset()
+            fake.text = "Tickets were merged."
+            report.rebuild_all(store)
+            snapshot = json.loads(store.get_setting(report.STUCK_SETTING))
+            old = datetime.combine(monday, datetime.min.time(), timezone.utc) - timedelta(seconds=1)
+            store.set_setting(report.STUCK_SETTING, json.dumps({**snapshot, "at": old.isoformat()}))
+            got = await get()
+            await asyncio.sleep(0.05)
+            ck("a snapshot from before the week ended: the template, nothing asked or kept",
+               got["week"] == last.isoformat() and got["source"] == "template"
+               and not got["writing"] and not fake.calls and not kept(), (got, kept()))
+
+            print("== the weekly paragraph through the API: each reader's own projects ==")
+            report.rebuild_all(store)
+            everyone = "7 tickets were merged, from 1 in the week before. 1 ticket is stuck now."
+            fake.text = everyone
+            first = await get()
+            ck("the first read after the pass starts the write", first["writing"], first)
+            got = await written()
+            ck("the whole factory, for who reads all of it", got["source"] == "model"
+               and said(got["segments"]) == everyone
+               and [(p["figure"], p["week"]) for p in got["segments"] if "figure" in p]
+               == [("merged", last.isoformat()), ("merged", earlier.isoformat()),
+                   ("stuck_tickets", None)], got)
+            facts = sent(fake.calls[0])
+            ck("its facts are the page's", facts["merged_tickets"] == 7
+               and facts["tickets_in_a_stage_now"] == 1, facts)
+            fake.text = "2 tickets were merged, from 1 in the week before."
+            await get(reader)
+            got = await written(reader)
+            ck("a reader without the private project gets a text of their own",
+               said(got["segments"]) == fake.text and len(fake.calls) == 2, (got, len(fake.calls)))
+            facts = sent(fake.calls[1])
+            ck("which counts nothing of the hidden project", facts["merged_tickets"] == 2
+               and facts["tickets_in_a_stage_now"] == 0 and 7 not in facts.values(), facts)
+            texts = kept()
+            ck("two kept texts, one for each set of projects",
+               len(texts) == 2 and len({t["key"] for t in texts}) == 2
+               and all(t["key"].startswith("factory|") for t in texts), texts)
+            ck("and each reads their own again, with no call",
+               said((await get())["segments"]) == everyone
+               and said((await get(reader))["segments"]) == fake.text and len(fake.calls) == 2)
+            http_free = report_week.read_subject(
+                store, {p["id"]: p for p in store.list_projects()}, "factory",
+                ["uc_open", "uc_hidden"], True, last)
+            ck("the same text is found without a request",
+               http_free.final and store.get_report_text("week", http_free.key)["text"] == everyone,
+               http_free)
+            fake.text = "2 tickets were merged."
+            await get(scope="project:uc_open")
+            one = await written(scope="project:uc_open")
+            ck("a project's scope has its own text", said(one["segments"]) == fake.text
+               and len(kept()) == 3, one)
+            fake.text = "1 ticket was merged."
+            span = {"from": earlier.isoformat(), "to": earlier.isoformat()}
+            await get(**span)
+            got = await written(**span)
+            ck("a range that ends earlier gets the paragraph of its last week",
+               got["week"] == earlier.isoformat() and said(got["segments"]) == fake.text
+               and [p["week"] for p in got["segments"] if "figure" in p] == [earlier.isoformat()]
+               and len(kept()) == 4, got)
+            this = {"from": monday.isoformat()}
+            ck("a range with no finished week has no paragraph", await get(**this) is None)
+
+            print("== the weekly paragraph through the API: who may ask for it again ==")
+            calls, before = len(fake.calls), kept()
+            r = await rewrite(station)
+            ck("a station is refused", r.status_code == 403 and "station" in r.text, r.text)
+            r = await rewrite(reader)
+            ck("a read key is refused", r.status_code == 403, r.text)
+            r = await cx.post("/api/factory/report/paragraph/rewrite")
+            ck("no token is refused", r.status_code == 401, r.text)
+            ck("a station may read it", (await get(station))["source"] == "model")
+            await asyncio.sleep(0.05)
+            ck("none of that asked the model or changed a text",
+               len(fake.calls) == calls and kept() == before, len(fake.calls))
+            r = await rewrite(**this)
+            ck("with no finished week there is nothing to write again",
+               r.status_code == 409 and "no finished week" in r.text, r.text)
+            r = await rewrite(scope="project:uc_nothing")
+            ck("an unknown scope is not found", r.status_code == 404, r.text)
+            fake.text = "7 tickets were merged."
+            fake.gate = asyncio.Event()
+            r = await rewrite()
+            ck("a person is answered at once with the kept text", r.status_code == 202
+               and r.json()["writing"] and said(r.json()["segments"]) == everyone, r.text)
+            fake.gate.set()
+            got = await written()
+            ck("then the new text shows, and the other reader's is untouched",
+               said(got["segments"]) == "7 tickets were merged."
+               and said((await get(reader))["segments"])
+               == "2 tickets were merged, from 1 in the week before.", got)
+
+
 async def main():
     number_check()
+    paragraph_facts()
     app = make_app()
     store = app.state.store
     fake = Fake()
     async with app.router.lifespan_context(app):
         await writing_the_text(store, fake)
         await through_the_api(app, store, fake)
+        await paragraph_writing(store, fake)
+    await paragraph_through_the_api(fake)
 
 
 asyncio.run(main())

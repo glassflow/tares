@@ -172,25 +172,23 @@ async def main():
             ck("set up: A's grant on the private project waits for B", g["state"] == "waiting", r.text)
             await cx.put(f"{B}/api/areas/acme/ops", headers=ROOT, json={"person_id": a})
 
-            async def grants_doc():
-                rows = (await cx.get(f"{B}/api/docs", headers=KA)).json()
-                return next((d for d in rows if d["kind"] == "grants"
-                             and p in [x["id"] for x in d["projects"]]), None)
+            async def state_now():
+                r = await cx.get(f"{B}/api/grants", headers=KA, params={"project": p})
+                return next(x for x in r.json()["grants"] if x["id"] == g["id"])
 
             r = await cx.get(f"{B}/api/grants", headers=KC)
             ck("C, who cannot see the project, reads the grants list", r.status_code == 200, r.text)
-            d = await grants_doc()
-            body = ((await cx.get(f"{B}/api/projects/{p}/docs/{d['id']}", headers=KA)).json()["body"]
-                    if d else "")
-            ck("... and that read did not put the grant in the private project's grants doc",
-               "restart acme/ops" not in body and (d or {}).get("updated_by") != "Person C", body)
-            r = await cx.get(f"{B}/api/grants", headers=KA, params={"project": p})
-            now = next(x for x in r.json()["grants"] if x["id"] == g["id"])
+            ck("... and does not see A's grant there", g["id"] not in [x["id"] for x in r.json()["grants"]], r.text)
+            r = await cx.get(f"{B}/api/factory/crew/grants", headers=KA)
+            tab = next((x for x in r.json()["grants"] if x["id"] == g["id"]), {})
+            ck("A opens the Crew page's Grants tab: the grant no longer waits, the owner having gone (TR-1860)",
+               tab.get("state") == "active" and tab.get("state_text", "").startswith("given"), str(tab))
+            now = await state_now()
             ck("A reads it next: it is in effect, the owner having gone",
                now["state"] == "active" and now["in_effect"], str(now))
-            ck("... and the grants doc holds it", "restart acme/ops" in r.json()["project"], r.json()["project"])
-            d = await grants_doc()
-            ck("... settled by Tares, not by whoever read", d and d.get("updated_by") == "tares", str(d))
+            rows = (await cx.get(f"{B}/api/docs", headers=KA)).json()
+            ck("... and no grants doc holds it: grants live in the table alone (TR-1860)",
+               not [d for d in rows if d["kind"] == "grants"], rows)
     finally:
         proc.terminate(); proc.wait()
 

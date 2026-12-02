@@ -74,8 +74,9 @@ def install(app: FastAPI, deps: Deps) -> None:
     _AREA_ONE = re.compile(r"^/api/areas/[^/]+/[^/]+$")
     _GRANT_WRITE = re.compile(r"^/api/grants(/[^/]+/(consent|revoke|decline))?$")
     _REPLY_WRITE = re.compile(r"^/api/desk/[^/]+/reply$")
+    _END_STATION = re.compile(r"^/api/(crew/[^/]+|factory/crew/[^/]+)/end$")
     _PROJECT_INTEGRATION = re.compile(
-        r"^/api/projects/[^/]+/(integrations/[^/]+(/test)?|required-checks|guardrails/pairs(/[^/]+)?)$")
+        r"^/api/projects/[^/]+/(integrations/[^/]+(/test)?|required-checks|guardrails/pairs(/[^/]+)?|budget)$")
     _ANSWER_WRITE = re.compile(r"^/api/projects/[^/]+/questions/[^/]+/answer$")
     _SELF_JOIN = re.compile(r"^/api/projects/[^/]+/join$")
     _BRAIN_DECISION_WRITE = re.compile(r"^/api/brain/decisions(/[^/]+)?$")
@@ -117,6 +118,10 @@ def install(app: FastAPI, deps: Deps) -> None:
             return "ingest"   # an area owner answering a question addressed to them (TR-636), or
                               # a person answering their own desk item from the console (TR-740):
                               # the handler decides by the credential's person
+        if method == "POST" and _END_STATION.match(path):
+            return "ingest"   # "Mark as ended" and "Mark crew as ended" on the Crew page (TR-1856): the
+                              # crew's own person or an admin, and never a key with no person; the
+                              # handler decides from the credential's person
         if method in ("POST", "DELETE") and _BRAIN_DECISION_WRITE.match(path):
             return "ingest"   # anyone on the cell adds a decision by hand, and takes back their own
                               # (TR-1212): the enterprise handler decides who may delete, from the
@@ -126,8 +131,9 @@ def install(app: FastAPI, deps: Deps) -> None:
                               # handler decides, from the credential's person. A read key is refused
         if method != "GET" and _PROJECT_INTEGRATION.match(path):
             return "ingest"   # a project's own integration choice and its test (TR-842), and
-                              # its required checks (TR-854) and its guardrail pairs (TR-863): an admin or the project's lead;
-                              # the handler decides, it needs the credential's person. A read
+                              # its required checks (TR-854), its guardrail pairs (TR-863) and
+                              # its budget (TR-1684): an admin or the project's lead; the
+                              # handler decides, it needs the credential's person. A read
                               # key is refused here
         if method == "PATCH" and path.startswith("/api/people/"):
             return "read"   # an admin, or a key bound to that person changing their own name:
@@ -141,11 +147,11 @@ def install(app: FastAPI, deps: Deps) -> None:
         if method == "PUT" and path == "/api/crew/codex-limits":
             return "ingest"  # a crew's own reading of its Codex account's limits (TR-1597), as its
                              # Claude plan reading comes in over /ingest/claude_code. A read key is refused
-        if (method == "PUT" and path == "/api/crew/settings") or (
+        if (method == "PUT" and path in ("/api/crew/settings", "/api/factory/setup/commit-as")) or (
                 method == "POST" and _PERSONAL_LINES.match(path)):
-            return "ingest"  # a person's own crew settings and personal docs (TR-624): the
-                             # handler decides whose, from the credential's person. A read key
-                             # is refused here; admin implies ingest
+            return "ingest"  # a person's own crew settings, Commit as (TR-1426) and personal docs
+                             # (TR-624): the handler decides whose, from the credential's person.
+                             # A read key is refused here; admin implies ingest
         # /api/settings holds instance credentials (the Anthropic key): admin even to READ, since
         # a read tells you whether and where a credential is configured.
         if path in ("/api/factory/settings", "/api/factory/setup"):

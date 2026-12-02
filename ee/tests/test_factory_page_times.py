@@ -140,7 +140,24 @@ ROUTES = [
     # FactoryCrew.api.ts, FactoryDocs.api.ts, FactoryPeople.api.ts)
     ("reviews", "/api/factory/reviews", lambda d: d["with_the_crew"]),
     ("report", "/api/factory/report?scope=factory&from={from}&to={to}", lambda d: d["range"]["merged"] and d["sections"]["delivered"]),
-    ("crew", "/api/factory/crew", lambda d: d["talk_to"] and d["reviewer"]),
+    # the Crew page (TR-1856, TR-1859): the person dropdown above its tabs; the crew lines of the reader's
+    # own, of one person, of every crew, one crew opened; the Autonomy tab of
+    # the reader, of another person and of the team; and the Rules tab
+    ("crew_people", "/api/factory/crew/people", lambda d: d["people"] and d["people"][0]["you"] and len(d["people"]) > 1),
+    ("crew", "/api/factory/crew", lambda d: d["mine"] and d["crews"]),
+    ("crew_person", "/api/factory/crew?person={crew_person}", lambda d: d["crews"] and d["person"] != "all"),
+    ("crew_all", "/api/factory/crew?person=all", lambda d: len(d["crews"]) == d["crews_total"]),
+    ("crew_open", "/api/factory/crew/{crew}", lambda d: d["talk_to"] and d["reviewer"]),
+    ("crew_rules", "/api/factory/crew/rules", lambda d: d["rule_proposals"]),
+    ("crew_autonomy", "/api/factory/crew/autonomy", lambda d: d["whose"] == "mine" and d["can_change"]),
+    ("crew_autonomy_person", "/api/factory/crew/autonomy?person={other_person}", lambda d: d["whose"] == "person"),
+    ("crew_autonomy_team", "/api/factory/crew/autonomy?person=all", lambda d: d["whose"] == "team"),
+    # the Grants tab (TR-1860): the reader's own grants, and the team's (every crew)
+    ("crew_grants_tab", "/api/factory/crew/grants", lambda d: d["grants"] and d["total"]),
+    ("crew_grants_all", "/api/factory/crew/grants?person=all", lambda d: d["grants"] and d["person"] == "all"),
+    # the Standup tab (TR-1858): the morning status settings, and the first page of the standups sent
+    ("crew_standup_tab", "/api/factory/crew/standup", lambda d: d["morning"]["last_result"]),
+    ("crew_standup_sends", "/api/factory/crew/standup/sends", lambda d: len(d["sends"]) == 20 and d["next_before"]),
     ("crew_member", "/api/crew/{station}?recent=0&conversation=200&crew={crew}", lambda d: d["lines"] and d["conversation"]),
     ("crew_tool", "/api/crew/{station}/tool/{tool}?crew={crew}", lambda d: d["output"]),
     ("docs", "/api/factory/docs", lambda d: d["shared"] and d["projects"]),
@@ -159,7 +176,6 @@ ROUTES = [
     ("settings_providers", "/api/settings/providers", lambda d: d["providers"]),
     ("settings_usage", "/api/usage", lambda d: d["events"]),
     ("settings_usage_model", "/api/usage/model?days=30", lambda d: d["total"]["calls"] and d["days"]),
-    ("settings_claude_usage", "/api/claude-code/usage?days=7", lambda d: d["projects"]),
     ("settings_keys", "/api/keys", lambda d: d["keys"]),
     ("projects_list", "/api/projects", lambda d: d["projects"]),               # the keys tab (ApiKeysPanel.tsx)
     ("areas", "/api/areas", lambda d: d[0]["repo"]),
@@ -354,7 +370,19 @@ async def fixtures(cx, made: dict) -> dict:
 
     p, station, crew = made["anchor_project"], made["station"], made["crew_id"]
     ids = {"p": p, "t": made["anchor_ticket"], "bp": made["big_project"], "bt": made["big_ticket"],
-           "station": station, "crew": crew, "app": APP_CREDENTIAL}
+           "station": station, "crew": crew, "app": APP_CREDENTIAL,
+           "crew_person": next(c["person_id"] for c in STORE.list_crews() if c["id"] == crew)}
+    # another person with a crew, for the Autonomy tab of someone else (TR-1859)
+    sam = (await get("/api/whoami"))["person"]["id"]
+    ids["other_person"] = next(c["person_id"] for c in STORE.list_crews() if c["person_id"] not in (sam, "local", None))
+
+    # the standups sent (TR-1858): a month of weekday mornings, so the Standup tab's list has pages
+    from datetime import timedelta
+    for k in range(30):
+        STORE.add_standup_send({"id": f"times-standup-{k:02d}", "sent_at": fs.NOW - timedelta(days=k, hours=1),
+                                "trigger": "timer", "since": fs.NOW - timedelta(days=k + 1, hours=1),
+                                "until": fs.NOW - timedelta(days=k, hours=1), "slack_channel": "C0TIMES",
+                                "text": f"Nothing is waiting on anyone.\n\n# Crew standup {k}\n"})
 
     # Claude Code usage by hour: the app built these totals while the cell was still empty and the seed
     # writes its replies past them, so every "this week" read would be empty. Build them again.

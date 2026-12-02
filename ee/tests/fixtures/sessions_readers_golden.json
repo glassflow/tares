@@ -287,7 +287,6 @@
     ]
    }
   ],
-  "grants": "",
   "now": "2026-11-19T12:00:00+00:00",
   "pace": {
    "at_limit": false,
@@ -613,321 +612,15 @@
   ]
  },
  "factory_crew": {
-  "builders": [
-   {
-    "members": [
-     {
-      "crew": null,
-      "doing": "Builds the tickets of its project.",
-      "heard": "56 minutes ago",
-      "helpers": 0,
-      "memory_pct": null,
-      "memory_text": null,
-      "role_label": "Builder",
-      "runtime": "claude_code",
-      "runtime_text": "Claude Code",
-      "state": "not heard",
-      "state_text": "Not heard from in 56 minutes",
-      "station": "readers0-build-m1",
-      "stopped": false,
-      "usage_text": null
-     },
-     {
-      "crew": null,
-      "doing": "Builds the tickets of its project.",
-      "heard": "1 day ago",
-      "helpers": 0,
-      "memory_pct": null,
-      "memory_text": null,
-      "role_label": "Builder",
-      "runtime": "claude_code",
-      "runtime_text": "Claude Code",
-      "state": "not heard",
-      "state_text": "Not heard from in 1 day",
-      "station": "spec",
-      "stopped": false,
-      "usage_text": null
-     }
-    ],
-    "project": {
-     "icon": null,
-     "id": "uc_readers00",
-     "name": "Readers project 00"
-    }
-   },
-   {
-    "members": [
-     {
-      "crew": null,
-      "doing": "Changes asked on Ticket 2 of project 01",
-      "heard": "just now",
-      "helpers": 0,
-      "memory_pct": null,
-      "memory_text": null,
-      "role_label": "Builder",
-      "runtime": "claude_code",
-      "runtime_text": "Claude Code",
-      "state": "idle",
-      "state_text": "Idle for 4 minutes",
-      "station": "readers1-build-m1",
-      "stopped": false,
-      "usage_text": null
-     }
-    ],
-    "project": {
-     "icon": null,
-     "id": "uc_readers01",
-     "name": "Readers project 01"
-    }
-   },
-   {
-    "members": [
-     {
-      "crew": null,
-      "doing": "Builds the tickets of its project.",
-      "heard": "just now",
-      "helpers": 0,
-      "memory_pct": null,
-      "memory_text": null,
-      "role_label": "Builder",
-      "runtime": "claude_code",
-      "runtime_text": "Claude Code",
-      "state": "waiting for you",
-      "state_text": "Waiting for you",
-      "station": "readers2-build-m1",
-      "stopped": false,
-      "usage_text": null
-     }
-    ],
-    "project": {
-     "icon": null,
-     "id": "uc_readers02",
-     "name": "Readers project 02"
-    }
-   }
-  ],
-  "crews": [
-   {
-    "builders": [
-     {
-      "members": [
-       {
-        "crew": null,
-        "doing": "Builds the tickets of its project.",
-        "heard": "56 minutes ago",
-        "helpers": 0,
-        "memory_pct": null,
-        "memory_text": null,
-        "role_label": "Builder",
-        "runtime": "claude_code",
-        "runtime_text": "Claude Code",
-        "state": "not heard",
-        "state_text": "Not heard from in 56 minutes",
-        "station": "readers0-build-m1",
-        "stopped": false,
-        "usage_text": null
-       },
-       {
-        "crew": null,
-        "doing": "Builds the tickets of its project.",
-        "heard": "1 day ago",
-        "helpers": 0,
-        "memory_pct": null,
-        "memory_text": null,
-        "role_label": "Builder",
-        "runtime": "claude_code",
-        "runtime_text": "Claude Code",
-        "state": "not heard",
-        "state_text": "Not heard from in 1 day",
-        "station": "spec",
-        "stopped": false,
-        "usage_text": null
-       }
-      ],
-      "project": {
-       "icon": null,
-       "id": "uc_readers00",
-       "name": "Readers project 00"
-      }
-     },
-     {
-      "members": [
-       {
-        "crew": null,
-        "doing": "Changes asked on Ticket 2 of project 01",
-        "heard": "just now",
-        "helpers": 0,
-        "memory_pct": null,
-        "memory_text": null,
-        "role_label": "Builder",
-        "runtime": "claude_code",
-        "runtime_text": "Claude Code",
-        "state": "idle",
-        "state_text": "Idle for 4 minutes",
-        "station": "readers1-build-m1",
-        "stopped": false,
-        "usage_text": null
-       }
-      ],
-      "project": {
-       "icon": null,
-       "id": "uc_readers01",
-       "name": "Readers project 01"
-      }
-     },
-     {
-      "members": [
-       {
-        "crew": null,
-        "doing": "Builds the tickets of its project.",
-        "heard": "just now",
-        "helpers": 0,
-        "memory_pct": null,
-        "memory_text": null,
-        "role_label": "Builder",
-        "runtime": "claude_code",
-        "runtime_text": "Claude Code",
-        "state": "waiting for you",
-        "state_text": "Waiting for you",
-        "station": "readers2-build-m1",
-        "stopped": false,
-        "usage_text": null
-       }
-      ],
-      "project": {
-       "icon": null,
-       "id": "uc_readers02",
-       "name": "Readers project 02"
-      }
-     }
-    ],
-    "ended": false,
-    "id": null,
-    "last_heard": "just now",
-    "machine": "",
-    "machine_shown": false,
-    "mine": false,
-    "name": "",
-    "person": {
-     "id": null,
-     "name": null
-    },
-    "releaser": {
-     "crew": null,
-     "doing": "Tags, deploys and checks each release.",
-     "heard": "1 hour ago",
-     "helpers": 0,
-     "memory_pct": null,
-     "memory_text": null,
-     "role_label": "Releaser",
-     "runtime": "claude_code",
-     "runtime_text": "Claude Code",
-     "state": "not heard",
-     "state_text": "Not heard from in 1 hour",
-     "station": "crew-releaser",
-     "stopped": false,
-     "usage_text": null
-    },
-    "reviewer": {
-     "crew": null,
-     "doing": "Reviews every pull request before you see it.",
-     "heard": "2 hours ago",
-     "helpers": 0,
-     "memory_pct": null,
-     "memory_text": null,
-     "role_label": "Reviewer",
-     "runtime": "claude_code",
-     "runtime_text": "Claude Code",
-     "state": "not heard",
-     "state_text": "Not heard from in 2 hours",
-     "station": "crew-reviewer",
-     "stopped": false,
-     "usage_text": null
-    },
-    "summary": "Not heard from in 3 hours",
-    "talk_to": {
-     "crew": null,
-     "doing": "Hands out work and brings you what needs you.",
-     "heard": "3 hours ago",
-     "helpers": 0,
-     "memory_pct": null,
-     "memory_text": null,
-     "role_label": "Orchestrator",
-     "runtime": "claude_code",
-     "runtime_text": "Claude Code",
-     "state": "not heard",
-     "state_text": "Not heard from in 3 hours",
-     "station": "crew-orchestrator",
-     "stopped": false,
-     "usage_text": null
-    }
-   }
-  ],
-  "how_far": {
-   "detail": "Releases wait for you.",
-   "settings_href": "/settings#crew",
-   "text": "You approve each merge."
-  },
+  "crews": [],
+  "crews_total": 0,
+  "mine": true,
   "now": "2026-11-19T12:00:00+00:00",
+  "open_crew": null,
   "pacing": null,
-  "plan": {
-   "by_project": [],
-   "known": false,
-   "limits": [],
-   "share_text": null,
-   "title": "Claude plan"
-  },
-  "releaser": {
-   "crew": null,
-   "doing": "Tags, deploys and checks each release.",
-   "heard": "1 hour ago",
-   "helpers": 0,
-   "memory_pct": null,
-   "memory_text": null,
-   "role_label": "Releaser",
-   "runtime": "claude_code",
-   "runtime_text": "Claude Code",
-   "state": "not heard",
-   "state_text": "Not heard from in 1 hour",
-   "station": "crew-releaser",
-   "stopped": false,
-   "usage_text": null
-  },
-  "reviewer": {
-   "crew": null,
-   "doing": "Reviews every pull request before you see it.",
-   "heard": "2 hours ago",
-   "helpers": 0,
-   "memory_pct": null,
-   "memory_text": null,
-   "role_label": "Reviewer",
-   "runtime": "claude_code",
-   "runtime_text": "Claude Code",
-   "state": "not heard",
-   "state_text": "Not heard from in 2 hours",
-   "station": "crew-reviewer",
-   "stopped": false,
-   "usage_text": null
-  },
-  "rule_proposals": [],
-  "standup": null,
-  "summary": "Not heard from in 3 hours",
-  "talk_to": {
-   "crew": null,
-   "doing": "Hands out work and brings you what needs you.",
-   "heard": "3 hours ago",
-   "helpers": 0,
-   "memory_pct": null,
-   "memory_text": null,
-   "role_label": "Orchestrator",
-   "runtime": "claude_code",
-   "runtime_text": "Claude Code",
-   "state": "not heard",
-   "state_text": "Not heard from in 3 hours",
-   "station": "crew-orchestrator",
-   "stopped": false,
-   "usage_text": null
-  }
+  "person": "p_1",
+  "plan": null,
+  "rules_open": 0
  },
  "guardrail_rules": {
   "defaults": [
@@ -1000,6 +693,7 @@
  },
  "home": {
   "areas": [],
+  "budgets": [],
   "crew": {
    "desk_open": 0,
    "heard": null,
@@ -1019,10 +713,6 @@
    "team": "you approve each merge",
    "text": "The team allows up to merge. Yours can be stricter, not looser."
   },
-  "crews": [],
-  "crews_quiet": [
-   "A crew"
-  ],
   "edition": "factory",
   "finished_count": 0,
   "headline": "The crew is not running. Nothing waits for you.",
@@ -1071,12 +761,6 @@
     "name": "",
     "version": ""
    }
-  },
-  "plan": {
-   "known": false,
-   "limits": [],
-   "share_text": null,
-   "title": "Claude plan"
   },
   "plan_command": "tares factory spec",
   "project_count": 3,
@@ -1152,8 +836,10 @@
   "messages": []
  },
  "project": {
+  "budget": null,
   "calls_first": null,
   "calls_open": 0,
+  "can_edit_budget": true,
   "can_edit_icon": true,
   "can_join": true,
   "can_later": false,

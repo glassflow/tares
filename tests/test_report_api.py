@@ -44,11 +44,14 @@ os.environ.update({"TARES_HOME": os.path.join(HOME, "import"),
 
 import httpx
 
-from tares import daemon, merge_ledger, merge_queue, report
+from tares import daemon, merge_ledger, merge_queue, report, report_words
 from tares import factory as factory_mod
 from session_helpers import seed_station, seed_usage
 from sqlalchemy import update
 from tares.session_store.tables import people
+
+# the key above is not real, and the weekly paragraph (TR-1675) must not try it against a model
+report_words.resolve_provider = lambda store: (None, "")
 
 P = F = 0
 def ck(l, c, d=""):
@@ -57,7 +60,7 @@ def ck(l, c, d=""):
 
 
 SEEN = "Work done outside Tares."
-FIXED = ["delivered", "time", "review", "cost", "merges", "architecture"]
+FIXED = ["health", "delivered", "time", "review", "cost", "budget", "merges", "architecture"]
 BAD_DATE = "A date is written as year-month-day, for example 2026-11-25."
 BACKWARDS = "The first date is after the last date."
 AHEAD = "The range starts in the future."
@@ -203,7 +206,8 @@ async def scopes():
            len(lines) == 3 and lines[0] == SEEN and "merge queue" in lines[1]
            and "API-equivalent" in lines[2], lines)
         built = body.get("sections") or {}
-        ck("every section is built", sorted(built) == sorted(FIXED)
+        ck("every section is built, with the weekly paragraph",
+           sorted(built) == sorted(FIXED + ["paragraph"])
            and all(v is not None for v in built.values()), built)
         ck("with no finding and no decision: the Architecture section lists no repo and no decision",
            built.get("architecture") == {"repos": [],
@@ -467,7 +471,8 @@ async def scopes():
             report.rebuild_all(s)
             raw = ["all_stage_changes", "all_reviews", "all_review_findings", "usage_by_week",
                    "list_desk", "milestones_by_project", "milestone_acceptances", "tickets_by_project",
-                   "get_ticket", "repo_findings", "all_holder_changes", "ticket_replies"]
+                   "get_ticket", "repo_findings", "all_holder_changes", "ticket_replies",
+                   "report_tickets", "report_desk", "findings_since"]
             touched = []
 
             def trap(name):
@@ -931,6 +936,23 @@ async def stuck_rows():
         ck("the pull request row names the merge ask it took in; the batch is its own row (TR-1832)",
            took_in == {"prs_to_review": [merge_ask]}
            and any(i["id"] == f"question:{batch}" for i in shown), (took_in, [i["id"] for i in shown]))
+
+
+async def stuck_pass_kinds():
+    """The pass reads the desk through report_desk (TR-1867): an unfiled permission request and an
+    unfiled question both show, each under its desk label, which the Report's link to Home names
+    (TR-1856), so neither needs its command."""
+    async with cell() as (s, root, bare):
+        print("== the pass shows an unfiled permission request and question by label ==")
+        now = datetime.now(timezone.utc)
+        plain = ask(s, None, "Which region?", now)
+        permission = ask(s, None, "May the crew read the build log?", now, command="gh run view 12")
+        report.rebuild_all(s)
+        r = await get(root)
+        rows = r.json()["sections"]["time"]["stuck"]["questions"]["rows"]
+        unfiled = {q["label"]: q["text"] for q in rows if not q["project"]}
+        ck("an unfiled permission request and an unfiled question both show under their labels",
+           unfiled == {permission: "May the crew read the build log?", plain: "Which region?"}, unfiled)
 
 
 _NUMBERS = itertools.count(1)
@@ -1681,6 +1703,7 @@ def main():
     asyncio.run(time_section())
     asyncio.run(stuck())
     asyncio.run(stuck_rows())
+    asyncio.run(stuck_pass_kinds())
     asyncio.run(review_section())
     asyncio.run(recurring_rows())
     asyncio.run(cost_section())

@@ -1,8 +1,9 @@
 # Tares enterprise licence, see ee/LICENSE
 """Grants by kind (TR-630): team, project and personal grants as rows. A project grant that names
 a repo someone else owns waits until that owner consents, and one from a person who is neither the
-project's lead nor an admin waits for the lead too (an admin, when the project has no lead). The old grants docs become rows on the
-first start and stay as they were. With auth off the one person is `local` and grants work as before.
+project's lead nor an admin waits for the lead too (an admin, when the project has no lead). Grants are kept in the
+table alone (TR-1860): the old grants docs became rows in the revision 0005_grants_rows (tests/test_baseline.py), and
+read_grants lists only rows. With auth off the one person is `local` and grants work as before.
 
 Run: .venv/bin/python ee/tests/test_grants_teams.py
 """
@@ -70,57 +71,13 @@ def stop(proc):
     proc.terminate(); proc.wait()
 
 
+def live(d, kind="project"):
+    """The words of the grants of `kind` in effect in a GET /api/grants answer, one per line (TR-1860: no doc text)."""
+    return "\n".join(g["words"] for g in d.get("grants") or [] if g["kind"] == kind and g["in_effect"])
+
+
 def words(rows):
     return sorted(g["words"] for g in rows)
-
-
-async def migration():
-    print("== the old grants docs become rows, once ==")
-    from tares.store import Store
-    db = own_db("migrate")
-    s = Store(db)
-    gid = s.create_doc(None, "grants", "Grants (all projects)",
-                       "# Grants\n\n- \"run the tests\" (2026-10-01)\n- \"open pull requests\" (2026-10-02)\n",
-                       by="tares")
-    s.set_setting("global_grants", gid)
-    s.create_project("p1", "Legacy")
-    s.create_project("p2", "Other")
-    own = s.create_doc("p1", "grants", "Grants: Legacy",
-                       "# Grants\n\n- \"touch the staging cluster\" (2026-10-03)\n", by="x")
-    s.use_doc("p1", gid)
-    s.close()
-
-    proc, B = start(db, False)
-    try:
-        if not await _wait(f"{B}/health"):
-            ck("daemon up (migration)", False); return
-        async with httpx.AsyncClient(timeout=30) as cx:
-            r = (await cx.get(f"{B}/api/grants", params={"project": "p1"})).json()
-            team = [g for g in r["grants"] if g["kind"] == "team"]
-            proj = [g for g in r["grants"] if g["kind"] == "project"]
-            ck("each line of the shared doc is an active team grant",
-               words(team) == ["open pull requests", "run the tests"]
-               and all(g["state"] == "active" and g["in_effect"] for g in team), str(r))
-            ck("each line of the project's doc is an active project grant",
-               words(proj) == ["touch the staging cluster"] and proj[0]["project"] == "p1"
-               and proj[0]["in_effect"], str(r))
-            r2 = (await cx.get(f"{B}/api/grants", params={"project": "p2"})).json()
-            ck("another project sees the team grants and not p1's own",
-               words(r2["grants"]) == ["open pull requests", "run the tests"], str(r2))
-            ck("the old docs are as they were",
-               "run the tests" in r["all"] and "touch the staging cluster" in r["project"], str(r))
-    finally:
-        stop(proc)
-
-    proc, B = start(db, False)     # a second start does not add them again
-    try:
-        if not await _wait(f"{B}/health"):
-            ck("daemon up (second start)", False); return
-        async with httpx.AsyncClient(timeout=30) as cx:
-            r = (await cx.get(f"{B}/api/grants", params={"project": "p1"})).json()
-            ck("a second start adds nothing", len(r["grants"]) == 3, str(r["grants"]))
-    finally:
-        stop(proc)
 
 
 async def auth_on():
@@ -208,7 +165,7 @@ async def auth_on():
             ck("... waiting for B", [w["id"] for w in g.get("waiting_for", [])] == [b], str(g))
             gid = g.get("id")
             doc = (await cx.get(f"{B}/api/grants", headers=KA, params={"project": p1})).json()
-            ck("... and the grants doc does not hold it yet", "merge to acme/web" not in doc["project"], doc["project"])
+            ck("... and it is not in effect yet", "merge to acme/web" not in live(doc), live(doc))
 
             r = await cx.post(f"{B}/api/grants/{gid}/consent", headers=KC)
             ck("C cannot consent -> 403", r.status_code == 403, r.text)
@@ -228,13 +185,13 @@ async def auth_on():
             ck("... B is on the consents, with the time",
                [(x["id"], bool(x["at"])) for x in g.get("consents", [])] == [(b, True)], str(g))
             doc = (await cx.get(f"{B}/api/grants", headers=KA, params={"project": p1})).json()
-            ck("... and the grants doc now holds it", "merge to acme/web" in doc["project"], doc["project"])
+            ck("... and it is in effect now", "merge to acme/web" in live(doc), live(doc))
             r = await cx.post(f"{B}/api/grants/{gid}/consent", headers=KB)
             ck("consenting again -> 409", r.status_code == 409, r.text)
 
             print("-- a non-lead's grant waits for the lead (A18) --")
             doc = (await cx.get(f"{B}/api/grants", headers=KA, params={"project": p1})).json()
-            ck("B's grant is not in the grants doc yet", "change acme/web" not in doc["project"], doc["project"])
+            ck("B's grant is not in effect yet", "change acme/web" not in live(doc), live(doc))
             r = await cx.post(f"{B}/api/grants/{bgid}/consent", headers=KB)
             ck("B cannot consent to their own grant, as the owner or for the lead -> 403", r.status_code == 403, r.text)
             r = await cx.post(f"{B}/api/grants/{bgid}/consent", headers=KC)
@@ -246,7 +203,7 @@ async def auth_on():
             ck("the lead consents: it is active", r.status_code == 200 and g.get("state") == "active"
                and g.get("in_effect") and g.get("waiting_for") == [], r.text)
             doc = (await cx.get(f"{B}/api/grants", headers=KA, params={"project": p1})).json()
-            ck("... and the grants doc holds it", "change acme/web" in doc["project"], doc["project"])
+            ck("... and it is in effect", "change acme/web" in live(doc), live(doc))
             r = await cx.post(f"{B}/api/grants", headers=KB,
                               json={"kind": "project", "project": p1, "words": "open the docs PR",
                                     "areas": ["acme/web"]})
@@ -332,7 +289,7 @@ async def auth_on():
             now = next(x for x in rows["grants"] if x["id"] == og["id"])
             ck("acme/ops moves to A, the giver: the next read finds it in effect",
                now["state"] == "active" and now["in_effect"] and now["waiting_for"] == [], str(now))
-            ck("... and the grants doc holds it", "restart acme/ops" in rows["project"], rows["project"])
+            ck("... and it is in effect", "restart acme/ops" in live(rows), live(rows))
 
             print("-- two owners, both must --")
             await cx.put(f"{B}/api/areas/acme/billing", headers=ROOT, json={"person_id": c})
@@ -375,8 +332,8 @@ async def auth_on():
             r = await cx.post(f"{B}/api/grants/{gid}/revoke", headers=KA)
             ck("A (giver and lead) revokes it", r.status_code == 200 and r.json()["grant"]["state"] == "revoked", r.text)
             rows = (await cx.get(f"{B}/api/grants", headers=KA, params={"project": p1})).json()
-            ck("... it is gone from the list and from the doc",
-               gid not in [x["id"] for x in rows["grants"]] and "merge to acme/web" not in rows["project"],
+            ck("... it is gone from the list and from what is in effect",
+               gid not in [x["id"] for x in rows["grants"]] and "merge to acme/web" not in live(rows),
                str(rows))
             r = await cx.post(f"{B}/api/grants/{gid}/revoke", headers=KA)
             ck("revoking twice -> 409", r.status_code == 409, r.text)
@@ -457,21 +414,18 @@ async def auth_on():
 
 
 async def old_doc_lines():
-    print("== read_grants: an old doc line whose grant was revoked stays out ==")
-    doc = {"all": '# Grants\n\n- "old words" (2026-10-01)\n- "other old words" (2026-10-01)\n',
-           "project": "", "grants": []}
+    print("== read_grants: only the table's grants, no old doc lines (TR-1860) ==")
+    doc = {"all": '# Grants\n\n- "old words" (2026-10-01)\n', "project": "",
+           "grants": [{"id": "G1", "kind": "team", "words": "row words", "state": "active", "in_effect": True,
+                       "given_at": "2026-10-02T00:00:00+00:00", "given_by": None, "waiting_for": []}]}
 
-    def serve(extra):
-        def handler(request):
-            return httpx.Response(200, json={**doc, **extra})
-        return lambda timeout=10: httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    m._cx = mf._cx = serve({"known_words": ["old words"]})
+    def handler(request):
+        return httpx.Response(200, json=doc)
+    m._cx = mf._cx = lambda timeout=10: httpx.AsyncClient(transport=httpx.MockTransport(handler))
     out = await mf.read_grants()
-    ck("a line whose words belong to a revoked grant is not listed", "old words" not in out.replace("other old words", ""), out)
-    ck("... and one that belongs to no grant still is", "other old words" in out, out)
-    m._cx = mf._cx = serve({})
-    out = await mf.read_grants()
-    ck("(control) without known_words both are listed", out.count("old words") == 2, out)
+    ck("a row is listed in effect", "In effect:" in out and "row words" in out, out)
+    ck("a line of a doc text is never listed, and there is no 'older, no kind yet' part",
+       "old words" not in out and "older" not in out, out)
 
 
 async def auth_off():
@@ -492,15 +446,14 @@ async def auth_off():
             r = await cx.post(f"{B}/api/grants", json={"kind": "personal", "words": "my machine"})
             ck("a personal grant is for `local`", r.status_code == 201 and r.json()["grant"]["holder"]["id"] == "local", r.text)
             rows = (await cx.get(f"{B}/api/grants", params={"project": p})).json()
-            ck("all three are listed, and the docs hold the first two",
+            ck("all three are listed, the first two in effect for the project",
                words(rows["grants"]) == ["edit docs", "my machine", "run the tests"]
-               and "run the tests" in rows["all"] and "edit docs" in rows["project"], str(rows))
+               and "run the tests" in live(rows, "team") and "edit docs" in live(rows), str(rows))
     finally:
         stop(proc)
 
 
 async def main():
-    await migration()
     await auth_on()
     await old_doc_lines()
     await auth_off()

@@ -17,6 +17,11 @@ The response:
 - `progress` is {set, total, text}, text "N of 10 done": the seven steps, the crew's choices,
   GitHub, and the terminal commands (all four done). GET /api/factory/setup/progress gives it alone.
 - `tools` is {github, slack}: {connected, detail}, for the Integrations page's Code and Notifications.
+  `github.commit_as` is the caller's {value, linked, login, link_url} (tares/commit_as.py): "bot" or
+  "me"; `linked` is null when no Tares Cloud connection said linked and one could not be asked,
+  `link_url` null where "me" is not offered (a saved "me" is still told when the last such
+  connection is gone). PUT /api/factory/setup/commit-as {value} saves it: any person with their own
+  key.
 - `onboarding` is the home's onboarding block (tares/crew_onboarding.py) and `terminal` the home's
   four terminal steps (tares/start_steps.py), for the steps around the integrations.
 - A step is {slot, number, name, why, state, set, line, note, banner, connected_heading,
@@ -45,6 +50,7 @@ from datetime import date
 
 from fastapi import Body, HTTPException, Request
 
+from .. import commit_as
 from .. import licence
 from .. import linear as linear_mod
 from .. import github_credentials
@@ -715,6 +721,26 @@ def register(app, h: Deps):
         store.set_setting(KEEP_PREFIX + slot, name)
         return {"slot": slot, "kept": name}
 
+    @app.put("/api/factory/setup/commit-as")
+    def put_commit_as(request: Request, body: dict = Body(...)):
+        """Who the caller's crew commits as: "bot" or "me". The choice is the person's own, so any
+        person may make it, with a key of their own."""
+        if caller(request)["station"]:
+            raise HTTPException(status_code=403, detail="a crew station cannot set up the factory")
+        person = commit_as.own_person(store, h, request)
+        if not person:
+            raise HTTPException(status_code=403,
+                                detail="Commit as is a person's own choice: sign in as yourself, "
+                                       "or use your own key")
+        value = body.get("value")
+        if value not in commit_as.VALUES:
+            raise HTTPException(status_code=400, detail='value must be "bot" or "me"')
+        why = commit_as.unavailable(store) if value == "me" else ""
+        if why:
+            raise HTTPException(status_code=409, detail=why)
+        commit_as.choose(store, person, value)
+        return {"value": value}
+
     # ── the page ─────────────────────────────────────────────────────────────
     def around(request: Request) -> dict:
         """The steps around the integrations, for this caller, from the same functions as the home's
@@ -782,6 +808,9 @@ def register(app, h: Deps):
         every = [step_of(slot, i + 1, lic, allowed) for i, slot in enumerate(STEPS)]
         steps = shown(every)
         extra = around(request)
+        tools = tool_lines()
+        if "github" in tools:
+            tools["github"]["commit_as"] = commit_as.setup_block(store, h, request)
         return {
             "title": "Set up your factory", "exit_label": "Exit setup",
             "edition": {"key": "cloud" if cloud() else "self_hosted",
@@ -792,6 +821,6 @@ def register(app, h: Deps):
                                  else "This cell has no licence." if state == "none" else "")},
             "progress": progress_of(steps, extra),
             "onboarding": extra["onboarding"], "terminal": extra["terminal"],
-            "tools": tool_lines(),
+            "tools": tools,
             "steps": steps,
             "integrations_only": [st for st in every if st["slot"] in HIDDEN_STEPS]}

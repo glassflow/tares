@@ -1,12 +1,11 @@
 // Tares enterprise licence, see ee/LICENSE
-import type { HomeArea, HomeData, HomeItem, HomeRef, HomeSample, HomeTeamCrew, HomeWaitingOn } from "./home.types";
+import type { HomeArea, HomeData, HomeItem, HomeSample, HomeWaitingOn } from "./home.types";
 import { busy } from "@/editions/factory/homeSamples";
 
 // Sample bodies of the factory home on a cell with more than one person (the keys tares/factory_team.py
 // adds). They show only behind the sample flag, never on a live cell. Every name here is invented.
 
 const crew = { crew: true, name: "Your crew" };
-const alex = { id: "alex", name: "Alex" };
 const kim = { id: "kim", name: "Kim" };
 const lee = { id: "lee", name: "Lee" };
 const projectX = { id: "project-x", name: "project-x" };
@@ -61,14 +60,8 @@ const waitingOn: HomeWaitingOn[] = [
   },
 ];
 
-// ── the side column: the crews as the cell lists them (the person's own first), the limit, the repos owned ──
+// ── the side column: the limit and the repos owned (the team's crews are the Crew page's, TR-1857) ──
 
-function crewRow(who: HomeRef | null, name: string, machine: string, heard: string, doing: string, working = 0): HomeTeamCrew {
-  return { id: `crew-${machine}`, name, machine, person: who, last_seen: "2026-11-02T08:58:00Z", heard, working, doing };
-}
-
-const OWN_CREW = crewRow(alex, "Your crew", "alex-mbp", "17 seconds ago", "Building project-z.", 1);
-const KIM_CREW = crewRow(kim, "Kim's crew", "kim-mbp", "1 minute ago", "Building project-x and project-w.", 2);
 const CREW_LIMIT = {
   mine: "you approve each merge", team: "you approve each merge",
   text: "The team allows up to merge. Yours can be stricter, not looser.",
@@ -77,20 +70,11 @@ const AREAS: HomeArea[] = [
   { repo: "example-org/service-a", note: "1 question open" },
   { repo: "example-org/service-d", note: "nothing waiting" },
 ];
-const MORE_CREWS: HomeTeamCrew[] = [
-  ["Sam", "sam-mbp", "4 minutes ago", "Building project-w."], ["Robin", "robin-mbp", "9 minutes ago", "Idle."],
-  ["Jo", "jo-mbp", "20 minutes ago", "Building project-c."], ["Max", "max-mbp", "3 hours ago", "Idle."],
-  ["Ana", "ana-mbp", "5 hours ago", "Waiting for an answer."],
-].map(([n, m, h, d]) => crewRow({ id: n.toLowerCase(), name: n }, `${n}'s crew`, m, h, d));
-
 const TEAM_KEYS = {
   summary: "5 things wait for you. You are waiting on Kim for 2 and Lee for 1.",
   you_are_waiting_on: waitingOn,
-  crews: [OWN_CREW, KIM_CREW],
-  crews_quiet: ["Lee's crew"],
   crew_limit: CREW_LIMIT,
   areas: AREAS,
-  plan: { ...busy.plan, title: "Kim's Claude plan" },
 };
 
 function team(items: HomeItem[], headline: string, over: Partial<HomeData> = {}): HomeData {
@@ -135,9 +119,6 @@ export const longText: HomeData = team(
   "1 thing waits for you.",
   {
     summary: "1 thing waits for you. You are waiting on Kim for 1.",
-    crews: [OWN_CREW, crewRow({ ...kim, name: "Alexandria Kimberley-Lee-Hargreaves-Montgomery" }, "Alexandria Kimberley-Lee-Hargreaves-Montgomery's crew",
-                              "a-laptop-with-a-long-machine-name-2026", "1 minute ago", `Building ${LONG_NAME}.`, 1)],
-    crews_quiet: ["Lee's crew with a name that is long enough to wrap onto a second line on a phone"],
     areas: [{ repo: "example-org/a-repository-with-a-very-long-name-service-b", note: "2 questions open, nothing else waits there" }],
     you_are_waiting_on: [{ ...waitingOn[0], project: { ...projectY, name: LONG_NAME }, title: LONG_NAME }],
   },
@@ -152,8 +133,7 @@ export const manyItems: HomeData = team(
     actions: [{ label: "Answer", primary: true, do: "answer" }],
   })),
   "30 things wait for you, the oldest for 31 hours.",
-  { summary: "30 things wait for you.", you_are_waiting_on: [], project_count: 12,
-    crews: [OWN_CREW, KIM_CREW, ...MORE_CREWS] },
+  { summary: "30 things wait for you.", you_are_waiting_on: [], project_count: 12 },
 );
 
 /** A private project the person is not on: Home says nothing of it (the Projects list has its line). */
@@ -161,12 +141,6 @@ export const privateNotOn: HomeData = team(asked.slice(0, 2), "2 things wait for
 
 /** The person owns no repo: the side column has no "Repos you own" block at all. */
 export const noOwnedRepos: HomeData = team(asked.slice(0, 2), "2 things wait for you.", { summary: "2 things wait for you.", areas: [] });
-
-/** The person's own crew went quiet too: the cell names it, the page never lists it among the team's. */
-export const ownCrewQuiet: HomeData = team(
-  asked.slice(0, 2), "2 things wait for you.",
-  { summary: "2 things wait for you.", crews: [KIM_CREW], crews_quiet: ["Your crew", "Lee's crew"] },
-);
 
 /** A team cell where the person sees no open project: Home counts none. */
 export const privateOnly: HomeData = team(asked.slice(0, 2), "2 things wait for you.",
@@ -176,7 +150,7 @@ export const privateOnly: HomeData = team(asked.slice(0, 2), "2 things wait for 
 export const onePerson: HomeData = busy;
 
 const HOME_SAMPLES_TEAM: Record<string, HomeData> = {
-  onePerson, threePeople, nothingWaitingTeam: nothingWaiting, longText, manyItems, privateNotOn, privateOnly, noOwnedRepos, ownCrewQuiet,
+  onePerson, threePeople, nothingWaitingTeam: nothingWaiting, longText, manyItems, privateNotOn, privateOnly, noOwnedRepos,
 };
 
 /** What ee adds to the home's samples (registered in ee/index.ts). */

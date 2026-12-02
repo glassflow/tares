@@ -24,6 +24,7 @@ import {
 import type {
   HomeAction, HomeAnswered, HomeCrewMember, HomeData, HomeItem, HomeSample, HomeVerb, TeamHomeHandler,
 } from "./home.types";
+import { HomeBudgets } from "./budget";
 import { CHOICE, FOCUS_ROW, FocusLabel, FocusNote, parseFocus, sameItem, splitFocus, VIA } from "./homeFocus";
 import { HOME_SAMPLES } from "./homeSamples";
 import { COLS, isTeam, LEFT, MUTED, PAGE, reason, RIGHT, SectionHead } from "./homeShared";
@@ -34,7 +35,8 @@ import { ItemIcon } from "./ProjectIcon";
 import { actionName, GroupHead, groupWaiting, OlderFold, QuestionChoices, topItem } from "./waitingGroups";
 import YourTeam from "./YourTeam";
 
-// The factory home: what waits for the person, the crew, the Claude plan and the connected tools.
+// The factory home: what waits for the person, the crew and the connected tools. The Claude plan is the
+// Crew page's, per person (TR-1857).
 // The projects are one click away, on Projects; Home keeps to what needs the person (TR-1275). FactoryHomeView is pure: it draws the HomeData it is given. The default export
 // shows a sample while the sample flag is on and the live page (GET /api/home, every 15 seconds)
 // otherwise; the buttons that do something are handled there, never in the view.
@@ -117,8 +119,10 @@ function ActionButton({ action, item, onAction, state, top }: {
   );
 }
 
-function WaitingRow({ item, onAction, state, top, focused }: {
+function WaitingRow({ item, onAction, state, top, focused, panel }: {
   item: HomeItem; onAction?: OnAction; state?: RowState; top?: boolean;
+  /** The answer box, open under the row while the person answers it in place (TR-1856). */
+  panel?: React.ReactNode;
   /** A link named this row (`/?item=`): it is marked. */
   focused?: boolean;
 }) {
@@ -141,6 +145,7 @@ function WaitingRow({ item, onAction, state, top, focused }: {
           {actions.map((a) => <ActionButton key={a.label} action={a} item={item} onAction={onAction} state={state} top={top} />)}
         </div>
       )}
+      {panel}
       {state?.error && (
         <div role="alert" data-testid="row-error" className="basis-full text-[13px] text-err" data-words-exempt>
           {state.error}
@@ -191,8 +196,8 @@ function AnsweredToday({ answers }: { answers?: HomeAnswered[] }) {
   );
 }
 
-function Waiting({ items, focus, onAction, rows }: {
-  items: HomeItem[]; focus?: string; onAction?: OnAction; rows?: Record<string, RowState>;
+function Waiting({ items, focus, onAction, rows, panels }: {
+  items: HomeItem[]; focus?: string; onAction?: OnAction; rows?: Record<string, RowState>; panels?: Record<string, React.ReactNode>;
 }) {
   const [all, setAll] = React.useState(false);
   // the row a link named stands above the groups, outside the fold, and has the page's one primary button
@@ -201,7 +206,7 @@ function Waiting({ items, focus, onAction, rows }: {
   const rest = all ? g.rest : g.rest.slice(0, SHOW_FIRST);
   const more = g.rest.length - rest.length;
   const top = named.focus?.id ?? topItem(named.rest)?.id;
-  const row = (it: HomeItem) => <WaitingRow key={it.id} item={it} onAction={onAction} state={rows?.[it.id]} top={it.id === top} />;
+  const row = (it: HomeItem) => <WaitingRow key={it.id} item={it} onAction={onAction} state={rows?.[it.id]} top={it.id === top} panel={panels?.[it.id]} />;
   return (
     <section aria-label="Waiting for you" className="min-w-0">
       <SectionHead title="Waiting for you" aside={<span className={MUTED}>what holds the crew up first</span>} />
@@ -210,7 +215,8 @@ function Waiting({ items, focus, onAction, rows }: {
           <EmptyState title="Nothing waits for you." className="py-6" />
         ) : (
           <>
-            {named.focus && <WaitingRow key={named.focus.id} item={named.focus} onAction={onAction} state={rows?.[named.focus.id]} top focused />}
+            {named.focus && <WaitingRow key={named.focus.id} item={named.focus} onAction={onAction} state={rows?.[named.focus.id]} top focused
+                                         panel={panels?.[named.focus.id]} />}
             {g.now.length > 0 && <GroupHead title="The crew is waiting for you" testid="waiting-now" flush />}
             {g.now.map(row)}
             {g.now.length > 0 && rest.length > 0 && <GroupHead title="When you have a moment" testid="waiting-rest" flush />}
@@ -284,7 +290,7 @@ function CrewCard({ data }: { data: HomeData }) {
   const limit = isTeam(data) ? data.crew_limit : undefined;
   const autonomy = (
     <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-border pt-3 text-xs">
-      <Link to="/settings#crew" className="text-foreground">Autonomy</Link>
+      <Link to="/crew?tab=autonomy" className="text-foreground">Autonomy</Link>
       <span className="text-muted-foreground">{crew.how_far.text}</span>
     </div>
   );
@@ -296,33 +302,6 @@ function CrewCard({ data }: { data: HomeData }) {
         {crew.members.map((m) => <Member key={m.station} m={m} />)}
         {limit ? <Slot name="home.crewLimit" limit={limit} fallback={autonomy} /> : autonomy}
       </div>
-    </section>
-  );
-}
-
-function PlanCard({ data }: { data: HomeData }) {
-  const { plan } = data;
-  return (
-    <section aria-label={plan.title} className="min-w-0">
-      <SectionHead title={plan.title} />
-      {plan.known ? (
-        <div>
-          {plan.limits.map((l) => (
-            <div key={l.kind} className="mb-3 last:mb-0">
-              <div className="flex flex-wrap justify-between gap-x-3 text-xs">
-                <span>{l.label}</span>
-                <span className="text-muted-foreground">{l.text}</span>
-              </div>
-              <ProgressBar value={l.pct} aria-label={l.label} className={cn("mt-1 h-1", INK_FILL)} />
-            </div>
-          ))}
-          {plan.share_text && (
-            <div className={cn(MUTED, "mt-3 border-t border-border pt-3")} data-user-text>{plan.share_text}</div>
-          )}
-        </div>
-      ) : (
-        <p className="m-0 text-sm text-muted-foreground">Plan use shows once the crew reports it.</p>
-      )}
     </section>
   );
 }
@@ -351,7 +330,7 @@ function WaitingBlock({ data, onAction, rows, panels, focus }: {
   const eePending = useEePending();
   const named = splitFocus(data.waiting_for_you, focus);
   const top = named.focus?.id ?? topItem(named.rest)?.id;
-  const core = <Waiting items={data.waiting_for_you} focus={focus} onAction={onAction} rows={rows} />;
+  const core = <Waiting items={data.waiting_for_you} focus={focus} onAction={onAction} rows={rows} panels={panels} />;
   if (!isTeam(data)) return core;
   return (
     // the team's lists are enterprise: without it the single-person list shows
@@ -382,6 +361,7 @@ export function FactoryHomeView({ data, onAction, rows, notice, panels, focus, f
     <div className={PAGE} data-testid="factory-home">
       <TopBar name={name} headline={<p className="m-0 max-w-[640px] text-[15px] text-muted-foreground" data-testid="home-headline">{data.headline}</p>} />
       {notice}
+      <HomeBudgets budgets={data.budgets} />
       {closed && <FocusNote answer={focusAnswer ?? null} more={data.waiting_for_you.length > 0} />}
       <div className={COLS}>
         <div className={LEFT}>
@@ -395,9 +375,7 @@ export function FactoryHomeView({ data, onAction, rows, notice, panels, focus, f
         </div>
         <aside className={RIGHT}>
           <CrewCard data={data} />
-          {isTeam(data) && <Slot name="home.teamCrews" crews={data.crews ?? []} quiet={data.crews_quiet ?? []} />}
           {isTeam(data) && <Slot name="home.reposYouOwn" areas={data.areas ?? []} />}
-          <PlanCard data={data} />
         </aside>
       </div>
     </div>
@@ -415,7 +393,6 @@ export function FactoryHomeLoading() {
         </div>
         <aside className={RIGHT}>
           <section className="min-w-0"><SectionHead title="Your crew" /><SkeletonRows count={3} className={FLUSH_ROWS} /></section>
-          <section className="min-w-0"><SectionHead title="Claude plan" /><SkeletonRows count={2} className={FLUSH_ROWS} /></section>
         </aside>
       </div>
     </div>
@@ -851,7 +828,12 @@ function LiveHome({ focus }: { focus?: string }) {
       const closed = !!focus && !splitFocus(shown.waiting_for_you, focus).focus && focusAnswer !== undefined;
       body = (
         <JoinerStart data={shown} onChanged={reload}
-          notice={<>{stale}{closed && <FocusNote answer={focusAnswer ?? null} more={shown.waiting_for_you.length > 0} />}</>}
+          notice={(
+            <>
+              {stale}<HomeBudgets budgets={shown.budgets} />
+              {closed && <FocusNote answer={focusAnswer ?? null} more={shown.waiting_for_you.length > 0} />}
+            </>
+          )}
           waiting={shown.waiting_for_you.length > 0
             ? <WaitingBlock data={shown} onAction={onAction} rows={rows} panels={panels} focus={focus} /> : null} />
       );

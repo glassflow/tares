@@ -1,7 +1,7 @@
 """The factory home in one call (TR-729): GET /api/home on a factory cell.
 
-A headline, how many projects are open (Home lists none, TR-1831), the crew and the Claude plan,
-worded for people, and the one shape of a "waiting for you" item. The helpers the screens import
+A headline, how many projects are open (Home lists none, TR-1831) and the crew, worded for people
+(no Claude plan: that is the Crew page's, per person, TR-1857), and the one shape of a "waiting for you" item. The helpers the screens import
 (plain_wait, plain_ago, home_item, crew_member) are checked here too.
 
 The cost of a read is counted: home() runs the same statements after 50 more projects. Its time is
@@ -226,12 +226,12 @@ async def main():
             ck("no projects, nothing waiting, and a headline that says what to do",
                h["project_count"] == 0 and h["waiting_for_you"] == [] and h["waiting_total"] == 0
                and h["headline"] == "No projects yet. Start one and hand it to the crew.", h)
-            ck("the crew is not running, the plan unknown",
+            ck("the crew is not running, and Home has no Claude plan (TR-1857)",
                h["crew"]["running"] is False and h["crew"]["summary"] == "Not running"
-               and h["crew"]["members"] == [] and h["plan"] == {"known": False, "limits": [], "share_text": None, "title": "Your Claude plan"}, h)
+               and h["crew"]["members"] == [] and "plan" not in h, h)
             ck("every key of the shape", set(h) == {"edition", "headline", "waiting_for_you", "waiting_total",
-               "project_count", "finished_count", "later_count", "crew", "plan", "plan_command", "start", "onboarding",
-               "joiner", "now"}, sorted(h))
+               "project_count", "finished_count", "later_count", "crew", "plan_command", "start", "onboarding",
+               "joiner", "now", "budgets"}, sorted(h))
 
             h = await get_home(cx)
             ck("a claude_code source with nothing reported yet shows no crew member", h["crew"]["members"] == [], h["crew"])
@@ -319,20 +319,7 @@ async def main():
             ck("the headline: one ticket in work, nothing waiting",
                h["headline"] == "The crew is working on 1 ticket. Nothing waits for you.", h["headline"])
 
-            lim = {x["kind"]: x for x in h["plan"]["limits"]}
-            ck("the plan is known, with its two limits worded",
-               h["plan"]["known"] and list(lim) == ["session", "weekly_all"]
-               and lim["session"]["label"] == "Current 5 hours" and lim["session"]["pct"] == 27
-               and lim["weekly_all"]["label"] == "This week" and lim["weekly_all"]["pct"] == 5, h["plan"])
-            import re
-            ck("the texts say how much and when it resets",
-               re.fullmatch(r"27% used \u00b7 resets (\d\d:\d\d|[A-Z][a-z]{2})", lim["session"]["text"])
-               and lim["weekly_all"]["text"] == "5% used \u00b7 resets "
-               + (datetime.now(timezone.utc) + timedelta(days=2)).strftime("%a")
-               and lim["session"]["resets_at"] and lim["weekly_all"]["resets_at"],
-               (lim["session"]["text"], lim["weekly_all"]["text"]))
-            ck("who used the plan this week, biggest first",
-               h["plan"]["share_text"] == "This week: project-x 75%, project-y 25%", h["plan"]["share_text"])
+            ck("a plan reading has arrived, and Home still shows no plan (TR-1857)", "plan" not in h, sorted(h))
             ck("no forbidden word or dash anywhere in the body", words.offenders_in(h) == [],
                words.offenders_in(h))
 
@@ -481,10 +468,6 @@ async def private_shares():
                                  ["read"], person_id=person)
             return {"Authorization": f"Bearer {token}"}
 
-        everything = "This week: project-secret 80%, project-a 6%"
-        # over 200: g (6%) passes the 5% line, h (4%) does not
-        without = ("This week: project-a 30%, project-b 17%, project-c 13%, project-d 11%, "
-                   "project-e 9%, project-f 7%, project-g 6%")
         narrowed = {"x-tares-viewer": "public"}
         async with mk() as cx:
             async def read(headers):
@@ -492,33 +475,16 @@ async def private_shares():
                 assert r.status_code == 200, r.text
                 return r
 
-            for who, headers in (("the cell's token", {}), ("a person on every project", key("kmia", mia))):
-                got = (await read(headers)).json()["plan"]["share_text"]
-                ck(f"{who}: the shares are over all the cost", got == everything, got)
-            for who, headers in (("a person not on it", key("kbo", bo)),
-                                 ("a key with no person", key("knobody")),
+            for who, headers in (("the cell's token", {}), ("a person on every project", key("kmia", mia)),
+                                 ("a person not on it", key("kbo", bo)), ("a key with no person", key("knobody")),
                                  ("the cell's token narrowed to the team", narrowed)):
                 fh._cache.clear()
                 r = await read(headers)
-                got = r.json()["plan"]["share_text"]
-                ck(f"{who}: the shares are over the cost in view, from 5% up", got == without, got)
-                ck(f"{who}: neither the private name nor its id",
-                   "project-secret" not in r.text and "uc_secret" not in r.text, r.text)
-
-            # one credential, two views, inside the five seconds a home is kept
-            fh._cache.clear()
-            first = (await read({})).json()
-            then = (await read(narrowed)).json()
-            ck("a narrowed read right after a full one is not handed the full home",
-               then["plan"]["share_text"] == without and "project-secret" not in json.dumps(then),
-               then["plan"]["share_text"])
-            again, kept = (await read({})).json(), (await read(narrowed)).json()
-            ck("each view still has its own kept home",
-               again["now"] == first["now"] and kept["now"] == then["now"], (again["now"], kept["now"]))
-            fh._cache.clear()
-            await read(narrowed)
-            got = (await read({})).json()["plan"]["share_text"]
-            ck("nor a full read the narrowed one", got == everything, got)
+                ck(f"{who}: Home shows no plan and no week by project (TR-1857)",
+                   "plan" not in r.json() and "share_text" not in r.text, sorted(r.json()))
+                if who in ("a person not on it", "a key with no person", "the cell's token narrowed to the team"):
+                    ck(f"{who}: neither the private name nor its id",
+                       "project-secret" not in r.text and "uc_secret" not in r.text, r.text)
 
 
 units()

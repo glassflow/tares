@@ -4,13 +4,13 @@ Linear's credential is the tickets slot's own now: a key saved in its form, or t
 sign-in the control plane hands to it. The cell-level `linear_connection` setting is no longer read,
 so it is deleted. Nothing is moved: a cell that used it connects Linear once on the Tickets step.
 
-Revision ID: 0004_linear_on_slot
-Revises: 0003_milestone_target
+Revision ID: 0009_linear_on_slot
+Revises: 0008_plan_by_person
 """
 from alembic import op
 
-revision = "0004_linear_on_slot"
-down_revision = "0003_milestone_target"
+revision = "0009_linear_on_slot"
+down_revision = "0008_plan_by_person"
 branch_labels = None
 depends_on = None
 

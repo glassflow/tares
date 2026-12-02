@@ -6,18 +6,15 @@ The pieces come from three places on the crew's machine, all through the claude_
 - `factory context <station>` reads a station's /context (the window by category) without a model call;
 - the factory watch reads /usage every few minutes: every limit of the plan, with its reset time.
 Token counts per reply come from the transcript lines the plugin already ships. This module keeps
-the parts of each report the console shows, and answers /api/claude-code/usage.
+the parts of each report the console shows, and reads one person's plan and their crews' week for the
+Crew page and for pacing (TR-1857).
 """
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta, timezone
 
-from .claude_usage_store import PLAN_SETTING
 from .envelope import now_utc
-from .deps import Deps
 
-SESSION_WINDOW = timedelta(hours=5)
 MAX_SKILLS = 10
 
 
@@ -216,65 +213,28 @@ def context_now(meters: dict | None) -> dict | None:
             "cost_usd": st.get("cost_usd"), "at": (meters or {}).get("status_at")}
 
 
-# ── /api/claude-code/usage ──────────────────────────────────────────────────────
+# ── a person's plan and their crews' week (the Crew page and pacing, TR-1857) ───────────────────
 
-def plan(store) -> dict | None:
-    raw = store.get_setting(PLAN_SETTING)
-    try:
-        saved = json.loads(raw) if raw else None
-    except ValueError:
-        saved = None
-    saved = saved if isinstance(saved, dict) else None
-    at = _when(saved.get("at")) if saved else None
-    return plan_now(saved.get("plan") if saved else None, at, store.latest_rate_limits(),
-                    report_person=saved.get("person_id") if saved else None)
-
-
-def by_project(store, since=None, hidden=frozenset()) -> list[dict]:
-    """`hidden` is the ids of the projects the caller cannot see: no row, and no part of a share."""
-    names = {p["id"]: p["name"] for p in store.list_projects()}
-    out = []
-    for r in store.usage_by_project(since):
-        name = (names.get(r["project"], "a deleted project") if r["kind"] == "project"
-                else "The crew (shared)" if r["kind"] == "crew" else "Other sessions")
-        out.append({**r, "name": name})
-    return _shares(out, hidden)
+def plan_for(store, person_id: str | None) -> dict | None:
+    """The plan's limits of one person: their saved status line reading and their saved /usage report
+    (`plan_readings`, TR-1857), each kept per person, so another person's report never takes their place.
+    `person_id` None is `local`, the person of a credential that names nobody, as a crew is filed."""
+    who = person_id or "local"
+    saved = store.plan_reading(who)
+    usage = saved.get("usage")
+    return plan_now(usage[1] if usage else None, usage[0] if usage else None, saved.get("status"),
+                    report_person=who if usage else None)
 
 
-def _shares(rows: list[dict], hidden) -> list[dict]:
-    """Copies of `rows` without the hidden projects, each with its share of what is left."""
+def crews_week(store, crew_ids, now, hidden=frozenset()) -> list[dict] | None:
+    """What `crew_ids`' sessions spent over the 7 days up to `now` (whole hours), by project, each row
+    with its `share` of what is left once the projects in `hidden` (the caller cannot see them) are
+    taken out. None while the hourly totals are still being built."""
+    rows = store.crews_week(crew_ids, now - timedelta(days=7))
+    if rows is None:
+        return None
     out = [dict(r) for r in rows if r["project"] not in hidden]
     total = sum(r["cost_usd"] for r in out) or 0
     for r in out:
         r["share"] = (r["cost_usd"] / total) if total else None
     return out
-
-
-def week_by_project(store, now, hidden=frozenset()) -> list[dict]:
-    """`by_project` over the 7 days up to `now`, read afresh on every call: nothing of it is kept
-    between requests (TR-1828). Home, Crew and Setup each show it. `hidden` is as in
-    `by_project`."""
-    return _shares(by_project(store, now - timedelta(days=7)), hidden)
-
-
-def usage(store, days: int = 7, hidden=frozenset()) -> dict:
-    now = now_utc()
-    p = plan(store)
-    sess = next((x for x in (p or {}).get("limits", []) if x["kind"] == "session"), None)
-    end = _when(sess.get("resets_at")) if sess and not sess.get("reset") else None
-    start = (end - SESSION_WINDOW) if end else now - SESSION_WINDOW
-    return {"plan": p,
-            "window": {"since": start, "until": end, "projects": by_project(store, start, hidden)},
-            "days": days, "projects": by_project(store, now - timedelta(days=days), hidden),
-            "now": now}
-
-
-def register(app, h: Deps) -> None:
-    store, hidden_ids = h.store, h.hidden_ids
-    @app.get("/api/claude-code/usage")
-    def get_claude_code_usage(days: int = 7):
-        """What the Claude Code sessions reporting here spend: the plan's limits (as the crew's
-        machine last read them), the current 5-hour window by project, and tokens and estimated
-        cost by project over the last `days` (1 to 90). Cost is at API list prices. A private
-        project you are not on is left out, and the shares are over what is left."""
-        return usage(store, min(max(days, 1), 90), hidden_ids())

@@ -1,13 +1,12 @@
 """Core with no licence: grants work for one person, and the waiting is ee (TR-922).
 
 Team, project and personal grants are core. The owner is admin and lead, so each one is in effect
-at once and the grants docs hold it. What needs a team is a grant that waits for someone else to
+at once; the grants table alone keeps it (TR-1860: no grants docs). What needs a team is a grant that waits for someone else to
 agree: `areas` answers 402 `licence_required`, the consent and decline routes answer 402 (they are
 FALLBACKS rows), `waiting_for_me` is empty, and the MCP tool `consent_grant` is not listed.
 
 A grant that was already waiting (a team cell left it so) is a permission someone has not agreed to.
-Without ee it stays waiting, it is never copied into the grants docs, and the only thing that works
-on it is a revoke.
+Without ee it stays waiting, it is never in effect, and the only thing that works on it is a revoke.
 
 The licensed behaviour of the same routes and tool is ee/tests/test_grants_teams.py and
 ee/tests/test_grant_decline_sticks.py.
@@ -18,6 +17,7 @@ import asyncio
 import os
 import sys
 import tempfile
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -64,6 +64,24 @@ CONSENT = "Agreeing to someone else's grant needs an enterprise licence."
 AREAS = "Grants that wait for an area owner need an enterprise licence."
 
 
+def old_engine_text(doc: dict, project: str) -> str:
+    """The grants text the crew engine of the 2.0.0 and 2.0.1 CLI builds from a GET /api/grants answer (its
+    client.grants_read, as it shipped)."""
+    def field(k):
+        v = doc.get(k)
+        return "" if v is None or v is False else str(v)
+    out = field("all") + "\n"
+    if project:
+        out += "".join(f"@project {line}\n" for line in (field("project") + "\n").split("\n")[:-1])
+    return out
+
+
+def grants_docs(store) -> int:
+    from sqlalchemy import text
+    with store.sessions_db.read() as conn:
+        return conn.execute(text("SELECT count(*) FROM docs WHERE kind = 'grants'")).scalar()
+
+
 async def routes():
     print("== grants of one person take effect at once ==")
     app = make_app()
@@ -94,9 +112,19 @@ async def routes():
            and g.get("waiting_for") == [], str(g))
 
         d = (await cx.get("/api/grants", params={"project": uid})).json()
-        ck("the team grant is in the shared grants doc", "run the tests" in d["all"], d["all"])
-        ck("the project grant is in the project's grants doc", "deploy to staging" in d["project"], d["project"])
-        ck("the personal grant is in neither doc", "use my laptop" not in d["all"] + d["project"])
+        today = datetime.now(timezone.utc).date().isoformat()
+        # what Tares 2.0.1 kept in its grants docs for these grants, and so what a 2.0.0 or 2.0.1 crew engine read
+        before = {"all": "# Grants\n\nWhat the person allows a tares-factory crew to do in every project, in their own "
+                         f"words with the day they said it. Only the person's words become a grant.\n\n"
+                         f'- "run the tests" ({today})\n',
+                  "project": "# Grants for Shop\n\nWhat the person allows the crew in this project, on top of the "
+                             f'grants for every project. Their words, dated.\n\n- "deploy to staging" ({today})\n'}
+        ck("for a 2.0.x CLI: `all` and `project` are the texts its grants docs held, from the rows in effect",
+           (d.get("all"), d.get("project")) == (before["all"], before["project"]), (d.get("all"), d.get("project")))
+        ck("... so the old engine builds the same grants text, and its watch restarts nothing",
+           old_engine_text(d, uid) == old_engine_text(before, uid), old_engine_text(d, uid))
+        ck("no other old field comes back", not ({"all_id", "project_id", "known_words"} & set(d)), sorted(d))
+        ck("no grants doc is made (TR-1860)", grants_docs(store) == 0, grants_docs(store))
         ck("all three are listed, in effect",
            sorted(x["words"] for x in d["grants"] if x["in_effect"]) == ["deploy to staging", "run the tests", "use my laptop"],
            str([(x["words"], x["state"]) for x in d["grants"]]))
@@ -120,12 +148,10 @@ async def routes():
            again is not None and again["state"] == "waiting" and again["in_effect"] is False, str(again))
         ck("it is waiting for no one the console could name", again is not None and again["waiting_for"] == [], str(again))
         ck("the store row is still waiting", store.get_grant_row(gid)["state"] == "waiting")
-        ck("it is not in the project's grants doc", "ship acme/web fixes" not in d["project"], d["project"])
-        ck("it is not in the shared grants doc", "ship acme/web fixes" not in d["all"])
         ck("it is not waiting for the caller either", d["waiting_for_me"] == [], str(d["waiting_for_me"]))
         d2 = (await cx.get("/api/grants")).json()
         ck("a read with no project leaves it alone too", store.get_grant_row(gid)["state"] == "waiting"
-           and "ship acme/web fixes" not in d2["all"])
+           and not any(x["id"] == gid for x in d2["grants"]))
         r = await cx.post("/api/grants", json={"kind": "team", "words": "run the tests"})
         ck("adding other words changes nothing about it", store.get_grant_row(gid)["state"] == "waiting")
         r = await cx.post("/api/grants", json={"kind": "project", "project": uid, "words": "ship acme/web fixes"})
@@ -133,9 +159,9 @@ async def routes():
            r.status_code == 201 and r.json()["grant"]["id"] == gid and r.json()["grant"]["state"] == "waiting",
            f"{r.status_code} {r.text[:200]}")
         d = (await cx.get("/api/grants", params={"project": uid})).json()
-        ck("... it did not take effect and is in neither doc",
-           store.get_grant_row(gid)["state"] == "waiting" and "ship acme/web fixes" not in d["project"] + d["all"],
-           d["project"])
+        ck("... it did not take effect",
+           store.get_grant_row(gid)["state"] == "waiting"
+           and all(not x["in_effect"] for x in d["grants"] if x["id"] == gid), d["grants"])
         ck("... and no second grant of those words was made",
            sum(1 for g in store.all_grant_rows() if g["words"] == "ship acme/web fixes") == 1)
 
@@ -158,14 +184,14 @@ async def routes():
         ck("and it is revoked in the store", store.get_grant_row(gid)["state"] == "revoked")
         d = (await cx.get("/api/grants", params={"project": uid})).json()
         ck("a revoked grant is left out of the list", not any(x["id"] == gid for x in d["grants"]))
-        ck("... and was never in the docs", "ship acme/web fixes" not in d["project"] + d["all"])
 
-        print("== revoking one in effect still takes its line out ==")
+        print("== revoking one in effect takes it out of what is in effect ==")
         pid = next(x["id"] for x in store.all_grant_rows() if x["words"] == "deploy to staging")
         r = await cx.post(f"/api/grants/{pid}/revoke")
         d = (await cx.get("/api/grants", params={"project": uid})).json()
-        ck("revoke works as before", r.status_code == 200 and "deploy to staging" not in d["project"],
-           f"{r.status_code} {d['project']}")
+        ck("revoke works as before", r.status_code == 200
+           and not any(x["words"] == "deploy to staging" for x in d["grants"]), f"{r.status_code} {d['grants']}")
+        ck("still no grants doc", grants_docs(store) == 0)
 
 
 def tools():

@@ -121,15 +121,15 @@ TABLES_2 = [
     "guardrail_rules", "handover_overrides", "handovers", "integration_choices", "integration_connections",
     "integration_keys", "merge_queue", "merge_records", "milestone_acceptances", "milestone_check_results",
     "milestones", "model_usage", "pending_memory", "pending_writeback", "people",
-    "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
+    "plan_readings", "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
     "project_merge_method", "project_required_checks", "project_secrets", "project_sessions", "project_skills",
     "projects", "pull_requests", "repo_map_history", "repo_maps", "report_texts", "report_weeks",
     "review_findings", "reviews", "rule_proposals", "session_archive_parts", "session_commands",
     "session_files", "session_lines", "session_messages", "session_meters", "session_rollup_state",
     "session_said", "session_states", "session_stations", "session_turns", "session_usage",
     "session_usage_hourly", "sessions", "settings", "shared_skills", "signoffs",
-    "spec_questions", "ticket_checks", "ticket_history", "ticket_numbers", "tickets",
-    "waiting_told",
+    "spec_questions", "standup_sends", "ticket_checks", "ticket_history", "ticket_numbers",
+    "tickets", "waiting_told",
 ]
 
 # The 1.61.0 tables of the move from DuckDB into the session store (tables.MOVED_TABLES at v1.61.0):
@@ -184,6 +184,21 @@ FACT_TABLES = ("session_messages", "session_commands", "session_turns", "session
 # Checksums: (table, key columns in order, timestamp column)
 CHECKSUMS = (("projects", ("id",), "updated_at"), ("tickets", ("id",), "updated_at"),
              ("reviews", ("id",), "reviewed_at"), ("decisions", ("id",), "decided_at"))
+
+
+def fill_plan_readings(out) -> int:
+    """`plan_readings` from the copied `session_meters` and `claude_plan` setting, by the revision that
+    makes the table (0008_plan_by_person's `_fill_readings`), loaded from this checkout. Returns how many
+    people have a reading."""
+    import importlib.util
+    path = MIGRATIONS / "versions" / "0008_plan_by_person.py"
+    spec = importlib.util.spec_from_file_location("tares_revision_0008", path)
+    rev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rev)
+    with out.engine.begin() as conn:
+        conn.execute(sa.text("DELETE FROM plan_readings"))
+        rev._fill_readings(conn)
+    return out.count("plan_readings")
 
 
 class Refused(Exception):
@@ -1606,6 +1621,12 @@ class Copier:
             self.expected["session_rollup_state"] = self.out.count("session_rollup_state")
             say(f"  built session_usage_hourly for {n(k)} session(s): "
                 f"{n(self.expected['session_usage_hourly'])} rows")
+            # each person's Claude plan readings (TR-1857), as 0008_plan_by_person fills them on a 2.0
+            # store: the newest status line report with the limits of each person, and the /usage report
+            # the cell kept, for the person who sent it
+            k = fill_plan_readings(self.out)
+            self.expected["plan_readings"] = self.out.count("plan_readings")
+            say(f"  filled the Claude plan readings of {n(k)} person(s)")
             # when each milestone was done (TR-1839): 2.0 keeps milestones.done_at on every ticket
             # write; 1.61.0 worked it out on each read, so it is filled once here, from each
             # milestone's tickets, and never at a 2.0 start

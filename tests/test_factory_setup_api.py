@@ -248,7 +248,9 @@ async def main():
             ck("the crew, GitHub and the terminal come from the home",
                body["onboarding"]["choices"]["chosen"] is False and body["onboarding"]["github"]["connected"] is False
                and [t["key"] for t in body["terminal"]] == ["install", "login", "crew"]
-               and body["tools"] == {"github": {"connected": False, "detail": "Not connected"},
+               and body["tools"] == {"github": {"connected": False, "detail": "Not connected",
+                                                "commit_as": {"value": "bot", "linked": False,
+                                                              "login": None, "link_url": None}},
                                      "slack": {"connected": False, "detail": "Not connected"}}, body["tools"])
             tix = step(body, "tickets")
             ck("the step line", tix["line"] == "Tares (not set yet)" and step(body, "runtime")["line"] == "Claude Code",

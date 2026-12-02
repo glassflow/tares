@@ -129,7 +129,9 @@ ck("commands run in a plain shell, so a station keeps the PATH it was started wi
 ck("the MCP server is named, with its address and the identity headers read from the station's variables, and no token",
    spec.settings["mcp_servers"]["tares"]["url"] == "http://cell.test/mcp"
    and spec.settings["mcp_servers"]["tares"]["env_http_headers"] == MCP_IDENTITY
-   and all(v in spec.env or v == "TARES_PROJECT" for v in MCP_IDENTITY.values()), spec.settings["mcp_servers"])
+   # FACTORY_MACHINE is put in by the machine that starts the station, not the cell's spec (TR-1856)
+   and all(v in spec.env or v in ("TARES_PROJECT", "FACTORY_MACHINE") for v in MCP_IDENTITY.values())
+   and MCP_IDENTITY.get("X-Tares-Machine") == "FACTORY_MACHINE", spec.settings["mcp_servers"])
 ck("it is required, and the crew's key reaches it through the plugin's headers helper, told the key file by its path (TR-1596)",
    spec.settings["mcp_servers"] == {"tares": {"url": "http://cell.test/mcp", "env_http_headers": MCP_IDENTITY, "required": True,
                                               "default_tools_approval_mode": "approve", "http_headers_helper": MCP_HELPER}}
