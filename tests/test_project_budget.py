@@ -472,6 +472,17 @@ def usage_of_some():
         bad = wrong()
         ck(f"from {source}, {len(sets) * len(windows)} answers for some projects are the whole answer's "
            "rows for them", not bad, bad[:1])
+        with statements() as seen:
+            s.usage_by_project(since=h + 10 * m, until=h + 2 * hr + 10 * m, projects=[a])
+        reads = [x for x in seen if "session_usage" in x]
+        parts = reads[0].split(" UNION ALL ") if len(reads) == 1 else []
+        # every part of the one statement holds the cut: the project asked for, or a session linked
+        # to it. The hourly path has its whole hours and the two partial hours from the rows, each
+        # as the two parts of _may_count_for; the rows path has the window as those two.
+        cut = [x for x in parts if x.count(".project IN") + x.count(".session IN") > 0]
+        ck(f"from {source}: one statement, and each of its {len(parts)} parts is cut to the project asked "
+           "(its stamp or a linked session) in SQL",
+           len(reads) == 1 and len(parts) >= (6 if built else 2) and len(cut) == len(parts), reads)
         got = {u: cost(u) for u in (a, b, c)}
         ck(f"from {source}: each reply counts for the one project it counted for before",
            got == {a: 1.0 + 2 + 64 + 3 + 7, b: 4.0 + 8 + 128 + 256 + 4096 + 5, c: 32.0 + 9 + 16384}, got)
@@ -814,6 +825,14 @@ def rows_cut_in_sql():
        [r["id"] for r in row] == [uid] and len(proj) == 1 and "projects.id =" in proj[0], proj)
     ck("and a project that is not there has no row, one that is has its own", s.budget_projects(noise[0]) != [] and
        s.budget_projects("uc_missing") == [])
+    plain = factory(s, "uc_plain")   # no budget, no mark: in no pass
+    with statements() as seen:
+        every = s.budget_projects()
+    proj = [x for x in seen if "FROM projects" in x]
+    ck("the projects of the pass are those with a budget or a mark, cut in SQL: not the plain one",
+       plain not in [r["id"] for r in every] and uid in [r["id"] for r in every] and len(proj) == 1
+       and "projects.budget_usd IS NOT NULL" in proj[0] and "projects.budget_asked_month IS NOT NULL" in proj[0]
+       and "projects.budget_desk_item IS NOT NULL" in proj[0], proj)
 
 
 def with_the_report():
