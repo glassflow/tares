@@ -1,7 +1,6 @@
 import * as React from "react";
 
-import { Banner, Button, Skeleton } from "../../components/edition";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@paper-kit/ui/select";
+import { Banner, Button, Select, Skeleton } from "../../components/edition";
 import { usePagePolling } from "../usePagePolling";
 import { factoryCrewPeople, type CrewPeople } from "./FactoryCrew.api";
 import { samplePeople } from "./crewSamples";
@@ -26,32 +25,28 @@ export function PersonFilter({ data, onPerson }: { data: CrewPeople; onPerson: (
   return (
     <div className="flex flex-wrap items-center justify-between gap-3" data-testid="crew-person-filter">
       <p className="m-0 text-[15px]" data-testid="crew-person-line">{lead}</p>
-      <Select value={data.person} onValueChange={onPerson}>
-        <SelectTrigger aria-label="Whose crews" className="w-full sm:w-64" data-testid="crew-person">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {options.map((o) => <SelectItem key={o.value} value={o.value} data-user-text>{o.label}</SelectItem>)}
-        </SelectContent>
-      </Select>
+      <div className="w-full sm:w-64">
+        <Select label="Whose crews" options={options} value={data.person} onValueChange={onPerson} data-testid="crew-person" />
+      </div>
     </div>
   );
 }
 
-/** The dropdown with its read: `person` is the address's ?person=, empty for the reader. */
-export function CrewPersonPicker({ sample, person, onPerson }: {
-  sample: string | null; person: string; onPerson: (p: string) => void;
+/** The dropdown with its read: `person` is the address's ?person=, empty for the reader, and `crew` its
+ *  ?crew= (a link to one crew, whose person it then shows when no person is named). */
+export function CrewPersonPicker({ sample, person, crew = "", onPerson }: {
+  sample: string | null; person: string; crew?: string; onPerson: (p: string) => void;
 }) {
   const { data, error, reload } = usePagePolling<CrewPeople>(
-    () => (sample ? samplePeople(sample, person) : factoryCrewPeople(person || undefined)), POLL_MS,
+    () => (sample ? samplePeople(sample, person) : factoryCrewPeople(person || undefined, crew || undefined)), POLL_MS,
   );
   // a new choice reads again at once; the dropdown keeps showing the last answer meanwhile
-  const asked = React.useRef(person);
+  const asked = React.useRef(`${person}/${crew}`);
   React.useEffect(() => {
-    if (asked.current === person) return;
-    asked.current = person;
+    if (asked.current === `${person}/${crew}`) return;
+    asked.current = `${person}/${crew}`;
     reload();
-  }, [person, reload]);
+  }, [person, crew, reload]);
   if (data) return <PersonFilter data={data} onPerson={onPerson} />;
   if (error) {
     return (

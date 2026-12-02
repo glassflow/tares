@@ -6811,6 +6811,9 @@ scenario(Scenario(
     suite="crew",
     about="crew up stops and names the URL and the command when no MCP server answers; taresd itself is not one",
     tares=G1_HEALTH,
+    # Python reads the runtime slot first, so a crew on Codex is checked before anything is written (TR-1852).
+    # Bash knew one runtime and never read it.
+    ignore_asked=("GET /api/factory/integrations/effective",),
     prepare=trust_crew,
     steps=[Step(["crew", "up", "--yes"], env={"TARES_FACTORY_MCP_URL": G1_NOMCP}, stdin=""),
            Step(["crew", "up", "--yes"], env={"TARES_FACTORY_MCP_URL": "{tares}/mcp"}, stdin="")],

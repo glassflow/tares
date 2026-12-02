@@ -69,12 +69,26 @@ def _safe(text: str) -> str:
     return text.replace(token, "[hidden]") if token else text
 
 
-def load(store) -> dict:
+def _saved(store) -> dict:
     try:
         saved = json.loads(store.get_setting(SETTING_KEY) or "{}")
     except ValueError:
         saved = {}
-    return {**DEFAULTS, **(saved if isinstance(saved, dict) else {})}
+    return saved if isinstance(saved, dict) else {}
+
+
+def load(store) -> dict:
+    """The settings. `last_result`, the line a cell kept before every send had its row (TR-1858), is
+    left out: `legacy_line` reads it, and the first kept send removes it."""
+    saved = _saved(store)
+    saved.pop("last_result", None)
+    return {**DEFAULTS, **saved}
+
+
+def legacy_line(store) -> str:
+    """The "Last sent ..." line stored in the setting before sends were kept, or ""."""
+    line = _saved(store).get("last_result")
+    return line if isinstance(line, str) else ""
 
 
 def _write(store, cfg: dict) -> None:
@@ -108,11 +122,18 @@ def sent_to(row: dict) -> list[str]:
     return out
 
 
+_PLACES = {"slack": "Slack", "email": "Email"}
+
+
+def failure_words(f: dict) -> str:
+    """One failure of a kept send in words: "Slack failed: channel_not_found". The Standup tab's list
+    and the "Last sent ..." line both say it this way."""
+    return f"{_PLACES.get(f.get('to'), str(f.get('to')))} failed: {f.get('error') or 'unknown'}"
+
+
 def failed_text(row: dict) -> str:
     """"Slack failed: channel_not_found. Email failed: ..." of a kept send, or ""."""
-    words = {"slack": "Slack", "email": "Email"}
-    return " ".join(f"{words.get(f.get('to'), str(f.get('to')))} failed: {f.get('error') or 'unknown'}."
-                    for f in row.get("failures") or [])
+    return " ".join(f"{failure_words(f)}." for f in row.get("failures") or [])
 
 
 def result_line(row: dict, zone: str) -> str:
@@ -281,13 +302,14 @@ class MorningStatus:
     # ── the page ─────────────────────────────────────────────────────────────
     def page(self) -> dict:
         """The saved settings, whether email is available, and `last_result`: the newest kept send's
-        sentence ("Last sent Monday 09:00 to Slack and 2 people."), or "" before the first."""
+        sentence ("Last sent Monday 09:00 to Slack and 2 people."). Before the first kept send it is
+        the line the setting held from before sends were kept, else ""."""
         cfg = load(self.store)
         newest = self.store.standup_sends(limit=1)
         return {k: cfg[k] for k in ("enabled", "to_slack", "to_email", "channel", "recipients",
                                     "time", "timezone")} | {
             "email_available": email_available(),
-            "last_result": result_line(newest[0], cfg["timezone"]) if newest else ""}
+            "last_result": result_line(newest[0], cfg["timezone"]) if newest else legacy_line(self.store)}
 
     def _check_destinations(self, cfg: dict) -> None:
         """At least one place the report can really go, or ValueError saying what is missing."""
@@ -324,6 +346,11 @@ class MorningStatus:
             self.store.add_standup_send(row)
         except Exception as e:  # noqa: BLE001 — the report has gone out already
             print(f"[tares] morning status: the send was not kept: {type(e).__name__}", flush=True)
+            return
+        # the row says it now: the line kept from before sends had rows goes
+        with _lock:
+            if "last_result" in _saved(self.store):
+                _write(self.store, load(self.store))
 
     async def _send(self, cfg: dict, now: datetime, summary_timeout: int | None,
                     trigger: str = "timer", person_id: str | None = None) -> dict:

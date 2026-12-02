@@ -53,7 +53,7 @@ TABLES = [
 VERSION_TABLE = "session_store_version"
 # Every revision, oldest first. 0001_baseline is frozen since 2.0.0-rc.1 shipped; a schema change is a
 # new revision appended here (tests/test_revisions_frozen.py fails on an edit of a shipped one).
-REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_crew_holders", "0004_grants_rows",
+REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_milestone_target", "0003_crew_holders", "0004_grants_rows",
              "0005_standup_sends", "0006_plan_by_person"]
 HEAD = REVISIONS[-1]
 
@@ -291,25 +291,46 @@ def ended_crews(sdb, where):
         cfg = sdb._config()
         cfg.attributes["connection"] = conn
         command.upgrade(cfg, "0002_rc1_stores")
+    tickets = {col["name"] for col in inspect(sdb.engine).get_columns("tickets")}
     with sdb.engine.begin() as c:
-        for cid in ("c_done", "c_live", "c_none"):
-            c.execute(text("INSERT INTO crews (id, name, person_id, machine) VALUES (:i, :i, 'local', '')"), {"i": cid})
+        for cid in ("c_done", "c_live", "c_none", "c_x1", "c_x2", "c_notime"):
+            c.execute(text("INSERT INTO crews (id, name, person_id, machine, last_seen) VALUES (:i, :i, 'local', '', :at)"),
+                      {"i": cid, "at": "2026-11-23 09:00:00+00:00"})
         rows = (("s1", "c_done", "k-orchestrator", "2026-11-20 10:00:00+00:00", "ended", "2026-11-21 10:00:00+00:00"),
                 ("s0", "c_done", "k-builder", "2026-11-19 10:00:00+00:00", "working", "2026-11-19 11:00:00+00:00"),
                 ("s2", "c_done", "k-builder", "2026-11-20 12:00:00+00:00", "ended", "2026-11-22 08:00:00+00:00"),
                 ("s3", "c_live", "l-orchestrator", "2026-11-20 10:00:00+00:00", "ended", "2026-11-21 10:00:00+00:00"),
-                ("s4", "c_live", "l-reviewer", "2026-11-20 10:00:00+00:00", "idle", "2026-11-21 10:00:00+00:00"))
+                ("s4", "c_live", "l-reviewer", "2026-11-20 10:00:00+00:00", "idle", "2026-11-21 10:00:00+00:00"),
+                # every station ended, but no time of it is known
+                ("s5", "c_notime", "n-orchestrator", "2026-11-20 10:00:00+00:00", "ended", None))
         for sid, cid, station, seen, state, at in rows:
             c.execute(text("INSERT INTO session_stations (session, station, crew_id, seen_at) VALUES (:s, :st, :c, :at)"),
                       {"s": sid, "st": station, "c": cid, "at": seen})
             c.execute(text("INSERT INTO session_states (session, state, state_at) VALUES (:s, :st, :at)"),
                       {"s": sid, "st": state, "at": at})
+        # tickets held before the revision: by a station of one crew, by a name two crews share, one done
+        for tid, holder, status in (("t-one", "k-builder", "in_progress"), ("t-two", "x-builder", "in_progress"),
+                                    ("t-done", "k-builder", "done")):
+            keep = {k: v for k, v in {"id": tid, "project": "p1", "title": tid, "holder": holder, "status": status,
+                                      "stage": "doing"}.items() if k in tickets}
+            c.execute(text(f"INSERT INTO tickets ({', '.join(keep)}) VALUES ({', '.join(':' + k for k in keep)})"), keep)
+        for sid, cid in (("x1", "c_x1"), ("x2", "c_x2")):
+            c.execute(text("INSERT INTO session_stations (session, station, crew_id, seen_at) VALUES (:s, 'x-builder', :c, :at)"),
+                      {"s": sid, "c": cid, "at": "2026-11-20 10:00:00+00:00"})
     sdb.upgrade()
     ck(f"{where}: 0003_crew_holders brings it to the head", versions(sdb) == [HEAD] and differences(sdb) == [])
+    with sdb.engine.begin() as c:
+        held = {r[0]: (r[1], r[2]) for r in c.execute(text("SELECT id, holder_crew_id, holder_session FROM tickets"))}
+    ck(f"{where}: an open ticket held by a station of one crew names that crew and its station's newest session",
+       held.get("t-one") == ("c_done", "s2"), held)
+    ck(f"{where}: a name two crews share, and a finished ticket, name neither",
+       held.get("t-two") == (None, None) and held.get("t-done") == (None, None), held)
     with sdb.engine.begin() as c:
         got = {r[0]: r[1] for r in c.execute(text("SELECT id, ended_at FROM crews"))}
     ck(f"{where}: a crew whose stations all ended has ended_at, the last one's end",
        str(got.get("c_done"))[:16] == "2026-11-22 08:00", got)
+    ck(f"{where}: a crew whose stations all ended with no time known has its last_seen as ended_at (review of TR-1856)",
+       str(got.get("c_notime"))[:16] == "2026-11-23 09:00", got)
     ck(f"{where}: a crew with a station still running, and one with none, have no ended_at",
        got.get("c_live") is None and got.get("c_none") is None, got)
 

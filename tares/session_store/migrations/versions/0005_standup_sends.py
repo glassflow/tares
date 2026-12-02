@@ -27,7 +27,7 @@ _TS = sa.DateTime(timezone=True)
 def upgrade() -> None:
     op.create_table("standup_sends",
         sa.Column("id", sa.Text(), nullable=False),
-        sa.Column("sent_at", _TS, nullable=True),
+        sa.Column("sent_at", _TS, nullable=False),
         sa.Column("trigger", sa.Text(), nullable=True),
         sa.Column("person_id", sa.Text(), nullable=True),
         sa.Column("since", _TS, nullable=True),

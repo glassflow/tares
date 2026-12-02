@@ -1513,9 +1513,9 @@ class Store(FactoryStore, ClaudeUsageStore):
             where=None if force else stmt.excluded.state_at >= session_states.c.state_at)
         with self.sessions_db.begin() as conn:
             # RETURNING, not rowcount: Postgres reports -1 for an upsert its condition skipped
-            won = conn.execute(stmt.returning(session_states.c.session)).first() is not None
-        if won:
-            self.crew_after_state(session, state, at)   # whether its crew ended, or runs again (TR-1856)
+            if conn.execute(stmt.returning(session_states.c.session)).first() is not None:
+                # whether its crew ended, or runs again (TR-1856), in the same transaction
+                self._crew_after_state(conn, session, state, at)
 
     def session_state(self, session: str) -> dict | None:
         """The session's stored state {state, reason, state_at}, as reported (not as shown), or

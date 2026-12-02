@@ -147,9 +147,10 @@ def settings_defaults() -> dict:
             "kit": {"frozen": None}, "idle_wake": True, "pace": False, "claude_update": True}
 
 
-def settings_missing(raw: dict) -> list:
+def settings_missing(raw: dict, codex: bool = False) -> list:
     """The setting keys still to ask: unset, or an autonomy that is neither L3-review nor L4-ship. The
-    release ones only matter with a releaser; the prod pattern comes with the release profile, unasked."""
+    release ones only matter with a releaser; the prod pattern comes with the release profile, unasked.
+    A crew on Codex (`codex`) is not asked for the challenger, which no Codex station runs (TR-1853)."""
     out = []
     for k in SETTING_KEYS.split():
         v = raw.get(k)
@@ -157,7 +158,7 @@ def settings_missing(raw: dict) -> list:
             continue
         if k in ("release_profile", "prod_pattern") and raw.get("releaser") is not True:
             continue
-        if k == "prod_pattern":
+        if k == "prod_pattern" or (k == "challenger" and codex):
             continue
         out.append(k)
     return out

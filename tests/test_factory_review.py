@@ -224,6 +224,13 @@ def unit():
        and factory.match_check(check("python3", "ok"), [row(CHAIN, 4)])[0] == "not_found")
     ck("the counts a claim states are still looked for in the chain's output",
        factory.match_check(check("python3 test_calc.py", "3 passed"), [row(CHAIN, 4, output="2 passed")])[0] == "differs")
+    eligible = [row("pytest old.py && git status", 10), row(CHAIN, 4),
+                row("python3 test_calc.py && git status", -1, code=1)]
+    parsed = {}
+    for command in ("python3 test_calc.py", "git diff --check"):
+        ck(f"the eligible chain backs {command} without parsing commands outside the check's time window",
+           factory.match_check(check(command, "ok"), eligible, since=t0 - timedelta(minutes=5),
+                               chain_steps=parsed)[0] == "matched" and set(parsed) == {CHAIN})
     ck("finding kinds use whole words: blocking is not a lock",
        factory.finding_kind("this is a blocking issue") != "concurrency"
        and factory.finding_kind("the author field") != "security")

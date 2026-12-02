@@ -12,7 +12,7 @@ import json
 import logging
 import re
 import uuid
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import (Integer, Text, and_, bindparam, case, cast, delete, false, func, insert,
                         literal, null, or_, select, true, type_coerce, union, union_all, update)
@@ -131,6 +131,8 @@ def _json_value(v):
         except ValueError:
             return None
     return v
+# where a grant with no given_at sorts on the Crew page's Grants tab, and the cursor that reaches it (TR-1860)
+GRANT_NO_DAY = datetime(1970, 1, 1, tzinfo=timezone.utc)
 # the monitoring integrations kept in the tracing settings (TR-866)
 MONITORING_NAMES = ("off", "rius", "otlp")
 
@@ -669,7 +671,8 @@ class FactoryStore:
 
     @staticmethod
     def _insert_milestone(conn, project: str, name: str, goal: str, checks: list[dict] | None,
-                          position: float | None, owner: str, external_id: str | None) -> str:
+                          position: float | None, owner: str, external_id: str | None,
+                          target: date | None = None) -> str:
         """A new row, after the project's last when no position is given. In the caller's
         transaction."""
         t = milestones_table
@@ -681,16 +684,17 @@ class FactoryStore:
         ts = now_utc()
         conn.execute(insert(t).values(
             id=mid, project=project, owner=owner, external_id=external_id, name=name,
-            goal=goal or "", checks=checks or [], position=float(position), created_at=ts,
-            updated_at=ts))
+            goal=goal or "", checks=checks or [], position=float(position), target=target,
+            created_at=ts, updated_at=ts))
         return mid
 
     def create_milestone(self, project: str, name: str, goal: str = "",
                          checks: list[dict] | None = None, position: float | None = None,
-                         owner: str = "tares", external_id: str | None = None) -> str:
+                         owner: str = "tares", external_id: str | None = None,
+                         target: date | None = None) -> str:
         with self._swrite, self.sessions_db.begin() as conn:
             return self._insert_milestone(conn, project, name, goal, checks, position, owner,
-                                          external_id)
+                                          external_id, target)
 
     def adopt_milestone(self, project: str, owner: str, external_id: str, name: str,
                         goal: str | None, checks: list[dict] | None = None,
@@ -730,7 +734,7 @@ class FactoryStore:
             return found
 
     def update_milestone(self, mid: str, **fields) -> None:
-        allowed = {"name", "goal", "checks", "position", "owner", "external_id"}
+        allowed = {"name", "goal", "checks", "position", "owner", "external_id", "target"}
         values: dict = {"updated_at": now_utc()}
         for col, v in fields.items():
             if col not in allowed:
@@ -949,17 +953,22 @@ class FactoryStore:
             hourly.relabel(conn, covered)
 
     def _station_reported(self, conn, session: str, station: str, crew_id: str, new: bool) -> None:
-        """A station's session reported in (TR-1856). Its crew runs again unless that session has ended,
-        and a session reporting for the first time takes over the open tickets its station holds in that
-        crew, so the Crew page finds them by crew and session."""
+        """A station's session reported in (TR-1856). Its crew runs again when that session is the
+        station's newest and has not ended, and a session reporting for the first time, when it is the
+        station's newest, takes over the open tickets its station holds in that crew, so the Crew page
+        finds them by crew and session."""
         cr, st, tk = crews_table, session_states, tickets_table
+        nw = session_stations.alias("newest")
+        newest = (select(nw.c.session).where(nw.c.crew_id == crew_id, nw.c.station == station,
+                                             nw.c.seen_at.is_not(None))
+                  .order_by(nw.c.seen_at.desc()).limit(1).scalar_subquery())
         conn.execute(update(cr).where(
-            cr.c.id == crew_id, cr.c.ended_at.is_not(None),
+            cr.c.id == crew_id, cr.c.ended_at.is_not(None), newest == session,
             ~select(st.c.session).where(st.c.session == session, st.c.state.in_(ENDED_STATES)).exists())
             .values(ended_at=None))
-        if new:
+        if new:   # a late first line of an older session takes nothing over: only the station's newest
             conn.execute(update(tk).where(
-                tk.c.holder_crew_id == crew_id, tk.c.holder == station,
+                newest == session, tk.c.holder_crew_id == crew_id, tk.c.holder == station,
                 or_(tk.c.status.is_(None), tk.c.status.not_in(("done", "canceled"))),
                 or_(tk.c.stage.is_(None), tk.c.stage.not_in(("merged", "shipped"))))
                 .values(holder_session=session))
@@ -1391,41 +1400,60 @@ class FactoryStore:
                         "state_at": stt.state_at if stt else None, "crew_id": crew_id,
                         "runtime": h["runtime"], "model": h["model"],
                         "stored_state": stt.state if stt else None, "own_project": h["project"],
-                        "named_any": named_any,
+                        "named_any": named_any, "linked": sorted({r.project for r in links.get(sid, [])}),
                         "meters": ({"status": _json_value(mt.status), "status_at": mt.status_at,
                                     "context": _json_value(mt.context), "context_at": mt.context_at,
                                     "context_asked_at": mt.context_asked_at} if mt else None)})
         return out
 
-    def crew_all_ended(self, crew_id: str) -> bool:
-        """Every station of the crew has ended its newest session (TR-1856): one session_stations row per
-        station name, as crew_heads reads them. False for a crew with no station."""
-        st = session_states
-        with self.sessions_db.read() as conn:
-            ids = [h["session"] for h in self._crew_head_rows(conn, crew_id) if h["session"]]
-            if not ids:
-                return False
-            states = dict(conn.execute(select(st.c.session, st.c.state).where(st.c.session.in_(ids))).all())
-        return all(states.get(x) in ENDED_STATES for x in ids)
-
-    def crew_after_state(self, session: str, state: str, at) -> None:
-        """A session's state was written (TR-1856). A station's session that ended may have been its
-        crew's last one running: the crew is marked ended then, at `at`. Any other state means the crew
-        runs, so its mark goes."""
-        ss, cr = session_stations, crews_table
-        with self.sessions_db.read() as conn:
-            crew_id = conn.execute(select(ss.c.crew_id).where(ss.c.session == session)).scalar()
-        if not crew_id:
-            return
+    def _crew_after_state(self, conn, session: str, state: str, at) -> None:
+        """A session's state was written, on `conn`, in the transaction that wrote it (TR-1856). A
+        station's session that ended may have been its crew's last one running: the crew is marked ended
+        then, at `at`, by one statement that marks it only while no station's newest session still runs
+        (the walk of `_crew_station_names`, one index entry and one state per station name): the one
+        place the rule "a crew is ended when every station's newest session is" is decided. Any other
+        state of a station's newest session means the crew runs: one statement clears the mark where
+        there is one; a late line of an older session leaves it. A session of no crew changes nothing."""
+        ss, cr, st = session_stations, crews_table, session_states
+        crew = select(ss.c.crew_id).where(ss.c.session == session).scalar_subquery()
         if state not in ENDED_STATES:
-            with self.sessions_db.begin() as conn:
-                conn.execute(update(cr).where(cr.c.id == crew_id, cr.c.ended_at.is_not(None))
-                             .values(ended_at=None))
+            # only the station's newest session brings the crew back: a late line of an older one does
+            # not (the same index lookup as below)
+            me = session_stations.alias("me")
+            nw = session_stations.alias("newest")
+            station = select(me.c.station).where(me.c.session == session).scalar_subquery()
+            newest = (select(nw.c.session).where(nw.c.crew_id == crew, nw.c.station == station,
+                                                 nw.c.seen_at.is_not(None))
+                      .order_by(nw.c.seen_at.desc()).limit(1).scalar_subquery())
+            conn.execute(update(cr).where(cr.c.id == crew, cr.c.ended_at.is_not(None), newest == session)
+                         .values(ended_at=None))
             return
-        if self.crew_all_ended(crew_id):
-            with self.sessions_db.begin() as conn:
-                conn.execute(update(cr).where(cr.c.id == crew_id, cr.c.ended_at.is_(None))
-                             .values(ended_at=at or now_utc()))
+        self._mark_crew_ended(conn, crew, at)
+
+    def _mark_crew_ended(self, conn, crew, at) -> None:
+        """Mark the crew `crew` (its id, or an expression of it) ended at `at` when no station's newest
+        session still runs (TR-1856). The crew's row is locked first, so two stations ending at once
+        take turns: the second sees the first's end and marks the crew (on SQLite the write lock does
+        this already)."""
+        cr, st = crews_table, session_states
+        conn.execute(select(cr.c.id).where(cr.c.id == crew).with_for_update())
+        names = self._crew_station_names(crew)
+        nw = session_stations.alias("newest")
+        newest = (select(nw.c.session).where(nw.c.crew_id == crew, nw.c.station == names.c.station,
+                                             nw.c.seen_at.is_not(None))
+                  .order_by(nw.c.seen_at.desc()).limit(1).correlate(names).scalar_subquery())
+        its_state = select(st.c.state).where(st.c.session == newest).correlate(names).scalar_subquery()
+        running = (select(literal(1)).select_from(names)
+                   .where(names.c.station.is_not(None),
+                          func.coalesce(its_state, type_coerce(literal(""), Text)).not_in(ENDED_STATES)))
+        conn.execute(update(cr).where(cr.c.id == crew, cr.c.ended_at.is_(None), ~running.exists())
+                     .values(ended_at=at or now_utc()))
+
+    def settle_crew(self, crew_id: str, at) -> None:
+        """Run the ended rule for the crew `crew_id` now (TR-1856): a crew whose stations all ended
+        without its mark (ended before the mark existed, or a race lost) gets it."""
+        with self.sessions_db.begin() as conn:
+            self._mark_crew_ended(conn, crew_id, at)
 
     def crew_named(self, person_id: str, name: str, machine: str) -> str | None:
         """The id of the crew (person, name, machine), as resolve_crew files a station line under it, or
@@ -1434,6 +1462,20 @@ class FactoryStore:
         with self.sessions_db.read() as conn:
             return conn.execute(select(t.c.id).where(
                 t.c.person_id == person_id, t.c.name == name, t.c.machine == machine)).scalar()
+
+    def crews_named(self, person_id: str, name: str) -> list[str]:
+        """The ids of the person's crews of that name, on any machine (TR-1856)."""
+        t = crews_table
+        with self.sessions_db.read() as conn:
+            return list(conn.execute(select(t.c.id).where(t.c.person_id == person_id, t.c.name == name)
+                                     .order_by(t.c.id)).scalars())
+
+    def crews_with_station(self, station: str) -> list[str]:
+        """The ids of the crews that have had a station of that name (TR-1856)."""
+        ss = session_stations
+        with self.sessions_db.read() as conn:
+            return list(conn.execute(select(ss.c.crew_id).distinct().where(
+                ss.c.station == station, ss.c.crew_id.is_not(None)).order_by(ss.c.crew_id)).scalars())
 
     def station_live_session(self, crew_id: str, station: str) -> str | None:
         """The newest session of the crew's station when it has not ended, else None: one index lookup
@@ -1448,18 +1490,18 @@ class FactoryStore:
 
     def tickets_held_in(self, crew_id: str, sessions: list[str]) -> list[dict]:
         """The open tickets the crew's stations hold in `sessions` (TR-1856), from the index on
-        (holder_crew_id, holder_session): {id, project, title, stage, holder, holder_session}, in
-        the order the tickets were last changed, newest first."""
+        (holder_crew_id, holder_session): each as list_tickets gives a ticket, in the order the tickets
+        were last changed, newest first."""
         if not sessions:
             return []
         t = tickets_table
-        q = (select(t.c.id, t.c.project, t.c.title, t.c.stage, t.c.holder, t.c.holder_session)
+        q = (select(t)
              .where(t.c.holder_crew_id == crew_id, t.c.holder_session.in_(sorted(set(sessions))),
                     or_(t.c.status.is_(None), t.c.status.not_in(("done", "canceled"))),
                     or_(t.c.stage.is_(None), t.c.stage.not_in(("merged", "shipped"))))
              .order_by(t.c.updated_at.desc().nulls_last(), t.c.id))
         with self.sessions_db.read() as conn:
-            return [dict(r._mapping) for r in conn.execute(q)]
+            return [self._ticket_row(r) for r in conn.execute(q)]
 
     def heads_usage(self, sessions: list[str]) -> dict[str, dict]:
         """For a crew's current sessions (TR-1856): {session: {"replies": {project or None: [replies,
@@ -1485,16 +1527,37 @@ class FactoryStore:
                 out[sid]["linked"].append(project)
         return out
 
-    def reply_project(self, stamped, station_project, role, linked) -> str | None:
+    @staticmethod
+    def reply_project(stamped, station_project, role, linked, deleted) -> str | None:
         """The project a reply counts for, by `_replies_by_project`'s rule, from what the caller has read:
         the one it was stamped with, else its station's project, else, for a session that is no crew
-        station's, the lowest project it is linked to that is not a deleted private one, else none."""
+        station's, the lowest project it is linked to that is not in `deleted` (the deleted private
+        ones, read once by the caller), else none."""
         if stamped or station_project:
             return stamped or station_project
         if role in CREW_USAGE_ROLES:
             return None
-        deleted = set(self.deleted_private_projects())
         return min((p for p in linked if p not in deleted), default=None)
+
+    def ticket_holder(self, ticket: str) -> tuple:
+        """(holder_crew_id, holder_session) the ticket records of its holder (TR-1856), each None when unknown."""
+        t = tickets_table
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(t.c.holder_crew_id, t.c.holder_session).where(t.c.id == ticket)).first()
+        return (r[0], r[1]) if r else (None, None)
+
+    def get_crew(self, crew_id: str) -> dict | None:
+        """One crew by its id, as list_crews gives it, or None: a read of that one row (TR-1856)."""
+        t = crews_table
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(t).where(t.c.id == crew_id)).first() if crew_id else None
+        if r is None:
+            return None
+        r = r._mapping
+        ref = self._person_refs([r["person_id"]]).get(r["person_id"])
+        return {"id": r["id"], "name": r["name"], "machine": r["machine"] or "", "first_seen": r["first_seen"],
+                "last_seen": r["last_seen"], "ended_at": r["ended_at"], "person_id": r["person_id"],
+                "person": ref or {"id": r["person_id"], "name": None}}
 
     def open_rule_count(self, hidden=frozenset()) -> int:
         """How many rule proposals are open, by the index on (state, created_at) (TR-1856); those of a
@@ -3189,7 +3252,9 @@ class FactoryStore:
     # ── every morning status that went out (TR-1858) ──────────────────────────
     def add_standup_send(self, row: dict) -> None:
         """Keep one send: {id, sent_at, trigger, person_id, since, until, slack_channel, email_to,
-        failures, text, reason}. No row is changed or deleted afterwards."""
+        failures, text, reason}. No row is changed or deleted afterwards. ValueError without `sent_at`."""
+        if row.get("sent_at") is None:
+            raise ValueError("a standup sent needs the time it went")
         t = standup_sends_table
         with self._swrite, self.sessions_db.begin() as conn:
             conn.execute(insert(t).values(
@@ -3355,9 +3420,12 @@ class FactoryStore:
         """A page of the grants in effect and waiting (TR-1860), newest first (given_at, then id), and
         how many there are in all, in one statement: the team's, every project's but those in
         `hidden`, and `person`'s personal ones (none when `person` is None). `before` is the
-        (given_at, number) of the last grant of the page before."""
+        (given_at, number) of the last grant of the page before. A grant with no given_at sorts as
+        given at GRANT_NO_DAY (the start of 1970), in the order and in the cursor alike, so the pages
+        reach it too."""
         t = grants_table
         num = cast(func.substr(t.c.id, 2), Integer)
+        given = func.coalesce(t.c.given_at, literal(GRANT_NO_DAY, UTCDateTime))
         visible = or_(t.c.project.is_(None), t.c.project.not_in(sorted(hidden))) if hidden else true()
         parts = [t.c.kind == "team", and_(t.c.kind == "project", visible)]
         if person:
@@ -3367,8 +3435,9 @@ class FactoryStore:
         q = select(t, total_q.label("total")).where(cond)
         if before is not None:
             at, n = before
-            q = q.where(or_(t.c.given_at < at, and_(t.c.given_at == at, num < n)))
-        q = q.order_by(t.c.given_at.desc().nulls_last(), num.desc()).limit(limit)
+            at = literal(at or GRANT_NO_DAY, UTCDateTime)
+            q = q.where(or_(given < at, and_(given == at, num < n)))
+        q = q.order_by(given.desc(), num.desc()).limit(limit)
         with self.sessions_db.read() as conn:
             rows = conn.execute(q).fetchall()
             if not rows and before is not None:   # past the last page: the total still counts them all

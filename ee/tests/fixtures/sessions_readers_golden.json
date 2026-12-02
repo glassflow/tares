@@ -616,6 +616,7 @@
   "crews_total": 0,
   "mine": true,
   "now": "2026-11-19T12:00:00+00:00",
+  "open_crew": null,
   "pacing": null,
   "person": "p_1",
   "plan": null,

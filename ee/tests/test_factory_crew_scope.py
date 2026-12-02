@@ -95,9 +95,8 @@ async def main():
         ck("on every screen", other["home"]["autonomy"] != "L4-ship"
            and other["crew"]["how_far"]["value"] != "L4-ship" and MERGES not in other["reviews"], str(other))
         r = await call("kim", "GET", f"/api/factory/crew/autonomy?person={pids['alex']}")
-        ck("and Kim sees Alex's own on the Autonomy tab, read only",
-           r.json()["whose"] == "person" and r.json()["how_far"]["value"] == "L4-ship"
-           and r.json()["can_change"] is False and r.json()["title"] == "Alex's autonomy", r.text)
+        ck("Alex has no crew, so the dropdown does not list him: Kim's tab shows her own, as the dropdown does",
+           r.json()["whose"] == "mine" and r.json()["person"] == pids["kim"] and r.json()["how_far"]["value"] != "L4-ship", r.text)
 
         print("== what waits on the person follows the saved how-far ==")
         from tares import factory as factory_mod
