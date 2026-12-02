@@ -10,6 +10,7 @@ import { factoryReport, isRefused, type ReportData, type SectionKey, type TimeDa
 import { Architecture } from "./report/Architecture";
 import { Cost } from "./report/Cost";
 import { Delivered } from "./report/Delivered";
+import { Health } from "./report/Health";
 import { Merges } from "./report/Merges";
 import { Review } from "./report/Review";
 import { TimeSpent } from "./report/TimeSpent";
@@ -42,6 +43,8 @@ function scopeLabel(value: string, name: string | null) {
  *  when no ticket was merged (cost or waiting can exist without a merge), so a `body` says for itself
  *  when it has nothing. */
 const SECTIONS: { key: SectionKey; title: string; aside?: string; body: (data: ReportData) => React.ReactNode }[] = [
+  { key: "health", title: "Project health", body: (data) => <Health data={data} /> },
+
   { key: "delivered", title: "Delivered", body: (data) => <Delivered data={data} /> },
 
   { key: "time", title: "Time", body: (data) => <TimeSpent data={data} /> },
