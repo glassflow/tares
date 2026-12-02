@@ -1,10 +1,10 @@
 /*
  * Browser e2e for TR-1667 (the factory Report page's frame), TR-1668 (its Delivered section),
  * TR-1669 (its Time section), TR-1670 (its Review section), TR-1672 (its Merges section), TR-1673
- * (its Architecture section) and TR-1675 (the paragraph at the top).
+ * (its Architecture section), TR-1675 (the paragraph at the top) and TR-1676 (its Project health section).
  *
  * A scratch factory cell seeded by tests/seed-factory-report.py (8 weeks hold 9 merged tickets, 4 weeks
- * 5). Checked: the menu entry; the page from one read of GET /api/factory/report; the six section
+ * 5). Checked: the menu entry; the page from one read of GET /api/factory/report; the seven section
  * headings, the "cannot see" line and the "API-equivalent" label; each range and each kind of scope
  * changing the address and the figures; Merges' ledger, weekly counts by level, current levels, CSV
  * download and empty state; a copied address opening the same view; two dates; a range with
@@ -25,6 +25,8 @@
  * line and the cost label; every week of 8, 13 and 62 weeks, in blocks of 8 on one scale; nothing past
  * the page or scrolling; what is kept whole; the light paper from dark, restored after; beforeprint and
  * afterprint; embedded. Where the browser breaks the pages is not checked here.
+ * Last, with six projects seeded by tests/seed-factory-health.py: Project health's
+ * rows, states, order and rule, whatever the range, none of it on Home or a project page.
  * Run:  npm run build && TARES_E2E_PORT=<free port> node tests/report.e2e.cjs
  * (tares installed in ../.venv or on PATH). Set SHOTS_DIR to keep screenshots. TARES_E2E_PORT
  * (default 8883), MCP port +1. TARES_E2E_CHROME points Playwright at another Chrome binary.
@@ -44,7 +46,7 @@ const PORT = Number(process.env.TARES_E2E_PORT || 8883);
 const BASE = `http://127.0.0.1:${PORT}`;
 const SHOTS = process.env.SHOTS_DIR;
 const ROUTE = "/api/factory/report";
-const SECTIONS = ["delivered:Delivered", "time:Time", "review:Review", "cost:Cost", "merges:Merges", "architecture:Architecture"];
+const SECTIONS = ["health:Project health", "delivered:Delivered", "time:Time", "review:Review", "cost:Cost", "merges:Merges", "architecture:Architecture"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const waited = (n) => `Waiting on a person: ${n}% of stage time.`;
 const CANNOT_SEE = "What this report cannot see: Work done outside Tares. Pushes that skipped the merge queue. "
@@ -111,7 +113,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       const w = document.documentElement.clientWidth;
       return [...document.querySelectorAll("main *")].every((e) => e.getBoundingClientRect().right <= w + 1
         || !!e.parentElement.closest('[data-week-chart] [role="region"], [data-testid^="merges-"] [role="region"], '
-          + '[data-testid="architecture-weeks"] [role="region"]'));
+          + '[data-testid="architecture-weeks"] [role="region"], [data-testid="health-table"]'));
     });
     const shot = async (page, name) => {
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `report-${name}.png`), fullPage: true });
@@ -171,7 +173,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
                  `9 tickets merged. ${waited(14)} ${said(first)} to ${said(plus(ids.monday, 6))}, in weeks that start on Monday (UTC). This week is not over yet.`);
       ck("frame: what the report cannot see, in full", (await text(page, "report-cannot-see")) === CANNOT_SEE,
          await text(page, "report-cannot-see"));
-      ck("frame: six section headings in order", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
+      ck("frame: seven section headings in order", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("frame: no empty line while tickets were merged", (await count(page, "report-empty")) === 0);
       ck("frame: every section is built",
          (await page.locator('[data-testid^="report-section-"]').filter({ hasText: "This section is not built yet." }).count()) === 0
@@ -294,7 +296,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          (await text(page, "report-empty")).includes("No ticket was merged in these weeks")
          && !(await text(page, "report-summary")).includes("merged.")
          && !(await text(page, "report-summary")).includes("Waiting on a person"), await text(page, "report-summary"));
-      ck("empty: the six sections stay under that line", (await sections(page)).join("|") === SECTIONS.join("|")
+      ck("empty: the seven sections stay under that line", (await sections(page)).join("|") === SECTIONS.join("|")
          && await page.evaluate(() => {
            const line = document.querySelector('[data-testid="report-empty"]');
            const first = document.querySelector('[data-testid^="report-section-"]');
@@ -1462,7 +1464,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       const { ctx, page } = await fresh(390);
       await open(page, "/report?range=4w");
       await says(page, "390: the page reads", "5 tickets merged.");
-      ck("390: six section headings", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
+      ck("390: seven section headings", (await sections(page)).join("|") === SECTIONS.join("|"), (await sections(page)).join("|"));
       ck("390: no horizontal scroll", (await overflow(page)) <= 0 && await inside(page), `${await overflow(page)}px over`);
       const at = await Promise.all(["merged", "milestones", "projects", "start-to-merge"].map((id) => page.getByTestId(`delivered-${id}`).boundingBox()));
       ck("390: the tiles sit two to a row",
@@ -1499,7 +1501,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       await says(page, `${tag}: the page reads`, "5 tickets merged.");
       ck(`${tag}: no header, the desktop's theme`, (await count(page, "edition-header")) === 0
          && (await attr(page, "data-embed")) === "desktop" && (await attr(page, "data-theme")) === theme);
-      ck(`${tag}: the title, pickers and six headings are there`,
+      ck(`${tag}: the title, pickers and seven headings are there`,
          await page.getByRole("heading", { level: 1, name: "Report", exact: true }).isVisible()
          && await page.getByTestId("report-pickers").isVisible() && (await sections(page)).join("|") === SECTIONS.join("|"));
       if (width === 390) {
@@ -1646,7 +1648,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
         });
         ck("print: no table row or list row is cut across pages", kept.rows > 30 && kept.broken === 0, JSON.stringify(kept));
         ck("print: a section's title stays whole and with its body, and so do captions and headings",
-           kept.titles.length === 6 && kept.titles.every((t) => t === "avoid avoid 16px") && kept.captions === 0 && kept.bodies === 0,
+           kept.titles.length === 7 && kept.titles.every((t) => t === "avoid avoid 16px") && kept.captions === 0 && kept.bodies === 0,
            JSON.stringify(kept));
         ck("print: the one-column grids are stacked, so nothing is painted over after a page break", kept.grids === 0, `${kept.grids} grids`);
 
@@ -1804,6 +1806,144 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
         ck("a read that fails: no Save as PDF button", (await count(page, "report-save-pdf")) === 0);
         await ctx.close();
       }
+    }
+
+    // ---- Project health: which projects need attention and why, from records through a full pass
+    {
+      const health = JSON.parse(execFileSync(python, [path.join(__dirname, "seed-factory-health.py"), home],
+        { cwd: REPO, encoding: "utf8", env: cleanEnv(base) }).trim().split("\n").pop());
+      const view = `/report?scope=team:${health.Hana}`;
+      /** Each row as read: name, state, reason, merged this week, next milestone, spend this week. */
+      const rows = (page) => page.getByTestId("health-row").evaluateAll((els) => els.map((r) => {
+        const said = (e) => (e?.innerText || "").replace(/\s+/g, " ").trim();
+        const whole = (a) => (r.querySelector(`[data-${a}]`)?.textContent || "").replace(/\s+/g, " ").trim();
+        return [said(r.querySelector("th")), whole("state"), whole("reason"), whole("merged"),
+                said(r.querySelector("[data-milestone]")), said(r.querySelector("[data-spend]"))];
+      }));
+      const LONG = "Ship the billing export to every workspace before the audit window closes in December";
+      const none = ["0", "No open milestone", "$0"];
+      const want = [
+        ["Harbor", "stuck", "Blocking question open 3 days", ...none],
+        ["Ledger", "stuck", "No ticket moved in N working days", ...none],
+        ["Beacon", "slipping", "First-round pass rate fell from 100% to 0%", ...none],
+        ["Atlas", "on track", "Nothing stuck or slipping", "1", `${LONG} No target date`, "at least $12.50 1 reply with no price"],
+        ["Meadow", "on track", "Finished", ...none],
+        ["Quartz", "on track", "Not started", ...none],
+      ];
+      /** The rows with a month of working days said as N: how many it is depends on today. */
+      const steady = (got) => got.map((r) => r.map((c) => c.replace(/^No ticket moved in (1[89]|2[0-3]) working days$/, "No ticket moved in N working days")));
+      const names = (got) => got.map((r) => r[0]).join("|");
+      const { ctx, page, asked } = await fresh(1440);
+      await open(page, view);
+      await page.getByTestId("health-table").waitFor();
+      let got = await rows(page);
+      ck("health: stuck first, then slipping, then on track, by name within each",
+         names(got) === want.map((r) => r[0]).join("|"), names(got));
+      ck("health: each row's state, reason, merged this week, next milestone and spend this week",
+         JSON.stringify(steady(got)) === JSON.stringify(want), JSON.stringify(got));
+      const heads = await page.getByTestId("health-table").locator("thead th").evaluateAll((els) => els.map((e) => e.textContent.trim()));
+      ck("health: its columns, the spend said to be API-equivalent",
+         heads.join("|") === "Project|State|Why|Merged this week|Next milestone|API-equivalent spend this week", heads.join("|"));
+      ck("health: a project's name links to its page",
+         (await page.getByTestId("health-row").first().getByRole("link").getAttribute("href")) === `/projects/${health.Harbor}`);
+      const asOf = await text(page, "health-as-of");
+      ck("health: as of the pass, whatever range is picked",
+         /^As of .*\d{1,2}:\d{2}.*, whatever range is picked\.$/.test(asOf), asOf);
+      const rule = await page.getByTestId("health-rule").locator("p").evaluateAll((els) => els.map((e) => e.textContent.trim()));
+      ck("health: the rule is written, stuck, slipping, otherwise on track, one reason",
+         rule.length === 5 && rule[0].startsWith("Stuck: a blocking question has been open for more than 24 hours")
+         && rule[0].includes("48 hours of Monday to Friday time (UTC) while tickets are open")
+         && rule[1].startsWith("Slipping: the next milestone is past its target date")
+         && rule[1].includes("fell by a third or more against the 4 weeks before, with at least 3 first reviews on each side")
+         && rule[2].startsWith("Otherwise on track.") && rule[3].startsWith("A line gives one reason"), rule.join(" / "));
+      ck("health: and says which moves by hand in Linear or GitHub count",
+         rule[4] === "In Linear or GitHub Issues, moving a ticket by hand counts as a move only when it closes or cancels "
+         + "a ticket that Tares has in a stage. A merged pull request linked to a ticket counts too. "
+         + "A team that moves tickets by hand may read stuck.", rule[4]);
+      ck("health: the rule sits under the table", await page.evaluate(() => !!(document.querySelector('[data-testid="health-table"]')
+         .compareDocumentPosition(document.querySelector('[data-testid="health-rule"]')) & Node.DOCUMENT_POSITION_FOLLOWING)));
+      ck("health: it is the first section", (await sections(page))[0] === "health:Project health", (await sections(page)).join("|"));
+      ck("health: from the page's one read", asked.length === 1, `${asked.length} reads`);
+      await checkWords(page, ck, "health @1440");
+      ck("health @1440: no horizontal scroll", (await overflow(page)) <= 0 && await inside(page), `${await overflow(page)}px over`);
+      await shot(page, "health-1440");
+
+      await open(page, `${view}&range=dates&from=${plus(ids.monday, -7 * 8)}&to=${plus(ids.monday, -7 * 6 + 6)}`);
+      await page.getByTestId("health-table").waitFor();
+      ck("health: a range of past weeks shows the same rows", JSON.stringify(await rows(page)) === JSON.stringify(got),
+         JSON.stringify(await rows(page)));
+      await open(page, `/report?scope=project:${health.Atlas}`);
+      await page.getByTestId("health-table").waitFor();
+      ck("health: one project in scope is one row", names(await rows(page)) === "Atlas", names(await rows(page)));
+      await open(page, "/report");
+      await page.getByTestId("health-table").waitFor();
+      const states = await page.getByTestId("health-row").locator("[data-state]").evaluateAll((els) => els.map((e) => e.dataset.state));
+      const rank = states.map((x) => ["stuck", "slipping", "on_track", ""].indexOf(x));
+      ck("health: the whole factory is one table in the same order",
+         states.length >= 9 && rank.every((x, i) => x >= 0 && (!i || rank[i - 1] <= x)), states.join("|"));
+
+      // what these records cannot show: a target date, a project the pass has not seen, no pass, no project
+      const reading = /\/api\/factory\/report\?/;
+      const answering = async (alter) => {
+        await page.unroute(reading);
+        await page.route(reading, async (r) => {
+          const res = await r.fetch();
+          const body = await res.json();
+          alter(body.sections.health);
+          await r.fulfill({ response: res, json: body });
+        });
+        await open(page, view);
+        await page.getByTestId("health-rule").waitFor();
+      };
+      await answering((h) => {
+        h.rows.find((r) => r.project.id === health.Atlas).milestone.target = "2026-12-20";
+        const unseen = h.rows.find((r) => r.project.id === health.Quartz);
+        Object.assign(unseen, { state: null, state_words: null, reason: "Figures come with the next pass",
+                                merged: null, milestone: null, spend: null });
+      });
+      got = await rows(page);
+      ck("health: a milestone's target date", got[3][4] === `${LONG} Target Dec 20, 2026`, got[3][4]);
+      ck("health: a project with no figures yet has no state, says why and shows no value",
+         got[5][2] === "Figures come with the next pass" && [1, 3, 4, 5].every((i) => /^-\s*no value$/.test(got[5][i]))
+         && (await page.getByTestId("health-row").nth(5).locator("[data-state]").getAttribute("data-state")) === "",
+         JSON.stringify(got[5]));
+      await checkWords(page, ck, "health with no figures yet @1440");
+      await answering((h) => { h.rows = []; });
+      ck("health: a scope with no software factory project says so",
+         (await text(page, "health-empty")) === "No software factory project is in this scope."
+         && (await count(page, "health-table")) === 0);
+      await answering((h) => { h.at = null; h.rows = []; });
+      ck("health: before the first pass it says so, and keeps the rule",
+         (await text(page, "health-not-yet")) === "Project health is not worked out yet."
+         && (await count(page, "health-table")) === 0 && (await count(page, "health-rule")) === 1);
+      await checkWords(page, ck, "health before the first pass @1440");
+      await page.unroute(reading);
+
+      for (const [label, to] of [["Home", "/"], ["a project page", `/projects/${health.Harbor}`], ["Projects", "/projects"]]) {
+        await page.goto(`${BASE}${to}`, { waitUntil: "networkidle" });
+        await page.locator("h1").first().waitFor();
+        const body = await page.locator("main").innerText();
+        ck(`health: nothing of it on ${label}`,
+           (await page.locator('[data-testid^="health-"]').count()) === 0
+           && !/Project health|Nothing stuck or slipping|No ticket moved in|Blocking question open/.test(body), body.slice(0, 300));
+      }
+      await ctx.close();
+
+      const phone = await fresh(390);
+      await open(phone.page, view);
+      await phone.page.getByTestId("health-table").waitFor();
+      ck("health @390: the six rows", names(await rows(phone.page)) === want.map((r) => r[0]).join("|"), names(await rows(phone.page)));
+      const box = phone.page.getByTestId("health-table");
+      ck("health @390: the table scrolls inside its own box and nothing else overflows",
+         await box.evaluate((e) => e.scrollWidth > e.clientWidth) && (await overflow(phone.page)) <= 0 && await inside(phone.page),
+         `${await overflow(phone.page)}px over`);
+      ck("health @390: the rule fits the window", await phone.page.getByTestId("health-rule").locator("p")
+         .evaluateAll((els) => els.every((e) => e.scrollWidth <= e.clientWidth
+           && e.getBoundingClientRect().right <= document.documentElement.clientWidth)));
+      await shot(phone.page, "health-390");
+      await box.evaluate((e) => { e.scrollLeft = e.scrollWidth; });
+      if (SHOTS) await box.screenshot({ path: path.join(SHOTS, "report-health-390-end.png") });
+      await phone.ctx.close();
     }
 
     ck("no page error anywhere", errors.length === 0, errors.join(" | "));

@@ -66,7 +66,7 @@ EDGE = {"from": "2026-11-09", "to": "2026-11-15"}
 RANGES = ({}, WIDE, EDGE, {"to": "2026-10-11"}, {"from": "2025-01-06", "to": "2025-02-02"},
           {"from": "2024-11-25"}, {"from": "2026-11-25", "to": "2026-11-01"})
 SETTINGS = (report.STUCK_SETTING, report.RECURRING_SETTING, report.COST_SETTING,
-            report.TICKET_REPOS_SETTING)
+            report.TICKET_REPOS_SETTING, report.report_health.SETTING)
 
 ALPHA, SECRET, PLAIN, EMPTY, DONE, LATER, OVER, GONE, HUSH, NOWHERE = (
     "uc_same_alpha", "uc_same_secret", "uc_same_plain", "uc_same_empty", "uc_same_done",
@@ -463,7 +463,7 @@ def check_pass_seed(got) -> None:
     """The pass had something to be wrong about."""
     w = got["written"]
     rows = w["weeks"]
-    stuck, recurring, costs, repos = (json.loads(w[k]) for k in SETTINGS)
+    stuck, recurring, costs, repos, health = (json.loads(w[k]) for k in SETTINGS)
     ck("the old pass walked the tickets, the desk and a repo at a time",
        got["walked"] == {"tickets_by_project", "list_desk", "repo_findings"}, got["walked"])
     by = {r["project"] for r in rows}
@@ -481,6 +481,11 @@ def check_pass_seed(got) -> None:
        alpha.get("tickets", {}).get("count", 0) > 5 and alpha["questions"]["count"] > 5
        and len(stuck["unfiled"]) == 3 and not set(stuck["projects"]) & {DONE, LATER, OVER},
        (sorted(stuck["projects"]), len(stuck["unfiled"])))
+    lines = health["projects"]
+    ck("health: a line of the project with figures and of the resting ones, none of one that is gone",
+       lines.get(ALPHA, {}).get("state") == "stuck" and not set(lines) & {GONE, HUSH, NOWHERE}
+       and {lines[p]["state"] for p in (DONE, LATER, OVER) if p in lines} == {"on_track"},
+       {p: (line["state"], line["reason"]) for p, line in lines.items()})
     found = {(r["repo"], r["kind"]): r["refs"] for r in recurring["rows"]}
     ck("recurring: the one on the edge of the days counts, the one outside does not",
        len(found.get((REPO, "security"), [])) == 3 and (REPO, "concurrency") not in found, found)

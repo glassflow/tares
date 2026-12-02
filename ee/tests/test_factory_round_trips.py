@@ -41,6 +41,10 @@ The rules:
   inside the project routes (WAITING), held to WAITING_BUDGET on both cells, each one naming its
   project, so the list costs the same however many projects the cell has.
 
+- The Report's health lines (TR-1676): every Report route answers with lines, and the whole factory's
+  with lines for more projects on the grown cell, from the same statements (SAME_ON_GROWN): the page
+  reads the lines the last pass saved as one setting.
+
 Postgres only: without TARES_TEST_PG it prints a line and passes. The two cells are seeded and read in
 two child processes at once (`--cell factory` and `--cell grown`), each writing its counts to a file.
 `--record` prints BUDGET and GROWS as measured, for a PR that moves a count (it says why).
@@ -151,7 +155,7 @@ GROWS: dict = {}
 # what they depend on in one statement, never every ticket; the Reviews page reads the pull requests
 # in review with their tickets (TR-1849). The Report, of the whole factory and of the caller's own
 # projects, reads the weekly rows, merges and decisions of its range, and only its merges' tickets (TR-1867),
-# and one kept paragraph (TR-1675).
+# the health lines the last full pass saved as one setting (TR-1676), and one kept paragraph (TR-1675).
 SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine",
                  "report", "report_plain", "report_rewrite",
                  "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project"}
@@ -191,6 +195,10 @@ ONLY_TABLES = {"crew_people": {"api_keys", "crews", "people"},
 # scan of the last day), no ticket, milestone or hand-over of the open projects, no desk, no standup sent.
 CREW_TAB = ("crew", "crew_person", "crew_all")
 NOT_ON_CREW_TAB = {"ticket_history", "tickets", "milestones", "handovers", "desk_items", "standup_sends"}
+
+# The Report's routes, whose health lines are counted: {route: whether it is the whole factory's, which
+# has a line for every project and so more of them on the grown cell}.
+HEALTH = {"report": True, "report_plain": True, "report_mine": False}
 
 _VALUE = r"%\(\w+\)s(?:::[A-Z]+)?"
 _IN_LIST = re.compile(rf"\bIN \(\s*{_VALUE}(?:\s*,\s*{_VALUE})*\s*\)")
@@ -630,6 +638,8 @@ async def read_cell(which: str, out_path: str) -> None:
                                        for t, n in rec["per_table"].items() if n > 1}
                     if name in SAME_ON_GROWN:
                         rec["shapes"] = [statement_shape(x) for x in stmts]
+                    if name in HEALTH and resp.status_code == 200:
+                        rec["health_lines"] = len(resp.json()["sections"]["health"]["rows"])
                     if name in WAITING:
                         uid = ids[WAITING[name]]
                         rec["waiting"] = {"statements": len(in_waiting),
@@ -838,6 +848,15 @@ def check(cells: dict) -> None:
             ck(f"{name}: the waiting list runs as many statements on the grown cell",
                g["statements"] == w["statements"], f"{w['statements']} on the factory cell, {g['statements']} on the grown one")
     grown = cells.get("grown")
+    print("\n  the Report's health lines (TR-1676)")
+    for name, whole in HEALTH.items():
+        a = (base["routes"].get(name) or {}).get("health_lines")
+        b = ((grown or {}).get("routes", {}).get(name) or {}).get("health_lines")
+        print(f"  {name:<28} {a} lines on the factory cell, {b} on the grown one")
+        ck(f"{name} answers with health lines", bool(a), f"{a} lines")
+        if grown is not None and whole:
+            ck(f"{name} has health lines for more projects on the grown cell", bool(a) and bool(b) and b > a,
+               f"{a} lines on the factory cell, {b} on the grown one")
     if grown is None:
         return
     print("\n  growth: factory cell / grown cell (round trips)")

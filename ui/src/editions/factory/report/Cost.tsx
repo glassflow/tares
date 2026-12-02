@@ -27,7 +27,7 @@ const dollars = (v: number) => (v === 0 ? "$0" : fmtCost(v));
 const amount = (m: Money) => (m.unpriced > 0 ? `at least ${dollars(m.cost_usd)}` : dollars(m.cost_usd));
 const noPrice = (n: number) => `${formatCount(n)} ${n === 1 ? "reply" : "replies"} with no price`;
 
-function Amount({ money }: { money: Money }) {
+export function Amount({ money }: { money: Money }) {
   return (
     <>
       <span className="whitespace-nowrap">{amount(money)}</span>

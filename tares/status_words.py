@@ -54,6 +54,9 @@ PROJECT_DRAFT = "Draft"
 PROJECT_LATER = "Later"
 PROJECT_DONE = "Done"
 
+# a project's health line on the Report (report_health.judge)
+PROJECT_HEALTH = {"on_track": "on track", "slipping": "slipping", "stuck": "stuck"}
+
 # the waiting item that asks a person to close a project
 SIGNOFF = "Close the project?"
 

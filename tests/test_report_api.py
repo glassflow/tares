@@ -60,7 +60,7 @@ def ck(l, c, d=""):
 
 
 SEEN = "Work done outside Tares."
-FIXED = ["delivered", "time", "review", "cost", "merges", "architecture"]
+FIXED = ["health", "delivered", "time", "review", "cost", "merges", "architecture"]
 BAD_DATE = "A date is written as year-month-day, for example 2026-11-25."
 BACKWARDS = "The first date is after the last date."
 AHEAD = "The range starts in the future."

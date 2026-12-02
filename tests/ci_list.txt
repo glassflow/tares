@@ -244,6 +244,7 @@ test_release_changelog
 test_remove_person
 test_report_api
 test_report_demo_seed
+test_report_health
 test_report_reads_same
 test_report_weeks
 test_report_words

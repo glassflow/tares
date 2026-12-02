@@ -4,7 +4,27 @@
 
 import { ApiError, request } from "../../api";
 
-export type SectionKey = "delivered" | "time" | "review" | "cost" | "merges" | "architecture";
+export type SectionKey = "health" | "delivered" | "time" | "review" | "cost" | "merges" | "architecture";
+
+/** How a project is doing (tares/report_health.py `judge`). */
+export type HealthState = "on_track" | "slipping" | "stuck";
+
+/** One software factory project as of the cell's last pass: its state, in a word the cell sends too,
+ *  and one reason. `merged` and `spend` are of the week of that pass; `milestone` is the next one with
+ *  an open ticket, null with none. A project the pass did not see yet has only the reason. */
+export interface HealthRow {
+  project: { id: string; name: string };
+  state: HealthState | null;
+  state_words: string | null;
+  reason: string;
+  merged: number | null;
+  milestone: { name: string; target: string | null } | null;
+  spend: Money | null;
+}
+
+/** `sections.health` (tares/report_health.py `shown`), whatever the range. `rows` come stuck first,
+ *  then slipping; `at` is null before the cell's first pass. */
+export interface HealthData { at: string | null; rows: HealthRow[] }
 
 /** What was delivered in some weeks. Durations are in hours, null with no ticket to say them from. */
 export interface DeliveredFigures {
