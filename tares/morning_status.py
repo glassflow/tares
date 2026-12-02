@@ -78,21 +78,31 @@ def _saved(store) -> dict:
 
 
 def load(store) -> dict:
-    """The settings. `last_result`, the line a cell kept before every send had its row (TR-1858), is
-    left out: `legacy_line` reads it, and the first kept send removes it."""
+    """The settings. `last_result`, a "Last sent ..." line that no kept send says (one from before sends
+    had rows, TR-1858, or of a send whose row could not be kept), is left out: `legacy_line` reads it,
+    every write keeps it, and only the next kept send removes it."""
     saved = _saved(store)
     saved.pop("last_result", None)
     return {**DEFAULTS, **saved}
 
 
 def legacy_line(store) -> str:
-    """The "Last sent ..." line stored in the setting before sends were kept, or ""."""
+    """The "Last sent ..." line stored in the setting that no kept send says, or ""."""
     line = _saved(store).get("last_result")
     return line if isinstance(line, str) else ""
 
 
-def _write(store, cfg: dict) -> None:
-    store.set_setting(SETTING_KEY, json.dumps({k: cfg.get(k, DEFAULTS[k]) for k in DEFAULTS}))
+_KEEP = object()
+
+
+def _write(store, cfg: dict, last_result=_KEEP) -> None:
+    """The settings, written. The stored `last_result` stays as it is unless one is given: None
+    removes it, a string replaces it."""
+    out = {k: cfg.get(k, DEFAULTS[k]) for k in DEFAULTS}
+    line = legacy_line(store) if last_result is _KEEP else last_result
+    if line:
+        out["last_result"] = line
+    store.set_setting(SETTING_KEY, json.dumps(out))
 
 
 def _local(cfg: dict, now: datetime) -> datetime:
@@ -301,15 +311,17 @@ class MorningStatus:
 
     # ── the page ─────────────────────────────────────────────────────────────
     def page(self) -> dict:
-        """The saved settings, whether email is available, and `last_result`: the newest kept send's
-        sentence ("Last sent Monday 09:00 to Slack and 2 people."). Before the first kept send it is
-        the line the setting held from before sends were kept, else ""."""
+        """The saved settings, whether email is available, and `last_result`: the newest send's
+        sentence ("Last sent Monday 09:00 to Slack and 2 people."). A line the setting holds is newer
+        than every kept send (one from before sends were kept, or of a send whose row could not be
+        kept), so it wins; else the newest kept send's; else ""."""
         cfg = load(self.store)
-        newest = self.store.standup_sends(limit=1)
+        held = legacy_line(self.store)
+        newest = [] if held else self.store.standup_sends(limit=1)
         return {k: cfg[k] for k in ("enabled", "to_slack", "to_email", "channel", "recipients",
                                     "time", "timezone")} | {
             "email_available": email_available(),
-            "last_result": result_line(newest[0], cfg["timezone"]) if newest else legacy_line(self.store)}
+            "last_result": held or (result_line(newest[0], cfg["timezone"]) if newest else "")}
 
     def _check_destinations(self, cfg: dict) -> None:
         """At least one place the report can really go, or ValueError saying what is missing."""
@@ -340,17 +352,20 @@ class MorningStatus:
         return self.page()
 
     # ── sending ──────────────────────────────────────────────────────────────
-    def _keep(self, row: dict) -> None:
-        """The send, kept; a failure to keep it is logged and never undoes what went out."""
+    def _keep(self, row: dict, zone: str) -> None:
+        """The send, kept; a failure to keep it is logged and never undoes what went out. Its line then
+        goes into the setting, so the page still says what the newest send did."""
         try:
             self.store.add_standup_send(row)
         except Exception as e:  # noqa: BLE001 — the report has gone out already
             print(f"[tares] morning status: the send was not kept: {type(e).__name__}", flush=True)
+            with _lock:
+                _write(self.store, load(self.store), last_result=result_line(row, zone))
             return
-        # the row says it now: the line kept from before sends had rows goes
+        # the row says it now: a line the setting held goes
         with _lock:
-            if "last_result" in _saved(self.store):
-                _write(self.store, load(self.store))
+            if legacy_line(self.store):
+                _write(self.store, load(self.store), last_result=None)
 
     async def _send(self, cfg: dict, now: datetime, summary_timeout: int | None,
                     trigger: str = "timer", person_id: str | None = None) -> dict:
@@ -372,7 +387,7 @@ class MorningStatus:
         except Exception as e:  # noqa: BLE001 — record it; the page says what happened
             print(f"[tares] morning status: report failed: {type(e).__name__}", flush=True)
             row["reason"] = NOT_PUT_TOGETHER
-            await asyncio.to_thread(self._keep, row)
+            await asyncio.to_thread(self._keep, row, cfg["timezone"])
             return {"ok": False, "result": result_line(row, cfg["timezone"])}
         row["text"] = markdown
         failures = row["failures"]
@@ -398,7 +413,7 @@ class MorningStatus:
                 failures.append({"to": "email", "error": type(e).__name__})
         for f in failures:
             print(f"[tares] morning status: {f['to']} failed: {f['error']}", flush=True)
-        await asyncio.to_thread(self._keep, row)
+        await asyncio.to_thread(self._keep, row, cfg["timezone"])
         return {"ok": bool(sent_to(row)), "result": result_line(row, cfg["timezone"])}
 
     async def send_now(self, person_id: str | None = None) -> dict:

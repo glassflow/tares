@@ -732,7 +732,7 @@ def register(app, h: Deps):
         if before:
             at, _, rid = before.partition("|")
             try:
-                when = datetime.fromisoformat(at)
+                when = datetime.fromisoformat(at[:-1] + "+00:00" if at.endswith("Z") else at)
             except ValueError:
                 raise HTTPException(400, "before is not a place in the list") from None
             after = (when if when.tzinfo else when.replace(tzinfo=timezone.utc), rid)
@@ -740,7 +740,9 @@ def register(app, h: Deps):
         more, rows = len(rows) > SENDS_PAGE, rows[:SENDS_PAGE]
         last = rows[-1] if rows else None
         return {"sends": [send_line(r) for r in rows],
-                "next_before": f"{last['sent_at'].isoformat()}|{last['id']}" if more and last else None}
+                # UTC with Z: a "+" in an address that is not encoded reads as a space
+                "next_before": (f"{last['sent_at'].astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')}|{last['id']}"
+                                if more and last else None)}
 
     @app.get("/api/factory/crew/standup")
     def get_crew_standup(request: Request):
