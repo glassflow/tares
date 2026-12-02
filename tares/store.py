@@ -18,7 +18,7 @@ import re
 import threading
 import time
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from .envelope import Envelope, now_utc
 from .claude_usage_store import ClaudeUsageStore
@@ -1838,20 +1838,21 @@ class Store(FactoryStore, ClaudeUsageStore):
     # `api_keys` lives in the session store (TR-1608): these methods take no lock,
     # so find_api_key, which every authenticated request calls, no longer queues behind them.
     def insert_api_key(self, kid: str, name: str, prefix: str, hash_: str, scopes: list[str],
-                       project: str | None = None, person_id: str | None = None) -> None:
+                       project: str | None = None, person_id: str | None = None,
+                       expires_at: datetime | None = None) -> None:
         """`project` makes it a project key: it reads that project only (TR-335). `person_id`
-        is the person it belongs to."""
+        is the person it belongs to. From `expires_at` on, no lookup finds the key."""
         with self.sessions_db.begin() as conn:
             conn.execute(api_keys_table.insert().values(
                 id=kid, name=name, prefix=prefix, hash=hash_, scopes=list(scopes),
                 created_at=now_utc(), last_used_at=None, revoked_at=None,
-                project=project or None, person_id=person_id or None))
+                project=project or None, person_id=person_id or None, expires_at=expires_at))
 
     def list_api_keys(self, project: str | None = None) -> list[dict]:
         """Every key, newest first; with `project`, only that project's keys."""
         t = api_keys_table
         q = select(t.c.id, t.c.name, t.c.prefix, t.c.scopes, t.c.created_at, t.c.last_used_at,
-                   t.c.revoked_at, t.c.project, t.c.person_id)
+                   t.c.revoked_at, t.c.project, t.c.person_id, t.c.expires_at)
         if project is not None:
             q = q.where(t.c.project == project)
         with self.sessions_db.read() as conn:
@@ -1859,28 +1860,34 @@ class Store(FactoryStore, ClaudeUsageStore):
         # a key with no scopes gets none (least privilege), never a crash in the key list
         return [{"id": r[0], "name": r[1], "prefix": r[2], "scopes": r[3] or [],
                  "created_at": r[4], "last_used_at": r[5], "revoked_at": r[6],
-                 "project": r[7], "person_id": r[8]} for r in rows]
+                 "project": r[7], "person_id": r[8], "expires_at": r[9]} for r in rows]
 
     def get_api_key(self, kid: str) -> dict | None:
         t = api_keys_table
         with self.sessions_db.read() as conn:
             r = conn.execute(select(t.c.id, t.c.name, t.c.prefix, t.c.scopes, t.c.created_at,
                                     t.c.last_used_at, t.c.revoked_at, t.c.project,
-                                    t.c.person_id).where(t.c.id == kid)).first()
+                                    t.c.person_id, t.c.expires_at).where(t.c.id == kid)).first()
         if not r:
             return None
         return {"id": r[0], "name": r[1], "prefix": r[2], "scopes": r[3] or [],
                 "created_at": r[4], "last_used_at": r[5], "revoked_at": r[6],
-                "project": r[7], "person_id": r[8]}
+                "project": r[7], "person_id": r[8], "expires_at": r[9]}
+
+    @staticmethod
+    def _key_active():
+        """The filter every key lookup applies: not revoked, not past its `expires_at`."""
+        t = api_keys_table
+        return and_(t.c.revoked_at.is_(None), or_(t.c.expires_at.is_(None), t.c.expires_at > now_utc()))
 
     # Licence-independent by design (TR-915): never consult licence or team here.
     def find_api_key(self, hash_: str) -> dict | None:
-        """Active (non-revoked) key by secret hash, or None."""
+        """Active (not revoked, not expired) key by secret hash, or None."""
         t = api_keys_table
         with self.sessions_db.read() as conn:
             r = conn.execute(select(t.c.id, t.c.name, t.c.scopes, t.c.last_used_at, t.c.project,
                                     t.c.person_id).where(
-                t.c.hash == hash_, t.c.revoked_at.is_(None))).first()
+                t.c.hash == hash_, self._key_active())).first()
         if not r:
             return None
         return {"id": r[0], "name": r[1], "scopes": r[2] or [], "last_used_at": r[3],
@@ -1900,7 +1907,7 @@ class Store(FactoryStore, ClaudeUsageStore):
                     select(func.count()).select_from(live.subquery()).scalar_subquery().label("n_people"),
                     select(func.min(p.c.id)).where(active).scalar_subquery().label("first_id"))
              .select_from(t.outerjoin(p, p.c.id == t.c.person_id))
-             .where(t.c.hash == hash_, t.c.revoked_at.is_(None)))
+             .where(t.c.hash == hash_, self._key_active()))
         with self.sessions_db.read() as conn:
             r = conn.execute(q).first()
         if not r:
@@ -1920,7 +1927,7 @@ class Store(FactoryStore, ClaudeUsageStore):
         t = api_keys_table
         with self.sessions_db.read() as conn:
             return conn.execute(select(t.c.person_id).where(
-                t.c.id == kid, t.c.revoked_at.is_(None))).scalar_one_or_none()
+                t.c.id == kid, self._key_active())).scalar_one_or_none()
 
     def set_key_person(self, kid: str, person_id: str | None) -> bool:
         """Bind an active key to a person (None unbinds it). False when there is no such key."""
