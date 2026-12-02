@@ -112,6 +112,8 @@ session_usage_hourly = Table(
     Column("unpriced", BigInteger, nullable=False),
 )
 Index("session_usage_hourly_hour", session_usage_hourly.c.hour)
+# a budgeted project's own replies of a month, without reading every project's (TR-1684)
+Index("session_usage_hourly_project_hour", session_usage_hourly.c.project, session_usage_hourly.c.hour)
 
 # How far the fill of `session_usage_hourly` has got (TR-1632): one row, `usage_hourly`. `cursor` is
 # the last session rebuilt (sessions go in order; null before the first chunk), `ready_at` is set
@@ -478,6 +480,8 @@ Index("project_members_person_id", project_members.c.person_id)
 
 # Projects (store.py create_project, TR-1610). `linear` and `github_issues` are JSON the Store
 # parses, so they are `JSONText`. `kind` is `software_factory` for a project the factory works in.
+# `budget_usd` is the monthly budget (budget.py), NULL for none; `budget_asked_month` ("YYYY-MM")
+# and `budget_desk_item` record the desk question the budget raised, so it is asked once.
 projects = Table(
     "projects", metadata,
     Column("id", Text, primary_key=True),
@@ -492,6 +496,9 @@ projects = Table(
     Column("lead_person_id", Text),
     Column("scope", Text),
     Column("icon", Text),
+    Column("budget_usd", Double),
+    Column("budget_asked_month", Text),
+    Column("budget_desk_item", Text),
 )
 
 # The docs a project includes (store.py use_doc, remove_doc): a doc of the cell (`docs.id`) can be

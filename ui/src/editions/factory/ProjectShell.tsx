@@ -9,8 +9,8 @@ import { placeBeforeProject } from "../settingsBack";
 import { useOwnMenu } from "../Shell";
 import { useSample } from "../sample";
 import {
-  acceptMilestone, addProjectMember, answerCheck, decideCall, factoryProject, joinProject, setLater, setProjectIcon,
-  setProjectLead,
+  acceptMilestone, addProjectMember, answerCheck, decideCall, factoryProject, joinProject, setLater, setProjectBudget,
+  setProjectIcon, setProjectLead,
   type FactoryProjectData, type ProjectCall, type ProjectMilestone,
 } from "./FactoryProject.api";
 import type { HomeItem } from "./home.types";
@@ -91,6 +91,8 @@ export interface ProjectActions {
   later: (on: boolean) => Promise<void>;
   /** Left out on a sample: there is no cell to keep the icon. */
   icon?: (next: string | null) => Promise<void>;
+  /** Set the monthly budget in dollars, or clear it with null. Left out on a sample. */
+  budget?: (budgetUsd: number | null) => Promise<void>;
   remove: () => Promise<void>;
 }
 
@@ -139,6 +141,7 @@ function useProject(id: string, onOther?: () => void) {
     join: live(() => joinProject(id)),
     later: (on) => live(() => setLater(id, on))(),
     icon: sample ? undefined : async (next) => { await setProjectIcon(id, next); reload(); },
+    budget: sample ? undefined : async (budgetUsd) => { await setProjectBudget(id, budgetUsd); reload(); },
     remove: async () => {
       if (!sample) await api.deleteProject(id);
       kept.delete(key);

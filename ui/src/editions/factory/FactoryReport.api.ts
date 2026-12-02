@@ -3,8 +3,9 @@
 // Project and team names are a person's own text, and the page shows every string as text.
 
 import { ApiError, request } from "../../api";
+import type { ProjectBudget } from "./FactoryProject.api";
 
-export type SectionKey = "health" | "delivered" | "time" | "review" | "cost" | "merges" | "architecture";
+export type SectionKey = "health" | "delivered" | "time" | "review" | "cost" | "budget" | "merges" | "architecture";
 
 /** How a project is doing (tares/report_health.py `judge`). */
 export type HealthState = "on_track" | "slipping" | "stuck";
@@ -134,6 +135,15 @@ export interface CostData {
     untied: Money & { no_project: Money | null };
   };
 }
+
+/** One calendar month (UTC) of a project against its budget. `state` compares the month's spend with
+ *  the budget set now, which is `budget_usd`; `unpriced` replies have no price and are not counted. */
+export interface BudgetRow extends Omit<ProjectBudget, "at" | "left_usd"> { project: string; name: string }
+
+/** `sections.budget` (tares/budget.py `report_section`). `rows` holds the months of the range with spend
+ *  kept for a project that has a budget, by name then month. `at` is when the cell last read the spend,
+ *  null before it has. */
+export interface BudgetData { at: string | null; months: string[]; rows: BudgetRow[] }
 
 /** The autonomy level pull requests are merged at. */
 export type MergeLevel = "L3-review" | "L4-ship";

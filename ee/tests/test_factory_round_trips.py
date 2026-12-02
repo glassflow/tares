@@ -21,6 +21,10 @@ The reads run with TARES_READS_STRICT=1: an ask a route's scope does not cover (
 raises, so the route answers 500 and fails, and a loop that reads per row cannot hide behind a wide
 statement.
 
+Two projects of both cells, the anchor and one other, have a monthly budget their spend is close to,
+kept by the budget's pass (TR-1684), so Home, the project pages and the report have budgets to show.
+After the reads, the routes in WRITES are called: a write the console makes, counted like a read.
+
 The rules:
 - BUDGET holds each route's (statements, round trips). Over either fails. Far under fails too, so the
   budget follows the code: a route more than SLACK under its round trips asks for the budget to be lowered.
@@ -34,8 +38,8 @@ The rules:
   route that makes fewer there is printed: a branch the grown cell's data does not reach.
 
 - SAME_ON_GROWN: the routes that must make exactly the same statements on the grown cell, compared
-  with IN lists folded (`statement_shape`): the Projects list and Home (TR-1831), and the routes the
-  crew polls every minute (TR-1846, TR-1847).
+  with IN lists folded (`statement_shape`): the Projects list and Home (TR-1831), the routes the
+  crew polls every minute (TR-1846, TR-1847), and what shows or changes a budget (TR-1684).
 
 - The waiting list of a project's page (TR-1832): the statements `factory_home.project_waiting` runs
   inside the project routes (WAITING), held to WAITING_BUDGET on both cells, each one naming its
@@ -107,6 +111,11 @@ CREW_ROUTES = [
     ("crew_project_crew", "/api/projects/{p}/crew", lambda d: isinstance(d, dict)),
 ]
 
+# Routes that write, called with PUT after every read: {name: the body, from the cell's budgets}.
+# Each call sends what is already there, so the three tries do the same work.
+WRITES = {"budget_put": lambda budgets, ids: {"budget_usd": budgets[ids["p"]]}}
+WRITE_ROUTES = [("budget_put", "/api/projects/{p}/budget", lambda d: d["budget"]["spent_usd"])]
+
 # The budget of each group of routes (TARES-2-DB-PLAN.md 1.3): the routes the crew polls, the ones it
 # calls once per ticket or launch, and every other one (the console's).
 POLLED = {"crew_context_asks", "crew_settings", "crew_desk", "crew_grants", "crew_projects", "crew_pace",
@@ -156,9 +165,12 @@ GROWS: dict = {}
 # in review with their tickets (TR-1849). The Report, of the whole factory and of the caller's own
 # projects, reads the weekly rows, merges and decisions of its range, and only its merges' tickets (TR-1867),
 # the health lines the last full pass saved as one setting (TR-1676), and one kept paragraph (TR-1675).
+# A budget (TR-1684) is shown from the spend the pass keeps, on Home, the project pages and the
+# report; setting one reads that project's replies alone.
 SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine",
                  "report", "report_plain", "report_rewrite",
-                 "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project"}
+                 "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project",
+                 "project", "project_big", "budget_put"}
 
 # The routes read on a cell with a model, so the Report's weekly paragraph reads its kept text: the
 # model is a stand-in, and the paragraph is written once before the route is counted. The write itself runs
@@ -215,7 +227,10 @@ def statement_shape(sql: str) -> str:
 # Routes that read a table in more than one statement, against rule 2 ("one statement per table per
 # request"): {route: {table: (statements, why)}}. A route reading a table more often than named here fails.
 REPEATS: dict = {
-    "home": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
+    "home": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters"),
+             "projects": (2, "the private projects the caller cannot see, and the budgeted projects, each by its own filter (TR-1684)")},
+    "budget_put": {"projects": (2, "the project's row to check who may change it, and its budget row again once the new budget is written (TR-1684)"),
+                   "settings": (2, "the deleted private projects the replies leave out, and the kept spend (report.budgets) it adds this project's month to")},
     "crew_crew": {"session_meters": (2, "the stations' roll-up reads the meters with the stations; the plan's rate limits are the newest status line that carries them, from every station's meters")},
     "project": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
                 "tickets": (2, "the project's tickets (a set), and the Milestones box's current milestone's own tickets, by milestone (TR-1839)")},
@@ -374,12 +389,14 @@ BUDGET: dict = {
     "crew_integrations_effective": (4, 4),
     "crew_project": (6, 6),
     "crew_project_crew": (8, 8),
+    # TR-1684: the project, its budget row, the settings, this month's replies and the kept spend
+    "budget_put": (8, 12),
 }
 
 
 def routes():
     import test_factory_page_times as pt
-    return pt.ROUTES + MORE_CONSOLE_ROUTES + CREW_ROUTES
+    return pt.ROUTES + MORE_CONSOLE_ROUTES + CREW_ROUTES + WRITE_ROUTES
 
 
 # ── the cell in a child process ────────────────────────────────────────────────────────────────
@@ -405,6 +422,34 @@ def grown_shape(base: dict) -> dict:
 
 import contextvars as _cv
 WAITING_SEEN: _cv.ContextVar = _cv.ContextVar("waiting_seen", default=None)
+
+
+def set_budgets(store, uid: str) -> dict:
+    """A budget a little over this month's spend for `uid` and for one other open factory project
+    that spent, kept by the budget's pass: {project: budget in dollars}."""
+    from tares import budget
+    open_ = [p["id"] for p in store.list_projects(kind="software_factory", status_not_in=("done", "later"))]
+    for u in open_:
+        store.set_project_budget(u, 1)
+    status = budget.month_status(store, store.budget_projects())
+    uids = [uid, min(u for u in open_ if u != uid and status[u]["spent_usd"] > 0)]
+    budgets = {u: round(max(status[u]["spent_usd"], 0.9) / 0.9, 2) for u in uids}
+    for u in open_:
+        store.set_project_budget(u, budgets.get(u))
+    budget.run_pass(store)
+    return budgets
+
+
+async def budgets_shown(cx, ids: dict) -> dict:
+    """The budgets the pages show: {page: {project: (spent, state)}}."""
+    home = (await cx.get("/api/home")).json()["budgets"]
+    rep = (await cx.get("/api/factory/report")).json()["sections"]["budget"]["rows"]
+    out = {"home": {r["project"]["id"]: (r["spent_usd"], r["state"]) for r in home},
+           "report": {r["project"]: (r["spent_usd"], r["state"]) for r in rep}, "project": {}}
+    for uid in sorted(out["home"]):
+        got = (await cx.get(f"/api/factory/projects/{uid}")).json()["budget"]
+        out["project"][uid] = (got["spent_usd"], got["state"])
+    return out
 
 
 def table_names() -> set:
@@ -571,6 +616,8 @@ async def read_cell(which: str, out_path: str) -> None:
             # the crew's autonomy, which a station's launch spec needs (the seed sets none)
             r = await cx.put("/api/crew/settings", json={"autonomy": "L4-ship"})
             assert r.status_code == 200, r.text[:300]
+            budgets = await asyncio.to_thread(set_budgets, store, ids["p"])
+            result["budgets"] = {"set": budgets, "shown": await budgets_shown(cx, ids)}
             from tares import report_words
             written = asyncio.Event()     # a paragraph's write waits here while its route is counted
 
@@ -610,7 +657,10 @@ async def read_cell(which: str, out_path: str) -> None:
                         written.clear()
                     before = wire.counts()
                     try:
-                        resp = await cx.request(method or "GET", path)
+                        if name in WRITES:
+                            resp = await cx.put(path, json=WRITES[name](budgets, ids))
+                        else:
+                            resp = await cx.request(method or "GET", path)
                     finally:
                         counter.reset(token)
                         WAITING_SEEN.reset(w_token)
@@ -732,6 +782,12 @@ def check(cells: dict) -> None:
         print(f"grown cell: {cells['grown']['rows']} (seeded in {cells['grown']['seed_seconds']} s)")
     ck("the factory cell has 21 projects handed over, 14 of them finished",
        base["rows"]["handovers"] == 21 and base["rows"]["handovers_finished"] == 14, str(base["rows"]))
+    for which, cell in cells.items():
+        made = cell["budgets"]
+        uids, shown = set(made["set"]), made["shown"]
+        ck(f"the {which} cell has two budgeted projects with spend, shown on Home, their pages and the report",
+           len(uids) == 2 and all(set(shown[page]) >= uids and all(shown[page][u][0] > 0 for u in uids)
+                                  for page in ("home", "report", "project")), str(made))
     names = [r[0] for r in routes()]
     ck("ROUTES names each route once", len(names) == len(set(names)))
     ck("BUDGET names only routes of ROUTES", set(BUDGET) <= set(names), str(sorted(set(BUDGET) - set(names))))

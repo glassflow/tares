@@ -97,6 +97,13 @@ export function formatDayShortUTC(value: string | number): string {
   return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
 }
 
+/** "Dec 2026" for the calendar month "2026-12" (a UTC month, as the server names it). A value that
+ *  is not such a month passes through untouched. */
+export function formatMonthUTC(month: string): string {
+  const found = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+  return found ? `${MONTHS[Number(found[2]) - 1]} ${found[1]}` : month;
+}
+
 // --- an instant, in a sentence --------------------------------------------------
 
 /** "14:20", UTC. A missing or bad time gives "", never "NaN". */

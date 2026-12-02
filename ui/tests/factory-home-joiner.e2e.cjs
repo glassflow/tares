@@ -1,7 +1,8 @@
 // TR-1723: Home for a person joining a factory someone else set up, on a licensed scratch daemon seeded by
 // seed-factory-home-joiner.py: the welcome, what the team already set, the three steps with their done
 // states, the team's crews, and the usual Home for everyone else. TR-1646: the "Your team" panel, first on
-// Home both with the steps and without them while the person is joining. The states a real daemon can send but the
+// Home both with the steps and without them while the person is joining. TR-1684: the monthly budget warnings on
+// that Home. The states a real daemon can send but the
 // seed cannot make are the real answer with one part changed on its way to the page.
 //   node tests/factory-home-joiner.e2e.cjs     (needs ../ui/dist and the repo .venv; TARES_E2E_PORT for the port)
 const fs = require("fs");
@@ -223,6 +224,34 @@ const downThePage = async (...locs) => {
       await checkWords(m.page, ck, t("first visit"));
       await checkPaper(m.page, ck, t("first visit"));
       ck(t("no sideways scroll"), (await overflow(m.page)) <= 0, String(await overflow(m.page)));
+      await m.ctx.close();
+    }
+
+    // ── monthly budget warnings (TR-1684) stand on a joining person's Home too, in the cell's order ──
+    {
+      const m = await open("sam");
+      const row = (key, icon, spent, state, unpriced) => ({ project: { id: ids.projects[key], name: key, icon }, month: "2026-12",
+        budget_usd: 100, spent_usd: spent, left_usd: Math.max(0, 100 - spent), state, unpriced, at: "2026-12-01T10:00:00+00:00" });
+      m.ctl.alter = (h) => { h.budgets = [row("search", "\u{1F50E}", 1234.5, "over", 2), row("checkout", null, 80, "warning", 0)]; };
+      await m.go();
+      const banners = m.id("home-budget");
+      same("budgets: one banner each, those the cell put first kept first, with their tones",
+           await banners.evaluateAll((all) => all.map((b) => [b.dataset.state, b.getAttribute("role"),
+             // the kit Banner says its tone in its classes only
+             b.className.includes("bg-err-soft") ? "error" : b.className.includes("bg-muted") ? "warn" : "note",
+             b.innerText.replace(/\s+/g, " ").trim()])),
+           [["over", "alert", "error", "Budget reached on \u{1F50E}search: $1,234.50 spent of $100.00 in Dec 2026 (1,234% used), API-equivalent. "
+             + "2 replies have no price and are not counted."],
+            ["warning", "status", "warn", "Budget warning on checkout: $80.00 spent of $100.00 in Dec 2026 (80% used), API-equivalent."]]);
+      same("budgets: each links to its project",
+           await m.id("home-budget-project").evaluateAll((all) => all.map((a) => a.getAttribute("href"))),
+           [`/projects/${ids.projects.search}`, `/projects/${ids.projects.checkout}`]);
+      await checkWords(m.page, ck, "budget warnings");
+      await checkPaper(m.page, ck, "budget warnings");
+      await shot(m.page, "budgets", 1440);
+      m.ctl.alter = (h) => { delete h.budgets; };
+      await m.go();
+      same("budgets: an answer with none says nothing of them", await m.id("home-budgets").count(), 0);
       await m.ctx.close();
     }
 

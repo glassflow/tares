@@ -5,14 +5,17 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Body, Request
 from pydantic import BaseModel
 
+from .. import budget as budget_mod
 from .. import factory as factory_mod
 from .. import factory_home, timeline
 from .. import read_sets as reads
 from ..deps import Deps
+from ..factory_api import caller
 from ..factory_projects import ProjectError
+from ..integrations_api import may_write_project_of
 
 
 class ProjectIn(BaseModel):
@@ -119,6 +122,28 @@ def router(deps: Deps) -> APIRouter:
         if body.name.strip() or "icon" in given:
             factory_home.clear_cache()   # Home keeps its answer for a few seconds
         return out
+
+    @r.put("/api/projects/{uid}/budget")
+    def set_budget(uid: str, request: Request, body: dict = Body(...)):
+        """Set, change or clear a software factory project's monthly budget (budget.py):
+        {"budget_usd": number or null}, in dollars at API list prices per calendar month in UTC;
+        null clears it. For an admin or the project's lead, never a crew station. Answers
+        {"project", "budget"}: this month's status as the project page gives it
+        (budget.kept_status), read now; null with no budget."""
+        p = _project_or_404(uid)
+        if p["kind"] != "software_factory":
+            _err(KeyError(f"unknown software factory project {uid!r}"), 404)
+        if caller(request)["station"]:
+            _err(PermissionError("a crew station cannot change a project's budget"), 403)
+        may_write_project_of(deps, request, p)
+        if "budget_usd" not in body:
+            _err(ValueError('send {"budget_usd": a number of dollars, or null to clear it}'))
+        try:
+            status = budget_mod.set_budget(store, uid, body["budget_usd"])
+        except ValueError as e:
+            _err(e)
+        factory_home.clear_cache()
+        return {"project": uid, "budget": status}
 
     @r.delete("/api/projects/{uid}")
     def delete_project(uid: str):
