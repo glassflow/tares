@@ -11,7 +11,9 @@ workflow runs are asked for only when a job was cancelled; required names (only 
 missing one is pending, a failure beats a missing one, blank names are ignored); `read_pr` gives `ci_checks` and leaves `ci` as it was; `has_workflows` (a folder
 with files, an empty or missing folder, no answer, a second credential, a path that is a file,
 caching of True and False but not of no answer); empty and null inputs (no store, no repository,
-no required list, no head, a PR that cannot be read, no credential).
+no required list, no head, a PR that cannot be read, no credential); a read GitHub refused, did not
+answer or gave only one page of is said in `ci_unread` and `CIState.unread`: which read, the HTTP status and
+message, and for a refusal the permission it needs (TR-1862).
 
 Run: python tests/test_ci_github.py
 """
@@ -56,13 +58,21 @@ calls: list[str] = []
 
 def reset(statuses=None, runs=None, workflows=(200, [{"type": "file", "name": "ci.yml"}]),
           head=HEAD, pr_status=200, st_code=200, runs_code=200, st_total=None, runs_total=None,
-          wruns=None, wruns_code=200):
+          wruns=None, wruns_code=200, msg="", limited=False):
     fg._workflows.clear()
     calls.clear()
     G.clear()
     G.update(statuses=statuses or [], runs=runs or [], workflows=workflows, head=head,
              pr_status=pr_status, st_code=st_code, runs_code=runs_code, st_total=st_total,
-             runs_total=runs_total, wruns=wruns or [], wruns_code=wruns_code)
+             runs_total=runs_total, wruns=wruns or [], wruns_code=wruns_code, msg=msg, limited=limited)
+
+
+def refusal(code):
+    """A CI read GitHub answers with `code`: its message (`msg`) and, with `limited`, a spent rate limit
+    (`"secondary"`: GitHub's secondary limit, a retry-after with requests still left in the hour)."""
+    headers = ({"retry-after": "60", "x-ratelimit-remaining": "4321"} if G["limited"] == "secondary"
+               else {"x-ratelimit-remaining": "0"} if G["limited"] else {})
+    return httpx.Response(code, json={"message": G["msg"]} if G["msg"] else {}, headers=headers)
 
 
 def handler(req: httpx.Request):
@@ -79,7 +89,7 @@ def handler(req: httpx.Request):
         if G["st_code"] == "raise":
             raise httpx.ConnectError("down")
         if G["st_code"] != 200:
-            return httpx.Response(G["st_code"], json={})
+            return refusal(G["st_code"])
         body = {"statuses": G["statuses"]}
         if G["st_total"] is not None:
             body["total_count"] = G["st_total"]
@@ -88,7 +98,7 @@ def handler(req: httpx.Request):
         if G["runs_code"] == "raise":
             raise httpx.ConnectError("down")
         if G["runs_code"] != 200:
-            return httpx.Response(G["runs_code"], json={})
+            return refusal(G["runs_code"])
         body = {"check_runs": G["runs"]}
         if G["runs_total"] is not None:
             body["total_count"] = G["runs_total"]
@@ -97,7 +107,7 @@ def handler(req: httpx.Request):
         if G["wruns_code"] == "raise":
             raise httpx.ConnectError("down")
         if G["wruns_code"] != 200:
-            return httpx.Response(G["wruns_code"], json={})
+            return refusal(G["wruns_code"])
         return httpx.Response(200, json={"workflow_runs": G["wruns"]})
     if path.endswith("/contents/.github/workflows"):
         code, body = G["workflows"]
@@ -659,6 +669,83 @@ reset(runs=[run("test")], runs_total="x")
 ck("a total that is no number is ignored", ci().state == "success")
 ck("_more_than_read", fg._more_than_read(3, [1, 2]) and not fg._more_than_read(2, [1, 2])
    and not fg._more_than_read(None, [1]) and not fg._more_than_read("", [1]))
+
+print("== a read GitHub refused says which, why and what it needs (TR-1862) ==")
+PAT = "Resource not accessible by personal access token"
+reset(runs_code=403, msg=PAT, workflows=(404, {}))
+got = asyncio.run(fg.read_pr(store, REPO, N))
+ck("check runs refused: read_pr names the read, the status and GitHub's message",
+   got["ci_partial"] is True and got["ci_unread"] == [{"read": "check runs", "status": 403, "message": PAT,
+                                                       "limited": False, "more": False}], got.get("ci_unread"))
+out = ci()
+ck("...the state is still pending, never none or success", out.state == "pending" and out.failing == [], out)
+ck("...and it says the read was refused, with the permission the credential needs",
+   out.unread == f"GitHub refused to read the check runs (HTTP 403: {PAT}); the cell's GitHub credential "
+   "needs the Checks: read permission", out.unread)
+reset(st_code=403, msg=PAT, runs=[run("test")])
+out = ci()
+ck("commit statuses refused: Commit statuses: read", out.state == "pending"
+   and "the commit statuses (HTTP 403" in out.unread and "Commit statuses: read" in out.unread, out)
+reset(runs_code=404)
+ck("a 404 with no message is a refusal too, without an empty message",
+   ci().unread == "GitHub refused to read the check runs (HTTP 404); the cell's GitHub credential needs the "
+   "Checks: read permission", ci().unread)
+reset(runs=draft_jobs + ready_jobs, wruns=[], wruns_code=403, msg=PAT)
+out = ci()
+ck("workflow runs refused (a cancelled job): Actions: read, and the cancel still counts",
+   TEMPLATE in out.failing and asyncio.run(fg.read_pr(store, REPO, N))["ci_unread"][0]["read"] == "workflow runs"
+   and "Actions: read" in fg.ci_unread_text(asyncio.run(fg.read_pr(store, REPO, N))["ci_unread"]), out)
+reset(runs_code=502)
+ck("a 502 is not a refusal: no permission named, read again later",
+   ci().unread == "GitHub answered HTTP 502 to the check runs read; it is read again later")
+reset(runs_code="raise")
+ck("no answer at all names the error", ci().unread == "GitHub did not answer the check runs read (ConnectError); "
+   "it is read again later", ci().unread)
+reset(st_code="raise", runs=[run("test")])
+ck("...and names the read that raised, the statuses here", "the commit statuses read (ConnectError)" in ci().unread,
+   ci().unread)
+reset(runs_code=403, msg="API rate limit exceeded", limited=True)
+ck("a spent rate limit is said as one, not as a missing permission",
+   ci().unread == "GitHub's rate limit is spent, so the check runs were not read; they are read again later",
+   ci().unread)
+SPENT = "GitHub's rate limit is spent, so the check runs were not read; they are read again later"
+reset(runs_code=403, msg="You have exceeded a secondary rate limit. Please wait a few minutes.", limited="secondary")
+ck("GitHub's secondary rate limit (retry-after, requests left) is a spent limit too", ci().unread == SPENT,
+   ci().unread)
+reset(runs_code=403, msg="You have exceeded a secondary rate limit.")
+ck("...and so is its message alone, with no header", ci().unread == SPENT, ci().unread)
+reset(runs=[run("test")], runs_total=250)
+ck("more check runs than one page: said, as pending", ci().unread == "GitHub holds more check runs than the one "
+   "page of 100 Tares reads" and ci().state == "pending", ci())
+reset(runs_code=403, st_code=403, msg=PAT)
+both = ci().unread
+ck("both reads refused: both said, statuses first", both.index("commit statuses") < both.index("check runs")
+   and "Commit statuses: read" in both and "Checks: read" in both, both)
+reset(runs=[run("test")], statuses=[status("s", "success")])
+got = asyncio.run(fg.read_pr(store, REPO, N))
+ck("complete reads: nothing unread, and the state says nothing about reading",
+   got["ci_unread"] == [] and ci().unread == "" and ci().state == "success", got.get("ci_unread"))
+reset(statuses=[status("s", "success")], runs_code=403, msg=PAT)
+out = ci()
+ck("a status that passed does not hide the refused check runs: pending, and the refusal is said",
+   out.state == "pending" and "Checks: read" in out.unread, out)
+reset(runs=[run("test", conclusion="failure")], st_code=403, msg=PAT)
+ck("a failure that was read wins over a refused read", ci().state == "failure")
+ck("ci_unread_text of nothing, junk and an older read", fg.ci_unread_text(None) == "" and fg.ci_unread_text([]) == ""
+   and fg.ci_unread_text(["x", None, 3]) == "" and fg.ci_unread_text({"read": "check runs"}) == ""
+   and fg.ci_unread_text([{"read": "check runs", "status": "x"}]) == "GitHub did not answer the check runs read; "
+   "it is read again later")
+ck("the same refusal twice is said once", fg.ci_unread_text([{"read": "check runs", "status": 403}] * 2).count(
+   "refused") == 1)
+
+
+async def older_read(store_, repo, number, prev=None):   # a ticket's PR read before TR-1862: no ci_unread
+    return {"head": HEAD, "url": f"https://github.com/{REPO}/pull/{N}", "ci_checks": [], "ci_partial": True}
+real_read_pr, fg.read_pr = fg.read_pr, older_read
+try:
+    ck("a partial read with no account of it still says something", ci().unread == "GitHub gave only part of the checks")
+finally:
+    fg.read_pr = real_read_pr
 
 print("== two credentials ==")
 store.upsert_github_credential("second", "tok-second")

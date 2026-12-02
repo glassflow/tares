@@ -52,12 +52,15 @@ class Verdict:
 class CIState:
     """A CI source's answer for one head. `state` is one of CI_STATES; `failing` names the
     failing required checks; `summary` is one plain sentence on why, when the state alone does not
-    say (empty when it does)."""
+    say (empty when it does). `unread` is one plain sentence on the part of CI the source could not
+    read (refused, no answer, more than it reads), empty when it read everything: the state is then
+    never success or none, and a `pending` is not CI running but CI not read (TR-1862)."""
     state: str
     head: str = ""
     failing: list[str] = field(default_factory=list)
     url: str = ""
     summary: str = ""
+    unread: str = ""
 
 
 @dataclass

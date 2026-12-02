@@ -76,7 +76,7 @@ function reviewTone(t: string): Tone {
 function ciTone(t: string): Tone {
   if (t === "Checks passed") return "ok";
   if (t.startsWith("Checks failing")) return "err";
-  if (t.startsWith("Checks running")) return "warn";
+  if (t.startsWith("Checks running") || t.startsWith("Checks not read")) return "warn";
   return "none";
 }
 function railTone(t: string): Tone {

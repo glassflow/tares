@@ -45,6 +45,8 @@ PR_STATE = {"open": "Open", "draft": "Draft", "merged": "Merged",
 # failing" say the same. `none` (no checks on the repo) reads NO_CI
 CI = {"success": "Checks passed", "failure": "Checks failing", "pending": "Checks running"}
 NO_CI = "No checks"
+# a read of the checks that GitHub refused or did not answer: neither running nor absent (TR-1862)
+CI_UNREAD = "Checks not read"
 
 # ── projects ──────────────────────────────────────────────────────────────────
 
