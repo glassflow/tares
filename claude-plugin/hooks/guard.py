@@ -385,8 +385,12 @@ def tag_granted(env, role: str, cmd: str, cwd: str) -> bool:
     return bool(asked)
 
 
-def decide(env, tool: str, cmd: str, cwd: str = "") -> None:
-    """Raise Deny with the reason when the station may not run this tool call; return when it may."""
+def decide(env, tool: str, cmd: str, cwd: str = "", readings=()) -> None:
+    """Raise Deny with the reason when the station may not run this tool call; return when it may.
+
+    `readings` are more texts the rules read besides `cmd`, and any of them can refuse the call: a Codex station
+    on Windows hands its command to PowerShell, cmd or Git Bash, and tares/crew/shell_readings.py writes it as
+    each of them reads it (TR-1906). A grant is matched against `cmd`, the command as it was asked."""
     role = station_role(env)
 
     def owner_only(owner: str, action: str) -> None:
@@ -401,8 +405,12 @@ def decide(env, tool: str, cmd: str, cwd: str = "") -> None:
         raise Deny(SLACK_READ_ONLY)
     if tool != "Bash":
         return
-    scan = blank_prose(cmd)
+    for text in (cmd, *readings):
+        _decide_command(env, role, cmd, blank_prose(text), cwd, owner_only)
 
+
+def _decide_command(env, role: str, cmd: str, scan: str, cwd: str, owner_only) -> None:
+    """The rules for a shell command, read in `scan` (one reading of `cmd`, its prose blanked)."""
     home = env.get("FACTORY_HOME", "")
     halt_file = os.path.join(home, "HALT") if home else ""
     if halt_file and os.path.isfile(halt_file):

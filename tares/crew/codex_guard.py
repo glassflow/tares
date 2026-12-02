@@ -17,6 +17,12 @@ needs and a Claude Code station does not:
     command runs with its standard input closed by Codex itself (the shell tool's own stdin is null). A command
     is let through there as it was asked.
 
+  * On Windows the rules read a command as each shell there would (`readings`, tares.crew.shell_readings):
+    PowerShell runs it unless the station names cmd or Git Bash in the call, which the hook is not shown. The
+    rules were written for bash; these readings give them a PowerShell or cmd command with that shell's own
+    strings and escapes and a program by any of its Windows names (`git.exe`, `& "C:\\...\\gh.exe"`,
+    Start-Process). A call any reading refuses is refused.
+
   * A record that the guard ran. Codex skips a hook it was not told to trust, without an error, and the
     command runs. So every run of this hook appends one line to stations/<station>.codex.guard in the crew
     home, and the crew compares (`tares.crew.codex_station`): a turn must leave its line before the model
@@ -63,6 +69,15 @@ def closes_input(platform: str | None = None) -> bool:
     """Does the guard put CLOSE_STDIN in front of a command here? Everywhere but Windows (see the note).
     `platform` is for tests ("win32")."""
     return (platform or sys.platform) != "win32"
+
+
+def readings(command: str, platform: str | None = None) -> list:
+    """The texts besides `command` the rules read: on Windows, the command as PowerShell, cmd and Git Bash read it
+    (tares.crew.shell_readings, loaded only there); elsewhere none. `platform` is for tests ("win32")."""
+    if closes_input(platform) or not command:
+        return []
+    from . import shell_readings
+    return shell_readings.readings(command)
 RECORD = "codex.guard"              # stations/<station>.codex.guard in the crew home
 BLOCK = 2                           # the exit code that blocks the call (1 would let it through)
 UNKNOWN = "codex.unknown.json"      # stations/<station>.codex.unknown.json: calls whose outcome is not known
@@ -225,8 +240,9 @@ def started(tool: str, cmd, cwd, tool_input=None) -> dict:
     return line
 
 
-def run(guard_py, env, raw: str, out) -> int:
-    """One run of the hook: `raw` is the payload, `out` takes the answer's bytes. Returns the exit code."""
+def run(guard_py, env, raw: str, out, platform: str | None = None) -> int:
+    """One run of the hook: `raw` is the payload, `out` takes the answer's bytes. Returns the exit code.
+    `platform` is for tests ("win32")."""
     if not env.get("FACTORY_ROLE"):   # the person's own session: never touched
         return 0
     data = _payload(raw)
@@ -237,8 +253,12 @@ def run(guard_py, env, raw: str, out) -> int:
     rules = load_rules(guard_py)
     tool, cmd = rules.parse(raw)
     call = _text(data.get("tool_use_id"))
+    more = readings(cmd, platform) if tool == "Bash" else []
     try:
-        rules.decide(env, tool, cmd, rules.payload_cwd(raw))
+        if more:
+            rules.decide(env, tool, cmd, rules.payload_cwd(raw), readings=more)
+        else:
+            rules.decide(env, tool, cmd, rules.payload_cwd(raw))
     except rules.Deny as d:
         reason = str(d)
         note(env, {"turn": turn, "call": call, "tool": tool, "said": "deny"})
@@ -253,7 +273,7 @@ def run(guard_py, env, raw: str, out) -> int:
         out.flush()
         return 0
     note(env, {"turn": turn, "call": call, "tool": tool, "said": "allow", **started(tool, cmd, rules.payload_cwd(raw), data.get("tool_input"))})
-    if tool == "Bash" and cmd and not cmd.startswith(CLOSE_STDIN) and closes_input():
+    if tool == "Bash" and cmd and not cmd.startswith(CLOSE_STDIN) and closes_input(platform):
         answer = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow",
                                          "updatedInput": {"command": CLOSE_STDIN + cmd}}}
         out.write((json.dumps(answer) + "\n").encode("utf-8"))

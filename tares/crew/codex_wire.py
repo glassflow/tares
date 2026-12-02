@@ -4,7 +4,8 @@
 document is one WebSocket text frame (RFC 6455). On Windows, where Python has no Unix sockets, a station
 listens on `ws://127.0.0.1:PORT` instead, with Codex's capability-token check (`--ws-auth capability-token`):
 the same frames over TCP, and the upgrade carries `Authorization: Bearer <token>`, read from the token file
-the start wrote. The token is never put in a message or an error. This is just enough of both to ask a question and read its
+the start wrote, sent only on a connection the caller's `peer` check found to be the app-server's. The token is
+never put in a message or an error. This is just enough of both to ask a question and read its
 answer: the upgrade handshake, masked text frames out, frames in, a pong for a ping. A notification that
 arrives while an answer is awaited is kept (the last KEPT of them) and given out by `next`, which also waits
 for the one after. A request of the server's own (an approval, a question to the person: a document with both
@@ -28,6 +29,10 @@ import time
 
 class WireError(Exception):
     """The app-server could not be reached, hung up, or answered with an error."""
+
+
+class PeerError(WireError):
+    """The far end of a connection to a port is not the app-server's: nothing was sent on it."""
 
 
 KEPT = 500   # notifications kept while nobody reads them
@@ -66,12 +71,14 @@ class Wire:
     connection and for each answer.
 
     `path` is the socket's path, or `ws://127.0.0.1:PORT` for an app-server on a loopback port, which then
-    needs `token_file`, the file that holds its capability token. A socket's path may be a link to it: Codex
+    needs `token_file`, the file that holds its capability token, and `peer`, a check of the connection once it
+    is made and before the token is sent on it: it raises PeerError unless the app-server holds the far end
+    (tares.crew.codex.owned_by). A port with no `peer` is not connected to. A socket's path may be a link to it: Codex
     0.171.0 on macOS keeps the socket in a folder of its own and makes the path it was given a link. The link
     is followed before connecting, since the address of a Unix socket holds about a hundred bytes and the path
     given may be longer."""
 
-    def __init__(self, path: str, timeout: float = 15, token_file: str | None = None):
+    def __init__(self, path: str, timeout: float = 15, token_file: str | None = None, peer=None):
         self.timeout = timeout
         self._next = 0
         self._buf = b""
@@ -86,11 +93,16 @@ class Wire:
             host, auth = "localhost", ""
             self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         else:
+            if peer is None:
+                raise WireError(f"cannot reach {path}: nothing would check that the port is the app-server's, so "
+                                "its token is not sent")
             host, auth = f"{LOOPBACK}:{port}", f"Authorization: Bearer {read_token(token_file)}\r\n"
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.settimeout(timeout)
         try:
             self.sock.connect(path if port is None else (LOOPBACK, port))
+            if port is not None:
+                peer(self.sock)   # this very connection, before the token goes out on it
             key = base64.b64encode(os.urandom(16)).decode()
             self.sock.sendall((f"GET / HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                                f"{auth}Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())

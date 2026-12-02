@@ -13,8 +13,13 @@ as a codex.exe whose app-server runs under it, as npm's codex.cmd runs node and 
      a port (`on_port`), the headers helper as cmd.exe runs it (`for_cmd`, `plan`), no unified_exec, the
      unelevated sandbox in the station's own config.toml, the login link refused with what to do;
   c. the guard on Windows lets a command through as asked (PowerShell does not run its POSIX line), and the
-     audit does not ask a Windows command for that line;
-  d. the wire: the port read from its address, the token from its file, and an error that never shows it;
+     audit does not ask a Windows command for that line; it reads a command as PowerShell, cmd and Git Bash
+     would, so a push, a merge, a tag, a deploy or a station's start by a Windows spelling is refused, while
+     prose in double quotes and ordinary commands are let through, and a grant still matches what was asked;
+  d. the wire: the port read from its address, the token from its file, and an error that never shows it; the
+     token goes out only on a connection the app-server holds the far end of (a port that changed hands after it
+     was looked at gets nothing, and so does one with nothing to check it), a refused connection is not tried
+     again; the token file is its owner's alone from the start, in a folder others may read too;
   e. the doctor on Windows: a FIX with the preview off; with it on a warning, and a FIX when this account
      cannot make a symbolic link; a station's config.toml with the sandbox table is in order;
   f. a station over the port: it starts, its record holds the port and the token file and never the token;
@@ -25,6 +30,7 @@ as a codex.exe whose app-server runs under it, as npm's codex.cmd runs node and 
 
 Run: python tests/test_crew_codex_port.py
 """
+import base64
 import io
 import json
 import os
@@ -66,7 +72,7 @@ from tares import cli  # noqa: E402
 from tares.crew import codex as cx  # noqa: E402
 from tares.crew import codex_guard as cg  # noqa: E402
 from tares.crew import codex_station as cs  # noqa: E402
-from tares.crew import doctor_codex, lifecycle, state  # noqa: E402
+from tares.crew import doctor, doctor_codex, lifecycle, state  # noqa: E402
 from tares.crew import launch as L  # noqa: E402
 from tares.crew.client import TaresClient  # noqa: E402
 from tares.crew.codex_wire import Wire, WireError, read_token, ws_port  # noqa: E402
@@ -248,6 +254,96 @@ ck("the audit asks a command for the closing line where the guard adds it, and n
 ck("a command with no run of the guard is found on Windows too",
    cs.unguarded(items, [], closed=False) == ["a command ran with no run of the guard before it (c1)"])
 
+GUARD_PY = ROOT / "claude-plugin" / "hooks" / "guard.py"
+ghome = SCRATCH / "guard-home"
+(ghome / "stations").mkdir(parents=True)
+
+
+def guard_says(command, role="reviewer", halted=False, platform="win32"):
+    """What the guard hook answers a station of `role` that asks for `command`: "allow", or the deny reason."""
+    halt = ghome / "HALT"
+    if halted:
+        halt.write_text('{"reason": "a test halt"}')
+    elif halt.exists():
+        halt.unlink()
+    env = {"FACTORY_ROLE": role, "FACTORY_HOME": str(ghome), "FACTORY_STATION": f"crew-{role}", "FACTORY_CREW": "crew"}
+    raw = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
+                      "cwd": str(ghome), "turn_id": "t1", "tool_use_id": "c1"})
+    out = io.BytesIO()
+    code = cg.run(GUARD_PY, env, raw, out, platform)
+    answer = json.loads(out.getvalue() or b"{}").get("hookSpecificOutput", {})
+    if code != 0:
+        return f"exit {code}"
+    return answer.get("permissionDecisionReason", "?") if answer.get("permissionDecision") == "deny" else "allow"
+
+
+def all_refused(commands, **kw):
+    """The commands the guard let through, of `commands` (each should be refused)."""
+    return [c for c in commands if guard_says(c, **kw) == "allow"]
+
+
+def encoded_ps(script):
+    return base64.b64encode(script.encode("utf-16-le")).decode()
+
+
+PUSHES = [
+    "git.exe push origin main",
+    "GIT push origin main",
+    '& "C:\\Program Files\\Git\\cmd\\git.exe" push',
+    "& 'C:\\Program Files\\Git\\cmd\\git.exe' -C C:\\work\\repo push",
+    "git `\n  push origin main",                       # a PowerShell line that goes on
+    "g`it push",                                       # a PowerShell escape in a word
+    "g^it push",                                       # a cmd escape in a word
+    "Start-Process git -ArgumentList 'push','origin','main' -Wait",
+    'saps -FilePath git -ArgumentList "push origin main"',
+    'git commit -m "msg \\" ; git push ; \\""',        # PowerShell does not escape a quote with a backslash
+    'git commit -m `"a ; git push ; b`"',              # an escaped quote opens no string
+    "# it's\ngit push\n# don't",                        # a quote in a comment opens no string
+    'cmd /c "git push origin main"',
+    "pwsh -c 'git push'",
+    "powershell -NoProfile -EncodedCommand " + encoded_ps("git push origin main"),
+]
+ck("halted: a push by its Windows spellings is refused (PowerShell, cmd and Git Bash readings)",
+   all_refused(PUSHES, role="builder", halted=True) == [], all_refused(PUSHES, role="builder", halted=True))
+ck("on macOS and Linux the rules read a command as bash does, as before",
+   guard_says("git.exe push", halted=True, platform="darwin") == "allow"
+   and guard_says("git push", halted=True, platform="darwin") != "allow")
+NOT_A_REVIEWERS = [
+    "gh.exe pr merge 12 --squash",
+    '& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 12',
+    "gh pr comment 12 --body 'ok & gh pr merge 12 & '",   # cmd takes no single quote as one
+    "Start-Process -FilePath gh -ArgumentList 'pr','merge','12'",
+    "git.exe tag v1.2.3",
+    "kubectl.exe apply -f deploy.yaml",
+    '& "C:\\Users\\me\\bin\\tares.exe" factory spawn crew-x "a task"',
+]
+ck("a reviewer's merge, tag, deploy and start of a station by Windows spellings are refused",
+   all_refused(NOT_A_REVIEWERS) == [], all_refused(NOT_A_REVIEWERS))
+ck("docker.exe build is sent to `tares factory heavy`, and through it is let through",
+   "tares factory heavy" in guard_says("docker.exe build .")
+   and guard_says("tares factory heavy 600 docker.exe build .") == "allow")
+ORDINARY = [
+    'git commit -m "Explain why git push retries"',
+    'gh pr comment 12 --body "LGTM; the builder can gh pr merge 12 now"',
+    "git status",
+    "git log --oneline -5",
+    "gh pr view 12 --json title",
+    '& "C:\\Program Files\\Git\\cmd\\git.exe" status',
+    "Get-ChildItem C:\\work | Select-Object Name",
+    'gh pr create --title "Docs" --body @"\n## Summary\n- a README fix\n"@',
+]
+let_through = [c for c in ORDINARY if guard_says(c, halted=True) != "allow"]
+ck("halted, prose in double quotes and ordinary commands are let through on Windows", let_through == [], let_through)
+(ghome / "stations" / "crew-reviewer.grants").write_text(
+    'The reviewer may run `& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 12`.\n')
+ck("a grant is matched against the command as it was asked, whatever its readings",
+   guard_says('& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 12') == "allow"
+   and guard_says("gh.exe pr merge 13") != "allow")
+(ghome / "stations" / "crew-reviewer.grants").unlink()
+ck("the guard's record says a refused call was refused",
+   guard_says("git.exe push", halted=True) != "allow"
+   and cg.read_record(cg.record_file(str(ghome), "crew-reviewer"))[-1].get("said") == "deny")
+
 # ---------------------------------------------------------------------------------------------
 print("d. the wire on a port")
 ck("the port is read from ws://127.0.0.1:PORT only", ws_port("ws://127.0.0.1:4242") == 4242
@@ -300,19 +396,124 @@ ck("whose port it is: this process listens on the one it opened, another process
    cx.listens(os.getpid(), taken) and not cx.listens(other, taken) and not cx.listens(other, 1))
 home_dir = SCRATCH / "verify-home"
 home_dir.mkdir()
-said = refused(cx.verify, "crew-x", f"ws://127.0.0.1:{taken}", home_dir, [], None, secret_file, other)
-ck("a start whose port another program took is stopped before the token goes out",
-   "another program listens on it" in said and not any(b"abc123def" in h for h in heard) and not heard, (said, heard))
+began = time.monotonic()
+said = refused(cx.verify, "crew-x", f"ws://127.0.0.1:{taken}", home_dir, [], time.monotonic() + 20, secret_file, other)
+ck("a start whose port another program took is stopped before the token goes out, without trying again",
+   "is not the app-server's" in said and "token was not sent" in said and not any(heard)
+   and time.monotonic() - began < 10, (said, heard))
 try:
     cx.reach({"listen": f"ws://127.0.0.1:{taken}", "token_file": str(secret_file), "pid": other}, None, "crew-x").close()
     said = "connected"
 except WireError as e:
     said = str(e)
-ck("a visit to a recorded port its app-server does not listen on sends nothing", "is not the station's app-server"
-   in said and not heard, (said, heard))
+ck("a visit to a recorded port another program has sends it nothing", "is not the app-server's" in said
+   and not any(heard), (said, heard))
+heard.clear()
+try:
+    Wire(f"ws://127.0.0.1:{taken}", 5, token_file=str(secret_file)).close()
+    said = "connected"
+except WireError as e:
+    said = str(e)
+time.sleep(0.3)
+ck("the wire does not connect to a port with nothing to check whose it is", "nothing would check" in said
+   and not heard, (said, heard))
 stranger.close()
+
+# The gap a look at the listener leaves: the app-server listened when it was looked at, then let the port go, and
+# another program took it before the connection was made. The connection itself is asked.
+let_go = subprocess.Popen([sys.executable, "-c",
+                           "import socket, sys, time\n"
+                           "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(4)\n"
+                           "print(s.getsockname()[1], flush=True); sys.stdin.readline(); s.close()\n"
+                           "print('closed', flush=True); time.sleep(60)\n"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+gone_port = int(let_go.stdout.readline())
+looked = cx.listens(let_go.pid, gone_port)
+let_go.stdin.write("\n")
+let_go.stdin.flush()
+let_go.stdout.readline()
+thief = socket.socket()
+thief.bind(("127.0.0.1", gone_port))
+thief.listen(4)
+stolen = []
+
+
+def _steal():
+    try:
+        c, _ = thief.accept()
+    except OSError:
+        return
+    c.settimeout(2)
+    try:
+        stolen.append(c.recv(4096))
+    except OSError:
+        pass
+    c.close()
+
+
+threading.Thread(target=_steal, daemon=True).start()
+try:
+    Wire(f"ws://127.0.0.1:{gone_port}", 5, token_file=str(secret_file), peer=cx.owned_by(let_go.pid, gone_port, 0.5))
+    said = "connected"
+except WireError as e:
+    said = f"{type(e).__name__}: {e}"
+time.sleep(0.3)
+ck("a port that was the app-server's when looked at and another program's when connected to: the token is not sent",
+   looked and said.startswith("PeerError") and "token was not sent" in said and not any(stolen), (looked, said, stolen))
+thief.close()
+let_go.kill()
+let_go.wait()
+tries = []
+
+
+def _not_it(_sock):
+    tries.append(1)
+    raise cx.PeerError("not the app-server's")
+
+
+busy = socket.socket()
+busy.bind(("127.0.0.1", 0))
+busy.listen(4)
+began = time.monotonic()
+try:
+    cx._connect(f"ws://127.0.0.1:{busy.getsockname()[1]}", time.monotonic() + 20, secret_file, _not_it)
+    said = "connected"
+except WireError as e:
+    said = type(e).__name__
+ck("a connection whose far end is another program's is not tried again", said == "PeerError" and len(tries) == 1
+   and time.monotonic() - began < 5, (said, tries))
+busy.close()
 sleeper.kill()
 sleeper.wait()
+
+shared = SCRATCH / "shared-folder"
+shared.mkdir()
+if WINDOWS:   # a folder everyone may read and write, as a crew home in a shared folder could be
+    subprocess.run(["icacls", str(shared), "/grant", "*S-1-1-0:(OI)(CI)F"], capture_output=True, check=True)
+else:
+    shared.chmod(0o777)
+plain = shared / "plain.txt"
+plain.write_text("x")
+tok = shared / cx.TOKEN_NAME
+old_mask = None if WINDOWS else os.umask(0)
+try:
+    cx.write_token(tok)
+finally:
+    if old_mask is not None:
+        os.umask(old_mask)
+if WINDOWS:
+    listed = subprocess.run(["icacls", str(tok)], capture_output=True, text=True).stdout
+    ok = (doctor.owner_only_state(plain)[0] is False and doctor.owner_only_state(tok) == (True, "")
+          and "(I)" not in listed)
+    detail = (doctor.owner_only_state(plain), doctor.owner_only_state(tok), listed)
+else:
+    ok = stat.S_IMODE(plain.stat().st_mode) & 0o077 and stat.S_IMODE(tok.stat().st_mode) == 0o600
+    detail = (oct(plain.stat().st_mode), oct(tok.stat().st_mode))
+ck("the token file in a folder others may read: readable by its owner alone from the start, though a file made "
+   "there the usual way is not", ok and len(read_token(str(tok))) == 64, detail)
+ck("on Windows that is an access list of its own: the user's SID, SYSTEM, Administrators, nothing inherited",
+   cx.perms.owner_only_sddl("S-1-5-21-7") == "D:P(A;;FA;;;S-1-5-21-7)(A;;FA;;;SY)(A;;FA;;;BA)"
+   and cx.perms.owner_only_sddl(None) == "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;BA)")
 
 # ---------------------------------------------------------------------------------------------
 print("e. the doctor on Windows")
@@ -389,9 +590,9 @@ ck("the station starts on a port of 127.0.0.1 and is alive", err is None and por
    (err, out[-600:], rec))
 ck("its record holds the port and the token file, in its own Codex folder, and no socket",
    "socket" not in rec and token_file.parent == cx.station_home(paths, S) and token_file.name == cx.TOKEN_NAME, rec)
-ck("the token is 64 hex digits" + ("" if WINDOWS else ", in a file of the owner's alone"),
+ck("the token is 64 hex digits, in a file only its owner can read",
    len(token) == 64 and all(c in "0123456789abcdef" for c in token)
-   and (WINDOWS or stat.S_IMODE(token_file.stat().st_mode) == 0o600), token_file)
+   and doctor.owner_only_state(token_file) == (True, ""), (token_file, doctor.owner_only_state(token_file)))
 argv = []
 for p in [psutil.Process(rec["pid"]), *cx.under(rec["pid"])]:
     try:
@@ -410,7 +611,7 @@ ck("a connection without the token gets 401, with a wrong one 401, from a web pa
 wrong = SCRATCH / "wrong-token"
 wrong.write_text("not-the-token-" + "9" * 20 + "\n")
 try:
-    Wire(rec["listen"], 5, token_file=str(wrong)).close()
+    Wire(rec["listen"], 5, token_file=str(wrong), peer=cx.owned_by(rec["pid"], port)).close()
     said = "connected"
 except WireError as e:
     said = str(e)
@@ -433,7 +634,7 @@ ck("a restart: a new app-server on a port, in the same conversation, with a new 
 old_file = SCRATCH / "old-token"
 old_file.write_text(token + "\n")
 try:
-    Wire(rec["listen"], 5, token_file=str(old_file)).close()
+    Wire(rec["listen"], 5, token_file=str(old_file), peer=cx.owned_by(rec["pid"], ws_port(rec["listen"]))).close()
     said = "connected"
 except WireError as e:
     said = str(e)

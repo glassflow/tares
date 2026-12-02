@@ -62,13 +62,19 @@ What is different there:
 
 - **The app-server listens on a port of 127.0.0.1**, since Python has no Unix sockets on Windows:
   `--listen ws://127.0.0.1:<port> --ws-auth capability-token --ws-token-file <file>`. The token is new at every start,
-  in `stations/<station>.codex/tares-ws-token`; it is in no argument list, record or log. Codex refuses a connection
-  without it, and any request from a web page. `TARES_CODEX_TRANSPORT=ws` runs a macOS or Linux crew this way too.
+  in `stations/<station>.codex/tares-ws-token`, a file only you can read from the moment it exists, also when the
+  crew home is in a shared folder; it is in no argument list, record or log. Tares sends it only on a connection
+  the station's app-server holds the other end of, so a program that took the port gets nothing. Codex refuses a
+  connection without it, and any request from a web page. `TARES_CODEX_TRANSPORT=ws` runs a macOS or Linux crew
+  this way too.
 - **Codex's Windows sandbox is on, unelevated** (`[windows] sandbox = "unelevated"` in the station's own
   `config.toml`): it keeps the station's `workspace-write` policy and needs no administrator's setup.
 - **Commands run through PowerShell**, Codex's shell there. A station has no `unified_exec`, so it cannot type into a
-  command after it started, and every command runs with its input closed. The guard reads PowerShell commands with
-  the rules it has for bash.
+  command after it started, and every command runs with its input closed. A station may name cmd or Git Bash for a
+  command instead, and the guard is not told which, so it reads every command as PowerShell, cmd and Git Bash would
+  and refuses what any of them would run against its rules, by any Windows spelling of a program (`git.exe`,
+  `& "C:\Program Files\Git\cmd\git.exe"`, `Start-Process`). Prose in double quotes is read as prose by all
+  three; a single-quoted message that names a refused command is refused, since cmd reads it as words.
 - **The login link needs Developer Mode** (Settings, System, For developers), or an administrator: Windows makes a
   symbolic link for no one else. `tares factory doctor` says so with a FIX.
 - **npm's `codex.cmd`**: the station starts the `codex.exe` it would start through node, and a stop ends what runs

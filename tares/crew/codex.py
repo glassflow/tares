@@ -34,9 +34,11 @@ is tares.crew.codex_station (TR-1593).
 
 Windows (TR-1906). Python has no Unix sockets there, so the app-server listens on a port of 127.0.0.1 instead
 (`transport`): `--listen ws://127.0.0.1:PORT --ws-auth capability-token --ws-token-file FILE`, with a new random
-token in the station's own Codex folder at every start. Codex answers 401 to a connection without the token and
-403 to one with an Origin header (a web page), and the token is in no argument list, record or log. The record
-holds the port and the token file's path. `TARES_CODEX_TRANSPORT=ws` picks the port on macOS and Linux too, so the
+token in the station's own Codex folder at every start, in a file only the current user can read from the moment
+it exists (`write_token`). Codex answers 401 to a connection without the token and 403 to one with an Origin header
+(a web page), and the token is in no argument list, record or log. The token goes out only on a connection whose
+far end the app-server, or a process under it, holds (`owned_by`): another program that took the port, before the
+app-server or after it ended, is sent nothing. The record holds the port and the token file's path. `TARES_CODEX_TRANSPORT=ws` picks the port on macOS and Linux too, so the
 Windows way can run against a real Codex there. Also on Windows: npm's `codex.cmd` starts `codex.exe` through
 node, so the station starts that `codex.exe` itself (`native`); the app-server is started with no window, in a
 process group of its own; ending one ends what runs under it too (`stop`); its folder's `config.toml` turns on
@@ -67,8 +69,8 @@ from pathlib import Path
 
 import psutil
 
-from . import state
-from .codex_wire import LOOPBACK, Wire, WireError, ws_port
+from . import perms, state
+from .codex_wire import LOOPBACK, PeerError, Wire, WireError, ws_port
 from .errors import CrewError, GuardOffError, NeverComparedError
 from .paths import ME, CrewPaths, home_dir
 
@@ -97,6 +99,7 @@ SOCKET, PORT = "unix", "ws"
 TRANSPORT_ENV = "TARES_CODEX_TRANSPORT"
 TOKEN_NAME = "tares-ws-token"   # in the station's own Codex folder, new at every start
 PORT_TRIES = 3                  # ports tried when the app-server ends at once (another program took the one picked)
+PEER_WAIT = 2.0                 # seconds a new connection may wait for the app-server to take it (owned_by)
 
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?")
 
@@ -231,12 +234,18 @@ def token_path(paths: CrewPaths, station: str) -> Path:
 
 
 def write_token(path: Path) -> None:
-    """A new random token in `path`, the owner's alone (on Windows, the folder's own permissions keep it: the crew
-    home is in the person's profile)."""
+    """A new random token in `path`, a file only the current user can read from the moment it exists
+    (perms.create_owner_only): mode 0600, or on Windows an access list made with the file that takes nothing from
+    the folder, which FACTORY_CREW_HOME may put in a shared one. Dies when such a file cannot be made: the start
+    stops before the token exists."""
     path.unlink(missing_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="ascii") as f:
-        f.write(secrets.token_hex(32) + "\n")
+    try:
+        fd = perms.create_owner_only(path)
+    except OSError as e:
+        raise CrewError(f"could not make {path} readable by you only, for the app-server's token: "
+                        f"{e.strerror or e}") from None
+    with os.fdopen(fd, "wb") as f:
+        f.write((secrets.token_hex(32) + "\n").encode("ascii"))
 
 
 def free_port() -> int:
@@ -270,13 +279,16 @@ def endpoint(rec: dict, paths: CrewPaths, station: str) -> tuple:
 
 
 def reach(rec: dict, paths: CrewPaths, station: str, timeout: float = 15) -> Wire:
-    """A connection to the station's app-server at the endpoint its start recorded (not greeted). On a port, only
-    when the recorded process listens there: the token goes to nobody else (WireError)."""
+    """A connection to the station's app-server at the endpoint its start recorded (not greeted). On a port, the
+    token goes out only when the recorded process holds the connection's far end (`owned_by`), and never for a
+    record that names no process (WireError)."""
     address, token = endpoint(rec, paths, station)
+    if not token:
+        return Wire(address, timeout)
     pid = rec.get("pid")
-    if token and isinstance(pid, int) and not listens(pid, ws_port(address) or 0):
-        raise WireError(f"{address} is not the station's app-server (pid {pid} does not listen there)")
-    return Wire(address, timeout, token_file=token)
+    if not isinstance(pid, int):
+        raise WireError(f"no app-server process is recorded for {address}; its token is not sent")
+    return Wire(address, timeout, token_file=token, peer=owned_by(pid, ws_port(address)))
 
 
 def forget_endpoint(rec: dict, paths: CrewPaths, station: str) -> None:
@@ -602,24 +614,31 @@ def _mcp_names(wire: Wire) -> list:
     return names
 
 
-def _connect(sock, deadline: float, token: Path | None = None) -> Wire:
-    """A connection to the app-server on `sock` (a socket's path, or ws://127.0.0.1:PORT with its `token` file),
-    tried again until `deadline`: the path can be there a moment before the app-server listens on it."""
+def _connect(sock, deadline: float, token: Path | None = None, peer=None) -> Wire:
+    """A connection to the app-server on `sock` (a socket's path, or ws://127.0.0.1:PORT with its `token` file and
+    the `peer` check every connection to it passes before the token goes out), tried again until `deadline`: the
+    path can be there a moment before the app-server listens on it. A connection whose far end is not the
+    app-server's (PeerError) is not tried again."""
     while True:
         try:
-            return Wire(str(sock), token_file=None if token is None else str(token))
+            return Wire(str(sock), token_file=None if token is None else str(token), peer=peer)
+        except PeerError:
+            raise
         except WireError:
             if time.monotonic() >= deadline:
                 raise
             time.sleep(0.1)
 
 
-def without_token(address: str, timeout: float = 5) -> str:
+def without_token(address: str, timeout: float = 5, peer=None) -> str:
     """What the app-server on `address` (ws://127.0.0.1:PORT) answers a connection that brings no token: its
-    status line ("HTTP/1.1 401 Unauthorized" when it checks tokens). Dies when it cannot be asked."""
+    status line ("HTTP/1.1 401 Unauthorized" when it checks tokens). `peer` checks first that the answer comes
+    from the app-server (see owned_by). Dies when it cannot be asked."""
     port = ws_port(address)
     try:
         with socket.create_connection((LOOPBACK, port), timeout) as s:
+            if peer is not None:
+                peer(s)
             s.settimeout(timeout)
             key = base64.b64encode(os.urandom(16)).decode()
             s.sendall((f"GET / HTTP/1.1\r\nHost: {LOOPBACK}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -630,7 +649,7 @@ def without_token(address: str, timeout: float = 5) -> str:
                 if not chunk:
                     break
                 head += chunk
-    except OSError as e:
+    except (OSError, WireError) as e:
         raise CrewError(f"cannot tell whether {address} refuses a connection without its token: {e}") from None
     return head.split(b"\r\n", 1)[0].decode("latin-1").strip() or "no answer"
 
@@ -640,12 +659,16 @@ def verify(station: str, sock, home: Path, allowed_mcp, deadline: float | None =
     """Check the app-server that came up on `sock` (its socket, or ws://127.0.0.1:PORT with its `token` file) is
     the station the launch asked for. Dies with what is wrong: no answer to `initialize` (by `deadline`, a
     time.monotonic() value; now when none is given), a socket others can reach or a port that answers without
-    the token or is not the app-server's (`pid`, the process this start began), a Codex folder that is not the
-    station's own, an MCP server the launch did not name, a notify program."""
-    if token is not None and pid is not None and not listens(pid, ws_port(str(sock))):   # before the token goes out
-        raise CrewError(f"{sock} is not the app-server of {station}: another program listens on it")
+    the token or is not the app-server's (`pid`, the process this start began: the token goes out only on a
+    connection it holds, see owned_by), a Codex folder that is not the station's own, an MCP server the launch did
+    not name, a notify program."""
+    peer = None
+    if token is not None:
+        if pid is None:
+            raise CrewError(f"no app-server process was named for {sock}; its token is not sent")
+        peer = owned_by(pid, ws_port(str(sock)))
     try:
-        with _connect(sock, time.monotonic() if deadline is None else deadline, token) as wire:
+        with _connect(sock, time.monotonic() if deadline is None else deadline, token, peer) as wire:
             if token is None:
                 found = os.stat(sock)   # through the link, when the path is one
                 mode = stat.S_IMODE(found.st_mode)
@@ -653,7 +676,7 @@ def verify(station: str, sock, home: Path, allowed_mcp, deadline: float | None =
                     raise CrewError(f"the socket of {station} is open to others (mode {mode:o}); it must be the owner's "
                                     "alone")
             else:
-                said = without_token(str(sock))
+                said = without_token(str(sock), peer=peer)
                 if " 401 " not in f"{said} ":
                     raise CrewError(f"the app-server of {station} on {sock} does not refuse a connection without its "
                                     f"token (it answers {said!r}); it must")
@@ -778,23 +801,52 @@ def _spawn(station: str, argv: list, log: Path, cwd: str, env: dict, platform: s
         os.close(fd)
 
 
-def listens(pid: int, port: int) -> bool:
-    """Does the process `pid`, or one under it, listen on `port` of 127.0.0.1? It tells whose the port is: another
-    program could take the port picked for an app-server before the app-server does, and would then be handed its
-    token and its prompts."""
+def _tcp(pid: int) -> list:
+    """The TCP sockets the process `pid` and those under it hold; [] when that cannot be read."""
     try:
-        procs = [psutil.Process(pid), *psutil.Process(pid).children(recursive=True)]
+        top = psutil.Process(pid)
+        procs = [top, *top.children(recursive=True)]
     except (psutil.Error, OSError):
-        return False
+        return []
+    found = []
     for p in procs:
         try:
-            found = (getattr(p, "net_connections", None) or p.connections)(kind="tcp")   # psutil 6 renamed it
+            found += (getattr(p, "net_connections", None) or p.connections)(kind="tcp")   # psutil 6 renamed it
         except (psutil.Error, OSError):
             continue
-        if any(c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port and c.laddr.ip == LOOPBACK
-               for c in found):
-            return True
-    return False
+    return found
+
+
+def listens(pid: int, port: int) -> bool:
+    """Does the process `pid`, or one under it, listen on `port` of 127.0.0.1? It tells when an app-server is
+    ready. It does not tell who answers a connection made after it (owned_by does)."""
+    return any(c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port and c.laddr.ip == LOOPBACK
+               for c in _tcp(pid))
+
+
+def holds(pid: int, port: int, near) -> bool:
+    """Does the process `pid`, or one under it, hold the far end of the connection this process made from `near`
+    ((ip, port), its own end) to `port` of 127.0.0.1? While the near end is open no other connection has these two
+    ends, so the process that holds the far one is the one this connection talks to."""
+    return any(c.laddr and c.raddr and c.laddr.ip == LOOPBACK and c.laddr.port == port
+               and c.raddr.ip == near[0] and c.raddr.port == near[1] for c in _tcp(pid))
+
+
+def owned_by(pid: int, port: int, wait: float = PEER_WAIT, sleep=time.sleep):
+    """The check a connection to the app-server `pid` on `port` passes before its token goes out (Wire's `peer`,
+    and without_token's): PeerError unless `pid`, or a process under it, holds the connection's far end. A port
+    that was the app-server's when it was looked at can be another program's by the time a connection is made
+    (the app-server ended and the program took the port): asking the connection itself leaves no such gap. An
+    app-server takes a connection a moment after it is made, so its end is looked for until `wait` seconds."""
+    def check(sock) -> None:
+        near = sock.getsockname()[:2]
+        end_at = time.monotonic() + wait
+        while not holds(pid, port, near):
+            if time.monotonic() >= end_at:
+                raise PeerError(f"the connection to {LOOPBACK}:{port} is not the app-server's (pid {pid} does not "
+                                "hold it): another program has the port, and the token was not sent")
+            sleep(0.02)
+    return check
 
 
 def _ready(proc, sock, address: str) -> bool:
