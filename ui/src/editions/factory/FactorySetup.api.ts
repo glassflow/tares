@@ -104,6 +104,10 @@ export interface SetupConnected {
   confirm: SetupConfirm | null;
   form: SetupForm | null;
   last_test: null;
+  /** What is wrong with its credential (Linear: a token that can only read), and the way to fix it. */
+  problem?: { text: string; action: { key: "reconnect"; label: string; url: string } | { key: "edit"; label: string } } | null;
+  /** A Tares Cloud sign-in is disconnected there: its page revokes the access and clears it here. */
+  disconnect_url?: string;
 }
 
 export interface SetupAvailable {

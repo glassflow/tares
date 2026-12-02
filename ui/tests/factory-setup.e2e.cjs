@@ -630,7 +630,7 @@ async function waitFor(url, tries = 100) {
     // Tares Cloud: the app block
     console.log("== the app ==");
     {
-      const { ctx, page } = await newPage(1440, { sampleFlag: true });
+      const { ctx, page, writes } = await newPage(1440, { sampleFlag: true });
       // the app's connect page: answered here, so the test sees where the browser was sent and goes nowhere
       let sent = "";
       await page.route("https://connect.example.test/**", (r) => { sent = r.request().url(); return r.fulfill({ contentType: "text/html", body: "<p>connect page</p>" }); });
@@ -677,6 +677,30 @@ async function waitFor(url, tries = 100) {
       await page.getByTestId("step-view").waitFor();
       ck("a row connected with the app says so, and is disconnected, not removed", (await page.getByTestId("connected-linear").getByTestId("tag-app").count()) === 1
          && (await text(page.getByTestId("connected-linear").getByTestId("action-remove"))) === "Disconnect" && (await page.getByTestId("connected-linear").getByTestId("action-edit").count()) === 0);
+      ck("a row with nothing wrong shows no problem", (await page.getByTestId("connected-linear").getByTestId("row-problem").count()) === 0);
+      // TR-1878: a sign-in that can only read says so on the row, with Connect again; Disconnect goes to Tares Cloud
+      await page.goto(`${BASE}/setup?step=tickets&sample=readonly`, { waitUntil: "load" });
+      await page.getByTestId("step-view").waitFor();
+      const lin = page.getByTestId("connected-linear");
+      ck("a sign-in that can only read says so on its row", (await text(lin.getByTestId("row-problem"))).startsWith("Linear lets Tares only read."));
+      const again = new URL((await lin.getByTestId("action-reconnect").getAttribute("href")) || "", BASE);
+      ck("Connect again signs in again, and comes back to this step", (await text(lin.getByTestId("action-reconnect"))) === "Connect again"
+         && again.hostname === "connect.example.test" && !again.searchParams.has("action")
+         && new URL(again.searchParams.get("return") || "", BASE).searchParams.get("step") === "tickets", again.href);
+      await shot(page, "app-readonly-1440.png");
+      await checkWords(page, ck, "app read-only");
+      const before = writes.length;
+      const since = () => writes.slice(before);
+      await lin.getByTestId("action-remove").click();
+      await page.getByTestId("confirm-no").click();
+      ck("a disconnect kept at the question changes nothing", since().length === 0 && (await page.getByTestId("connected-linear").count()) === 1, JSON.stringify(since()));
+      await lin.getByTestId("action-remove").click();
+      await page.getByTestId("confirm-yes").click();
+      await page.waitForURL((u) => u.hostname === "connect.example.test");
+      ck("Disconnect goes to Tares Cloud, which revokes it and clears it here",
+         new URL(sent).searchParams.get("action") === "disconnect", sent);
+      ck("and leaves the project that picks it alone: the cell moves it once Tares Cloud has disconnected it, so a disconnect cancelled there changes nothing",
+         since().length === 0, JSON.stringify(since()));
       await ctx.close();
     }
 

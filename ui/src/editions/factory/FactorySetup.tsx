@@ -413,7 +413,8 @@ function FormView({ slot, stepName, form, app, name, title, onBack, onSaved }: {
   const done = appMode && app.stage === "done";
   const fields = appMode ? (done && app.repo_step ? appFields(form.fields) : []) : form.fields;
   // The app's page opens in this window and its connect page brings the person back to this step, with the
-  // address it was opened from (cloudLinkHere); the step opens this form again, with the app done, to save it.
+  // address it was opened from (cloudLinkHere). Linear comes back connected; an app that still needs a step (the
+  // GitHub repository) opens this form again, with the app done, to save it.
   const open = () => {
     if (app) window.location.assign(cloudLinkHere(app.url));
   };
@@ -595,6 +596,18 @@ function ConnectedRow({ c, slot, busy, asking, onAsk, onAnswer, onAction }: {
           <div className="mt-0.5 text-[13px] text-muted-foreground [overflow-wrap:anywhere]">{c.description}</div>
           {c.use && <div className="mt-1 text-[13px] text-muted-foreground [overflow-wrap:anywhere]" data-testid="row-use" data-user-text>{c.use}</div>}
           {c.blocked && <div className="mt-1 text-[13px] text-muted-foreground" data-testid="row-blocked">{c.blocked.text}</div>}
+          {c.problem && (
+            <div className="mt-2 grid justify-items-start gap-2 border border-err-border bg-err-soft p-3" role="status" data-testid="row-problem">
+              <p className="m-0 text-[13px] [overflow-wrap:anywhere]" data-user-text>{c.problem.text}</p>
+              {c.problem.action.key === "reconnect" ? (
+                <Button asChild variant="secondary" className={cn(SMALL_BTN, DARK)}>
+                  <a href={cloudLinkHere(c.problem.action.url)} data-testid="action-reconnect">{c.problem.action.label}</a>
+                </Button>
+              ) : (
+                <Button variant="secondary" className={cn(SMALL_BTN, DARK)} disabled={busy} onClick={() => onAction("edit")} data-testid="action-reconnect">{c.problem.action.label}</Button>
+              )}
+            </div>
+          )}
         </div>
         {c.actions.length > 0 && (
           <div className="flex max-w-full flex-wrap items-center gap-2">
@@ -1152,6 +1165,12 @@ function Setup({ data, reload, first, mode = "setup" }: { data: SetupData; reloa
     if (!yes) { setAsking(null); return; }
     setBusy(true); setProblem(""); setNotice("");
     try {
+      if (c.disconnect_url) {
+        // Tares Cloud revokes the sign-in at Linear and then clears it here, moving the projects that pick it to
+        // the default; its page comes back to this step. A disconnect cancelled there changes nothing.
+        window.location.assign(cloudLinkHere(c.disconnect_url, { action: "disconnect" }));
+        return;
+      }
       // a project that picks it moves to the default first: the connection cannot go while a project uses it
       for (const p of c.picked_by) await clearProjectPick(p.uid, slot);
       await removeConnection(slot, c.id);

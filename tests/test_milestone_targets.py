@@ -289,8 +289,9 @@ async def first_run() -> dict:
            r.status_code == 400 and store.get_milestone(plain, "Five") is None, r.text)
 
         print("== (C) a Linear milestone ==")
-        r = await cx.post("/api/linear", json={"api_key": "lin_api_good"})
-        assert r.status_code == 200, r.text
+        # the key in the tickets slot's Linear connection, as its form saves it (TR-1878)
+        store.set_choice("tickets", "linear", {"api_key": "lin_api_good"}, "test", default=False,
+                         kept={"account": {"name": "Ada", "org": "Acme"}})
         inv = await new_project("inv")
         ms = f"/api/projects/{inv}/milestones"
         # written before the link: two Linear holds under the same name, and one it does not

@@ -166,8 +166,8 @@ async def main():
         lena = await person("Lena", "lena@x.dev")
         owner = await person("Olga", "olga@x.dev")
         owner_key = await key(owner)
-        linear._save_connection(store, {"kind": "api_key", "token": "lin_api_good",
-                                        "account": {"name": "Ada"}})
+        store.set_choice("tickets", "linear", {"api_key": "lin_api_good"}, "test", default=False,
+                         kept={"account": {"name": "Ada"}})
         store.upsert_github_credential("cred-a", "tok-a")
 
         async def tickets(uid, headers=None):

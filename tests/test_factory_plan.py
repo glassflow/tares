@@ -213,7 +213,7 @@ async def main():
 
         print("== a plan in Linear ==")
         async with cx_factory() as cx:
-            await cx.post("/api/linear", json={"api_key": "lin_api_x"})
+            app.state.store.set_choice("tickets", "linear", {"api_key": "lin_api_x"}, "test", default=False)
             lp = json.loads(await m.create_project("Billing", "Bill customers"))["id"]
             await mf.write_milestone("Report", "", [{"check": "open /report", "expect": "a chart"}], project=lp)
             r = await cx.put(f"/api/projects/{lp}/tickets/link", json={"integration": "linear", "link_fields": {"project": "Billing"}})

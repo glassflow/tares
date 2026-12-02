@@ -548,51 +548,12 @@ def router(deps: Deps) -> APIRouter:
             _err(e)
         return {"ok": True, **providers_mod.list_providers(store)}
 
-    # ── Linear (TR-408): the cell's connection, and the Linear project a project's tickets live
-    # in. Tares reads from Linear; write_ticket and write_milestone create there through Tares ──
-    @r.get("/api/linear")
-    def linear_status():
-        """Whether Linear is connected (never the token), and as whom."""
-        return _linear.public_connection(store)
-
-    @r.post("/api/linear")
-    async def linear_connect_key(body: dict = Body(...)):
-        """{api_key}: connect with a personal API key, checked against Linear first."""
-        try:
-            await _linear.connect_api_key(store, str(body.get("api_key") or ""))
-        except _linear.LinearError as e:
-            _linear_err(e)
-        return await asyncio.to_thread(_linear.public_connection, store)
-
-    @r.put("/api/settings/linear-connection")
-    def linear_cloud_set(body: dict = Body(...)):
-        """Tares Cloud only, from the control plane (TR-537): {token, expires_at, account} after a
-        sign-in with the GlassFlow Linear app or a renewal, or {error, account} when Linear refused
-        to renew it. No restart; the next sync uses it."""
-        try:
-            _linear.set_cloud_connection(store, body)
-        except _linear.LinearError as e:
-            _err(e)
-        return _linear.public_connection(store)
-
-    @r.delete("/api/settings/linear-connection")
-    def linear_cloud_clear():
-        """Tares Cloud only: the control plane disconnected this workspace (and revoked the token
-        at Linear)."""
-        _linear.disconnect(store)
-        return _linear.public_connection(store)
-
-    @r.delete("/api/linear")
-    def linear_disconnect():
-        """Forget the connection. Linked projects keep their tickets and stop syncing until
-        Linear is connected again. On Tares Cloud the console disconnects through the control
-        plane instead, which also revokes the token at Linear."""
-        _linear.disconnect(store)
-        return _linear.public_connection(store)
-
+    # ── Linear: the Linear projects the tickets slot's credential can see (TR-1878: the credential
+    # is the slot's, connected and disconnected on the Tickets step) ──
     @r.get("/api/linear/projects")
     async def linear_projects(q: str = ""):
-        """Linear projects this connection can see, most recently updated first, for a picker."""
+        """Linear projects the tickets slot's credential can see, most recently updated first, for a
+        picker."""
         try:
             return {"projects": await _linear.list_projects(store, q)}
         except _linear.LinearError as e:

@@ -300,8 +300,8 @@ def world(team="team_full"):
     s = Store(os.path.join(tempfile.mkdtemp(dir=tmp), f"t{_n[0]}"))      # its own tares.sqlite
     s.create_project("p1", "Invoices")
     s.set_project_linear("p1", {"id": PROJECT["id"], "name": PROJECT["name"]})
-    linear._save_connection(s, {"kind": "api_key", "token": GOOD_KEY,
-                                "account": {"name": "Ada", "org": "Acme"}})
+    s.set_choice("tickets", "linear", {"api_key": GOOD_KEY}, "test", default=False,
+                 kept={"account": {"name": "Ada", "org": "Acme"}})
     b = TicketsLinear(s)
     run(b.sync("p1"))
     return s, b

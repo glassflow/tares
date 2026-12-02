@@ -3765,6 +3765,15 @@ class FactoryStore:
             return None
         return {f.name for f in cls.settings_schema if f.kind == "secret"}
 
+    @staticmethod
+    def _kept_fields(slot: str, name: str) -> tuple:
+        """The keys of an integration's settings Tares writes itself (its `kept_settings`, say the
+        Linear sign-in the control plane hands over): a form never posts them, and a form save
+        keeps them. Empty when the integration is not installed."""
+        from .integrations import registry
+        cls = registry.get(slot, name)
+        return tuple(getattr(cls, "kept_settings", ()) or ()) if cls is not None else ()
+
     @classmethod
     def _redact_integration(cls, slot: str, name: str, values: dict) -> tuple[dict, dict]:
         """(values with each secret as "", {field: {"has_value": bool}}). An integration that is
@@ -3928,17 +3937,20 @@ class FactoryStore:
         return self._default_read(slot) == name
 
     def set_choice(self, slot: str, name: str, settings: dict | None, by: str,
-                   default: bool = True) -> dict:
+                   default: bool = True, kept: dict | None = None) -> dict:
         """Connect integration `name` for the slot with `settings` and, unless `default` is False,
         make it the slot's default. Returns its connection as get_connection does. Secrets are
         reconciled with this connection's own stored values (see _merge_integration_settings), so no
         secret travels between two integrations. memory, monitoring and runtime keep one connection:
-        connecting another replaces the old one, and it is the default."""
+        connecting another replaces the old one, and it is the default. The keys the integration
+        writes itself (`_kept_fields`) are carried over from the stored row; `kept` changes them
+        (None removes one)."""
         self._integration_slot(slot)
         name = str(name or "").strip()
         if not name:
             raise ValueError("an integration name is required")
         secret = self._secret_fields(slot, name)   # before the write lock: it loads the registry
+        keep = self._kept_fields(slot, name)
         if slot == "monitoring" and name in MONITORING_NAMES:
             return self._set_monitoring(name, settings, secret, by)
         t = connections_table
@@ -3947,6 +3959,7 @@ class FactoryStore:
             cur = conn.execute(select(t.c.settings).where(t.c.slot == slot, t.c.name == name)).first()
             stored = self._load_settings(cur[0]) if cur is not None else {}
             merged = self._merge_integration_settings(secret, settings, stored)
+            self._carry_kept(merged, keep, stored, kept)
             at = now_utc()
             ins = self.sessions_db.upsert(t).values(slot=slot, name=name, settings=merged,
                                                     updated_at=at, updated_by=by)
@@ -3959,6 +3972,52 @@ class FactoryStore:
                 self._point_default(conn, slot, name, at, by)
             is_default = self._default_name(conn, slot) == name
         return self._connection_view(slot, name, merged, at, by, is_default)
+
+    @staticmethod
+    def _carry_kept(merged: dict, keep: tuple, stored: dict, changes: dict | None) -> None:
+        for k in keep:
+            if changes and k in changes:
+                if changes[k] is None:
+                    merged.pop(k, None)
+                else:
+                    merged[k] = changes[k]
+            elif k in stored:
+                merged[k] = stored[k]
+            else:
+                merged.pop(k, None)
+
+    def patch_connection(self, slot: str, name: str, changes, by: str = "tares",
+                         create: bool = False, when=None) -> bool:
+        """Change some keys of one connection's stored settings in one step, for what Tares writes
+        itself (a token the control plane renews, a write Linear refused). `changes` is a dict, or a
+        function of the stored settings that returns one (None: change nothing); a None value
+        removes that key. `when(stored)` False changes nothing. A slot without the connection gets
+        one only with `create`, and it does not become the default. True when it was written."""
+        self._integration_slot(slot)
+        t = connections_table
+        with self._swrite, self.sessions_db.begin() as conn:
+            self._lock_numbering(conn, "tares_integrations")
+            cur = conn.execute(select(t.c.settings).where(t.c.slot == slot, t.c.name == name)).first()
+            if cur is None and not create:
+                return False
+            stored = self._load_settings(cur[0]) if cur is not None else {}
+            if when is not None and not when(stored):
+                return False
+            got = changes(stored) if callable(changes) else changes
+            if got is None:
+                return False
+            merged = dict(stored)
+            for k, v in got.items():
+                if v is None:
+                    merged.pop(k, None)
+                else:
+                    merged[k] = v
+            at = now_utc()
+            ins = self.sessions_db.upsert(t).values(slot=slot, name=name, settings=merged,
+                                                    updated_at=at, updated_by=by)
+            conn.execute(ins.on_conflict_do_update(index_elements=["slot", "name"], set_={
+                k: ins.excluded[k] for k in ("settings", "updated_at", "updated_by")}))
+        return True
 
     def _point_default(self, conn, slot: str, name: str, at, by) -> None:
         """Make `name` the slot's default, in the transaction of `conn`."""
@@ -4784,6 +4843,16 @@ class FactoryStore:
         with self.sessions_db.read() as conn:
             rows = conn.execute(q.order_by(t.c.updated_at.asc().nulls_last(), t.c.ticket)).fetchall()
         return [dict(r._mapping) for r in rows]
+
+    def clear_project_picks_of(self, slot: str, name: str) -> list[str]:
+        """Drop every project's own pick of integration `name` for the slot, so those projects
+        follow the factory's default again. Returns their ids."""
+        self._integration_slot(slot, PROJECT_SLOTS)
+        t = picks_table
+        with self._swrite, self.sessions_db.begin() as conn:
+            gone = conn.execute(delete(t).where(t.c.slot == slot, t.c.name == name)
+                                .returning(t.c.project_uid)).scalars().all()
+        return sorted(gone)
 
     def clear_project_choice(self, uid: str, slot: str) -> bool:
         """Drop the project's own choice, so the slot follows the factory's again. False when

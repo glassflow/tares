@@ -182,6 +182,7 @@ test_licence
 test_licence_api
 test_licence_cloud
 test_linear
+test_linear_slot_credential
 test_linear_write_scope
 test_list_projects_filters
 test_login

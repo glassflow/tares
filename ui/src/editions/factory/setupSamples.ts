@@ -377,8 +377,24 @@ function appRow(): SetupData {
   return d;
 }
 
+/** The app row whose sign-in Linear lets only read (TR-1878): it says so, with Connect again, and Disconnect goes
+ * through Tares Cloud. A project picks it: the cell moves it to the default once Tares Cloud has disconnected it. */
+function readOnly(): SetupData {
+  const d = appRow();
+  const row = d.steps[0].connected.find((c) => c.id === "linear")!;
+  row.problem = { text: "Linear lets Tares only read. Connect Linear again to give it write access.",
+                  action: { key: "reconnect", label: "Connect again", url: "https://connect.example.test/linear?workspace=x" } };
+  row.disconnect_url = "https://connect.example.test/linear?workspace=x";
+  row.picked_by = [{ uid: "p_invoices", name: "Invoices" }];
+  row.use = "1 project picks it: Invoices.";
+  row.confirm = { title: "Disconnect Linear", text: "1 project picks Linear: Invoices. They move to the default, Tares. Tares takes the access away in Linear and deletes the settings of Linear.",
+                  yes: "Disconnect it", no: "Keep it", moves_projects: true };
+  return d;
+}
+
 const SAMPLES: Record<string, () => SetupData> = {
   empty: fresh, filled, expired, used, long, many, cloud: () => cloud(), ghdone: () => cloud("done"), approw: appRow,
+  readonly: readOnly,
 };
 
 export const isSample = (name: string | null): name is string => !!name && (name in SAMPLES || name === "load" || name === "err");

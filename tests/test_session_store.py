@@ -27,9 +27,10 @@ from tares.session_store.types import UTCDateTime  # noqa: E402
 from tares.store import Store, StoreUnavailable  # noqa: E402
 
 PG = os.environ.get("TARES_TEST_PG")
-HEAD = "0008_plan_by_person"       # the newest revision: tests that count revisions move with it
-REVISIONS = 8                     # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
-                                  # 0005_grants_rows, 0006_standup_sends, 0007_project_budget, 0008_plan_by_person
+HEAD = "0009_linear_on_slot"       # the newest revision: tests that count revisions move with it
+REVISIONS = 9                     # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
+                                  # 0005_grants_rows, 0006_standup_sends, 0007_project_budget, 0008_plan_by_person,
+                                  # 0009_linear_on_slot
 FAILS = []
 
 
