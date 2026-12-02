@@ -1453,8 +1453,9 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          await page.locator("[data-outside-repo]").evaluateAll((els) => els.map((e) => e.dataset.outsideRepo)),
          ["example-org/api", "example-org/app", "example-org/web"]);
       eq("outside: a repo that cannot be read is named, with why, and has no counts",
-         [await line("example-org/api", "[data-error]"), await repo("example-org/api").locator("table").count()],
-         ["This repo could not be read: GitHub shows no such repository to this credential. Tried 10m ago.", 0]);
+         [(await line("example-org/api", "[data-error]")).replace(/Tried \d+m ago/, "Tried Nm ago"),
+          await repo("example-org/api").locator("table").count()],     // the minutes run on while the suite does
+         ["This repo could not be read: GitHub shows no such repository to this credential. Tried Nm ago.", 0]);
       const tried = await line("example-org/api", "[data-error]");
       eq("outside: a repo not read yet says so",
          [await line("example-org/app", "[data-unread]"), await repo("example-org/app").locator("table").count()],
