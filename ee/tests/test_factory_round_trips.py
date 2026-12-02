@@ -77,6 +77,8 @@ MORE_CONSOLE_ROUTES = [
     ("reviews_project", "/api/factory/reviews?project={p}", lambda d: isinstance(d, dict)),
     ("report_plain", "/api/factory/report", lambda d: isinstance(d, dict)),
     ("report_mine", "/api/factory/report?scope=mine", lambda d: isinstance(d, dict)),
+    ("report_outside_csv", "/api/factory/report/outside-queue.csv",
+     lambda d: isinstance(d, str) and d.startswith("Committed at (UTC),")),
     ("report_rewrite", "POST /api/factory/report/paragraph/rewrite", lambda d: d["segments"]),
     ("factory_integrations", "/api/factory/integrations", lambda d: isinstance(d, dict)),
 ]
@@ -166,9 +168,10 @@ GROWS: dict = {}
 # projects, reads the weekly rows, merges and decisions of its range, and only its merges' tickets (TR-1867),
 # the health lines the last full pass saved as one setting (TR-1676), and one kept paragraph (TR-1675).
 # A budget (TR-1684) is shown from the spend the pass keeps, on Home, the project pages and the
-# report; setting one reads that project's replies alone.
+# report; setting one reads that project's replies alone. The report reads each of its sections in the
+# same statements: the commits outside the queue are counted grouped (TR-1681).
 SAME_ON_GROWN = {"projects", "home", "crew_projects", "crew_projects_progress", "crew_my_work", "report_mine",
-                 "report", "report_plain", "report_rewrite",
+                 "report", "report_plain", "report_rewrite", "report_outside_csv",
                  "tickets", "tickets_list", "project_tickets", "project_tickets_list", "reviews", "reviews_project",
                  "project", "project_big", "budget_put"}
 
@@ -251,10 +254,14 @@ REPEATS: dict = {
     "settings": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
     "people": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
     "settings_keys": {"api_keys": (2, "the caller's statement (before the route's scope is known), and the list of keys")},
-    "report": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
-    "report_plain": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
-    "report_mine": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
-    "report_rewrite": {"merge_records": (2, "the week's merges, and which queue rows have a record")},
+    "report": {"merge_records": (2, "the week's merges, and which queue rows have a record"),
+               "main_commits": (2, "the commits counted grouped, and those outside the queue listed (TR-1681)")},
+    "report_plain": {"merge_records": (2, "the week's merges, and which queue rows have a record"),
+                     "main_commits": (2, "the commits counted grouped, and those outside the queue listed (TR-1681)")},
+    "report_mine": {"merge_records": (2, "the week's merges, and which queue rows have a record"),
+                    "main_commits": (2, "the commits counted grouped, and those outside the queue listed (TR-1681)")},
+    "report_rewrite": {"merge_records": (2, "the week's merges, and which queue rows have a record"),
+                       "main_commits": (2, "the commits counted grouped, and those outside the queue listed (TR-1681)")},
     "crew_member": {"session_lines": (2, "how many lines the session has, and the page of them"),
                     "sessions": (2, "the crew's newest sessions with their lines (TR-1856: the station found by its crew's index), and the session's own line count before its page")},
     "crew_tool": {"session_lines": (2, "how many lines the session has, and the page of them"),
@@ -306,8 +313,13 @@ BUDGET: dict = {
     "tickets": (10, 10),
     "tickets_list": (10, 10),
     "reviews": (10, 10),
-    # TR-1675: with a model set, the report reads its kept weekly paragraph (one more of each)
-    "report": (13, 17),
+    # TR-1679: two more statements, the pull request figures of the scope (the rows of the range, one
+    # statement, each part served by an index) and the per-repository reads the pass keeps (a row per
+    # project and repository). TR-1675: with a model set, the report reads its kept weekly paragraph
+    # (one more of each)
+    # TR-1681: "outside the queue" adds three statements to the Report on every cell: how each
+    # repo's reads stand, the counts of the range grouped, and the commits it lists
+    "report": (18, 22),
     # TR-1856: the Crew tab reads the crews and people, never the stations; one crew opened reads its
     # stations' newest sessions by index; the Rules tab reads the open proposals. TR-1858: no standup line,
     # so no ticket history, tickets, milestones, hand-overs or desk (14 before). TR-1857: the plan is the person's
@@ -363,12 +375,16 @@ BUDGET: dict = {
     "slack_signing_secret": (2, 2),
     "project_tickets_list": (10, 10),
     "reviews_project": (10, 10),
-    "report_plain": (13, 17),
+    "report_plain": (18, 22),
     # TR-1845: "mine" reads the project members instead of every ticket of the cell (12 before,
     # served from that walk); of tickets the report reads only its merges' (TR-1867). TR-1675 adds
-    # the one kept-paragraph read to each Report route.
-    "report_mine": (14, 18),
-    "report_rewrite": (13, 17),
+    # the one kept-paragraph read to each Report route; TR-1679 adds the two statements of "report" above.
+    # TR-1681: the same three statements more
+    "report_mine": (19, 23),
+    "report_rewrite": (18, 22),
+    # TR-1681: the file of the commits outside the queue reads the repos' reads, the visible projects and
+    # every listed commit in one statement; it is asked for on its own, never with the page
+    "report_outside_csv": (6, 6),
     "factory_integrations": (4, 4),
     "crew_context_asks": (4, 4),
     "crew_settings": (2, 2),

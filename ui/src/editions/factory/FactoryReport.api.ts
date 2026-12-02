@@ -2,10 +2,10 @@
 // whole page: every section's figures come under `sections`, and a section fetches nothing of its own.
 // Project and team names are a person's own text, and the page shows every string as text.
 
-import { ApiError, request } from "../../api";
+import { ApiError, request, requestText } from "../../api";
 import type { ProjectBudget } from "./FactoryProject.api";
 
-export type SectionKey = "health" | "delivered" | "time" | "review" | "cost" | "budget" | "merges" | "architecture";
+export type SectionKey = "health" | "delivered" | "time" | "review" | "cost" | "budget" | "merges" | "outside_queue" | "architecture";
 
 /** How a project is doing (tares/report_health.py `judge`). */
 export type HealthState = "on_track" | "slipping" | "stuck";
@@ -38,11 +38,17 @@ export interface DeliveredFigures {
   rounds_per_ticket: number | null;
 }
 
-/** `sections.delivered` (tares/report.py `delivered`). `previous` holds the figures of as many weeks
- *  just before the range, null when nothing is there. */
+/** `sections.delivered.previous`: with the pull requests merged in those weeks. */
+export type DeliveredBefore = DeliveredFigures & { prs_merged: number };
+
+/** `sections.delivered` (tares/report.py `delivered` and `pr_figures`). `previous` holds the figures
+ *  of as many weeks just before the range, null when nothing is there. `prs_open` counts the pull
+ *  requests open now, whatever the range. */
 export interface DeliveredData extends DeliveredFigures {
-  previous: DeliveredFigures | null;
-  weeks: { week: string; merged: number; p50: number | null }[];
+  prs_merged: number;
+  prs_open: number;
+  previous: DeliveredBefore | null;
+  weeks: { week: string; merged: number; p50: number | null; prs_merged: number; prs_opened: number }[];
 }
 
 /** How review went in some weeks, counted as in DeliveredFigures. */
@@ -167,6 +173,28 @@ export interface MergesData {
   weeks: ({ week: string; unrecorded: number } & Record<MergeLevel, number>)[];
 }
 
+/** A repo's commits by how they reached its default branch: the merge queue, a pull request merged
+ *  outside the queue, a direct push. All null for a week, or a range, that was not read. */
+export interface CommitCounts { queue: number | null; pr: number | null; push: number | null }
+
+/** One repo's commits in the range and week by week. `read_from` is since when they are all known
+ *  (null: never read), `read_at` the last try and `error` why that try failed. A week is not read
+ *  when it ends before `read_from` or starts after the last read that worked. */
+export interface OutsideRepo extends CommitCounts {
+  repo: string; read_from: string | null; read_at: string | null; error: string | null;
+  weeks: ({ week: string } & CommitCounts)[];
+}
+
+/** A commit that did not go through the merge queue. */
+export interface OutsideCommit {
+  repo: string; sha: string; at: string; author: string | null; subject: string;
+  kind: "pr" | "push"; kind_words: string; pr: number | null; url: string | null;
+}
+
+/** `sections.outside_queue` (tares/main_commits.py `report`). `rows` are the newest of the `total`
+ *  commits; the CSV of all of them is its own request, `outsideQueueCsv`. */
+export interface OutsideData { repos: OutsideRepo[]; total: number; rows: OutsideCommit[]; csv_limit: number }
+
 /** A decision a person made. `name` is its project's, `answer` the choice picked, else their words,
  *  `tickets` the labels it was recorded with. */
 export interface ReportDecision {
@@ -213,6 +241,9 @@ export interface ReportData {
    *  may pick. */
   scope: { value: string; name: string | null; count: number; teams: { id: string; name: string }[]; projects: { id: string; name: string }[] };
   cannot_see: string[];
+  /** The reads of the scope's pull requests, null with none: `read_at` is when one was last read, null
+   *  before the first read; `unreadable` names the repos the cell cannot read. */
+  pr_facts: { read_at: string | null; unreadable: string[] } | null;
   /** A section is here once the cell builds its figures. `paragraph` is null when the range has no finished
    *  week or the scope no project. */
   sections: Partial<Record<SectionKey, unknown>> & { paragraph?: ReportParagraph | null };
@@ -235,3 +266,8 @@ export const factoryReport = (query: string): Promise<ReportData | ReportRefused
 /** Writes the paragraph of this read's weeks and scope again. It answers at once, with `writing`. */
 export const rewriteParagraph = (query: string) =>
   request<ReportParagraph>(`/api/factory/report/paragraph/rewrite?${query}`, { method: "POST", body: JSON.stringify({}) });
+
+/** Every commit outside the merge queue in a scope and range, as CSV. The page lists the newest 100
+ *  and asks for the file only when the person downloads it (TR-1681). */
+export const outsideQueueCsv = (scope: string, from: string, to: string): Promise<string> =>
+  requestText(`/api/factory/report/outside-queue.csv?${new URLSearchParams({ scope, from, to })}`);

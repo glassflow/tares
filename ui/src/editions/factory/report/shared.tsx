@@ -25,6 +25,17 @@ export const TABLE = "w-full border-collapse border-0 bg-transparent text-[13px]
 export const HEAD = "border-0 border-b border-solid border-rule-strong bg-transparent py-1 pl-0 pr-3 text-left align-bottom font-mono text-[11px] font-normal uppercase tracking-[0.08em] text-muted-foreground last:pr-0";
 export const CELL = "border-0 bg-transparent py-1.5 pl-0 pr-3 text-left align-top font-normal tabular-nums last:pr-0";
 
+export const webUrl = (u: string | null): u is string => !!u && /^https?:\/\//i.test(u);
+
+/** Saves a CSV the page's read came with as a file. */
+export function download(csv: string, name: string) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
 export function NoValue() {
   return <><span aria-hidden="true">-</span><span className="sr-only">no value</span></>;
 }
@@ -35,14 +46,16 @@ export const LINK = "text-foreground underline decoration-border underline-offse
 export const SUB = "block text-xs text-muted-foreground";
 
 /** A caption over a table that scrolls sideways when it does not fit. The box is `relative` so that
- *  text for screen readers in a far column stays inside it and does not widen the page. */
-export function Figure({ title, children, ...props }: {
-  title: string; children: React.ReactNode; "data-testid": string; "data-print-split"?: string;
+ *  text for screen readers in a far column stays inside it and does not widen the page. `note` is a
+ *  line under the caption. */
+export function Figure({ title, note, children, ...props }: {
+  title: string; note?: React.ReactNode; children: React.ReactNode; "data-testid": string; "data-print-split"?: string;
 }) {
   const id = React.useId();
   return (
     <figure aria-labelledby={id} className="m-0 grid min-w-0 content-start gap-2" {...props}>
       <figcaption id={id} className={CAPTION}>{title}</figcaption>
+      {note}
       <div role="region" aria-labelledby={id} tabIndex={0} className="relative min-w-0 overflow-x-auto focus-visible:outline-2 focus-visible:outline-ring">
         {children}
       </div>

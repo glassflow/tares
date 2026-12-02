@@ -3,22 +3,12 @@ import { Link } from "react-router-dom";
 import { Button, EmptyState } from "../../../components/edition";
 import { formatCount } from "../../../lib/number";
 import { formatDayUTC, formatDistance, formatStampUTC } from "../../../lib/time";
-import type { MergeRow, MergesData, ReportData } from "../FactoryReport.api";
-import { CAPTION, CELL, Figure, HEAD, LINK, NOTE, SUB, TABLE } from "./shared";
+import type { MergeRow, MergesData, OutsideData, OutsideRepo, ReportData } from "../FactoryReport.api";
+import { CAPTION, CELL, download, Figure, HEAD, LINK, NOTE, SUB, TABLE, webUrl } from "./shared";
 
 // Merges (TR-1672): the merges through the merge queue in these weeks, each with its autonomy level,
 // the gate on the reviewed commit, the review rounds and who approved. The words of a row and the CSV
 // come with the page's one read (tares/report.py `merges`).
-
-const webUrl = (u: string | null): u is string => !!u && /^https?:\/\//i.test(u);
-
-function download(csv: string, name: string) {
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-  a.download = name;
-  a.click();
-  URL.revokeObjectURL(a.href);
-}
 
 function Commit({ label, sha }: { label: string; sha: string | null }) {
   return (
@@ -62,7 +52,7 @@ function Row({ r, now }: { r: MergeRow; now: number }) {
 }
 
 const COUNTED = [
-  "One line for each pull request that went through the merge queue, in the week it was merged (UTC). Pushes that skipped the queue and merges from before it are not here, so these counts can differ from Delivered.",
+  "One line for each pull request that went through the merge queue, in the week it was merged (UTC). Direct pushes and pull requests merged outside the queue are listed under Outside the queue, and merges from before the queue are not in this ledger, so these counts can differ from Delivered.",
   "A merge with no record is placed at the last time the queue wrote on it, and says what is not recorded.",
   "The reviewed commit is the one that passed the gate. When Tares updated the branch from its base first, that is the updated commit.",
   "The gate says whether Tares merged after the reviewer's pass or the pull request was merged outside Tares, and what CI said.",
@@ -70,14 +60,35 @@ const COUNTED = [
   "The level and the review rounds of a merge are those of the time it was merged.",
 ];
 
+/** The ledger's mark for the repos with a direct push in these weeks (TR-1681): the ledger holds
+ *  the queue's merges, so it says which repos were also changed past it. */
+function Pushed({ repos }: { repos: OutsideRepo[] }) {
+  if (repos.length === 0) return null;
+  return (
+    <p className="m-0 text-[13px] font-medium" data-testid="merges-pushes">
+      Direct pushes in these weeks, past the merge queue:{" "}
+      {repos.map((r, at) => (
+        <span key={r.repo} data-repo={r.repo}>
+          {at > 0 && ", "}<span data-user-text>{r.repo}</span> ({formatCount(r.push ?? 0)})
+        </span>
+      ))}
+      .
+    </p>
+  );
+}
+
 export function Merges({ data }: { data: ReportData }) {
   const d = data.sections.merges as MergesData;
   const { from, to, running_week: running } = data.range;
   const now = Date.now();
+  const pushed = ((data.sections.outside_queue as OutsideData | undefined)?.repos ?? []).filter((r) => (r.push ?? 0) > 0);
   return (
     <div className="grid min-w-0 grid-cols-1 gap-6 pt-3 [overflow-wrap:anywhere]">
       {d.total === 0 ? (
-        <EmptyState className="py-0" data-testid="merges-empty">Nothing was merged through the merge queue in these weeks.</EmptyState>
+        <div className="grid min-w-0 gap-2">
+          <Pushed repos={pushed} />
+          <EmptyState className="py-0" data-testid="merges-empty">Nothing was merged through the merge queue in these weeks.</EmptyState>
+        </div>
       ) : (
         <>
           <Figure title="Merges per week by level" data-testid="merges-weeks">
@@ -111,7 +122,7 @@ export function Merges({ data }: { data: ReportData }) {
                 Download CSV
               </Button>
             </div>
-            <Figure title="Merge ledger" data-testid="merges-ledger">
+            <Figure title="Merge ledger" note={<Pushed repos={pushed} />} data-testid="merges-ledger">
               <table aria-label="Merge ledger" className={TABLE}>
                 <thead>
                   <tr>{["Merged", "Change", "Level and gate", "Commits", "Review rounds", "Approver"].map((h) => <th key={h} scope="col" className={HEAD}>{h}</th>)}</tr>

@@ -15,7 +15,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import (Integer, Text, and_, bindparam, case, cast, delete, false, func, insert,
-                        literal, null, or_, select, true, type_coerce, union, union_all, update)
+                        literal, null, or_, select, true, tuple_, type_coerce, union, union_all, update)
 from sqlalchemy import literal_column
 from sqlalchemy import text as sql_text
 
@@ -32,6 +32,9 @@ from .session_store.tables import (project_sessions, session_commands, session_m
 from .session_store.tables import sessions as sessions_table
 from .session_store.tables import pr_events as pr_events_table
 from .session_store.tables import pull_requests as prs_table
+from .session_store.tables import pull_request_files as pr_files_table
+from .session_store.tables import pull_request_reads as pr_reads_table
+from .session_store.tables import projects as projects_table
 from .session_store.tables import integration_keys as integration_keys_table
 from .session_store.tables import ticket_history as history_table
 from .session_store.tables import ticket_numbers as numbers_table
@@ -165,6 +168,10 @@ class MapChanged(Exception):
 BOUNCE_LADDER = (3, 5)
 BOUNCE_REASON_KEPT = 2000
 MERGE_QUEUE_BY = "merge-queue"
+PR_UNANSWERED = "GitHub did not answer for"     # starts the error of a pull request it did not answer
+PR_UNREADABLE = "the cell cannot read this repository"   # starts the error of a repository GitHub refused
+IN_CHUNK = 500      # most values in one IN list: a first pass names every pull request at once
+NAMED_PAGE = 1000   # most rows one read of the rounds or the queue returns: a first pass pages through
 
 # ── the sets of the small factory tables (TR-1828): each read whole, once per request ──
 reads.define("crews", lambda scope: select(crews_table).order_by(
@@ -608,6 +615,9 @@ class FactoryStore:
         """A project is deleted: its factory rows go. Lock held."""
         with self.sessions_db.begin() as conn:
             conn.execute(delete(numbers_table).where(numbers_table.c.project == uid))
+            f, p = pr_files_table, prs_table        # the files first: they are found by their rows
+            conn.execute(delete(f).where(select(p.c.number).where(
+                p.c.repo == f.c.repo, p.c.number == f.c.number, p.c.project == uid).exists()))
             for t in (history_table, milestones_table, checks_table, milestone_results_table,
                       acceptances_table, reviews_table, findings_table, assumptions_table,
                       desk_table, grants_table, decisions_table, handovers_table, overrides_table,
@@ -4381,6 +4391,198 @@ class FactoryStore:
         rows.sort(key=lambda r: where.get(r["project"], len(where)))     # stable: list order kept
         return rows
 
+    # ── the facts pass (TR-1679) ──────────────────────────────────────────────
+    # What pr_facts.py reads and writes: a pull request's merge commit, when it was read or tried
+    # and why a try failed, and its files. What a card shows goes through _pr_write, by the rule of
+    # every other writer: only as new as the row's `synced_at`.
+    def pr_facts_rows(self, since=None) -> int:
+        """Make the row of each pull request a review round or the merge queue names and the table
+        does not hold, in its project and with no ticket: with no `since`, every one named (history
+        from before the table, read once per start), else those of the rounds recorded and the queue
+        rows changed from `since` on, by their indexes. Each read of the rounds and the queue is a page
+        of NAMED_PAGE rows (keyset, in SQL). Returns the rows made."""
+        from .factory_github import parse_pr
+        p, r, q = prs_table, reviews_table, queue_table
+        rounds = (select(r.c.pr, r.c.project)
+                  .where(r.c.pr.is_not(None), r.c.project.is_not(None)).distinct())
+        queued = (select(q.c.repo, q.c.pr, q.c.project_uid)
+                  .where(q.c.repo.is_not(None), q.c.pr.is_not(None), q.c.project_uid.is_not(None))
+                  .distinct())
+        if since is not None:
+            rounds = rounds.where(r.c.reviewed_at >= since)
+            queued = queued.where(q.c.updated_at >= since)
+
+        def paged(conn, stmt, *keys):
+            """Every row of `stmt`, NAMED_PAGE at a time, in the order of `keys` (the selected
+            columns, so the last row of a page is where the next one starts): a read never
+            returns more than a page, however many pull requests the history names."""
+            last = None
+            while True:
+                page = stmt.order_by(*keys).limit(NAMED_PAGE)
+                if last is not None:
+                    page = page.where(tuple_(*keys) > tuple_(*last))
+                got = conn.execute(page).all()
+                yield from got
+                if len(got) < NAMED_PAGE:
+                    return
+                last = tuple(got[-1])
+
+        with self.sessions_db.read() as conn:
+            named = [(parse_pr(x.pr), x.project) for x in paged(conn, rounds, r.c.pr, r.c.project)]
+            named += [((x.repo, x.pr), x.project_uid)
+                      for x in paged(conn, queued, q.c.repo, q.c.pr, q.c.project_uid)]
+        found = []
+        for ref, project in named:
+            if not ref or not project:
+                continue
+            key, n = pr_columns({"repo": ref[0], "number": ref[1]})
+            if key is not None and n is not None:
+                found.append((key, n, str(ref[0]), project))
+        if not found:
+            return 0
+        projects = projects_table.c.id
+        live, have = set(), set()
+        with self.sessions_db.read() as conn:       # only the projects and rows these name
+            names = sorted({x[3] for x in found})
+            for i in range(0, len(names), IN_CHUNK):    # a first pass can name thousands
+                live.update(conn.execute(select(projects).where(
+                    projects.in_(names[i:i + IN_CHUNK]))).scalars())
+            wanted = {(x[0], x[1]) for x in found}
+            keys = sorted(wanted)
+            for i in range(0, len(keys), IN_CHUNK):
+                part = keys[i:i + IN_CHUNK]
+                have.update((x.repo, x.number) for x in conn.execute(
+                    select(p.c.repo, p.c.number).where(
+                        p.c.repo.in_(sorted({k[0] for k in part})),
+                        p.c.number.in_(sorted({k[1] for k in part}))))
+                    if (x.repo, x.number) in wanted)
+        now, new = now_utc(), {}
+        for key, n, name, project in found:
+            if project in live and (key, n) not in have:
+                new.setdefault((key, n), {"repo": key, "number": n, "repo_name": name,
+                                          "project": project, "state": "open", "updated_at": now})
+        if new:
+            with self._swrite, self.sessions_db.begin() as conn:
+                conn.execute(self.sessions_db.upsert(p).on_conflict_do_nothing(
+                    index_elements=["repo", "number"]), list(new.values()))
+        return len(new)
+
+    def pr_facts_due(self, open_before, retry_before, again_before, late: timedelta,
+                     limit: int) -> list[tuple[str, int, str]]:
+        """At most `limit` pull requests to read now, as (repo key, number, repo as GitHub is
+        asked for it), in one statement: the never read first, newest first, then the longest
+        since a read. An open one is due when it was last read before `open_before`. A closed or
+        merged one is due once: never read, or read before it closed. It is also due when its row
+        still lacks the time it closed, or the merge commit, until a read taken `late` or more
+        after the merge found none (then it has none, and it is not asked again). A read that failed is due again when it was before `retry_before`, or before
+        `again_before` when GitHub did not answer for it (PR_UNANSWERED: a blip, not a refusal).
+        A pull request a sample project made up (a ticket links it with `sample` set) is never
+        due: GitHub has no such pull request. Both are told in SQL, so a row that is left out
+        never takes one of the `limit` places."""
+        p, t = prs_table, tickets_table
+        unfinished = or_(p.c.state.is_(None), p.c.state == "open")
+        old = p.c.facts_at < open_before
+        if self.sessions_db.dialect == "sqlite":           # no interval arithmetic there
+            waited = (func.julianday(p.c.facts_at) - func.julianday(p.c.merged_at)) * 86400
+        else:
+            waited = func.extract("epoch", p.c.facts_at - p.c.merged_at)
+        given_up = and_(p.c.merge_commit.is_(None), p.c.merged_at.is_not(None),
+                        p.c.facts_at.is_not(None), waited >= late.total_seconds())
+        lacks = or_(and_(p.c.state == "closed", p.c.closed_at.is_(None)),
+                    and_(p.c.state == "merged",
+                         or_(p.c.merged_at.is_(None),
+                             and_(p.c.merge_commit.is_(None), ~given_up))))
+        due = or_(
+            p.c.facts_at.is_(None),
+            and_(p.c.facts_error.is_not(None), p.c.facts_at < case(
+                (p.c.facts_error.like(PR_UNANSWERED + "%"), again_before), else_=retry_before)),
+            and_(p.c.facts_error.is_(None), or_(
+                and_(unfinished, old),
+                and_(~unfinished, or_(p.c.facts_at < p.c.merged_at,
+                                      p.c.facts_at < p.c.closed_at)),
+                and_(old, lacks))))
+        made_up = (select(literal(1))                       # the tickets_pr index: repo, number
+                   .where(t.c.pr_repo == p.c.repo, t.c.pr_number == p.c.number,
+                          cast(t.c.pr, Text).like('%"sample"%')).exists())
+        q = (select(p.c.repo, p.c.number, p.c.repo_name)
+             .where(due, ~made_up)
+             .order_by(p.c.facts_at.asc().nulls_first(), p.c.updated_at.desc().nulls_last(),
+                       p.c.repo, p.c.number.desc())
+             .limit(limit))
+        with self.sessions_db.read() as conn:
+            return [(r.repo, r.number, r.repo_name or r.repo) for r in conn.execute(q)]
+
+    def pr_facts_write(self, repo: str, number: int, pr: dict, files: list[dict],
+                       complete: bool, read_at) -> bool:
+        """One read of a pull request (`pr` in factory_github.read_pr's keys, `files` as
+        pull_request_files holds them, `complete` when that is all of them), taken at `read_at`,
+        in one transaction: its facts, its merge commit once merged, and its files replaced whole.
+        A row whose `synced_at` is newer than the read keeps its facts, takes the ones it has none
+        of, and takes "merged", which is never undone (an old snapshot's time is the cell's clock,
+        and may be later than GitHub's). `facts_at` is `read_at`, and for a closed one never before
+        the time it closed, so a cell whose clock is behind GitHub's does not read it again. It
+        stays NULL (due at once) when the read saw it open and a newer delivery has closed it.
+        False when there is no row."""
+        p, f = prs_table, pr_files_table
+        key = and_(p.c.repo == repo, p.c.number == number)
+        facts = self.pr_facts(pr)
+        with self._swrite, self.sessions_db.begin() as conn:
+            if not self._pr_write(conn, repo, number, {}, facts, self._pr_fact_time(pr),
+                                  create=False):
+                return False
+            values = {c: func.coalesce(p.c[c], literal(v, p.c[c].type)) for c, v in facts.items()
+                      if c in PR_CARD or c == "state"}
+            if facts.get("state") == "merged":
+                values["state"] = "merged"
+            if "state" in facts:
+                values["state_seen"] = True
+            merged = facts.get("state") == "merged"
+            values.update(facts_error=None, files_complete=bool(complete),
+                          merge_commit=str(pr.get("merge_commit") or "") or None if merged else None)
+            conn.execute(update(p).where(key).values(values))
+            at = read_at
+            if facts.get("state") != "open":
+                at = max(x for x in (read_at, facts.get("closed_at"), facts.get("merged_at")) if x)
+            elif conn.execute(select(p.c.state).where(key)).scalar() != "open":
+                at = None
+            conn.execute(update(p).where(key).values(facts_at=at))
+            conn.execute(delete(f).where(f.c.repo == repo, f.c.number == number))
+            if files:
+                conn.execute(insert(f), [{**x, "repo": repo, "number": number} for x in files])
+            self._pr_reads_note(conn, repo, [number], read_at=at or read_at)
+        return True
+
+    @staticmethod
+    def _pr_reads_note(conn, repo: str, numbers: list[int], read_at=None, refused_at=None) -> None:
+        """Keep, for the project of each of these pull requests and their repository, the last time a
+        read worked and the last time GitHub refused the repository (pull_request_reads: what the
+        Report says of the reads, from a handful of rows). Only ever later."""
+        p, r = prs_table, pr_reads_table
+        for project, name in conn.execute(
+                select(p.c.project, func.max(p.c.repo_name)).where(
+                    p.c.repo == repo, p.c.number.in_(list(numbers)), p.c.project.is_not(None))
+                .group_by(p.c.project)).all():
+            have = conn.execute(select(r.c.read_at, r.c.refused_at).where(
+                r.c.project == project, r.c.repo == repo)).first()
+            values = {"repo_name": name}
+            for column, at in (("read_at", read_at), ("refused_at", refused_at)):
+                before = have[0 if column == "read_at" else 1] if have else None
+                if at is not None and (before is None or at > before):
+                    values[column] = at
+            if have:
+                conn.execute(update(r).where(r.c.project == project, r.c.repo == repo).values(values))
+            else:
+                conn.execute(insert(r).values(project=project, repo=repo, **values))
+
+    def pr_facts_failed(self, repo: str, numbers: list[int], error: str, at) -> None:
+        """These pull requests could not be read at `at`, and why. Their facts and files stay."""
+        p = prs_table
+        with self._swrite, self.sessions_db.begin() as conn:
+            conn.execute(update(p).where(p.c.repo == repo, p.c.number.in_(list(numbers))).values(
+                facts_at=at, facts_error=str(error)[:500]))
+            if str(error).startswith(PR_UNREADABLE):
+                self._pr_reads_note(conn, repo, numbers, refused_at=at)
+
     # ── the background pull request sync (TR-1848) ────────────────────────────
     # What the sync reads to choose its projects and, for each, the pull requests it refreshes and
     # the tickets it links by branch: small statements on the pull request table and the tickets'
@@ -4581,6 +4783,18 @@ class FactoryStore:
     def merge_approvers(self, person_ids: list[str]) -> dict:
         """{id: {id, name}} of the people who approved merges (TR-1672), one read for all of them."""
         return self._person_refs(person_ids)
+
+    def merge_commits(self, repo: str, base: str, shas: list[str]) -> dict[str, int]:
+        """{merge commit: number} of the merged pull requests of `repo` (any case) into `base`
+        that this cell knows and that made one of the commits `shas` (TR-1681)."""
+        if not shas:
+            return {}
+        p = prs_table
+        with self.sessions_db.read() as conn:
+            rows = conn.execute(select(p.c.merge_commit, p.c.number).where(
+                p.c.repo == repo.lower(), p.c.merge_commit.in_(shas), p.c.base == base,
+                p.c.state == "merged")).all()
+        return {r.merge_commit: r.number for r in rows}
 
     def merge_queue_update(self, mid: str, **fields) -> None:
         bad = [k for k in fields if k not in self._MQ_FIELDS]

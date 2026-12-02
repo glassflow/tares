@@ -187,6 +187,7 @@ test_list_projects_filters
 test_login
 test_login_json
 test_login_keyring
+test_main_commits
 test_mcp_auth
 test_mcp_ee_tools
 test_mcp_factory_tools
@@ -223,6 +224,7 @@ test_plugin_challenger
 test_plugin_resume_ship
 test_plugin_shims
 test_plugin_ship_once
+test_pr_facts
 test_pr_in_review_since
 test_pr_one_tap
 test_pr_refresh_scope

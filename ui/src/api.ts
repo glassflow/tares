@@ -204,6 +204,24 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** A GET whose answer is text (a CSV), with the same sign-in and error handling as `request`. */
+export async function requestText(path: string): Promise<string> {
+  const res = await fetch(path, { headers: authHeader() });
+  if (res.status === 401) {
+    unauthorized();
+    throw new Error("authentication required");
+  }
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail ?? body);
+    } catch { /* non-JSON error body */ }
+    throw new ApiError(detail, res.status);
+  }
+  return res.text();
+}
+
 /** A repo as `owner/name`: a pasted GitHub address (https://github.com/o/n, .git, git@github.com:o/n)
  *  is cut down to it, so it fits the area routes. The daemon checks the rest. */
 export function ownerName(repo: string): string {

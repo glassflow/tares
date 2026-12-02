@@ -30,6 +30,18 @@ For the Merges section (TR-1672): project-a is handed over at L4-ship. Its two r
 tickets went through the merge queue 1 week ago (one at L3-review, approved by Ada, one at L4-ship),
 project-b's reviewed one 2 weeks ago, merged outside Tares, and one more of project-b has a merged
 queue row with no record, so it counts today. "merged" lists their labels, newest first.
+Pull request facts (TR-1679), as the facts pass would have kept them, all read when the seed ran
+("pr_read"): the pull requests of the three reviewed merged tickets and of the queue row with no
+record are merged (in weeks back, opened then merged: #1 2 and 1, #2 1 and 1, #3 3 and 2, #4 6 and
+6), #5 of project-b's open ticket was opened 1 week ago and is open, and #6 of project-c's ticket is
+in a repo the cell cannot read ("vault", a long name). So 8 weeks hold 4 merged pull requests, 4
+weeks 3 (1 in the 4 before), and one is open now.
+
+For the Outside the queue section (TR-1681): project-a lists three repositories. example-org/web has
+been read since the Wednesday 5 weeks ago and holds two commits of the queue, two of pull requests
+merged outside it (#3, 2 weeks ago, and #41, 3 weeks ago, which the cell does not know) and two direct
+pushes (1 week ago, and 5 weeks ago with no author). example-org/api could not be read, and
+example-org/app has not been read yet. The pass that reads GitHub is off.
 Starts a daemon on the scratch data dir with TARES_EDITION=factory (so the cell settles to the
 factory edition), stops it, then writes the people, projects, tickets, reviews and milestones
 straight into the database, starts the daemon once more to read the ids of the rule offers, and
@@ -42,7 +54,8 @@ from datetime import datetime, timedelta, timezone
 
 home, port, mcp, dist, tares = sys.argv[1:6]
 env = {**os.environ, "PYTHONPATH": os.getcwd(), "TARES_HOME": home, "TARES_PORT": port, "TARES_MCP_PORT": mcp,
-       "TARES_UI_DIST": dist, "TARES_EDITION": "factory", "TARES_OTLP_GRPC_PORT": "off"}
+       "TARES_UI_DIST": dist, "TARES_EDITION": "factory", "TARES_OTLP_GRPC_PORT": "off",
+       "TARES_PR_SYNC_SECONDS": "off"}
 for k in ("TARES_AUTH_TOKEN", "TARES_CATALOG", "TARESD_URL", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
     env.pop(k, None)
 
@@ -71,7 +84,10 @@ with_daemon()
 sys.path.insert(0, os.getcwd())
 sys.path.insert(0, os.path.join(os.getcwd(), "tests"))
 from session_helpers import seed_station, seed_usage  # noqa: E402
+from sqlalchemy import insert  # noqa: E402
 from tares import budget, factory, merge_ledger, report  # noqa: E402
+from tares.pr_facts import UNREADABLE  # noqa: E402
+from tares.session_store.tables import main_commits, main_reads  # noqa: E402
 from tares.store import Store  # noqa: E402
 
 store = Store(home)
@@ -79,6 +95,7 @@ today = datetime.now(timezone.utc).date()
 monday = today - timedelta(days=today.weekday())
 ids = {name: store.create_person(name, f"{name.lower()}@example.com")["id"] for name in ("Ada", "Bo")}
 REPO = "example-org/web"
+VAULT = "example-org/the-vault-of-keys-and-certificates-for-every-nightly-pipeline-of-the-whole-workspace"
 
 
 def project(name, lead):
@@ -118,10 +135,10 @@ def reviewed(uid, tid, back, verdict, hour=10, findings=(), resolved=None):
                      resolved or {}, factory.finding_kind, wednesday(back, hour))
 
 
-def pull_request(uid, tid, number):
-    store.update_ticket(tid, pr={"url": f"https://github.com/{REPO}/pull/{number}", "repo": REPO,
-                                 "number": number, "head": "abc1234", "base": "main",
-                                 "state": "merged", "checked_at": None})
+def pull_request(uid, tid, number, repo=REPO, state="merged"):
+    pr = {"url": f"https://github.com/{repo}/pull/{number}", "repo": repo, "number": number,
+          "head": "abc1234", "base": "main", "checked_at": None}
+    store.update_ticket(tid, pr={**pr, "state": state} if state else pr)
 
 
 def accepted(uid, back):
@@ -147,11 +164,12 @@ reviewed(a, second, 1, "pass", findings=(("P2", False, "No tests here"),
 reviewed(b, third, 2, "pass", findings=(("P2", False, "No tests here"),
                                         ("P3", False, "Uncaught exception"),
                                         ("P1", False, "A secret in the log")))
-reviewed(b, store.create_ticket(b, "tares", "Not merged"), 30, "changes")
+unmerged = store.create_ticket(b, "tares", "Not merged")
+reviewed(b, unmerged, 30, "changes")
 step, _, _ = (accepted(uid, back) for uid, back in ((a, 1), (a, 5), (b, 5)))
 for tid in (first, second):
     store.update_ticket(tid, milestone=step)
-store.create_ticket(c, "tares", "Write the plan")
+plan = store.create_ticket(c, "tares", "Write the plan")
 
 # ---- the Time section
 now = datetime.now(timezone.utc).replace(microsecond=0)
@@ -241,7 +259,8 @@ def queued(uid, tid, number, **record):
                           merged_sha=f"fee000{number}".ljust(40, "0"), **record)
 
 
-store.set_handover(a, [{"path": "/w/web", "name": "web"}], "L4-ship", None, now, person_id=ids["Ada"])
+store.set_handover(a, [{"path": f"/w/{name}", "name": f"example-org/{name}"} for name in ("web", "api", "app")],
+                   "L4-ship", None, now, person_id=ids["Ada"])
 queued(a, first, 1, level="L3-review", ci_state="success", rounds=2, outside=False,
        approver_id=ids["Ada"], approved_at=wednesday(1, 11), merged_at=wednesday(1))
 queued(a, second, 2, level="L4-ship", ci_state="none", rounds=1, outside=False,
@@ -250,6 +269,40 @@ queued(b, third, 3, level="L3-review", ci_state="success", outside=True, merged_
 queued(b, older[0], 4)     # no record: it counts at the time the queue last wrote on it, now
 ids["merged"] = [factory.label(store.get_ticket(uid, tid))
                  for uid, tid in ((b, older[0]), (a, second), (a, first), (b, third))]
+
+# ---- the pull request facts: #1 to #3 have rows from their tickets, #4 gets one from the queue
+pull_request(b, unmerged, 5, state="open")
+pull_request(c, plan, 6, repo=VAULT, state=None)
+store.pr_facts_rows()
+for number, opened, ended in ((1, 2, 1), (2, 1, 1), (3, 3, 2), (4, 6, 6), (5, 1, None)):
+    done = ended is not None
+    end = wednesday(ended).isoformat() if done else None
+    store.pr_facts_write(REPO, number, {
+        "state": "closed" if done else "open", "merged": done, "updated_at": now.isoformat(),
+        "created_at": wednesday(opened, 6).isoformat(), "merged_at": end, "closed_at": end,
+        "additions": 10, "deletions": 2, "changed_files": 1,
+        "merge_commit": f"fee000{number}".ljust(40, "0") if done else None,
+    }, [{"path": "src/page.tsx", "additions": 10, "deletions": 2, "change": "modified"}], True, now)
+store.pr_facts_failed(VAULT, [6], f"{UNREADABLE}: HTTP 404", now)
+ids["pr_read"] = now.strftime("%Y-%m-%d %H:%MZ")
+ids["vault"] = VAULT
+# ---- the Outside the queue section: the commits on main, as the pass over GitHub keeps them
+with store.sessions_db.begin() as conn:
+    conn.execute(insert(main_reads), [
+        {"repo": repo, "repo_name": repo, "read_from": since,
+         "read_to": since and now - timedelta(minutes=ago), "read_at": now - timedelta(minutes=ago),
+         "error": error} for repo, since, ago, error in (
+            (REPO, wednesday(5), 5, None),
+            ("example-org/api", None, 10, "GitHub shows no such repository to this credential"))])
+    conn.execute(insert(main_commits), [
+        {"repo": REPO, "sha": sha.ljust(40, "0"), "at": at, "author": author, "subject": subject,
+         "pr": pr, "kind": kind} for sha, at, author, subject, pr, kind in (
+            ("fee0001", wednesday(1), "crew-builder", "Add a page (#1)", 1, "queue"),
+            ("fee0002", wednesday(1, 13), "crew-builder", "Add a page (#2)", 2, "queue"),
+            ("fee0003", wednesday(2), "ada-example", "Add a page (#3)", 3, "pr"),
+            ("bbb0041", wednesday(3), "bo-example", "=SUM(1) is not a total (#41)", 41, "pr"),
+            ("ccc0001", wednesday(1, 9), "ada-example", "Change the header by hand", None, "push"),
+            ("ccc0002", wednesday(5, 13), None, f"Remove {LONG}", None, "push"))])
 store.close()
 
 

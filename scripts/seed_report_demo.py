@@ -5,7 +5,8 @@ factory Home and the Report to someone.
     TARES_PR_SYNC_SECONDS=off .venv/bin/tares up --data-dir <dir>
 
 Five sample projects: milestones, tickets with their stage history, reviews with findings, desk
-questions and answers, decisions, merges at L3 and L4, and session usage with its cost. History in
+questions and answers, decisions, merges at L3 and L4, session usage with its cost, and the commits
+on each repository's main branch, a few of them outside the merge queue. History in
 the past cannot come through the API, so the rows are written through the store's own functions
 with times relative to now. Where a store function stamps its own time, the row's time is set
 afterwards with an UPDATE, as the ui/tests seeds do. The weeks are ISO weeks in UTC and the last
@@ -35,17 +36,19 @@ from datetime import timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from sqlalchemy import delete, select, update  # noqa: E402
+from sqlalchemy import delete, insert, select, update  # noqa: E402
 
 from tares import factory, factory_waiting, merge_queue, start_steps  # noqa: E402
 from tares.envelope import now_utc  # noqa: E402
-from tares.session_store.tables import (answers, metadata, project_sessions,  # noqa: E402
-                                        session_states, session_stations, session_usage)
+from tares.main_commits import HORIZON, SAMPLE_SETTING  # noqa: E402
+from tares.session_store.tables import (answers, main_commits, main_reads, metadata,  # noqa: E402
+                                        project_sessions, session_states, session_stations,
+                                        session_usage)
 from tares.store import Store, StoreUnavailable  # noqa: E402
 
 SEED = 1674
 WEEKS = 8
-MARKER = "report_demo_seed"          # the settings key that says how far a run got
+MARKER = SAMPLE_SETTING              # the settings key that says how far a run got
 SESSION_PREFIX = "demo-report-"
 
 ME = "local"                         # the person every cell starts with
@@ -100,6 +103,21 @@ PROJECTS = [
 BILLING, MOBILE, OFFICE = "uc_demo_billing", "uc_demo_mobile", "uc_demo_office"
 
 TITLES = ("Add {}", "Fix errors in {}", "Make {} faster", "Cover {} with tests", "Simplify {}")
+
+# What reached main outside the merge queue (TR-1681), as (week, kind, first line of the commit):
+# "pr" is a pull request a person merged with GitHub's button, "push" a commit pushed straight to
+# the branch. The other two repositories have only the queue's merges.
+OUTSIDE = {
+    "uc_demo_billing": ((1, "pr", "Raise the payment retry limit"),
+                        (3, "push", "Fix a typo in the invoice email"),
+                        (6, "push", "Turn the nightly run off for the holiday"),
+                        (7, "pr", "Update the tax table")),
+    "uc_demo_mobile": ((2, "pr", "Pin the map library to the last release"),
+                       (5, "pr", "Correct the offline help text")),
+    "uc_demo_office": ((4, "push", "Restore the old export file name"),),
+}
+OUTSIDE_AUTHOR = "demo-developer"
+FIRST_PERSON_PR = 40        # below the tickets' numbers, which start at 101
 
 # Architecture findings in the mobile client, week by week: the project that drifts.
 MOBILE_ARCHITECTURE = (1, 1, 2, 2, 3, 4, 5, 6)
@@ -186,6 +204,7 @@ class Seeder:
         self.starts = [monday - timedelta(weeks=WEEKS - 1 - w) for w in range(WEEKS)]
         self.sessions: dict[str, dict] = {}
         self.replies = 0
+        self.on_main: dict[str, list[dict]] = {}   # project -> the commits its merges made
         self.name = ME             # how the console names the person, read in run()
         self.crew_id = None
 
@@ -509,6 +528,9 @@ class Seeder:
         self.stamp("merge_queue", row["id"], entered_at=entered, updated_at=at)
         pr.update(state="closed", merged=True, merged_at=at.isoformat(), checked_at=at.isoformat(),
                   merge_commit="%040x" % r.getrandbits(160), changed_files=r.randint(1, 14))
+        self.on_main.setdefault(uid, []).append(
+            {"sha": pr["merge_commit"], "at": at, "author": builder,
+             "subject": f"{title} (#{number})", "pr": number, "kind": "queue"})
         s.update_ticket(tid, stage="merged", pr=pr, holder=builder)
         s.update_ticket(tid, status="done")
         self.stage(p, tid, "merged", at, f"Tares merged PR #{number}", merge_queue.BY, "tares")
@@ -606,6 +628,28 @@ class Seeder:
         s.update_ticket(tid, stage=stage, status=status, pr=pr, holder=builder, stage_reason=reason)
         self.stamp("tickets", tid, created_at=plan["created"], updated_at=last)
 
+    def main_branch(self, p: dict) -> None:
+        """What the pass over the default branches (tares/main_commits.py) would have kept for the
+        project's repository: a commit for each merge of the queue, and what reached main
+        without it."""
+        repo = f"example-org/{p['slug']}"
+        commits = list(self.on_main.get(p["uid"], []))
+        for n, (w, kind, subject) in enumerate(OUTSIDE.get(p["uid"], ())):
+            r = rng_for(p["slug"], "outside", n)
+            start, end = self.window(w)
+            number = FIRST_PERSON_PR + n if kind == "pr" else None
+            commits.append({"sha": "%040x" % r.getrandbits(160),
+                            "at": start + (end - start) * r.uniform(0.2, 0.8),
+                            "author": OUTSIDE_AUTHOR,
+                            "subject": f"{subject} (#{number})" if number else subject,
+                            "pr": number, "kind": kind})
+        key = repo.lower()
+        with self.store.sessions_db.begin() as conn:
+            conn.execute(insert(main_commits), [{"repo": key, **c} for c in commits])
+            conn.execute(insert(main_reads).values(
+                repo=key, repo_name=repo, read_from=self.now - HORIZON, read_to=self.now,
+                read_at=self.now))
+
     def run(self) -> None:
         s = self.store
         self.name = (s.get_person(ME) or {}).get("name") or ME
@@ -621,6 +665,7 @@ class Seeder:
                     self.open_ticket(p, *args)
                 else:
                     self.merged_ticket(p, index, *args)
+            self.main_branch(p)
             self.accept(p, milestones)
         self.write_stations()
 
@@ -636,6 +681,10 @@ def wipe(store: Store) -> None:
         conn.execute(delete(answers).where(answers.c.project.in_(uids)))
         for t in (session_usage, session_stations, session_states, project_sessions):
             conn.execute(delete(t).where(t.c.session.like(f"{SESSION_PREFIX}%")))
+        # by the made-up repositories' names: a real repository's commits are never touched
+        repos = [f"example-org/{p['slug']}" for p in PROJECTS]
+        for t in (main_commits, main_reads):
+            conn.execute(delete(t).where(t.c.repo.in_(repos)))
 
 
 def dress(store: Store) -> None:
@@ -711,6 +760,13 @@ def refresh_crew(data_dir: str) -> int:
         store.close()
 
 
+def marker(state: str, now: datetime) -> str:
+    """How far a run got, and the projects it writes: their repositories are not on GitHub, so the
+    pass over default branches leaves them out (main_commits.repos_to_read)."""
+    return json.dumps({"state": state, "at": now.isoformat(),
+                       "projects": [p["uid"] for p in PROJECTS]})
+
+
 def seed(data_dir: str, into_existing: bool = False) -> int:
     store = open_store(data_dir)
     if store is None:
@@ -729,7 +785,7 @@ def seed(data_dir: str, into_existing: bool = False) -> int:
                   "write the sample projects beside them.", file=sys.stderr)
             return 1
         now = now_utc()
-        store.set_setting(MARKER, json.dumps({"state": "writing", "at": now.isoformat()}))
+        store.set_setting(MARKER, marker("writing", now))
         wipe(store)
         # set before the rows: a start with data and no edition would settle as `platform`
         if not others and not store.get_setting("edition"):
@@ -738,7 +794,7 @@ def seed(data_dir: str, into_existing: bool = False) -> int:
         seeder.run()
         if not others:
             dress(store)
-        store.set_setting(MARKER, json.dumps({"state": "done", "at": now.isoformat()}))
+        store.set_setting(MARKER, marker("done", now))
         print(f"Wrote {WEEKS} weeks of sample history from {seeder.starts[0]:%Y-%m-%d} into "
               f"{data_dir}:")
         summary(store)

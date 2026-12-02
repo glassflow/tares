@@ -4,7 +4,7 @@ import { useSearchParams } from "react-router-dom";
 import { Banner, Button, EmptyState, Input, ListSection, LoadingBlocks, Select } from "../../components/edition";
 import { formatCount } from "../../lib/number";
 import { useLightPrint, usePrintedAt } from "../../lib/print";
-import { DAY, formatDayUTC, formatStampUTC } from "../../lib/time";
+import { DAY, formatDayUTC, formatDistance, formatStampUTC } from "../../lib/time";
 import { usePagePolling } from "../usePagePolling";
 import { factoryReport, isRefused, type ReportData, type SectionKey, type TimeData } from "./FactoryReport.api";
 import { Architecture } from "./report/Architecture";
@@ -13,6 +13,7 @@ import { Cost } from "./report/Cost";
 import { Delivered } from "./report/Delivered";
 import { Health } from "./report/Health";
 import { Merges } from "./report/Merges";
+import { OutsideQueue } from "./report/OutsideQueue";
 import { Paragraph } from "./report/Paragraph";
 import { Review } from "./report/Review";
 import { TimeSpent } from "./report/TimeSpent";
@@ -62,6 +63,8 @@ const SECTIONS: { key: SectionKey; title: string; aside?: string; body: (data: R
 
   { key: "merges", title: "Merges", body: (data) => <Merges data={data} /> },
 
+  { key: "outside_queue", title: "Outside the queue", body: (data) => <OutsideQueue data={data} /> },
+
   { key: "architecture", title: "Architecture", body: (data) => <Architecture data={data} /> },
 ];
 
@@ -93,6 +96,27 @@ function DayInput({ value, onDay, ...props }: { label: string; value: string; on
              setDraft(day);
              if (/^2\d{3}-\d{2}-\d{2}$/.test(day) || (value && emptied(e.target))) onDay(day);
            }} />
+  );
+}
+
+/** When the cell last read the pull requests of the scope, and the repos it cannot read (TR-1679):
+ *  nothing with no pull request in scope. */
+function PrReads({ facts }: { facts: ReportData["pr_facts"] }) {
+  if (!facts) return null;
+  const { read_at: at, unreadable } = facts;
+  return (
+    <span data-testid="report-pr-reads">
+      {" "}
+      {at
+        ? <>PR facts were last read <time className="whitespace-nowrap font-mono" dateTime={at} title={formatDistance(Date.parse(at), Date.now())}>{formatStampUTC(at)}</time>.</>
+        : "PR facts have not been read yet."}
+      {unreadable.length > 0 && (
+        <>
+          {" "}The cell cannot read{" "}
+          <span className="[overflow-wrap:anywhere]" data-user-text>{unreadable.join(", ")}</span>, so those PR figures may be missing or old.
+        </>
+      )}
+    </span>
   );
 }
 
@@ -135,6 +159,7 @@ export function ReportView({ data, top }: { data: ReportData; top: React.ReactNo
           <p className="m-0 text-[15px]" data-testid="report-summary">{summary}</p>
           <p className="m-0 text-[13px] text-muted-foreground" data-testid="report-cannot-see">
             <b className="text-foreground">What this report cannot see:</b> {data.cannot_see.join(" ")}
+            <PrReads facts={data.pr_facts} />
           </p>
         </div>
         <Button variant="secondary" data-testid="report-save-pdf" data-print="hide" onClick={() => window.print()}>Save as PDF</Button>

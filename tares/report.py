@@ -53,16 +53,16 @@ from datetime import date, datetime, time, timedelta, timezone
 from itertools import groupby
 from typing import Callable
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, case, delete, func, select, union
 
 from . import budget as budget_mod
 from . import factory as factory_mod
-from . import merge_ledger
+from . import main_commits, merge_ledger
 from . import report_cost
 from . import report_health
 from .claude_usage_store import TICKET_ROLES
 from .envelope import now_utc
-from .session_store.tables import report_weeks
+from .session_store.tables import pull_request_reads, pull_requests, report_weeks
 
 EVERY = 5 * 60.0          # seconds between passes
 FIRST_AFTER = 30.0        # after a start, so startup work goes first
@@ -780,7 +780,6 @@ MAX_YEARS = 2         # between the dates as written; widened to whole weeks it 
 FIRST_YEAR = 2000     # an earlier date is a typo, and the week arithmetic stays in range
 CANNOT_SEE = (
     "Work done outside Tares.",
-    "Pushes that skipped the merge queue.",
     "Your bill: cost is API-equivalent (list prices), not what a subscription charges.",
 )
 
@@ -825,6 +824,75 @@ def delivered(rows: list[dict], weeks: list[date], before: list[dict] | tuple = 
                    "p50": percentile([h for r in by_week[w] for h in r["start_to_merge"]], 0.5)}
                   for w in weeks],
     }
+
+
+def pr_figures(store, ids: list[str], weeks: list[date], section: dict) -> dict | None:
+    """Add the pull requests of the projects `ids` to the Delivered `section` (TR-1679), from the
+    pull request table, which the facts pass keeps (pr_facts.py): those merged in the range and in
+    as many weeks before it, those open now, and those merged and opened week by week. The one
+    grouped statement reads only those rows (open and seen now, merged in the weeks from the first
+    compared one to the range's end, or opened in the range), never every pull request the projects
+    have had. What the page says about the reads, when facts were last read (`read_at`, null before
+    the first read) and the repositories the cell cannot read (`unreadable`: GitHub refused one
+    after the last read that worked), comes from `pull_request_reads`, a few rows per project that
+    the pass keeps. None with nothing to say of these projects."""
+    p, r = pull_requests, pull_request_reads
+
+    def in_weeks(column, first: date, after: date):
+        return and_(column >= datetime.combine(first, time(), timezone.utc),
+                    column < datetime.combine(after, time(), timezone.utc))
+
+    def count(*when):
+        return func.sum(case((and_(*when), 1), else_=0))
+
+    week = timedelta(weeks=1)
+    end = weeks[-1] + week
+    first_merged = weeks[0] - len(weeks) * week
+    # bounded in SQL: three ranges of the projects' rows, each served by an index, which UNION
+    # makes one set (a pull request in two of them counts once); the figures are taken from it
+    arms = [select(p.c.repo, p.c.number, p.c.state, p.c.state_seen, p.c.merged_at, p.c.created_at)
+            .where(p.c.project.in_(ids), where)
+            for where in (and_(p.c.state == "open", p.c.state_seen.is_(True)),
+                          in_weeks(p.c.merged_at, first_merged, end),
+                          in_weeks(p.c.created_at, weeks[0], end))]
+    u = union(*arms).subquery()
+    columns = [count(u.c.state == "open", u.c.state_seen.is_(True)).label("open"),
+               count(in_weeks(u.c.merged_at, first_merged, weeks[0])).label("before")]
+    for i, w in enumerate(weeks):
+        columns += [count(in_weeks(u.c.merged_at, w, w + week)).label(f"merged{i}"),
+                    count(in_weeks(u.c.created_at, w, w + week)).label(f"opened{i}")]
+    row, reads = {}, []
+    if ids:
+        with store.sessions_db.read() as conn:
+            row = dict(conn.execute(select(*columns)).mappings().one())
+            reads = conn.execute(select(r.c.repo, r.c.repo_name, r.c.read_at, r.c.refused_at)
+                                 .where(r.c.project.in_(ids)).order_by(r.c.repo)).all()
+
+    def total(column: str) -> int:
+        return int(row.get(column) or 0)
+
+    for i, its in enumerate(section["weeks"]):
+        its.update(prs_merged=total(f"merged{i}"), prs_opened=total(f"opened{i}"))
+    section.update(prs_merged=sum(w["prs_merged"] for w in section["weeks"]), prs_open=total("open"))
+    before = total("before")
+    if before and not section["previous"]:      # merges alone are figures of the weeks before
+        section["previous"] = _delivered_figures([])
+    if section["previous"]:
+        section["previous"]["prs_merged"] = before
+    figures = (total("open"), before, *(total(f"{c}{i}") for i in range(len(weeks)) for c in ("merged", "opened")))
+    if not reads and not any(figures):
+        return None
+    good = {x.read_at for x in reads if x.read_at}
+    # a repository two projects share is told once, as the later of its two readings says
+    seen: dict[str, tuple] = {}
+    for x in reads:
+        old = seen.get(x.repo)
+        seen[x.repo] = (x.repo_name or x.repo,
+                        max((t for t in (x.read_at, old and old[1]) if t), default=None),
+                        max((t for t in (x.refused_at, old and old[2]) if t), default=None))
+    return {"read_at": max(good).isoformat() if good else None,
+            "unreadable": [name for name, read, refused in seen.values()
+                           if refused and (not read or refused > read)]}
 
 
 def _finding_split(rows: list[dict]) -> list[dict]:
@@ -1141,10 +1209,10 @@ def architecture(store, visible: dict[str, dict], ids: list[str], weeks: list[da
 # of as many weeks just before the range, in the same scope: f(rows, weeks, before). A builder
 # reads nothing else; page() itself adds what is not a week's figure: the last pass's "stuck now"
 # to the time section, its recurring findings to the review section and its ticket costs to the
-# cost section. Four sections have no builder here, because page() builds them whole: `health` is
+# cost section. Five sections have no builder here, because page() builds them whole: `health` is
 # the last pass's line per project, whatever the range (report_health), `budget` goes by calendar
-# month, `merges` has no weekly figure, and `architecture` also reads the decisions and weeks before
-# the range.
+# month, `merges` and `outside_queue` have no weekly figure, and `architecture` also reads the
+# decisions and weeks before the range.
 COMPARED = {"delivered", "review"}
 SECTIONS: dict[str, Callable[..., dict] | None] = {
     "health": None,
@@ -1160,6 +1228,7 @@ SECTIONS: dict[str, Callable[..., dict] | None] = {
     "budget": None,
 
     "merges": None,
+    "outside_queue": None,     # main_commits.report (TR-1681)
 
     "architecture": None,
 }
@@ -1205,25 +1274,11 @@ def range_weeks(from_: str | None, to: str | None, today: date) -> list[date]:
     return [start + timedelta(weeks=i) for i in range((end - start).days // 7 + 1)]
 
 
-def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
-         scope: str = "factory", from_: str | None = None, to: str | None = None,
-         today: date | None = None, asks_me: Callable[[dict], bool] | None = None,
-         accepted_rules: Callable[[], set[tuple]] = set,
-         paragraph: Callable[..., dict] | None = None) -> dict:
-    """What GET /api/factory/report answers. `projects` are the ones the caller can read, and no
-    other is ever named or counted. `mine` gives the ids that are the caller's own (None: nothing
-    narrows them) and is asked for the "mine" scope only. `owners` (factory_owners.Owners) says
-    who is here to lead a team. `asks_me` says whether the caller reads a desk question that
-    belongs to no project (None: none). `accepted_rules` gives the (repo, kind) of each accepted
-    rule the caller sees (none by default), which marks the recurring findings. `paragraph`
-    answers `sections["paragraph"]` for the newest week of the range that is over, from (scope,
-    ids, rest, rows, week, stuck over projects only) (report_week.subject); null with no such
-    week or nothing in the scope, and no such section without it.
-
-    A team is the projects one person leads, named by that person's id; a cell of one person has
-    none. The "" rows (cost no project claims) belong to the whole factory only."""
-    today = today or now_utc().date()
-    weeks = range_weeks(from_, to, today)
+def _resolve_scope(projects: list[dict], mine: Callable[[], set[str] | None], owners,
+                   scope: str) -> tuple:
+    """(visible, factory_projects, teams, ids, rest, name) for a scope: the projects the caller
+    reads by id, the software-factory ones, the teams the page offers, the project ids the scope
+    covers, whether it holds the "" rows too, and its name. UnknownScope or ValueError as `page`."""
     visible = {p["id"]: p for p in projects}
     factory_projects = sorted((p for p in projects if p["kind"] == "software_factory"),
                               key=lambda p: (p["name"].lower(), p["id"]))
@@ -1250,6 +1305,40 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         ids, rest, name = [key], False, visible[key]["name"]
     else:
         raise ValueError("A scope is mine, factory, team:<id> or project:<id>.")
+    return visible, factory_projects, teams, ids, rest, name
+
+
+def outside_queue_csv(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
+                      scope: str = "factory", from_: str | None = None, to: str | None = None,
+                      today: date | None = None) -> str:
+    """What GET /api/factory/report/outside-queue.csv answers: the newest CSV_CAP commits outside
+    the merge queue in the scope and range the page shows, as CSV, with a last line when there are
+    more. It has its own request, so the page's read carries only the newest LISTED (TR-1681). Same scope rules and errors as `page`."""
+    weeks = range_weeks(from_, to, today or now_utc().date())
+    visible, _, _, ids, _, _ = _resolve_scope(projects, mine, owners, scope)
+    return main_commits.csv_text(store, visible, ids, weeks, _csv_cell)
+
+
+def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
+         scope: str = "factory", from_: str | None = None, to: str | None = None,
+         today: date | None = None, asks_me: Callable[[dict], bool] | None = None,
+         accepted_rules: Callable[[], set[tuple]] = set,
+         paragraph: Callable[..., dict] | None = None) -> dict:
+    """What GET /api/factory/report answers. `projects` are the ones the caller can read, and no
+    other is ever named or counted. `mine` gives the ids that are the caller's own (None: nothing
+    narrows them) and is asked for the "mine" scope only. `owners` (factory_owners.Owners) says
+    who is here to lead a team. `asks_me` says whether the caller reads a desk question that
+    belongs to no project (None: none). `accepted_rules` gives the (repo, kind) of each accepted
+    rule the caller sees (none by default), which marks the recurring findings. `paragraph`
+    answers `sections["paragraph"]` for the newest week of the range that is over, from (scope,
+    ids, rest, rows, week, stuck over projects only) (report_week.subject); null with no such
+    week or nothing in the scope, and no such section without it.
+
+    A team is the projects one person leads, named by that person's id; a cell of one person has
+    none. The "" rows (cost no project claims) belong to the whole factory only."""
+    today = today or now_utc().date()
+    weeks = range_weeks(from_, to, today)
+    visible, factory_projects, teams, ids, rest, name = _resolve_scope(projects, mine, owners, scope)
     running = week_of(today)
     compared = weeks[0] - timedelta(weeks=len(weeks))   # for the sections that compare
     finished = min(weeks[-1], running - timedelta(weeks=1))   # the newest week that is over
@@ -1276,7 +1365,9 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         store, visible, ids, _day(from_) if from_ else weeks[0],
         min(_day(to), today) if to else today)
     sections["merges"] = merges(store, visible, ids, weeks)
+    sections["outside_queue"] = main_commits.report(store, visible, ids, weeks)
     sections["architecture"] = architecture(store, visible, ids, weeks, read, finished)
+    facts = pr_figures(store, ids, weeks, sections["delivered"])
     if paragraph:
         sections["paragraph"] = paragraph(
             scope, ids, rest, read, finished, _stuck_now(store, visible, ids, None)
@@ -1290,6 +1381,7 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         "scope": {"value": scope, "name": name, "count": len(ids), "teams": teams,
                   "projects": [{"id": p["id"], "name": p["name"]} for p in factory_projects]},
         "cannot_see": list(CANNOT_SEE),
+        "pr_facts": facts,
         "sections": sections,
     }
 

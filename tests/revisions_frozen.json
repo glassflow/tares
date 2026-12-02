@@ -6,5 +6,7 @@
  "0005_grants_rows.py": "8f6771efe4f442b41c7a37c5796bc711de5a8deb3c0ea5c158c6b1e3e17e251a",
  "0006_standup_sends.py": "ed65359020e1bb73aaf6e46e45ac19e85d8145005e625ca3b33b3dfa07ed4b93",
  "0007_project_budget.py": "23568c57bfd3a1f85ca403ef0faeaff2cb5b9a65aaf63d6de428a59278f59b2e",
- "0008_plan_by_person.py": "76787e4a2a78a29aa757e5a51c2913e2c405b5250fc35b04f8c3aa1f08ffbed3"
+ "0008_plan_by_person.py": "76787e4a2a78a29aa757e5a51c2913e2c405b5250fc35b04f8c3aa1f08ffbed3",
+ "0009_pr_facts.py": "a92c22acd187c712aedca1e253d95f475041d2bd0f57d6ae6cb68bee071efed7",
+ "0010_main_commits.py": "77f9c5ba01f4ba720964687940736b11ff68cb09c53f6796dd1280954f0bf351"
 }

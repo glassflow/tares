@@ -18,7 +18,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
-from fastapi import Body, HTTPException, Query, Request
+from fastapi import Body, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 
 from . import answers as answers_mod
@@ -4077,7 +4077,10 @@ def register(app, h: Deps) -> SimpleNamespace:
     def report_read(request: Request, scope: str = "factory", to: str | None = None,
                     from_: str | None = Query(None, alias="from")):
         """The Report page in one read, from the weekly figures: {range, scope, cannot_see,
-        sections}. `from` and `to` are days (year-month-day) widened to whole ISO weeks in UTC;
+        pr_facts, sections}. The pull request figures of Delivered and `pr_facts` (when the pull
+        requests were last read from GitHub, and the repositories the cell cannot read) come from
+        what the cell has kept: a page load asks GitHub for nothing.
+        `from` and `to` are days (year-month-day) widened to whole ISO weeks in UTC;
         with neither it is the last 8 weeks. `scope` is factory (default), mine (Home's rule),
         team:<person id> (what that person leads) or project:<id>. Every scope counts only the
         projects the caller can read, so a private one is not in it and, asked for by name, is
@@ -4101,6 +4104,25 @@ def register(app, h: Deps) -> SimpleNamespace:
         if out is None:
             h.err(ValueError("these weeks have no finished week to write about"), 409)
         return out
+
+    @app.get("/api/factory/report/outside-queue.csv")
+    def report_outside_queue_csv(request: Request, scope: str = "factory", to: str | None = None,
+                                 from_: str | None = Query(None, alias="from")):
+        """The newest 10,000 commits outside the merge queue in the scope and range of the Report, as
+        CSV, with a last line when there are more (TR-1681). The page lists the newest 100 and asks for this only when the person downloads
+        it. `scope`, `from` and `to` are the Report's, and so are its refusals: 404 for an unknown
+        scope, 400 for a bad one. Needs the read scope; a project key is refused."""
+        hidden = h.hidden_ids()
+        projects = [p for p in store.list_projects() if p["id"] not in hidden]
+        try:
+            text = report_mod.outside_queue_csv(
+                store, projects, lambda: my_projects(request), owners_mod.Owners(store),
+                scope, from_, to)
+        except report_mod.UnknownScope as e:
+            raise HTTPException(404, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return Response(text, media_type="text/csv; charset=utf-8")
 
     @app.post("/api/factory/report/rebuild")
     def report_rebuild():

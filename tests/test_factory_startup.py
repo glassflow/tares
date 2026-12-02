@@ -24,7 +24,8 @@ os.environ.pop("TARES_AUTH_TOKEN", None)
 
 EXPECTED = [
     "session_reconcile",
-    "provider_models", "event_loop_watch", "pr_sync", "morning_status", "licence", "waiting_slack",
+    "provider_models", "event_loop_watch", "pr_sync", "pr_facts", "main_commits", "morning_status", "licence",
+    "waiting_slack",
     "session_archive", "report", "integration_sync",
 ]
 

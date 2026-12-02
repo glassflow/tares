@@ -44,7 +44,7 @@ os.environ.update({"TARES_HOME": os.path.join(HOME, "import"),
 
 import httpx
 
-from tares import daemon, merge_ledger, merge_queue, report, report_words
+from tares import daemon, main_commits, merge_ledger, merge_queue, report, report_words
 from tares import factory as factory_mod
 from session_helpers import seed_station, seed_usage
 from sqlalchemy import update
@@ -60,7 +60,7 @@ def ck(l, c, d=""):
 
 
 SEEN = "Work done outside Tares."
-FIXED = ["health", "delivered", "time", "review", "cost", "budget", "merges", "architecture"]
+FIXED = ["health", "delivered", "time", "review", "cost", "budget", "merges", "outside_queue", "architecture"]
 BAD_DATE = "A date is written as year-month-day, for example 2026-11-25."
 BACKWARDS = "The first date is after the last date."
 AHEAD = "The range starts in the future."
@@ -118,6 +118,14 @@ def key(s, kid, scopes, person=None, uid=None) -> str:
     return secret
 
 
+async def csv_get(cx, who=None, headers=None, **params):
+    """The file of the commits outside the queue, asked for as `get` asks for the page."""
+    if "from_" in params:
+        params["from"] = params.pop("from_")
+    h = {**(bearer(who) if who else {}), **(headers or {})}
+    return await cx.get("/api/factory/report/outside-queue.csv", params=params, headers=h)
+
+
 async def get(cx, who=None, headers=None, **params):
     if "from_" in params:
         params["from"] = params.pop("from_")
@@ -128,9 +136,10 @@ async def get(cx, who=None, headers=None, **params):
 def probe(rows, weeks, before=()):
     """A section that says what it was handed."""
     return {"projects": sorted({r["project"] for r in rows}),
-            "weeks": [w.isoformat() for w in weeks],
+            "weeks": [{"week": w.isoformat()} for w in weeks],
             "merged": sum(r["merged"] for r in rows),
-            "before": sorted({r["project"] for r in before})}
+            "before": sorted({r["project"] for r in before}),
+            "previous": None}            # the page adds the pull request figures to a section
 
 
 # ── the weeks of a range ──────────────────────────────────────────────────────
@@ -192,7 +201,9 @@ async def scopes():
         r = await get(root)
         body = r.json()
         ck("it answers", r.status_code == 200, r.text[:200])
-        ck("four keys", sorted(body) == ["cannot_see", "range", "scope", "sections"], sorted(body))
+        ck("five keys, and nothing about pull request facts where there is no pull request",
+           sorted(body) == ["cannot_see", "pr_facts", "range", "scope", "sections"]
+           and body["pr_facts"] is None, (sorted(body), body.get("pr_facts")))
         ck("the range: 8 weeks to this Sunday, this week running, nothing merged",
            body.get("range") == {"from": week(7).isoformat(),
                                  "to": (MONDAY + timedelta(days=6)).isoformat(),
@@ -202,9 +213,8 @@ async def scopes():
            body.get("scope") == {"value": "factory", "name": None, "count": 0, "teams": [],
                                  "projects": []}, body.get("scope"))
         lines = body.get("cannot_see") or []
-        ck("what it cannot see: three sentences, work outside Tares, pushes past the queue, list prices",
-           len(lines) == 3 and lines[0] == SEEN and "merge queue" in lines[1]
-           and "API-equivalent" in lines[2], lines)
+        ck("what it cannot see: two sentences, work outside Tares and list prices",
+           len(lines) == 2 and lines[0] == SEEN and "API-equivalent" in lines[1], lines)
         built = body.get("sections") or {}
         ck("every section is built, with the weekly paragraph",
            sorted(built) == sorted(FIXED + ["paragraph"])
@@ -222,6 +232,15 @@ async def scopes():
            and merges.get("csv", "").splitlines() == [
                "Merged at (UTC),Project,Ticket,Title,Repository,Pull request,Level,Gate,"
                "Reviewed commit,Merged commit,Review rounds,Approver"], merges)
+        outside = built.get("outside_queue") or {}
+        ck("with no repository: none listed and no commit outside the queue, and no file in the page",
+           outside == {"repos": [], "total": 0, "rows": [], "csv_limit": main_commits.CSV_CAP}, outside)
+        r = await csv_get(root)
+        ck("whose file, asked for on its own, is the header alone",
+           r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+           and r.text.splitlines() == [
+               "Committed at (UTC),Repository,Commit,Author,First line,Kind,Pull request"],
+           f"{r.status_code} {r.headers.get('content-type')} {r.text[:200]}")
         none = {"cost_usd": 0.0, "unpriced": 0}
         ck("with no reply: nothing spent, a row for each role, no project, no ticket costs yet",
            built.get("cost") == {
@@ -243,8 +262,9 @@ async def scopes():
                "merged": 0, "milestones_accepted": 0, "projects_merged": 0,
                "start_to_merge": {"p50": None, "p90": None, "tickets": 0},
                "first_pass": {"passed": 0, "reviewed": 0}, "rounds_per_ticket": None,
-               "previous": None,
-               "weeks": [{"week": week(n).isoformat(), "merged": 0, "p50": None}
+               "previous": None, "prs_merged": 0, "prs_open": 0,
+               "weeks": [{"week": week(n).isoformat(), "merged": 0, "p50": None,
+                          "prs_merged": 0, "prs_opened": 0}
                          for n in range(7, -1, -1)]}, built.get("delivered"))
         nothing = dict.fromkeys(report.STAGES)
         ck("and no time spent, no share in any week, nothing worked out yet as stuck",
@@ -416,7 +436,8 @@ async def scopes():
             r = (await get(root, from_=(TODAY - timedelta(days=21)).isoformat())).json()
             ck("three weeks back is four weeks", r["range"]["weeks"]
                == [week(n).isoformat() for n in (3, 2, 1, 0)]
-               and r["sections"]["delivered"]["weeks"] == r["range"]["weeks"], r["range"])
+               and [w["week"] for w in r["sections"]["delivered"]["weeks"]] == r["range"]["weeks"],
+               r["range"])
             r = (await get(root, to=(week(3) + timedelta(days=2)).isoformat())).json()
             ck("a last date in the past ends there, with no running week and only what merged by then",
                r["range"]["weeks"][-1] == week(3).isoformat() and r["range"]["running_week"] is None
@@ -461,6 +482,31 @@ async def scopes():
             plain, as_station = await get(bare, k_bo), await get(bare, k_bo, headers=station)
             ck("a station's headers change nothing", as_station.status_code == 200
                and as_station.json() == plain.json(), as_station.text[:200])
+
+            print("== the file of the commits outside the queue ==")
+            r = await csv_get(bare)
+            ck("the file: no credential refused", r.status_code == 401, r.status_code)
+            r = await csv_get(bare, key(s, "kingest2", ["ingest"], person=bo))
+            ck("a key that cannot read: refused", r.status_code == 403, f"{r.status_code} {r.text[:200]}")
+            k_csv = key(s, "kpcsv", ["read", "findings"], uid="uc_alpha")
+            got = [(await csv_get(bare, k_csv, headers=h, **p)).status_code
+                   for h in (None, station) for p in ({}, {"scope": "mine"})]
+            ck("a project key: refused in every scope, also as a station", got == [403] * 4, got)
+            r = await csv_get(bare, k_bo, scope="project:uc_priv")
+            ck("a project the caller cannot open is unknown, as on the page",
+               r.status_code == 404 and r.json() == {"detail": "unknown project 'uc_priv'"},
+               f"{r.status_code} {r.text[:200]}")
+            r = await csv_get(root, scope="everything")
+            ck("a scope that is no scope is refused in words, as on the page",
+               r.status_code == 400 and r.json() == {"detail": BAD_SCOPE}, f"{r.status_code} {r.text[:200]}")
+            r = await csv_get(root, from_="2026-13-01")
+            ck("and a bad date", r.status_code == 400 and r.json() == {"detail": BAD_DATE},
+               f"{r.status_code} {r.text[:200]}")
+            r = await csv_get(bare, k_bo, scope="mine", from_=week(3).isoformat())
+            ck("a read key is answered, in the scope and range it asks for",
+               r.status_code == 200 and r.text.splitlines()[:1] == [
+                   "Committed at (UTC),Repository,Commit,Author,First line,Kind,Pull request"],
+               f"{r.status_code} {r.text[:200]}")
 
             print("== no raw records on page load ==")
             # decisions that name tickets, by id and by label: placing them reads no ticket
@@ -607,15 +653,15 @@ async def delivered():
             return r.json()["sections"]["delivered"] if r.status_code == 200 else {"error": r.text}
 
         def weekly(*values):
-            return [{"week": week(3 - i).isoformat(), "merged": n, "p50": p}
-                    for i, (n, p) in enumerate(values)]
+            return [{"week": week(3 - i).isoformat(), "merged": n, "p50": p,
+                     "prs_merged": 0, "prs_opened": 0} for i, (n, p) in enumerate(values)]
 
         got = await read(k_ada)
         want = figures(5, 3, 2, 4.0, 6.4, 4, 2, 3, 4 / 3)
         ck("the range: merged, milestones, projects, start to merge, first pass and rounds",
            close({k: got.get(k) for k in want}, want), got)
         ck("the weeks before: the same figures for the 4 weeks just before, and no further",
-           close(got.get("previous"), figures(2, 2, 1, 15.0, 19.0, 2, 1, 1, 1.0)),
+           close(got.get("previous"), {**figures(2, 2, 1, 15.0, 19.0, 2, 1, 1, 1.0), "prs_merged": 0}),
            got.get("previous"))
         ck("week by week: merged, and the median of the week, none in a week without a merge",
            close(got.get("weeks"), weekly((1, 5.0), (0, None), (4, 3.0), (0, None))),
@@ -623,15 +669,18 @@ async def delivered():
         got = await read()
         ck("a reader who sees Hidden has it in the range and in the weeks before",
            close({k: got.get(k) for k in want}, figures(6, 4, 3, 5.0, 32.8, 5, 2, 3, 4 / 3))
-           and close(got.get("previous"), figures(3, 3, 2, 20.0, 36.0, 3, 1, 1, 1.0)), got)
+           and close(got.get("previous"), {**figures(3, 3, 2, 20.0, 36.0, 3, 1, 1, 1.0),
+                                           "prs_merged": 0}), got)
         got = await read(k_ada, scope="project:uc_two")
         ck("one project: every figure is its own, and it has no earlier week",
            close(got, {**figures(1, 2, 1, 7.0, 7.0, 1, 0, 0, None), "previous": None,
+                       "prs_merged": 0, "prs_open": 0,
                        "weeks": weekly((0, None), (0, None), (1, 7.0), (0, None))}), got)
         got = await read(from_=week(30).isoformat(), to=week(30).isoformat())
         ck("a review with no merge: nothing merged, no start to merge, the review counted",
            close({k: got.get(k) for k in want}, figures(0, 0, 0, None, None, 0, 0, 1, 1.0))
-           and got.get("weeks") == [{"week": week(30).isoformat(), "merged": 0, "p50": None}], got)
+           and got.get("weeks") == [{"week": week(30).isoformat(), "merged": 0, "p50": None,
+                                     "prs_merged": 0, "prs_opened": 0}], got)
         ck("cost nothing claims in the week before is nothing earlier", got.get("previous", 0) is None,
            got.get("previous"))
 
