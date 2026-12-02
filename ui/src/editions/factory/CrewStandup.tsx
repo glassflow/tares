@@ -188,10 +188,13 @@ export function StandupTabLoad({ sample }: { sample: string | null }) {
     return failed;
   };
   const onSendNow = async () => {
-    const result = await actions.sendNow();
-    tab.reload();
-    sends.reload();
-    return result;
+    try {
+      return await actions.sendNow();
+    } finally {
+      // a send that failed may still have been kept: both reads say what happened
+      tab.reload();
+      sends.reload();
+    }
   };
   return (
     <div className="grid max-w-[900px] gap-8" data-testid="crew-standup-tab">

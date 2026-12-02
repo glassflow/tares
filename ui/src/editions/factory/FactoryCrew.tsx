@@ -500,10 +500,12 @@ export function RulesTabView({ data, error, reload, actions }: {
  *  its own address (?tab=autonomy, ?tab=grants, ?tab=rules, ?tab=standup), and each drawn only while it is open (the kit's tabs mount
  *  the open one alone), so each reads its own data only then. The Rules tab's count comes from whichever
  *  read is there. Standup, the last, is there only when `standup` is given: for an admin (TR-1858). */
-export function FactoryCrewView({ tab, onTab, rulesCount, picker, crew, autonomy, grants, rules, standup }: {
+export function FactoryCrewView({ tab, onTab, rulesCount, picker, crew, autonomy, grants, rules, standup, notice }: {
   tab: CrewTab; onTab: (t: CrewTab) => void; rulesCount: number | undefined; picker?: React.ReactNode;
   crew: React.ReactNode; autonomy: React.ReactNode; grants: React.ReactNode; rules: React.ReactNode;
   standup?: React.ReactNode;
+  /** Said above the tabs: why a tab is not shown when the cell could not say who this is. */
+  notice?: React.ReactNode;
 }) {
   return (
     <div className="grid gap-6 md:gap-8" data-testid="factory-crew">
@@ -511,6 +513,7 @@ export function FactoryCrewView({ tab, onTab, rulesCount, picker, crew, autonomy
         <h1 className="m-0 mb-1.5 text-[22px] md:text-[28px]">Crew</h1>
         <p className="m-0 max-w-[640px] text-[15px] text-muted-foreground">Who is working, what each is doing and the crew's autonomy.</p>
       </div>
+      <Collapse>{notice}</Collapse>
       {BY_PERSON.includes(tab) && picker}
       <Tabs aria-label="Crew" value={tab}
             onValueChange={(v) => onTab(v === "rules" || v === "autonomy" || v === "grants" || (v === "standup" && standup) ? v : "crew")}
@@ -572,7 +575,8 @@ export default function FactoryCrew() {
   const asked = params.get("tab");
   // the Standup tab is an admin's (TR-1858): a sample shows it, anyone else gets the Crew tab and reads none
   // of it; until the cell has said who this is, an address that asks for it waits
-  const { admin, loaded } = useWho();
+  // when the cell did not say who this is, the page says the tab is hidden and offers Retry
+  const { admin, loaded, failed, reload: askWho } = useWho();
   const standup = !!sample || admin === true;
   const waiting = asked === "standup" && !standup && !loaded;
   // `allowed` is the Grants tab's other address (Settings, What you allowed, TR-1860)
@@ -602,6 +606,11 @@ export default function FactoryCrew() {
       autonomy={<AutonomyTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} />}
       grants={<GrantsTabLoad key={person} sample={sample} person={person} />}
       rules={<RulesTabLoad sample={sample} onCount={setCount} actions={actions} />}
+      notice={!sample && failed ? (
+        <Banner tone="error" data-testid="crew-who-failed" action={<Button variant="secondary" onClick={() => void askWho()}>Retry</Button>}>
+          <b>The Standup tab is not shown.</b> <span className="text-foreground">The cell did not say whether this key may change settings. Try again in a moment.</span>
+        </Banner>
+      ) : undefined}
       standup={standup || waiting ? (waiting ? <LoadingBlocks data-testid="standup-loading" count={4} widths={["35%", "60%", "80%"]} />
                                              : <StandupTabLoad sample={sample} />) : undefined} />
   );

@@ -971,6 +971,25 @@ s.close()
       await c2.close();
     }
 
+    // 16b. whoami does not answer: the page says the Standup tab is hidden and offers Retry, which brings it back
+    {
+      const { ctx: c, page: p } = await newPage(1440);
+      await p.route("**/api/whoami", (r) => r.fulfill({ status: 503, body: "{}" }));
+      await p.goto(`${BASE}/crew?tab=standup`, { waitUntil: "load" });
+      await p.getByTestId("crew-who-failed").waitFor();
+      ck("whoami fails: the page says the Standup tab is not shown, and why",
+         /^The Standup tab is not shown\. The cell did not say whether this key may change settings\. Try again in a moment\./.test((await p.getByTestId("crew-who-failed").innerText()).trim())
+         && (await p.getByRole("tab", { name: "Standup" }).count()) === 0 && (await p.getByTestId("morning-status").count()) === 0,
+         await p.getByTestId("crew-who-failed").innerText());
+      await checkWords(p, ck, "whoami failed");
+      await p.unroute("**/api/whoami");
+      await p.getByTestId("crew-who-failed").getByRole("button", { name: "Retry" }).click();
+      await p.getByRole("tab", { name: "Standup" }).waitFor();
+      ck("Retry asks again: the Standup tab comes back and the banner goes",
+         (await p.getByTestId("crew-who-failed").count()) === 0, "");
+      await c.close();
+    }
+
     // 17. the Standup tab's samples: on with sends, off with none, a second page, long words, loading, failed
     {
       const { ctx: c, page: p } = await newPage(1440, true);
