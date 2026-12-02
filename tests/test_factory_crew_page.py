@@ -801,6 +801,53 @@ def concurrent_ends():
     st.close()
 
 
+async def lapsed_licence():
+    """A cell of its own (review of TR-1856): a crew recorded with its machine while a licence was on, then
+    the licence lapsed, so the team keeps no machine: an orchestrator's assign naming the machine still
+    finds that crew, as its station lines do. A crew with no station is not marked ended (404). And a
+    station whose rows have no time does not keep its crew from being marked ended."""
+    import tares.daemon as daemon_mod
+    d = os.path.join(_TMP, "lapsed")
+    os.makedirs(d, exist_ok=True)
+    daemon_mod.DATA_DIR = os.path.join(d, "lapsed")
+    from tares.daemon import make_app
+    app = make_app()
+    store = app.state.store
+    print("== a crew recorded with its machine, after the licence lapsed ==")
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
+                                     headers={"Authorization": f"Bearer {TOKEN}"}) as cx:
+            then = datetime.now(timezone.utc) - timedelta(hours=1)
+            cid = store.resolve_crew("crew", "local", "mbp", then)   # filed with its machine, licence on
+            uid = (await cx.post("/api/projects", json={"template": "custom", "name": "lapsed-x", "objects": [],
+                                                        "kind": "software_factory"})).json()["id"]
+            assert (await cx.post(f"/api/projects/{uid}/tickets", json={"title": "A ticket"})).status_code < 300
+            r = await cx.post("/ingest/claude_code", content=json.dumps(
+                st_line("lb1", "lapsed-build-m1", "builder", "crew-orchestrator", project=uid)) + "\n",
+                headers={"Content-Type": "application/x-ndjson"})
+            assert r.status_code < 300, r.text
+            ck("its builder's line, with no machine now, joins the crew recorded with one",
+               (store.session_station("lb1") or {}).get("station") == "lapsed-build-m1"
+               and len(store.list_crews()) == 1, store.list_crews())
+            r = await cx.post(f"/api/projects/{uid}/tickets/T1/assign", json={"holder": "lapsed-build-m1"},
+                              headers={**ORCH, "X-Tares-Machine": "mbp"})
+            tid = store.list_tickets(uid)[0]["id"]
+            ck("the orchestrator's assign naming the machine still records that crew and the builder's session",
+               r.status_code == 200 and store.ticket_holder(tid) == (cid, "lb1"), (r.text[:200], store.ticket_holder(tid)))
+            empty = store.resolve_crew("spare", "local", "", then)
+            r = await cx.post(f"/api/factory/crew/{empty}/end")
+            ck("a crew with no station is not marked ended: 404", r.status_code == 404
+               and "no stations" in r.text, (r.status_code, r.text))
+        # a station whose only row has no time: crew_heads skips it, and so does the ended rule
+        t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+        nid = store.resolve_crew("timeless", "local", "", t0)
+        store.set_session_station("tl-x", "timeless-x", "builder", "", None, None, nid)
+        store.set_session_station("tl-o", "timeless-orchestrator", "orchestrator", "", None, t0, nid)
+        store.set_session_state("tl-o", "ended", None, t0 + timedelta(minutes=1))
+        ck("a station whose rows have no time does not keep its crew from being marked ended",
+           next(c["ended_at"] for c in store.list_crews() if c["id"] == nid) is not None, store.list_crews())
+
+
 units()
 ended_mark()
 late_first_line()
@@ -810,5 +857,6 @@ asyncio.run(codex_members())
 asyncio.run(holes())
 asyncio.run(private_shares())
 asyncio.run(no_questions())
+asyncio.run(lapsed_licence())
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)
