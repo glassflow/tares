@@ -15,7 +15,8 @@ from .mcp_server import (LIST_CAP, TARESD, _caller, _clip, _cx, _default_project
 
 @writable()
 async def write_milestone(name: str, goal: str | None = None, checks: list[dict] | None = None,
-                          position: float | None = None, id: str = "", project: str = "") -> str:
+                          position: float | None = None, id: str = "", project: str = "",
+                          target: str | None = None) -> str:
     """Write one of the project's milestones, or change it when one with this `name` exists
     (names are unique). Each milestone ships something a person can check: `goal` says what in
     one line, `checks` are its acceptance checks, [{"check": "<command or short manual step>",
@@ -28,7 +29,9 @@ async def write_milestone(name: str, goal: str | None = None, checks: list[dict]
     the project's tickets live in Linear or GitHub (link_tickets), a new milestone is created
     there, one per call, and a repeat of the same name finds it again; `goal` goes to Linear or
     GitHub as its description and `checks` stay here. Rename, reorder and delete a milestone in
-    Linear or GitHub (`position` is ignored there)."""
+    Linear or GitHub (`position` is ignored there).
+    `target` is the day it is due, YYYY-MM-DD ("" clears it), on a Tares milestone only: in
+    Linear or GitHub, set the date there."""
     body: dict = {"name": name}
     if goal is not None:               # a change keeps the goal and checks it was not given
         body["goal"] = goal
@@ -36,6 +39,8 @@ async def write_milestone(name: str, goal: str | None = None, checks: list[dict]
         body["checks"] = checks
     if position is not None:
         body["position"] = position
+    if target is not None:
+        body["target"] = target
     async with _cx(15) as cx:
         uid, why = await _project_id(cx, project)
         if uid is None:
@@ -49,7 +54,7 @@ async def write_milestone(name: str, goal: str | None = None, checks: list[dict]
             r = await cx.put(f"{TARESD}/api/projects/{uid}/milestones/{id}", json=body)
         else:
             r = await cx.post(f"{TARESD}/api/projects/{uid}/milestones", json=body)
-    return _out(r, ("id", "name", "goal", "checks", "tickets"))
+    return _out(r, ("id", "name", "goal", "target", "checks", "tickets"))
 
 
 @writable()
@@ -71,8 +76,9 @@ async def record_milestone_check(milestone: str, n: int, result: str, note: str 
 
 @mcp.tool()
 async def list_milestones(project: str = "", detail: str = "") -> str:
-    """The project's milestones in order: name, goal, acceptance checks, `check_results` (each
-    check's `n`, `for` crew or person, and its latest `result`), how many tickets and how many are done, which are
+    """The project's milestones in order: name, goal, `target` (the day it is due, null when none
+    is set), acceptance checks, `check_results` (each check's `n`, `for` crew or person, and its
+    latest `result`), how many tickets and how many are done, which are
     ready, whether the milestone is finished and accepted, and `crew_to_run` (the crew checks not
     recorded yet) and `crew_failed` / `person_wrong` (failed ones: open a ticket for each, where
     the project's tickets live). Work one milestone at a time, in this order.
@@ -86,9 +92,9 @@ async def list_milestones(project: str = "", detail: str = "") -> str:
         r = await cx.get(f"{TARESD}/api/projects/{uid}/milestones")
     if r.status_code >= 400:
         return _out(r)
-    rows = [{k: m.get(k) for k in ("name", "goal", "checks", "check_results", "tickets", "done",
-                                   "ready", "finished", "accepted", "needs_person", "crew_to_run",
-                                   "crew_failed", "person_wrong")}
+    rows = [{k: m.get(k) for k in ("name", "goal", "target", "checks", "check_results", "tickets",
+                                   "done", "ready", "finished", "accepted", "needs_person",
+                                   "crew_to_run", "crew_failed", "person_wrong")}
             for m in r.json().get("milestones") or []]
     if detail != "full":
         rows = [{**{k: v for k, v in m.items() if k != "check_results"},

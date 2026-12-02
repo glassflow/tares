@@ -42,8 +42,10 @@ P = F = 0
 MEMBER_KEYS = {"station", "role_label", "state", "state_text", "doing", "heard", "memory_pct",
                "memory_text", "helpers", "crew", "runtime", "runtime_text", "usage_text", "stopped", "can_end"}
 LINE_KEYS = {"id", "person", "machine", "name", "mine", "machine_shown", "ended", "last_active", "last_seen"}
-# what the machine header says: a cell with no licence keeps no machine, so any name finds the crew
-MACHINE = {"X-Tares-Machine": "mac"}
+# the orchestrator's assign: its station, and what the machine header says (a cell with no licence keeps no
+# machine, so any name finds the crew)
+ORCH = {"X-Tares-Station": "crew-orchestrator", "X-Tares-Role": "orchestrator"}
+MACHINE = {**ORCH, "X-Tares-Machine": "mac"}
 
 
 async def opened(cx, headers=None) -> dict:
@@ -118,6 +120,11 @@ def plan_line(session_pct, weekly_pct):
             "extra_usage": {"is_enabled": False, "monthly_limit": None}}}}
 
 
+def fc_state(store, session):
+    """The state a session reported, as stored."""
+    return (store.session_state(session) or {}).get("state")
+
+
 def units():
     print("== the helpers ==")
     ck("a cost in dollars, or under one", [fc._cost(12.4), fc._cost(0.2), fc._cost(None), fc._cost("x")]
@@ -187,7 +194,7 @@ async def main():
             r = await cx.get("/api/factory/crew")
             a = r.json()
             ck("the page answers", r.status_code == 200, r.text)
-            ck("every key of the shape", set(a) == {"person", "mine", "crews_total", "crews", "rules_open",
+            ck("every key of the shape", set(a) == {"person", "mine", "crews_total", "crews", "open_crew", "rules_open",
                "pacing", "plan", "now"}, sorted(a))
             p = (await cx.get("/api/factory/crew/people")).json()
             ck("no crew yet: the cell's own person is the viewer, with none, and the page opens on their crews (TR-1859)",
@@ -238,8 +245,10 @@ async def main():
                           headers=MACHINE)
             assert (await cx.post(f"/api/projects/{px}/tickets/T2/stage", json={"stage": "doing"},
                                   headers=sh)).status_code == 200
+            # an orchestrator's assign that names no machine (an older plugin, a remote cell) finds the
+            # person's only crew of that name (review of TR-1856)
             await cx.post(f"/api/projects/{px}/tickets/T3/assign", json={"holder": "project-x-build-m2"},
-                          headers=MACHINE)
+                          headers=ORCH)
             assert (await cx.post(f"/api/projects/{px}/tickets/T3/stage", json={"stage": "doing"},
                                   headers={"X-Tares-Station": "project-x-build-m2",
                                            "X-Tares-Role": "builder"})).status_code == 200
@@ -315,7 +324,7 @@ async def main():
                and y["memory_text"] == "Memory 88% full" and y["can_end"] is True, y)
             ck("the members that are heard from cannot be marked ended",
                not any(m["can_end"] for m in (t, rv, rl, b2)) and a["all_quiet"] is False
-               and a["can_end"] is False and a["to_end"] == [], a["to_end"])
+               and a["can_end"] is False, a["can_end"])
             ck("the plan, with its by-project share and what it cost",
                a["plan"]["known"] is True and [x["label"] for x in a["plan"]["limits"]] ==
                ["Current 5 hours", "This week"]
@@ -359,6 +368,17 @@ async def main():
             r2 = await cx.put("/api/crew/settings/team", json={"autonomy": "L9"})
             ck("the team route refuses the kit, which stays the cell credential's, and a bad value",
                r.status_code == 403 and "kit" in r.json()["detail"] and r2.status_code == 400, (r.text, r2.text))
+            r = await cx.put("/api/factory/integrations/runtime", json={"name": "codex"})
+            r2 = await cx.put("/api/crew/settings", json={"challenger": True})
+            au = (await cx.get("/api/factory/crew/autonomy")).json()
+            ck("on a factory whose crews start on Codex the Second check row says none happens (TR-1853)",
+               r.status_code == 200 and r2.status_code == 200 and au["runtime"] == "codex" and au["challenger"] is True
+               and au["challenger_required"] is False
+               and "a Codex crew has no second check" in (au["challenger_note"] or ""), au)
+            await cx.put("/api/crew/settings", json={"challenger": False})
+            await cx.put("/api/factory/integrations/runtime", json={"name": "claude_code"})
+            au = (await cx.get("/api/factory/crew/autonomy")).json()
+            ck("and on Claude Code the row words itself", au["runtime"] == "claude_code" and au["challenger_note"] is None, au)
             await ingest(cx, [plan_line(86, 61)])
             a = await page(cx)
             ck("pacing on with the window at 86%: the sentence names it and when it ends",
@@ -447,6 +467,7 @@ async def holes():
     from tares.daemon import make_app
     from tares.factory_home import crew_member
     app = make_app()
+    store = app.state.store
     mk = lambda timeout=10: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                               headers={"Authorization": f"Bearer {TOKEN}"})
     print("== a lead that went quiet ==")
@@ -465,17 +486,37 @@ async def holes():
                words.offenders_in(a, ("name", "doing", "text")) == [])
 
             print("== a quiet crew, marked ended by hand ==")
-            ck("every member is quiet: the crew may be marked ended, and its stations are named",
-               a["all_quiet"] is True and a["can_end"] is True and a["to_end"] == ["crew-orchestrator"]
-               and a["talk_to"]["can_end"] is True and a["line"]["ended"] is False, a)
-            for name in a["to_end"]:
-                r = await cx.post(f"/api/crew/{name}/end?crew={a['id']}", json={"reason": "marked ended"})
-                ck(f"{name} is marked ended with the route that exists", r.status_code == 200, r.text)
+            ck("every member is quiet: the crew may be marked ended, and so may the member",
+               a["all_quiet"] is True and a["can_end"] is True and a["talk_to"]["can_end"] is True
+               and a["line"]["ended"] is False, a)
+            # a helper of the orchestrator still works: it is no member of the card, but the crew runs
+            r = await cx.post("/ingest/claude_code", content="\n".join(json.dumps(x) for x in [
+                st_line("hh1", "crew-orchestrator-lint", "helper", "crew-orchestrator", ago=30),
+                state("hh1", "working", 10)]) + "\n", headers={"Content-Type": "application/x-ndjson"})
+            assert r.status_code < 300, r.text
+            w = await opened(cx)
+            ck("a helper that still works keeps the crew from being marked ended (review of TR-1856)",
+               w["all_quiet"] is False and w["can_end"] is False and w["talk_to"]["can_end"] is True, w)
+            r = await cx.post(f"/api/factory/crew/{w['id']}/end")
+            ck("and the route refuses it, 409, leaving the helper at work",
+               r.status_code == 409 and fc_state(store, "hh1") == "working", (r.status_code, r.text))
+            r = await cx.post("/ingest/claude_code", content=json.dumps(state("hh1", "ended", 1)) + "\n",
+                              headers={"Content-Type": "application/x-ndjson"})
+            assert r.status_code < 300, r.text
+            w = await opened(cx)
+            ck("once the helper ended, the crew may be marked ended again", w["can_end"] is True, w)
+            r = await cx.post(f"/api/factory/crew/{w['id']}/end",
+                              headers={"X-Tares-Station": "crew-orchestrator-lint", "X-Tares-Role": "builder"})
+            ck("a builder's station may not mark the crew ended, as it may not end a station (review of TR-1856)",
+               r.status_code == 403 and fc_state(store, "o1") != "ended", (r.status_code, r.text))
+            r = await cx.post(f"/api/factory/crew/{w['id']}/end")
+            ck("Mark crew as ended is one POST that answers with the opened crew", r.status_code == 200
+               and r.json()["id"] == w["id"] and r.json()["ended"] is True, r.text[:300])
             factory_home.clear_cache()
             b = await opened(cx)
             ck("the crew is ended at once, whenever it was last active, and its line says so",
                b["line"]["ended"] is True and b["ended"] is True and b["summary"] == "Not running"
-               and b["can_end"] is False, (b["line"], b["summary"]))
+               and b["can_end"] is False and fc_state(store, "o1") == "ended", (b["line"], b["summary"]))
             r = await cx.post("/ingest/claude_code", content=json.dumps(
                 st_line("o2", "crew-orchestrator", "orchestrator", ago=1)) + "\n",
                 headers={"Content-Type": "application/x-ndjson"})
@@ -684,7 +725,87 @@ async def codex_members():
             ck("the page is still free of forbidden words", words.offenders_in(a, ("name", "doing", "text")) == [])
 
 
+def ended_mark():
+    """A crew's ended mark (TR-1856): its last station's newest session ending sets it; a late `idle` of
+    an older session of that station leaves it (review of TR-1856); the newest session working again
+    clears it."""
+    from tares.store import Store
+    print("== the crew's ended mark ==")
+    st = Store(tempfile.mkdtemp(prefix="tares-ended-mark-"))
+    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    cid = st.resolve_crew("k", "local", "mac", t0)
+    mark = lambda: next(c["ended_at"] for c in st.list_crews() if c["id"] == cid)
+    st.set_session_station("o1", "k-orchestrator", "orchestrator", "", None, t0, cid)
+    st.set_session_state("o1", "working", None, t0 + timedelta(minutes=1))
+    st.set_session_station("o2", "k-orchestrator", "orchestrator", "", None, t0 + timedelta(hours=1), cid)
+    st.set_session_state("o2", "ended", None, t0 + timedelta(hours=1, minutes=1))
+    ck("its only station's newest session ended: the crew is marked ended, then",
+       mark() == t0 + timedelta(hours=1, minutes=1), mark())
+    st.set_session_state("o1", "idle", None, t0 + timedelta(hours=2))
+    ck("a late idle of the station's older session leaves the crew ended", mark() is not None, mark())
+    st.set_session_station("o1", "k-orchestrator", "orchestrator", "", None, t0 + timedelta(hours=2), cid)
+    ck("and so does that older session reporting its station again", mark() is not None, mark())
+    st.set_session_state("o2", "working", None, t0 + timedelta(hours=3), force=True)
+    ck("the newest session working again clears it", mark() is None, mark())
+    st.close()
+
+
+def late_first_line():
+    """A station's session that reports for the first time takes over the tickets its station holds only
+    when it is the station's newest: a late first line of an older session moves nothing (review of
+    TR-1856)."""
+    from tares.store import Store
+    print("== a late first line of an older session ==")
+    st = Store(tempfile.mkdtemp(prefix="tares-late-first-"))
+    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    cid = st.resolve_crew("k", "local", "mac", t0)
+    st.create_project("uc_late", "late", goal="Build it")
+    tid = st.create_ticket("uc_late", "tares", "A ticket")
+    st.set_session_station("b-new", "k-build-m1", "builder", "", "uc_late", t0 + timedelta(hours=2), cid)
+    st.update_ticket(tid, holder="k-build-m1", holder_crew_id=cid, holder_session="b-new", stage="doing")
+    st.set_session_station("b-old", "k-build-m1", "builder", "", "uc_late", t0 + timedelta(hours=1), cid)
+    ck("the older session's late first line leaves the ticket on the newest session",
+       st.ticket_holder(tid) == (cid, "b-new"), st.ticket_holder(tid))
+    st.set_session_station("b-next", "k-build-m1", "builder", "", "uc_late", t0 + timedelta(hours=3), cid)
+    ck("a newer session's first line takes it over", st.ticket_holder(tid) == (cid, "b-next"), st.ticket_holder(tid))
+    st.close()
+
+
+def concurrent_ends():
+    """Two stations of a crew ending at once (review of TR-1856): each end sees the other still running
+    unless they take turns; the crew's row is locked first, so the crew is marked ended every time. Run
+    on Postgres with tests/pg_harness, where the two writes do run at once."""
+    import threading
+    from tares.store import Store
+    print("== two stations of a crew ending at once ==")
+    st = Store(tempfile.mkdtemp(prefix="tares-concurrent-ends-"))
+    t0 = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    missed = []
+    for trial in range(12):
+        cid = st.resolve_crew(f"k{trial}", "local", "mac", t0)
+        for name in ("o", "r"):
+            st.set_session_station(f"{name}{trial}", f"k{trial}-{name}", "orchestrator", "", None, t0, cid)
+            st.set_session_state(f"{name}{trial}", "working", None, t0 + timedelta(minutes=1))
+        go = threading.Barrier(2)
+
+        def end(sid):
+            go.wait()
+            st.set_session_state(sid, "ended", None, t0 + timedelta(minutes=5))
+        threads = [threading.Thread(target=end, args=(f"{n}{trial}",)) for n in ("o", "r")]
+        for x in threads:
+            x.start()
+        for x in threads:
+            x.join()
+        if next(c["ended_at"] for c in st.list_crews() if c["id"] == cid) is None:
+            missed.append(trial)
+    ck("every crew whose two stations ended at once is marked ended", missed == [], missed)
+    st.close()
+
+
 units()
+ended_mark()
+late_first_line()
+concurrent_ends()
 asyncio.run(main())
 asyncio.run(codex_members())
 asyncio.run(holes())

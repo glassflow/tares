@@ -614,6 +614,23 @@ const until = async (fn, tries = 40) => {
     await page.getByTestId("toggle-challenger").click();
     ck("the second check off persists", await until(async () => (await crew()).challenger === false));
 
+    // 5b. a factory whose crews start on Codex has no second check to offer, and says so when one is on (TR-1853)
+    ck("the factory's runtime set to Codex", (await api(TOKEN, "PUT", "/api/factory/integrations/runtime", { name: "codex" })).status === 200);
+    await goAutonomy(page);
+    ck("on Codex with it off, the Second check row is not offered", (await page.getByTestId("row-challenger").count()) === 0 && (await page.getByTestId("toggle-challenger").count()) === 0);
+    ck("set on elsewhere (an older setup)", (await api(TOKEN, "PUT", "/api/crew/settings", { challenger: true })).status === 200);
+    await goAutonomy(page);
+    ck("the row says no second check happens on Codex and the crew's reviewer is the only check", /a Codex crew has no second check: the crew's reviewer is the only check before the merge gate/.test(await text(page, "row-challenger")), await text(page, "row-challenger"));
+    await checkWords(page, ck, "second check on Codex");
+    await shot(page, "live-codex-second-check-1440.png");
+    await page.getByTestId("toggle-challenger").click();
+    ck("and it can be turned off there", await until(async () => (await crew()).challenger === false));
+    await settle(page);
+    ck("off, the row is gone", (await page.getByTestId("row-challenger").count()) === 0);
+    ck("the runtime back to Claude Code", (await api(TOKEN, "PUT", "/api/factory/integrations/runtime", { name: "claude_code" })).status === 200);
+    await goAutonomy(page);
+    ck("and the row and its switch are back", (await page.getByTestId("toggle-challenger").count()) === 1);
+
     // 6. merging on its own asks first
     await page.getByTestId("how-L4-ship").click();
     const ship = page.getByTestId("confirm-ship");
@@ -762,7 +779,19 @@ const until = async (fn, tries = 40) => {
       ck("not an admin: it is not told to try again", !/try again|did not load/i.test(await p.getByTestId("factory-settings-refused").innerText()));
       await checkWords(p, ck, "read key");
       await shot(p, "live-readonly-1440.png");
+      // How it works moved to the Crew page (TR-1859): its old addresses go there for a key Settings refuses too
+      for (const address of ["/settings?tab=crew", "/settings#crew"]) {
+        await p.goto(`${BASE}${address}`, { waitUntil: "load" });
+        await p.getByTestId("crew-autonomy").waitFor();
+        ck(`not an admin: ${address} opens the Crew page's Autonomy tab`, new URL(p.url()).pathname === "/crew"
+           && new URL(p.url()).search === "?tab=autonomy" && (await p.getByTestId("settings-admin-only").count()) === 0, p.url());
+      }
       await n.ctx.close();
+      const sm = await newPage(1440, { sampleFlag: true });
+      await sm.page.goto(`${BASE}/settings?sample=busy&tab=crew`, { waitUntil: "load" });
+      await sm.page.getByTestId("crew-autonomy").waitFor();
+      ck("the old address keeps its sample on the way", new URL(sm.page.url()).search === "?sample=busy&tab=autonomy", sm.page.url());
+      await sm.ctx.close();
     }
 
     // 12. narrow
@@ -830,7 +859,7 @@ const until = async (fn, tries = 40) => {
         await n.page.getByTestId("morning-status").waitFor();
         ck("/settings?tab=morning opens the Crew page's Standup tab", new URL(n.page.url()).pathname === "/crew"
            && new URL(n.page.url()).searchParams.get("tab") === "standup"
-           && (await n.page.getByTestId("crew-tab-standup").getAttribute("aria-current")) === "page", n.page.url());
+           && (await n.page.getByRole("tab", { name: "Standup" }).getAttribute("aria-selected")) === "true", n.page.url());
         await n.ctx.close();
       }
       const CHANNELS = { channels: [{ id: "C1", name: "factory-status", is_private: false }], reason: null };
@@ -929,11 +958,11 @@ const until = async (fn, tries = 40) => {
         const asked = [];
         n.page.on("request", (q) => { if (new URL(q.url()).pathname.startsWith("/api/factory/crew/standup")) asked.push(new URL(q.url()).pathname); });
         await n.page.goto(`${BASE}/crew?tab=standup`, { waitUntil: "load" });
-        await n.page.getByTestId("crew-tab-crew").waitFor();
+        await n.page.getByRole("tab", { name: /^Crew$/ }).waitFor();
         await settle(n.page);
         ck("a read key: no Standup tab, and its address opens the Crew tab",
-           (await n.page.getByTestId("crew-tab-standup").count()) === 0
-           && (await n.page.getByTestId("crew-tab-crew").getAttribute("aria-current")) === "page"
+           (await n.page.getByRole("tab", { name: "Standup" }).count()) === 0
+           && (await n.page.getByRole("tab", { name: /^Crew$/ }).getAttribute("aria-selected")) === "true"
            && (await n.page.getByTestId("morning-status").count()) === 0, await n.page.getByTestId("crew-tabs").innerText());
         ck("a read key: nothing of the standup is read", asked.length === 0, asked.join(", "));
         await n.ctx.close();

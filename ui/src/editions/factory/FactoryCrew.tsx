@@ -1,13 +1,13 @@
 import * as React from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
-import { Banner, Button, Collapse, LoadingBlocks, ProgressBar, Skeleton, StatusDot, toneOf } from "../../components/edition";
+import { Banner, Button, Collapse, LoadingBlocks, ProgressBar, Skeleton, StatusDot, Tabs, toneOf } from "../../components/edition";
 import { ApiError } from "../../api";
 import { cn } from "@/lib/utils";
 import { usePagePolling } from "../usePagePolling";
 import { useSample } from "../sample";
 import {
-  crewMember, crewToolOutput, decideRule, factoryCrew, factoryCrewOpened, factoryCrewRules, markEnded, readMemoryAgain,
+  crewMember, crewToolOutput, decideRule, endCrew, factoryCrew, factoryCrewOpened, factoryCrewRules, markEnded, readMemoryAgain,
   type ConvoItem, type CrewBuilders, type CrewLine, type CrewMember, type CrewOpened, type CrewPage, type CrewProposal,
   type CrewRules, type MemberDetail,
 } from "./FactoryCrew.api";
@@ -54,6 +54,8 @@ export interface CrewActions {
   opened: (id: string) => Promise<CrewOpened>;
   /** Marks a quiet member's session ended. */
   end: (station: string, crew: string) => Promise<unknown>;
+  /** Marks every station of a quiet crew ended. */
+  endCrew: (crew: string) => Promise<unknown>;
 }
 
 function SectionHead({ title, aside }: { title: string; aside?: React.ReactNode }) {
@@ -240,12 +242,16 @@ function writeFold(id: string, open: boolean) {
 
 /** One crew's line: whose it is, its name, the machine when the person has more than one crew, and when it
  *  was last active. It folds; opened, it reads its members and shows them. */
-function PersonCrew({ c, actions }: { c: CrewLine; actions: CrewActions }) {
+function PersonCrew({ c, actions, changed, linked }: { c: CrewLine; actions: CrewActions; changed: () => void; linked: boolean }) {
   const name = c.person.name ?? (c.mine ? "You" : "A crew with no person");
-  const [open, setOpen] = React.useState<boolean>(() => readFolds()[c.id] ?? (c.mine && !c.ended));
+  // a link to this crew (?crew=, Home's "Open in Crew") opens it, whatever was kept in this browser
+  const [open, setOpen] = React.useState<boolean>(() => linked || (readFolds()[c.id] ?? (c.mine && !c.ended)));
+  const here = React.useRef<HTMLElement>(null);
+  React.useEffect(() => { if (linked) here.current?.scrollIntoView?.({ block: "start" }); }, [linked]);
   const toggle = () => { setOpen(!open); writeFold(c.id, !open); };
   return (
-    <section className="min-w-0 border border-border bg-card" data-testid="crew-of-person" aria-label={`${name}'s crew`}>
+    <section ref={here} className="min-w-0 scroll-mt-4 border border-border bg-card" data-testid="crew-of-person"
+             aria-label={`${name}'s crew`} data-crew={c.id}>
       <h2 className="m-0">
         <button type="button" className="block w-full px-4 py-3 text-left" aria-expanded={open} onClick={toggle}
                 data-testid="crew-of-person-toggle">
@@ -264,7 +270,7 @@ function PersonCrew({ c, actions }: { c: CrewLine; actions: CrewActions }) {
           </span>
         </button>
       </h2>
-      {open && <OpenedCrew id={c.id} actions={actions} />}
+      {open && <OpenedCrew id={c.id} actions={actions} changed={changed} />}
     </section>
   );
 }
@@ -275,12 +281,12 @@ const buildersOn = (o: CrewOpened) => {
 };
 
 /** An opened crew: read on its own, and again every few seconds while it stays open. */
-function OpenedCrew({ id, actions }: { id: string; actions: CrewActions }) {
+function OpenedCrew({ id, actions, changed }: { id: string; actions: CrewActions; changed: () => void }) {
   const { data, error, reload } = usePagePolling<CrewOpened>(() => actions.opened(id), POLL_MS);
-  const endCrew = () => {
-    const names = data?.to_end ?? [];
-    return names.reduce<Promise<unknown>>((p, n) => p.then(() => actions.end(n, id)), Promise.resolve()).then(reload);
-  };
+  // the crew's line moves under the ended crews too, so the tab's list is read again with it
+  const endCrew = () => actions.endCrew(id).then(() => { reload(); changed(); });
+  // a member marked ended may have been the crew's last one running: the list is read again with it
+  const refresh = () => { reload(); changed(); };
   return (
     <div className="grid min-w-0 gap-5 border-t border-border bg-background px-4 py-4" data-testid="crew-of-person-body">
       {error && !data && (
@@ -295,12 +301,12 @@ function OpenedCrew({ id, actions }: { id: string; actions: CrewActions }) {
             <p className="m-0 text-sm text-muted-foreground" data-testid="crew-of-person-summary">{data.summary}, {buildersOn(data)}</p>
             {data.can_end && <EndButton label="Mark crew as ended" testid="crew-end" run={endCrew} />}
           </div>
-          {data.talk_to ? <Single title="Orchestrator" m={data.talk_to} actions={actions} reload={reload} /> : (
+          {data.talk_to ? <Single title="Orchestrator" m={data.talk_to} actions={actions} reload={refresh} /> : (
             <div className={cn(CARD, "px-4 py-3 text-muted-foreground")}>No orchestrator has reported for this crew.</div>
           )}
-          {data.reviewer && <Single title="Reviewer" m={data.reviewer} actions={actions} reload={reload} />}
-          {data.releaser && <Single title="Releaser" m={data.releaser} actions={actions} reload={reload} />}
-          <Builders groups={data.builders} actions={actions} reload={reload} />
+          {data.reviewer && <Single title="Reviewer" m={data.reviewer} actions={actions} reload={refresh} />}
+          {data.releaser && <Single title="Releaser" m={data.releaser} actions={actions} reload={refresh} />}
+          <Builders groups={data.builders} actions={actions} reload={refresh} />
         </>
       )}
     </div>
@@ -308,20 +314,22 @@ function OpenedCrew({ id, actions }: { id: string; actions: CrewActions }) {
 }
 
 /** The crew lines, the running ones first; the ones whose stations all ended behind a button. */
-function People({ crews, actions }: { crews: CrewLine[]; actions: CrewActions }) {
-  const [showEnded, setShowEnded] = React.useState(false);
+function People({ crews, actions, changed, openCrew }: {
+  crews: CrewLine[]; actions: CrewActions; changed: () => void; openCrew: string | null;
+}) {
   const live = crews.filter((c) => !c.ended);
   const ended = crews.filter((c) => c.ended);
+  const [showEnded, setShowEnded] = React.useState(() => ended.some((c) => c.id === openCrew));
   return (
     <div className="grid min-w-0 gap-3" data-testid="crew-people">
-      {live.map((c) => <PersonCrew key={c.id} c={c} actions={actions} />)}
+      {live.map((c) => <PersonCrew key={c.id} c={c} actions={actions} changed={changed} linked={c.id === openCrew} />)}
       {ended.length > 0 && (
         <button type="button" className={cn(FOLD_BTN, "justify-self-start")} aria-expanded={showEnded}
                 onClick={() => setShowEnded(!showEnded)} data-testid="crew-ended-toggle">
           {showEnded ? "Hide" : "Show"} {ended.length} ended {ended.length === 1 ? "crew" : "crews"}
         </button>
       )}
-      {showEnded && ended.map((c) => <PersonCrew key={c.id} c={c} actions={actions} />)}
+      {showEnded && ended.map((c) => <PersonCrew key={c.id} c={c} actions={actions} changed={changed} linked={c.id === openCrew} />)}
     </div>
   );
 }
@@ -440,34 +448,6 @@ export type CrewTab = "crew" | "autonomy" | "grants" | "rules" | "standup";
 /** The tabs that follow the person dropdown above them. */
 const BY_PERSON: CrewTab[] = ["crew", "autonomy", "grants"];
 
-/** The tabs, each its own address; the Rules tab's count from whichever read is there. The tabs that
- *  follow the person dropdown keep its choice. Standup, last, is an admin's (TR-1858). */
-function CrewTabs({ on, rules, person, standup }: { on: CrewTab; rules: number | undefined; person: string; standup: boolean }) {
-  const keep = person ? `person=${encodeURIComponent(person)}` : "";
-  const tabs = [
-    { key: "crew", label: "Crew", n: undefined, to: `/crew${keep ? `?${keep}` : ""}` },
-    { key: "autonomy", label: "Autonomy", n: undefined, to: `/crew?tab=autonomy${keep ? `&${keep}` : ""}` },
-    { key: "grants", label: "Grants", n: undefined, to: `/crew?tab=grants${keep ? `&${keep}` : ""}` },
-    { key: "rules", label: "Rules the crew proposes", n: rules, to: "/crew?tab=rules" },
-    { key: "standup", label: "Standup", n: undefined, to: "/crew?tab=standup" },
-  ] as const;
-  return (
-    // five tabs are wider than a phone: they scroll inside their row, never the page
-    <div className="min-w-0 overflow-x-auto">
-      <nav aria-label="Crew" className="flex w-max min-w-full gap-1 border-b border-border" data-testid="crew-tabs">
-        {tabs.filter((t) => standup || t.key !== "standup").map((t) => (
-          <Link key={t.key} to={t.to} aria-current={on === t.key ? "page" : undefined} data-testid={`crew-tab-${t.key}`}
-                className={cn("-mb-px flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 border-transparent px-3 py-2 text-[14px] text-foreground no-underline hover:bg-row-hover",
-                              on === t.key && "border-b-brand font-semibold")}>
-            {t.label}
-            {t.n !== undefined && t.n > 0 && <span className="font-mono text-xs font-normal text-muted-foreground" data-testid="crew-tab-count">{t.n}</span>}
-          </Link>
-        ))}
-      </nav>
-    </div>
-  );
-}
-
 function LoadFailed({ reload, what }: { reload: () => void; what: string }) {
   return (
     <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
@@ -489,7 +469,7 @@ export function CrewTabView({ data, error, reload, actions }: {
           <Collapse>{data.pacing && <Banner tone="warn" data-testid="crew-pacing">{data.pacing}</Banner>}</Collapse>
           <div className="flex flex-wrap items-start gap-8">
             <div className="grid min-w-0 flex-[2_1_560px] gap-7">
-              {data.crews.length > 0 ? <People crews={data.crews} actions={actions} />
+              {data.crews.length > 0 ? <People crews={data.crews} actions={actions} changed={reload} openCrew={data.open_crew ?? null} />
                 : data.mine || data.person === "all" ? <NotStarted />
                 : <div className={cn(CARD, "px-4 py-5 text-muted-foreground")} data-testid="crew-none-shown">No crew of theirs has reported yet.</div>}
             </div>
@@ -516,11 +496,14 @@ export function RulesTabView({ data, error, reload, actions }: {
   );
 }
 
-export function FactoryCrewView({ tab, person, rulesCount, picker, standup = false, children }: {
-  tab: CrewTab; person: string; rulesCount: number | undefined; picker?: React.ReactNode;
-  /** The Standup tab is shown: the viewer is an admin. */
-  standup?: boolean;
-  children: React.ReactNode;
+/** The page: its heading, the person dropdown (`picker`, over the tabs that follow it) and the tabs, each
+ *  its own address (?tab=autonomy, ?tab=grants, ?tab=rules, ?tab=standup), and each drawn only while it is open (the kit's tabs mount
+ *  the open one alone), so each reads its own data only then. The Rules tab's count comes from whichever
+ *  read is there. Standup, the last, is there only when `standup` is given: for an admin (TR-1858). */
+export function FactoryCrewView({ tab, onTab, rulesCount, picker, crew, autonomy, grants, rules, standup }: {
+  tab: CrewTab; onTab: (t: CrewTab) => void; rulesCount: number | undefined; picker?: React.ReactNode;
+  crew: React.ReactNode; autonomy: React.ReactNode; grants: React.ReactNode; rules: React.ReactNode;
+  standup?: React.ReactNode;
 }) {
   return (
     <div className="grid gap-6 md:gap-8" data-testid="factory-crew">
@@ -529,8 +512,16 @@ export function FactoryCrewView({ tab, person, rulesCount, picker, standup = fal
         <p className="m-0 max-w-[640px] text-[15px] text-muted-foreground">Who is working, what each is doing and the crew's autonomy.</p>
       </div>
       {BY_PERSON.includes(tab) && picker}
-      <CrewTabs on={tab} rules={rulesCount} person={person} standup={standup} />
-      {children}
+      <Tabs aria-label="Crew" value={tab}
+            onValueChange={(v) => onTab(v === "rules" || v === "autonomy" || v === "grants" || (v === "standup" && standup) ? v : "crew")}
+            data-testid="crew-tabs"
+            items={[
+              { value: "crew", label: "Crew", content: crew },
+              { value: "autonomy", label: "Autonomy", content: autonomy },
+              { value: "grants", label: "Grants", content: grants },
+              { value: "rules", label: rulesCount ? `Rules the crew proposes ${rulesCount}` : "Rules the crew proposes", content: rules },
+              ...(standup ? [{ value: "standup", label: "Standup", content: standup }] : []),
+            ]} />
     </div>
   );
 }
@@ -542,6 +533,7 @@ const LIVE_ACTIONS: CrewActions = {
   decide: decideRule,
   opened: factoryCrewOpened,
   end: markEnded,
+  endCrew,
 };
 const SAMPLE_ACTIONS: CrewActions = {
   detail: () => sampleDetail(),
@@ -550,13 +542,14 @@ const SAMPLE_ACTIONS: CrewActions = {
   decide: () => Promise.resolve(),
   opened: (id: string) => sampleOpened(id),
   end: () => Promise.resolve(),
+  endCrew: () => Promise.resolve(),
 };
 
-function CrewTabLoad({ sample, person, onCount, actions }: {
-  sample: string | null; person: string; onCount: (n: number) => void; actions: CrewActions;
+function CrewTabLoad({ sample, person, crew, onCount, actions }: {
+  sample: string | null; person: string; crew: string; onCount: (n: number) => void; actions: CrewActions;
 }) {
   const { data, error, reload } = usePagePolling<CrewPage>(
-    () => (sample ? sampleLoad(sample) : factoryCrew(person || undefined)), POLL_MS,
+    () => (sample ? sampleLoad(sample, crew) : factoryCrew(person || undefined, crew || undefined)), POLL_MS,
   );
   React.useEffect(() => { if (data) onCount(data.rules_open); }, [data, onCount]);
   return <CrewTabView data={data} error={error} reload={reload} actions={actions} />;
@@ -586,19 +579,30 @@ export default function FactoryCrew() {
   const tab: CrewTab = asked === "rules" || asked === "autonomy" || asked === "grants" ? asked
     : asked === "allowed" ? "grants" : asked === "standup" && (standup || waiting) ? "standup" : "crew";
   const person = params.get("person") ?? "";
+  // a link to one crew (Home's "Open in Crew": ?crew=<id>&member=<station>) opens it; choosing a person drops it
+  const crew = params.get("crew") ?? "";
   const [count, setCount] = React.useState<number>();
   // a new choice keeps the tab: the tabs below the dropdown all follow it
-  const onPerson = React.useCallback((p: string) => setParams((q) => { const n = new URLSearchParams(q); n.set("person", p); return n; }), [setParams]);
+  const onPerson = React.useCallback((p: string) => setParams((q) => {
+    const n = new URLSearchParams(q);
+    n.set("person", p);
+    for (const k of ["crew", "member"]) n.delete(k);
+    return n;
+  }), [setParams]);
+  const onTab = (t: CrewTab) => setParams((q) => {
+    const n = new URLSearchParams(q);
+    if (t === "crew") n.delete("tab"); else n.set("tab", t);
+    return n;
+  });
   const actions = sample ? SAMPLE_ACTIONS : LIVE_ACTIONS;
   return (
-    <FactoryCrewView tab={tab} person={person} rulesCount={count} standup={standup}
-                     picker={<CrewPersonPicker sample={sample} person={person} onPerson={onPerson} />}>
-      {tab === "standup" ? (waiting ? <LoadingBlocks data-testid="standup-loading" count={4} widths={["35%", "60%", "80%"]} />
-                                    : <StandupTabLoad sample={sample} />)
-        : tab === "rules" ? <RulesTabLoad sample={sample} onCount={setCount} actions={actions} />
-        : tab === "autonomy" ? <AutonomyTabLoad key={person} sample={sample} person={person} />
-        : tab === "grants" ? <GrantsTabLoad key={person} sample={sample} person={person} />
-        : <CrewTabLoad key={person} sample={sample} person={person} onCount={setCount} actions={actions} />}
-    </FactoryCrewView>
+    <FactoryCrewView tab={tab} onTab={onTab} rulesCount={count}
+      picker={<CrewPersonPicker sample={sample} person={person} crew={crew} onPerson={onPerson} />}
+      crew={<CrewTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} onCount={setCount} actions={actions} />}
+      autonomy={<AutonomyTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} />}
+      grants={<GrantsTabLoad key={person} sample={sample} person={person} />}
+      rules={<RulesTabLoad sample={sample} onCount={setCount} actions={actions} />}
+      standup={standup || waiting ? (waiting ? <LoadingBlocks data-testid="standup-loading" count={4} widths={["35%", "60%", "80%"]} />
+                                             : <StandupTabLoad sample={sample} />) : undefined} />
   );
 }

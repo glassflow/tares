@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { licenceWordsOn, slugFromHost, useCloud, useWorkspaceOverview } from "../../cloud";
 import LicencePanel from "../../components/LicencePanel";
@@ -215,12 +215,6 @@ function SettingsPage() {
     q.set("step", toIntegrations);
     navigate(`/integrations?${q}`, { replace: true });
   }, [toIntegrations, navigate, loc.search]);
-  // How it works is the Crew page's Autonomy tab now (TR-1859), What you allowed its Grants tab
-  // (TR-1860) and Morning status its Standup tab (TR-1858): their old addresses go there
-  const toCrew = movedToCrew(loc.search, loc.hash);
-  React.useEffect(() => {
-    if (toCrew) navigate(toCrew, { replace: true });
-  }, [toCrew, navigate]);
   const { data, error, reload } = usePagePolling<SettingsPage>(() => (sample ? sampleLoad(sample) : factorySettings()), POLL_MS);
 
   // What a cell has decides what the sidebar lists: Tares Cloud has General, a self-hosted cell has
@@ -295,10 +289,24 @@ export default function FactorySettings() {
   return <SettingsGate />;
 }
 
-// A key that can only read is refused by the cell, so the page does not ask.
+/** The Crew page's tab for an old address of an item that moved there (`to`, from movedToCrew: How it works
+ *  to Autonomy, TR-1859; What you allowed to Grants, TR-1860), with a sample kept. */
+function crewAddress(search: string, to: string): string {
+  const q = new URLSearchParams();
+  const sample = new URLSearchParams(search).get("sample");
+  if (sample) q.set("sample", sample);
+  new URLSearchParams(to.split("?")[1] ?? "").forEach((v, k) => q.set(k, v));
+  return `/crew?${q}`;
+}
+
+// A key that can only read is refused by the cell, so the page does not ask. How it works and What you allowed
+// moved to the Crew page (TR-1859, TR-1860): their old addresses go there first, for every key, the ones
+// Settings refuses too.
 function SettingsGate() {
   const refused = useSettingsRefused(isSample(useSample()));
   const { search, hash } = useLocation();
+  const moved = movedToCrew(search, hash);
+  if (moved) return <Navigate to={crewAddress(search, moved)} replace />;
   if (!refused) return <SettingsPage />;
   // The licence is the one thing a person with such a key may still look at.
   if (settingFrom(search, hash) === "licence") return <div className="grid gap-3"><SettingsBack /><LicencePanel /></div>;

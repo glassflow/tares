@@ -260,6 +260,10 @@ def content_checks(label: str, out: str, pg: bool):
     ck(f"{label}: no 1.x table is left",
        not [t for t in sa.inspect(e).get_table_names() if t in ("usecases", "catalog_sources", "skills",
                                                                 "session_moves", "session_store_copies")])
+    cols = {c["name"] for c in sa.inspect(e).get_columns("milestones")}
+    held = q(e, "SELECT count(*), count(target) FROM milestones")[0] if "target" in cols else None
+    ck(f"{label}: milestones has the target column, empty, since 1.x holds no date (TR-1868)",
+       held is not None and held[0] > 0 and held[1] == 0, (sorted(cols), held))
     e.dispose()
 
 
