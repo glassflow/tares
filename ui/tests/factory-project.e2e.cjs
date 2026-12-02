@@ -10,6 +10,9 @@
  * plan, the repos and Delete; no page offers the command for a builder's session (TR-1837). A button
  * that opens another page uses the address the cell sends. Close is on Settings and asks first; it closes
  * the project whatever its tickets say, and nothing on the page asks to close it (TR-1832).
+ * Its monthly budget (TR-1684) is set, changed and cleared on Settings; the Overview says this month's
+ * spend against it, with a warning from 80% and the error tone from 100%, as Home does with a link to
+ * the project; a wrong amount and the cell's refusal show under the field.
  * An old ticket or doc link, a project that is not a factory project and an address with no project
  * show today's project page. Every state shows only words from words.json and none scrolls
  * sideways at 390 px.
@@ -967,6 +970,156 @@ async function waitFor(url, tries = 100) {
       await T3("icon-remove").click();
       await q.waitForFunction(() => !document.querySelector("[data-testid=project-icon]"));
       await c390.close();
+    }
+
+    // the monthly budget (TR-1684): project-p has spent $82.00 this month, with one reply with no price
+    {
+      const { ctx: c, page: p } = await newPage(1440);
+      const id = ids["project-p"];
+      const T2 = (t) => p.getByTestId(t);
+      const now = new Date();
+      const month = `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][now.getUTCMonth()]} ${now.getUTCFullYear()}`;
+      const spent = (lead, of, used) => `${lead}: $82.00 spent of ${of} in ${month} (${used}% used), API-equivalent. `
+        + "1 reply has no price and is not counted.";
+      const NOT_AN_AMOUNT = "Enter a number of dollars above 0, like 250 or 99.50.";
+      const REFUSED = "a budget is a number of dollars above 0, or null to clear it";
+      const stored = async () => (await (await fetch(`${BASE}/api/factory/projects/${id}`)).json()).budget;
+      const sent = [];
+      p.on("request", (r) => { if (r.method() === "PUT" && new URL(r.url()).pathname === `/api/projects/${id}/budget`) sent.push(r.postDataJSON()); });
+      const field = T2("budget-input");
+      const set = async (value) => {
+        await open(p, id, "", "settings");
+        await field.fill(value);
+        await T2("budget-save").click();
+        await p.getByText("Budget saved.").first().waitFor();
+      };
+      const overview = async () => { await open(p, id); await settle(p); };
+      const home = async () => { await p.goto(`${BASE}/`, { waitUntil: "load" }); await T2("factory-home").waitFor(); await settle(p); };
+      const homeRow = () => p.locator(`[data-testid=home-budget][data-project="${id}"]`);
+      // the kit Banner says its tone in its classes only
+      const tone = (cls) => (cls.includes("bg-err-soft") ? "error" : cls.includes("bg-muted") ? "warn" : "note");
+      const banner = async (loc) => ((await loc.count()) === 1
+        ? [await loc.getAttribute("data-state"), await loc.getAttribute("role"), tone(await loc.getAttribute("class")), await txt(loc)]
+        : [`${await loc.count()} banners`]);
+      const eq = (label, got, want) => ck(label, JSON.stringify(got) === JSON.stringify(want), JSON.stringify(got));
+
+      await overview();
+      ck("budget: with none, the Overview says nothing of one", (await T2("project-budget").count()) === 0);
+      await home();
+      ck("budget: with none, Home warns of nothing", (await T2("home-budget").count()) === 0);
+      await open(p, id, "", "settings");
+      ck("budget: Settings has an empty field, labelled API-equivalent, and nothing to remove",
+         (await field.inputValue()) === "" && (await T2("budget-remove").count()) === 0
+         && (await txt(T2("settings-budget"))).includes("Monthly budget in US dollars (API-equivalent)")
+         && (await txt(T2("settings-budget"))).includes("Nothing stops at 100%."), await txt(T2("settings-budget")));
+      for (const wrong of ["", "abc", "0", "-5", "1,2", "10.999"]) {
+        await field.fill("1");
+        await field.fill(wrong);
+        await T2("budget-save").click();
+        ck(`budget: "${wrong}" is refused under the field`, (await txt(T2("settings-budget"))).includes(NOT_AN_AMOUNT)
+           && (await field.getAttribute("aria-invalid")) === "true", await txt(T2("settings-budget")));
+      }
+      eq("budget: none of those was sent, and no budget is set", [sent, await stored()], [[], null]);
+      await field.fill("200");
+      ck("budget: typing takes the error away", !(await txt(T2("settings-budget"))).includes(NOT_AN_AMOUNT));
+      await T2("budget-save").click();
+      await p.getByText("Budget saved.").first().waitFor();
+      await T2("budget-remove").waitFor();
+      eq("budget: saving sends the number and shows it", [sent, (await stored())?.budget_usd, await field.inputValue()],
+         [[{ budget_usd: 200 }], 200, "200.00"]);
+      await checkWords(p, ck, "budget settings @1440");
+      await shot(p, "budget-settings-1440.png");
+
+      await overview();
+      const under = (await T2("project-budget").count()) ? await txt(T2("project-budget")) : "(not there)";
+      ck("budget under 80%: a plain line with the spend and when it was read, and no banner",
+         under.startsWith(`${spent("Budget", "$200.00", 41)} Spend as of `) && /Spend as of \d{4}-\d{2}-\d{2} \d{2}:\d{2}Z$/.test(under)
+         && (await T2("project-budget").getAttribute("data-state")) === "ok" && (await T2("project-budget-banner").count()) === 0, under);
+      await home();
+      ck("budget under 80%: Home warns of nothing", (await T2("home-budget").count()) === 0);
+
+      await set("102.60");
+      await overview();
+      ck("budget at 79.9%: still no warning", (await T2("project-budget").getAttribute("data-state")) === "ok"
+         && (await T2("project-budget-banner").count()) === 0 && (await txt(T2("project-budget"))).includes("(79% used)"),
+         await txt(T2("project-budget")));
+
+      await set("$102.50");
+      await overview();
+      eq("budget at 80%: the Overview warns", await banner(T2("project-budget-banner")),
+         ["warning", "status", "warn", spent("Budget warning", "$102.50", 80)]);
+      await shot(p, "budget-warning-1440.png");
+      await home();
+      eq("budget at 80%: Home warns, naming the project", await banner(homeRow()),
+         ["warning", "status", "warn", spent("Budget warning on project-p", "$102.50", 80)]);
+      await checkWords(p, ck, "budget warning on Home @1440");
+      await shot(p, "budget-home-warning-1440.png");
+      await homeRow().getByTestId("home-budget-project").click();
+      await T2("factory-project").waitFor();
+      ck("budget: Home's banner links to the project", new URL(p.url()).pathname === `/projects/${id}`, p.url());
+
+      await set("50");
+      await overview();
+      eq("budget over: the Overview shows the error tone", await banner(T2("project-budget-banner")),
+         ["over", "alert", "error", spent("Budget reached", "$50.00", 164)]);
+      await checkWords(p, ck, "budget over on the Overview @1440");
+      await shot(p, "budget-over-1440.png");
+      await home();
+      eq("budget over: Home shows the error tone", await banner(homeRow()),
+         ["over", "alert", "error", spent("Budget reached on project-p", "$50.00", 164)]);
+      await p.setViewportSize({ width: 390, height: 844 });
+      await settle(p);
+      ck("budget @390: Home does not scroll sideways", (await overflow(p)) <= 0 && (await homeRow().count()) === 1, String(await overflow(p)));
+      await shot(p, "budget-home-over-390.png");
+      await overview();
+      ck("budget @390: the Overview does not scroll sideways", (await overflow(p)) <= 0 && (await T2("project-budget-banner").count()) === 1,
+         String(await overflow(p)));
+      await open(p, id, "", "settings");
+      await settle(p);
+      ck("budget @390: Settings does not scroll sideways", (await overflow(p)) <= 0, String(await overflow(p)));
+      await shot(p, "budget-settings-390.png");
+      await p.setViewportSize({ width: 1440, height: 900 });
+
+      await p.route(`**/api/projects/${id}/budget`, (r) => r.fulfill({ status: 400, contentType: "application/json",
+        body: JSON.stringify({ detail: REFUSED }) }));
+      await field.fill("60");
+      await T2("budget-save").click();
+      await T2("settings-budget").getByText(REFUSED).waitFor({ timeout: 5000 }).catch(() => {});
+      ck("budget: the cell's refusal shows under the field, and what was typed stays",
+         (await txt(T2("settings-budget"))).includes(REFUSED) && (await field.inputValue()) === "60"
+         && (await field.getAttribute("aria-invalid")) === "true" && (await stored())?.budget_usd === 50,
+         await txt(T2("settings-budget")));
+      await p.unroute(`**/api/projects/${id}/budget`);
+
+      await open(p, id, "", "settings");
+      sent.length = 0;
+      await T2("budget-remove").click();
+      await p.getByText("Budget removed.").first().waitFor();
+      await T2("budget-remove").waitFor({ state: "detached" });
+      eq("budget: Remove sends null and empties the field", [sent, await stored(), await field.inputValue()],
+         [[{ budget_usd: null }], null, ""]);
+      await overview();
+      ck("budget removed: the Overview says nothing of one", (await T2("project-budget").count()) === 0);
+      await home();
+      ck("budget removed: Home warns of nothing", (await T2("home-budget").count()) === 0);
+
+      // a person who may not change it (the cell says so) reads it, with no field
+      await p.route(`**/api/factory/projects/${id}`, async (r) => {
+        const res = await r.fetch();
+        await r.fulfill({ response: res, json: { ...(await res.json()), can_edit_budget: false } });
+      });
+      const readOnly = async () => {
+        await open(p, id, "", "settings");
+        return [await T2("budget-form").count(), await txt(T2("budget-now")), await txt(T2("budget-who"))];
+      };
+      const WHO = "The project's lead or an admin can change it.";
+      eq("budget, may not change: none set, with no field", await readOnly(), [0, "No budget set.", WHO]);
+      ck("the budget is set on the cell for the check",
+         (await p.request.put(`${BASE}/api/projects/${id}/budget`, { data: { budget_usd: 1200 } })).ok());
+      eq("budget, may not change: the amount, with no field", await readOnly(), [0, "Budget: $1,200.00 a month.", WHO]);
+      ck("the budget is cleared again",
+         (await p.request.put(`${BASE}/api/projects/${id}/budget`, { data: { budget_usd: null } })).ok());
+      await c.close();
     }
 
     // delete: the last section; the dialog asks for the name, then the project is gone

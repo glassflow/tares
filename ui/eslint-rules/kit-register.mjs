@@ -46,11 +46,11 @@ export const KIT_REGISTER = {
   'src/components/edition/ProgressBar.tsx': RUNTIME,
   'src/components/edition/Skeleton.tsx': RUNTIME,
   'src/ee/home/Sender.tsx': RUNTIME,
-  'src/ee/home/Side.tsx': RUNTIME,
 
   'src/editions/Shell.tsx': NO_PRIMITIVE,
   'src/editions/StartChecklist.tsx': NO_PRIMITIVE,
   'src/editions/factory/BrainAsk.tsx': NO_PRIMITIVE,
+  'src/editions/factory/CrewAutonomy.tsx': `${NO_PRIMITIVE}; ${NATIVE}` + ' (moved from FactorySettings.tsx with Settings, How it works, TR-1859: the Who merges radio pair and the builders stepper)',
   'src/editions/factory/CrewConversation.tsx': `${NO_PRIMITIVE}; ${RUNTIME} (plan progress, line-number gutter)`,
   'src/editions/factory/FactoryCrew.tsx': NO_PRIMITIVE,
   'src/editions/factory/FactoryDocs.tsx': `${NO_PRIMITIVE}; ${NATIVE}`,

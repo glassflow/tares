@@ -84,6 +84,65 @@ check("a different change after it is", regrant.regranted(paths, Client(B), "s")
 paths = crew({"s": {}})
 check("a station started before grants were tracked is never regranted", not regrant.regranted(paths, Client(A + B), "s"))
 
+# an engine before TR-1860 kept the old grants documents' text: the same grants under a heading and an introduction
+OLD = ("# Grants\n\nWhat the person allows a tares-factory crew to do in every project, in their own words with the day "
+       "they said it. Only the person's words become a grant.\n\n" + A + "\n@project # Grants for shop\n@project \n"
+       "@project What the person allows the crew in this project, on top of the grants for every project.\n@project \n"
+       "@project " + B + "@project \n")
+NEW = A + "\n@project " + B + "@project \n"
+paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop", "sessionId": "abc"}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_bytes(OLD.encode())   # LF, as launch writes it
+check("the same grants without the old heading and introduction are no change",
+      not regrant.regranted(paths, Client(NEW), "s"))
+check("... and reading it writes nothing (crew status reads it too)",
+      state.stations_get("s", "grants", paths=paths) == str(grants_sum(OLD))
+      and paths.station_file("s", "grants").read_bytes() == OLD.encode())
+check("the watch's regrant step does not restart it", not regrant.regrant_due(paths, Client(NEW), "s"))
+check("... and keeps the new fingerprint, so the next round has nothing to compare",
+      state.stations_get("s", "grants", paths=paths) == str(grants_sum(NEW)))
+check("... and the new text, which the guard hook reads",
+      paths.station_file("s", "grants").read_bytes() == NEW.encode())
+check("... under the station's lock, let go after", not paths.lock_dir("s").exists())
+check("... and the next round is no change either", not regrant.regranted(paths, Client(NEW), "s"))
+paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop", "sessionId": "abc"}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_bytes(OLD.encode())
+paths.lock_dir("s").mkdir(parents=True)
+(paths.lock_dir("s") / "pid").write_text(f"{os.getpid()}\n", encoding="utf-8")   # held by a live command
+check("a station another command holds is left for the next round",
+      not regrant.regrant_due(paths, Client(NEW), "s")
+      and state.stations_get("s", "grants", paths=paths) == str(grants_sum(OLD)))
+(paths.lock_dir("s") / "pid").unlink()
+paths.lock_dir("s").rmdir()
+NOTED = '- "may label pull requests" (2026-02-03) (added by Ann)\n- "deploy to staging" (2026-01-05) (added by Ann)\n'
+paths = crew({"s": {"grants": str(grants_sum(NOTED))}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_bytes(NOTED.encode())
+check("a grant kept with an old (added by X) note reads as the same grant",
+      not regrant.regranted(paths, Client(A + '- "deploy to staging" (2026-01-05)\n'), "s"))
+check("... and one whose words changed is a change",
+      regrant.regranted(paths, Client(A + '- "deploy to production" (2026-01-05)\n'), "s"))
+paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop"}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_bytes(OLD.encode())   # LF, as launch writes it
+check("a grant gone with the heading is a change", regrant.regranted(paths, Client(A), "s"))
+check("... and the fingerprint it started with is kept", state.stations_get("s", "grants", paths=paths) == str(grants_sum(OLD)))
+check("a grant more is a change", regrant.regranted(paths, Client(NEW + '- "may read in shop" (2026-02-05)\n'), "s"))
+paths = crew({"s": {"grants": str(grants_sum(OLD))}})
+check("without the kept text a different fingerprint is a change", regrant.regranted(paths, Client(NEW), "s"))
+paths = crew({"s": {"grants": str(grants_sum(OLD)), "project": "shop"}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_bytes(OLD.replace("\n", "\r\n").encode())   # a file someone edited on Windows
+check("a kept text with CRLF line ends reads the same: the same grants are no change",
+      not regrant.regranted(paths, Client(NEW), "s"))
+KEPT = "Bash(git status:*)\n"
+paths = crew({"s": {"grants": str(grants_sum(KEPT))}})
+(paths.home / "stations").mkdir(exist_ok=True)
+paths.station_file("s", "grants").write_bytes(KEPT.encode())
+check("a line of any other shape added is a change, not a preamble",
+      regrant.regranted(paths, Client(KEPT + "Bash(ls:*)\n"), "s"))
+
 # when a restart is due
 paths = crew({"s": {"grants": was, "sessionId": "abc"}})
 check("a station with a session and new grants is due", regrant.regrant_due(paths, Client(A + B), "s"))

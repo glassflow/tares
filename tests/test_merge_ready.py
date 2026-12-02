@@ -365,6 +365,27 @@ async def main():
             ck(f"{label}: " + ("ready" if ready else "not ready, says why"),
                a["ready"] is ready and (ready or any(word in r for r in a["reasons"]))
                and a["ci"]["state"] == c.state, a)
+        # TR-1862: a CI source that could not read part of CI says so, and the reason is not "not finished"
+        refused = ("GitHub refused to read the check runs (HTTP 403: Resource not accessible by personal "
+                   "access token); the cell's GitHub credential needs the Checks: read permission")
+        reset()
+        CI["answer"] = CIState(state="pending", head=HEAD, unread=refused)
+        a = await ask()
+        ck("a CI read that was refused: not ready, the reason names the read, the status and the permission",
+           a["ready"] is False and a["reasons"] == [f"CI could not be read in full on aaaaaaa: {refused}"]
+           and not any("not finished" in r for r in a["reasons"]), a["reasons"])
+        ck("...and the CI part's summary carries the same words", a["ci"]["state"] == "pending"
+           and a["ci"]["summary"] == refused, a["ci"])
+        reset()
+        CI["answer"] = CIState(state="pending", head=HEAD, summary="pytest -q has not run", unread=refused)
+        a = await ask()
+        ck("...a summary of its own is kept, and the reason still says what was not read",
+           a["ci"]["summary"] == "pytest -q has not run" and "could not be read in full" in a["reasons"][0], a)
+        reset()
+        CI["answer"] = CIState(state="failure", head=HEAD, failing=["ruff"], unread=refused)
+        a = await ask()
+        ck("...a failure that was read is still said as a failure", a["reasons"] == ["CI is failing on aaaaaaa: ruff"],
+           a["reasons"])
         reset()
         CI["answer"] = CIState(state="failure", head=HEAD, failing=["ruff"])
         a = await ask()

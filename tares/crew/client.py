@@ -134,6 +134,12 @@ def grants_sum(text) -> int:
     return cksum(text if isinstance(text, bytes) else text.encode("utf-8"))
 
 
+def grant_line(g: dict) -> str:
+    """One grant row as a line of the station's grants text: `- "words" (day)`, the shape the old grants
+    documents kept and the guard hook reads (claude-plugin/hooks/guard.py)."""
+    return f'- "{_tostring(g.get("words"))}" ({str(g.get("given_at") or "")[:10]})'
+
+
 def settings_defaults() -> dict:
     """The crew settings Tares has not been given yet, in bash's order."""
     return {"autonomy": "L4-ship", "releaser": False, "release_profile": "kind",
@@ -141,9 +147,10 @@ def settings_defaults() -> dict:
             "kit": {"frozen": None}, "idle_wake": True, "pace": False, "claude_update": True}
 
 
-def settings_missing(raw: dict) -> list:
+def settings_missing(raw: dict, codex: bool = False) -> list:
     """The setting keys still to ask: unset, or an autonomy that is neither L3-review nor L4-ship. The
-    release ones only matter with a releaser; the prod pattern comes with the release profile, unasked."""
+    release ones only matter with a releaser; the prod pattern comes with the release profile, unasked.
+    A crew on Codex (`codex`) is not asked for the challenger, which no Codex station runs (TR-1853)."""
     out = []
     for k in SETTING_KEYS.split():
         v = raw.get(k)
@@ -151,7 +158,7 @@ def settings_missing(raw: dict) -> list:
             continue
         if k in ("release_profile", "prod_pattern") and raw.get("releaser") is not True:
             continue
-        if k == "prod_pattern":
+        if k == "prod_pattern" or (k == "challenger" and codex):
             continue
         out.append(k)
     return out
@@ -575,9 +582,11 @@ class TaresClient:
         return ["orchestrator", "reviewer"] + (["releaser"] if self.releaser_on() else [])
 
     def grants_read(self, project: str = "") -> str:
-        """Markdown of the grants for all projects, then the project's lines each led by `@project `, as
-        bash prints them (every line ends with a newline). Raises TaresHTTPError when Tares can't give
-        them. A project Tares doesn't know answers 404; the grants for all projects still apply."""
+        """The station's grants as text: the team grants in effect, one `- "words" (day)` line each, then the
+        project's, each led by `@project `, as bash printed the old grants documents (every line ends with a
+        newline). Built from the `grants` rows of GET /api/grants (TR-1860): only the team and project
+        grants in effect; a personal one or one that waits is left out. Raises TaresHTTPError when Tares
+        can't give them. A project Tares doesn't know answers 404; the grants for all projects still apply."""
         q = f"?project={uri(project)}" if project else ""
         try:
             g = self.tares_http("GET", f"/api/grants{q}")
@@ -592,12 +601,13 @@ class TaresClient:
         except ValueError:
             raise TaresHTTPError("jq: error: the grants are not JSON") from None
 
-        def field(k):
-            v = doc.get(k)
-            return "" if v is None or v is False else state.jq_raw(v)
-        out = field("all") + "\n"
+        rows = doc.get("grants")
+        rows = [g for g in rows if isinstance(g, dict) and g.get("in_effect") is True] if isinstance(rows, list) else []
+        team = "".join(grant_line(g) + "\n" for g in rows if g.get("kind") == "team")
+        own = "".join(grant_line(g) + "\n" for g in rows if g.get("kind") == "project")
+        out = team + "\n"
         if project:
-            out += "".join(f"@project {line}\n" for line in (field("project") + "\n").split("\n")[:-1])
+            out += "".join(f"@project {line}\n" for line in (own + "\n").split("\n")[:-1])
         return out
 
     def grants_md(self, project: str = "") -> str:

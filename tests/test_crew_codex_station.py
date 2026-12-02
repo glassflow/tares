@@ -1794,6 +1794,28 @@ ck("unknown is a call of that turn that was let through and has no item saying i
    [r["call"] for r in cs.unknown_of("t1", turn_items, rec)] == ["c2", "c3"]
    and cs.unknown_of("t1", turn_items, rec)[0] == {"call": "c2", "turn": "t1", "tool": "Bash", "command": "git push", "cwd": "/w", "at": None}
    and [r["call"] for r in cs.unknown_of("t1", None, rec)] == ["c1", "c2", "c3", "c4"] and cs.unknown_of("", None, rec) == [])
+# TR-1893: a command Codex's own reviewer refused never ran, though the guard had let it through and no item says
+# it ended: at a restart it is not noted as one whose outcome is unknown (in the pre-merge run such a refusal
+# became an unknown, and the outcome command that should settle it was refused too, again and again)
+tares, paths, said, mk = crew()
+rdir = cs.cx.station_home(paths, S) / "sessions" / "2026" / "12" / "01"
+rdir.mkdir(parents=True, exist_ok=True)
+(rdir / "rollout-2026-12-01T14-48-50-rv.jsonl").write_text("".join(json.dumps(x) + "\n" for x in [
+    {"type": "session_meta", "payload": {"id": "rv", "timestamp": "2026-12-01T13:48:50Z", "parent_thread_id": "main"}},
+    {"timestamp": "2026-12-01T13:48:50Z", "type": "event_msg",
+     "payload": {"type": "task_started", "turn_attribution": {"turn_trigger": "guardian_review"}}},
+    {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+        {"type": "input_text", "text": "Planned action JSON:\n"},
+        {"type": "input_text", "text": json.dumps({"command": ["/bin/zsh", "-lc", cg.CLOSE_STDIN + 'tares factory report log "up"']})}]}},
+    {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [
+        {"type": "output_text", "text": json.dumps({"outcome": "deny", "risk_level": "medium", "rationale": "not in its rules"})}]}}]))
+cut = [{"call": "exec-r", "turn": "t1", "tool": "Bash", "command": 'tares factory report log "up"', "cwd": "/w", "at": 1796132924.3},
+       {"call": "exec-k", "turn": "t1", "tool": "Bash", "command": "git push", "cwd": "/w", "at": 1796132930.0}]
+before = len(events(paths, "outcome-unknown"))
+new_ = cs.note_unknown(paths, S, cut)
+ck("a call Codex's reviewer refused is not noted as unknown at a restart; one it never judged still is (TR-1893)",
+   [r["call"] for r in new_] == ["exec-k"] and [r["call"] for r in cs.unknown(paths, S)] == ["exec-k"]
+   and len(events(paths, "outcome-unknown")) == before + 1, (new_, cs.unknown(paths, S)))
 tares, paths, said, mk = crew()
 paths.stations_dir.mkdir(parents=True, exist_ok=True)
 (paths.stations_dir / f"{S}.{cg.UNKNOWN}").write_text(json.dumps([{"call": "c2", "command": "git push  origin HEAD"}]))

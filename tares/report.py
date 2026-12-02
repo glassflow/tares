@@ -55,9 +55,11 @@ from typing import Callable
 
 from sqlalchemy import delete, select
 
+from . import budget as budget_mod
 from . import factory as factory_mod
 from . import merge_ledger
 from . import report_cost
+from . import report_health
 from .claude_usage_store import TICKET_ROLES
 from .envelope import now_utc
 from .session_store.tables import report_weeks
@@ -368,12 +370,13 @@ def _live(store) -> set[str]:
 
 
 def _read(store) -> dict:
-    """The records a pass works from that both the weekly rows and "stuck now" need."""
+    """The records a pass works from that more than one of its figures needs: those of the
+    projects that exist, and of a ticket and a desk item only the columns a figure uses."""
     projects = store.list_projects()
     ids = sorted(p["id"] for p in projects)
-    return {"projects": projects, "desk": store.list_desk(None),
-            "tickets": store.tickets_by_project(ids), "changes": store.all_stage_changes(),
-            "handovers": store.handovers_by_project(ids)}
+    return {"projects": projects, "desk": store.report_desk(ids),
+            "tickets": store.report_tickets(ids), "changes": store.all_stage_changes(ids),
+            "reviews": store.all_reviews(ids), "handovers": store.handovers_by_project(ids)}
 
 
 def _compute(store, week: date | None = None,
@@ -388,7 +391,7 @@ def _compute(store, week: date | None = None,
     _add_stages(cells, read["changes"], waits, live)
     _add_waited(cells, waits)
     _add_desk(cells, items, live)
-    _add_reviews(cells, store.all_reviews(), store.all_review_findings(), live,
+    _add_reviews(cells, read["reviews"], store.all_review_findings(sorted(live)), live,
                  _pr_repos(read["tickets"]))
     _add_milestones(cells, store, live)
     since = until = None
@@ -433,8 +436,7 @@ def _stuck(read: dict, at: datetime) -> dict:
     live = {p["id"]: p for p in read["projects"]}
     clean = {pid: cleaner(read["handovers"].get(pid)) for pid in live}
     resting = {pid for pid, p in live.items()
-               if p["status"] in ("done", "later")
-               or (read["handovers"].get(pid) or {}).get("finished")}
+               if report_health.rests(p, read["handovers"].get(pid))}
     questions: dict[str, list[dict]] = defaultdict(list)
     unfiled = []
     for d in read["desk"]:
@@ -506,10 +508,14 @@ def _recurring(store, read: dict, at: datetime) -> dict:
     (project id, ticket label) pairs it was found on, so a read can count its own projects."""
     tickets = {(pid, t["id"]): t for pid, rows in read["tickets"].items() for t in rows}
     since = at - timedelta(days=factory_mod.RECUR_DAYS)
+    repo_of = {t["id"]: (t["pr"] or {}).get("repo") for t in tickets.values()}
+    by_repo: dict = defaultdict(list)       # repo -> the findings on its tickets, oldest first
+    for finding in store.findings_since([p["id"] for p in read["projects"]], since):
+        if repo_of.get(finding["ticket"]):
+            by_repo[repo_of[finding["ticket"]]].append(finding)
     out = []
-    for repo in sorted({(t["pr"] or {}).get("repo") or "" for t in tickets.values()} - {""}):
-        found = factory_mod.recurring_refs(store.repo_findings(repo, since),
-                                           lambda *key: tickets.get(key))
+    for repo in sorted(by_repo):
+        found = factory_mod.recurring_refs(by_repo[repo], lambda *key: tickets.get(key))
         out += [{"repo": repo, "kind": kind, "refs": sorted(k["refs"])}
                 for kind, k in found.items() if len(k["refs"]) >= factory_mod.RECUR_MIN]
     return {"at": _stamp(at), "rows": out}
@@ -553,7 +559,7 @@ def _costs(store, read: dict, weekly: dict[tuple[str, date], dict], at: datetime
     clean = {pid: cleaner(read["handovers"].get(pid)) for pid in live}
     tickets = {t["id"]: (pid, t) for pid, rows in read["tickets"].items() for t in rows}
     changes = [{**c, "at": _utc(c["at"])} for c in read["changes"]]
-    holders = [{**h, "at": _utc(h["at"])} for h in store.all_holder_changes()]
+    holders = [{**h, "at": _utc(h["at"])} for h in store.all_holder_changes(sorted(live))]
     replies, builders = store.ticket_replies()
     ties = report_cost.Ties(
         {ticket: pid for ticket, (pid, _) in tickets.items()},
@@ -586,7 +592,7 @@ def _costs(store, read: dict, weekly: dict[tuple[str, date], dict], at: datetime
     for c in changes:
         first.setdefault((c["ticket"], c["value"]), c["at"])
     rounds = {ticket: len(counted_rounds(list(rows)))
-              for ticket, rows in groupby(store.all_reviews(), key=lambda r: r["ticket"])}
+              for ticket, rows in groupby(read["reviews"], key=lambda r: r["ticket"])}
 
     def hours(start: datetime | None, end: datetime) -> float | None:
         return _hours(end - start) if start and start < end else None
@@ -604,8 +610,7 @@ def _costs(store, read: dict, weekly: dict[tuple[str, date], dict], at: datetime
                            "unpriced": len(no_price.get(ticket, ())),
                            "rounds": rounds.get(ticket, 0),
                            "hours": hours(first.get((ticket, "doing")), done)})
-    milestones = {m["id"]: m for rows in store.milestones_by_project(sorted(live)).values()
-                  for m in rows}
+    milestones = {m["id"]: m for rows in read["milestones"].values() for m in rows}
     accepted = []
     for mid, acceptance in store.milestone_acceptances(list(milestones)).items():
         if not acceptance["at"]:
@@ -712,17 +717,20 @@ def _write(store, rows: dict[tuple[str, date], dict], only: tuple[str, date] | N
 
 def rebuild_all(store) -> dict:
     """Work out every week of every project again, what is stuck now, the findings that recur,
-    the ticket costs and each ticket's repository. Returns {rows, changed, removed} of the weekly
-    rows."""
+    the ticket costs, each ticket's repository and each project's health line. Returns {rows,
+    changed, removed} of the weekly rows."""
     with _PASS:
         at = now_utc()
         read = _read(store)
+        # the ticket costs and the health lines both go by the milestones: read once for the two
+        read["milestones"] = store.milestones_by_project(sorted(p["id"] for p in read["projects"]))
         rows = _compute(store, read=read)
         out = _write(store, rows)
         for key, value in ((STUCK_SETTING, _stuck(read, at)),
                            (RECURRING_SETTING, _recurring(store, read, at)),
                            (COST_SETTING, _costs(store, read, rows, at)),
-                           (TICKET_REPOS_SETTING, _ticket_repos(read["tickets"]))):
+                           (TICKET_REPOS_SETTING, _ticket_repos(read["tickets"])),
+                           (report_health.SETTING, report_health.snapshot(read, rows, at))):
             store.set_setting(key, json.dumps(value, sort_keys=True, separators=(",", ":")))
         return out
 
@@ -1010,11 +1018,12 @@ def merges(store, visible: dict[str, dict], ids: list[str], weeks: list[date]) -
     until = datetime.combine(weeks[-1] + timedelta(days=7), time(), timezone.utc)
     handovers = store.handovers_by_project(ids)
     records = merge_ledger.merged_between(store, ids, since, until)
-    queued = [q for q in store.merge_queue_merged(ids) if since <= _utc(q["updated_at"]) < until]
+    queued = store.merge_queue_merged(ids, since, until)
     known = merge_ledger.recorded(store, [q["id"] for q in queued])
     merged_in = sorted({r["project"] for r in records} | {q["project_uid"] for q in queued})
-    tickets = {t["id"]: t for its in store.tickets_by_project(merged_in).values() for t in its} \
-        if merged_in else {}
+    # only the tickets of the merges shown or exported, never a whole project's
+    shown = {r["ticket"] for r in records} | {q["ticket"] for q in queued if q["id"] not in known}
+    tickets = store.merge_tickets(merged_in, sorted(shown - {None}))
     approvers = store.merge_approvers(sorted({r["approver_id"] for r in records
                                               if r["approver_id"]}))
 
@@ -1132,10 +1141,14 @@ def architecture(store, visible: dict[str, dict], ids: list[str], weeks: list[da
 # of as many weeks just before the range, in the same scope: f(rows, weeks, before). A builder
 # reads nothing else; page() itself adds what is not a week's figure: the last pass's "stuck now"
 # to the time section, its recurring findings to the review section and its ticket costs to the
-# cost section. Two sections have no builder here, because page() builds them whole: `merges` has
-# no weekly figure, and `architecture` also reads the decisions and weeks before the range.
+# cost section. Four sections have no builder here, because page() builds them whole: `health` is
+# the last pass's line per project, whatever the range (report_health), `budget` goes by calendar
+# month, `merges` has no weekly figure, and `architecture` also reads the decisions and weeks before
+# the range.
 COMPARED = {"delivered", "review"}
 SECTIONS: dict[str, Callable[..., dict] | None] = {
+    "health": None,
+
     "delivered": delivered,
 
     "time": time_spent,
@@ -1143,6 +1156,8 @@ SECTIONS: dict[str, Callable[..., dict] | None] = {
     "review": review,
 
     "cost": spend,
+
+    "budget": None,
 
     "merges": None,
 
@@ -1193,13 +1208,17 @@ def range_weeks(from_: str | None, to: str | None, today: date) -> list[date]:
 def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
          scope: str = "factory", from_: str | None = None, to: str | None = None,
          today: date | None = None, asks_me: Callable[[dict], bool] | None = None,
-         accepted_rules: Callable[[], set[tuple]] = set) -> dict:
+         accepted_rules: Callable[[], set[tuple]] = set,
+         paragraph: Callable[..., dict] | None = None) -> dict:
     """What GET /api/factory/report answers. `projects` are the ones the caller can read, and no
     other is ever named or counted. `mine` gives the ids that are the caller's own (None: nothing
     narrows them) and is asked for the "mine" scope only. `owners` (factory_owners.Owners) says
     who is here to lead a team. `asks_me` says whether the caller reads a desk question that
     belongs to no project (None: none). `accepted_rules` gives the (repo, kind) of each accepted
-    rule the caller sees (none by default), which marks the recurring findings.
+    rule the caller sees (none by default), which marks the recurring findings. `paragraph`
+    answers `sections["paragraph"]` for the newest week of the range that is over, from (scope,
+    ids, rest, rows, week, stuck over projects only) (report_week.subject); null with no such
+    week or nothing in the scope, and no such section without it.
 
     A team is the projects one person leads, named by that person's id; a cell of one person has
     none. The "" rows (cost no project claims) belong to the whole factory only."""
@@ -1251,8 +1270,17 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
         {**p, "name": visible[p["project"]]["name"] if p["project"] else "No project"}
         for p in sections["cost"]["projects"]]
     sections["cost"]["by_ticket"] = _costs_now(store, visible, ids, weeks, rest)
+    sections["health"] = report_health.shown(store, factory_projects, ids)
+    # by calendar month: the months of the asked dates (of the weeks, when none is asked)
+    sections["budget"] = budget_mod.report_section(
+        store, visible, ids, _day(from_) if from_ else weeks[0],
+        min(_day(to), today) if to else today)
     sections["merges"] = merges(store, visible, ids, weeks)
     sections["architecture"] = architecture(store, visible, ids, weeks, read, finished)
+    if paragraph:
+        sections["paragraph"] = paragraph(
+            scope, ids, rest, read, finished, _stuck_now(store, visible, ids, None)
+        ) if finished >= weeks[0] and (ids or rest) else None
     return {
         "range": {"from": weeks[0].isoformat(),
                   "to": (weeks[-1] + timedelta(days=6)).isoformat(),
@@ -1285,9 +1313,11 @@ async def run(store, stop: asyncio.Event, every: float = EVERY, first: float = F
         except asyncio.TimeoutError:
             pass
         delay = every
-        try:
-            await asyncio.to_thread(refresh, store)
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:
-            print(f"taresd: report pass failed ({type(e).__name__}: {e})", flush=True)
+        # the budgets go with the report's pass, each failing on its own (budget.py, TR-1684)
+        for name, step in (("report", refresh), ("budget", budget_mod.run_pass)):
+            try:
+                await asyncio.to_thread(step, store)
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                print(f"taresd: {name} pass failed ({type(e).__name__}: {e})", flush=True)

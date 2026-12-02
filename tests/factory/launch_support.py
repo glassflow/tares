@@ -43,8 +43,9 @@ ROOT = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 from fake_launch import launch_answer  # noqa: E402
 
-IDENTITY_HEADERS = ("X-Tares-Station", "X-Tares-Role", "X-Tares-Parent", "X-Tares-Crew", "X-Tares-Project")
-from fake_rules import RULES_PATH, rules_answer  # noqa: E402
+IDENTITY_HEADERS = ("X-Tares-Station", "X-Tares-Role", "X-Tares-Parent", "X-Tares-Crew", "X-Tares-Machine",
+                    "X-Tares-Project")
+from fake_rules import RULES_PATH, grants_answer, rules_answer  # noqa: E402
 PLUGIN = ROOT / "claude-plugin"
 
 DEFAULT_WORLD = {
@@ -108,6 +109,9 @@ class FakeTares:
                         return self._send(403, {"detail": "this needs the admin scope"})
                     w["runtime"] = json.loads(raw or b"{}").get("name") or w["runtime"]
                     return self._send(200, {"slot": "runtime", "integration": w["runtime"]})
+                if urlparse(self.path).path == "/api/crew/settings":   # the setup's answers (TR-1853)
+                    w["settings"].update(json.loads(raw or b"{}"))
+                    return self._send(200, w["settings"])
                 return self._send(404, {"detail": "no"})
 
             def do_POST(self):
@@ -193,8 +197,8 @@ class FakeTares:
                         mine = w["grants"]["projects"]
                         if q["project"][0] not in mine:
                             return self._send(404, {"detail": "unknown project"})
-                        return self._send(200, {"all": w["grants"]["all"], "project": mine[q["project"][0]]})
-                    return self._send(200, {"all": w["grants"]["all"]})
+                        return self._send(200, grants_answer({"all": w["grants"]["all"], "project": mine[q["project"][0]]}))
+                    return self._send(200, grants_answer({"all": w["grants"]["all"]}))
                 if "/launch" in u.path:
                     if w["launch_status"] != 200:
                         return self._send(w["launch_status"], {"detail": w["launch_detail"]})

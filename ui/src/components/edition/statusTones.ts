@@ -19,6 +19,7 @@ import type { TicketStateKey } from "../../editions/factory/FactoryTicket.api";
 import type { MemberState } from "../../editions/factory/FactoryCrew.api";
 import type { HomeCrewState } from "../../editions/factory/home.types";
 import type { CiState } from "../../editions/factory/FactoryReviews.api";
+import type { HealthState } from "../../editions/factory/FactoryReport.api";
 import type { CrewState, Project, ProjectSession, TicketStatus } from "../../types";
 
 const shared = (key: StatusKey): Tone => STATUS[key].tone;
@@ -169,8 +170,15 @@ const docTicket = {
   canceled: "quiet",
 } satisfies Record<TicketStatus, Tone>;
 
+// A project's health line on the Report. Slipping needs a person's look, so it reads as their turn.
+const health = {
+  on_track: "ready",
+  slipping: "waiting",
+  stuck: "bad",
+} satisfies Record<HealthState, Tone>;
+
 /** Every table, by domain. The gallery and its test walk this, so a new domain shows up there too. */
-export const STATUS_TONES = { project, ticket, turn, pr, ci, crew, verdict, finding, call, source, resource, projectRun, docTicket } as const;
+export const STATUS_TONES = { project, ticket, turn, pr, ci, crew, verdict, finding, call, source, resource, projectRun, docTicket, health } as const;
 export type StatusDomain = keyof typeof STATUS_TONES;
 
 /** The tone of a status the API sends as a plain string. An unknown one reads quiet and warns once,

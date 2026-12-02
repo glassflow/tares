@@ -126,11 +126,10 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
         ctl.reads++;
         if (ctl.hold) await ctl.hold;
         if (ctl.fail) return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ detail: "down" }) });
-        if (ctl.more || ctl.planTitle) {   // a sign-off over more tickets than the daemon lists by title, or a plan of a long name
+        if (ctl.more) {   // a sign-off over more tickets than the daemon lists by title
           const res = await route.fetch();
           const data = await res.json();
           for (const it of data.waiting_for_you || []) for (const a of it.actions || []) if (a.do === "sign_off") a.more_tickets = ctl.more;
-          if (ctl.planTitle) data.plan.title = ctl.planTitle;
           return route.fulfill({ response: res, json: data });
         }
         return route.continue();
@@ -278,12 +277,11 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
          && !JSON.stringify(alexHome).includes(private_.name) && !JSON.stringify(alexHome).includes(private_.goal));
 
       // e. the side column
-      const crewRows = await texts("team-crew-row");
-      ck(t("Kim's crew is a row, with its machine and what it does"), crewRows.length === 1 && /Kim's crew/.test(crewRows[0]) && /kim-mbp/.test(crewRows[0]), JSON.stringify(crewRows));
-      ck(t("Alex's own crew is not a row"), !crewRows.some((x) => /Your crew|Alex/.test(x)), JSON.stringify(crewRows));
-      ck(t("Lee's crew, last heard two days ago, is under Not seen in a day"), (await n("quiet-crews")) === 1 && (await texts("quiet-crews"))[0].trim() === "Not seen in a day: Lee's crew", JSON.stringify(await texts("quiet-crews")));
-      ck(t("the daemon agrees: Kim's crew is heard from, Lee's is quiet"), JSON.stringify(alexHome.crews.map((c) => c.name)) === JSON.stringify(["Your crew", "Kim's crew"])
-         && JSON.stringify(alexHome.crews_quiet) === JSON.stringify(["Lee's crew"]), JSON.stringify([alexHome.crews.map((c) => c.name), alexHome.crews_quiet]));
+      // the team's crews are the Crew page's, through its person dropdown (TR-1857): Home keeps Your crew
+      ck(t("no team's crews and no Not seen in a day line"), (await n("team-crews")) === 0 && (await n("team-crew-row")) === 0
+         && (await n("quiet-crews")) === 0 && (await page.getByText("The team’s crews").count()) === 0);
+      ck(t("the daemon agrees: no crews keys in the home"), !("crews" in alexHome) && !("crews_quiet" in alexHome), Object.keys(alexHome).join());
+      ck(t("and no Claude plan (TR-1857)"), !("plan" in alexHome) && (await page.locator('section[aria-label$="Claude plan"]').count()) === 0);
       const members = (await texts("crew-member")).map((x) => x.split("\n")[0].trim());
       ck(t("Your crew holds Alex's own orchestrator and builder, not Kim's or Lee's orchestrator"), members.length === 2
          && members[0] === "Orchestrator" && /^Builder/.test(members[1]), JSON.stringify(members));
@@ -390,17 +388,19 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
       await page.route(/\/api\/home(\?|$)/, async (route) => {   // give Kim an id whose hash would pick another colour than "Kim" does
         const res = await route.fetch();
         const data = await res.json();
-        for (const it of data.waiting_for_you || []) if (it.from && it.from.name === "Kim") it.from.id = "u2";
+        // only the first of Kim's rows: the next one keeps her own id (her crew's row, which this compared with, left Home in TR-1857)
+        const first = (data.waiting_for_you || []).find((it) => it.from && it.from.name === "Kim");
+        if (first) first.from.id = "u2";
         return route.fulfill({ response: res, json: data });
       });
       await page.goto(`${BASE}/`, { waitUntil: "load" });
       await page.getByTestId("factory-home").waitFor();
       await settle(page);
-      const kimMark = page.locator('[data-testid="waiting-from"][aria-label="From Kim"]').first();
-      const crewMark = page.getByTestId("team-crew-row").filter({ hasText: "Kim's crew" }).locator("span[aria-hidden]").first();
+      const kimMarks = page.locator('[data-testid="waiting-from"][aria-label="From Kim"]');
+      const kimMark = kimMarks.first(), otherMark = kimMarks.nth(1);
       const bg = (loc) => loc.evaluate((e) => getComputedStyle(e).backgroundColor);
-      ck(t("Kim has a mark on a waiting row and on her crew's row"), (await kimMark.count()) === 1 && (await crewMark.count()) === 1);
-      const a = await bg(kimMark), b = await bg(crewMark);
+      ck(t("Kim has a mark on two waiting rows"), (await kimMarks.count()) >= 2, String(await kimMarks.count()));
+      const a = await bg(kimMark), b = await bg(otherMark);
       ck(t("the two agree, though the row's sender carries an id"), a === b, `${a} vs ${b}`);
       await ctx.close();
     }
@@ -614,7 +614,8 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
       await g2.waitFor({ state: "detached" });
       const listed = (await api("GET", `/api/grants?project=${ids.project}`, undefined, ids.keys.kim)).body;
       const grants = listed.grants;
-      const state = (id) => (grants.find((g) => g.id === id) || {}).state || (JSON.stringify(listed.known_words || "").includes("read the logs of acme/web") ? "revoked" : undefined);
+      // a revoked grant is left out of the list (GET /api/grants has no known_words since TR-1860)
+      const state = (id) => (grants.find((g) => g.id === id) || {}).state || "revoked";
       ck(t("Agree made the first grant active"), state(ids.grants[0]) === "active", JSON.stringify(grants.map((g) => [g.id, g.state])));
       ck(t("Decline made the second one revoked"), state(ids.grants[1]) === "revoked", JSON.stringify(grants.map((g) => [g.id, g.state])));
       const declinePost = ctl.posts.find((x) => x.path === `/api/grants/${ids.grants[1]}/decline`);
@@ -793,42 +794,31 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
       };
       const n = (id) => page.getByTestId(id).count();
       const texts = (id) => page.getByTestId(id).allInnerTexts();
-      const showAll = () => page.getByRole("button", { name: /Show all \d+ crews/ });
 
       await go("threePeople");
       ck(t("your crew shows the limit in words and the team's"), /The team allows up to merge\. Yours can be stricter, not looser\./.test((await texts("crew-limit-text"))[0] ?? "")
          && (await texts("crew-limit-mine"))[0] === "You approve each merge", JSON.stringify(await texts("crew-limit")));
-      ck(t("Autonomy links to the crew settings"), (await page.getByRole("link", { name: "Autonomy" }).getAttribute("href")) === "/settings#crew");
-      ck(t("one other crew is a row, and your own crew is not"), (await n("team-crew-row")) === 1
-         && /Kim's crew/.test((await texts("team-crew-row"))[0] ?? "") && !/Your crew/.test((await texts("team-crew-row")).join()), JSON.stringify(await texts("team-crew-row")));
-      ck(t("a crew row says the machine, when it was heard and what it does"), /kim-mbp\. Building project-x and project-w\./.test((await texts("team-crew-row"))[0] ?? "")
-         && /1 minute ago/.test((await texts("team-crew-row"))[0] ?? ""));
-      ck(t("a crew not seen in a day is on one line, not a row"), (await n("quiet-crews")) === 1
-         && (await texts("quiet-crews"))[0].trim() === "Not seen in a day: Lee's crew" && !/Lee/.test((await texts("team-crew-row")).join()), JSON.stringify(await texts("quiet-crews")));
-      ck(t("three crews or fewer have no Show all"), (await showAll().count()) === 0);
+      ck(t("Autonomy links to the Crew page's Autonomy tab"), (await page.getByRole("link", { name: "Autonomy" }).getAttribute("href")) === "/crew?tab=autonomy");
+      ck(t("no team's crews on Home (TR-1857)"), (await n("team-crews")) === 0 && (await n("quiet-crews")) === 0);
       ck(t("two repos are listed with what waits on each"), (await n("repo-you-own")) === 2
          && /example-org\/service-a/.test((await texts("repo-you-own"))[0]) && /1 question open/.test((await texts("repo-you-own"))[0])
          && /nothing waiting/.test((await texts("repo-you-own"))[1]), JSON.stringify(await texts("repo-you-own")));
       ck(t("All owners links to Settings, Areas"), (await page.getByRole("link", { name: "All owners" }).getAttribute("href")) === "/settings?tab=areas");
-      ck(t("the Claude plan stays, and no connected tools: they are on Integrations"), (await page.locator('section[aria-label="Kim\'s Claude plan"]').count()) === 1
+      ck(t("no Claude plan (the Crew page's, TR-1857), and no connected tools: they are on Integrations"),
+         (await page.locator('section[aria-label$="Claude plan"]').count()) === 0
          && (await page.locator('section[aria-label="Connected"]').count()) === 0);
       ck(t("no horizontal scroll"), (await overflow(page)) <= 0, `${await overflow(page)}px over`);
       await shot(page, "side-three-people", width);
       await checkWords(page, ck, t("side, three people"));
 
       await go("manyItems");
-      ck(t("six crews: three rows, then Show all 6 crews"), (await n("team-crew-row")) === 3 && (await showAll().count()) === 1
-         && (await showAll().innerText()) === "Show all 6 crews", String(await n("team-crew-row")));
-      ck(t("the quiet crew is still one line, not the seventh"), (await n("quiet-crews")) === 1);
-      if ((await showAll().count()) === 1) await showAll().click();
-      ck(t("Show all lists six crews and the button is gone"), (await n("team-crew-row")) === 6 && (await showAll().count()) === 0, String(await n("team-crew-row")));
-      ck(t("no horizontal scroll with all of them"), (await overflow(page)) <= 0);
+      ck(t("no horizontal scroll with many items"), (await overflow(page)) <= 0);
       await shot(page, "side-many-items", width);
       await checkWords(page, ck, t("side, many items"));
 
       await go("longText");
-      ck(t("a long crew name, machine, repo and quiet crew wrap and never push the page wider"), (await overflow(page)) <= 0
-         && (await n("team-crew-row")) === 1 && (await n("repo-you-own")) === 1 && (await n("quiet-crews")) === 1, `${await overflow(page)}px over`);
+      ck(t("a long repo name wraps and never pushes the page wider"), (await overflow(page)) <= 0
+         && (await n("repo-you-own")) === 1, `${await overflow(page)}px over`);
       await shot(page, "side-long-text", width);
       await checkWords(page, ck, t("side, long text"));
 
@@ -839,70 +829,15 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
 
       await go("noOwnedRepos");
       ck(t("no repo owned: there is no Repos you own block or All owners link"), (await n("repos-you-own")) === 0
-         && (await page.getByRole("link", { name: "All owners" }).count()) === 0 && (await n("team-crews")) === 1);
+         && (await page.getByRole("link", { name: "All owners" }).count()) === 0);
       await checkWords(page, ck, t("side, no owned repos"));
-
-      await go("ownCrewQuiet");
-      ck(t("your own quiet crew is never named under Not seen in a day"), (await n("quiet-crews")) === 1
-         && (await texts("quiet-crews"))[0].trim() === "Not seen in a day: Lee's crew", JSON.stringify(await texts("quiet-crews")));
-      await checkWords(page, ck, t("side, own crew quiet"));
 
       await go("onePerson");
       ck(t("a cell of one keeps today's side: no limit foot, team crews or repos you own"),
          (await n("crew-limit")) === 0 && (await n("team-crews")) === 0 && (await n("team-crew-row")) === 0 && (await n("quiet-crews")) === 0 && (await n("repos-you-own")) === 0);
-      ck(t("a cell of one still has Autonomy and the plan"), (await page.getByRole("link", { name: "Autonomy" }).count()) === 1
-         && (await page.locator('section[aria-label="Your Claude plan"]').count()) === 1);
+      ck(t("a cell of one still has Autonomy, and no Claude plan (TR-1857)"), (await page.getByRole("link", { name: "Autonomy" }).count()) === 1
+         && (await page.locator('section[aria-label$="Claude plan"]').count()) === 0);
       await ctx.close();
-    }
-    // ── the Claude plan says whose it is (TR-1020): the reading the seed sent is Kim's ──
-    {
-      const openHome = async (who, width) => {
-        const o = await open(who, width);
-        await o.page.goto(`${BASE}/`, { waitUntil: "load" });
-        await o.page.getByTestId("factory-home").waitFor();
-        await settle(o.page);
-        return o;
-      };
-      const planSection = (page) => page.locator('section[aria-label$="Claude plan"]');
-      const heading = async (page) => (await planSection(page).locator("h2").innerText()).trim();
-      const label = (page) => planSection(page).getAttribute("aria-label");
-      for (const width of [390, 1440]) {
-        const t = (s) => `@${width}: ${s}`;
-        for (const [who, want] of [["kim", "Your Claude plan"], ["alex", "Kim's Claude plan"], ["lee", "Kim's Claude plan"]]) {
-          const { ctx, page } = await openHome(who, width);
-          ck(t(`${who} reads "${want}"`), (await heading(page)) === want, await heading(page));
-          ck(t(`${who}: the section's label says the same`), (await label(page)) === want, await label(page));
-          ck(t(`${who}: the limits show`), /27% used/.test(await planSection(page).innerText()));
-          ck(t(`${who}: no horizontal scroll`), (await overflow(page)) <= 0, `${await overflow(page)}px over`);
-          await shot(page, `plan-${who}`, width);
-          await checkWords(page, ck, t(`the plan, read by ${who}`));
-          await ctx.close();
-        }
-        const { ctx, page, ctl } = await openHome("alex", width);
-        ctl.planTitle = "Alexandria Featherstonehaugh-Montgomery-Smythe's Claude plan";
-        await page.reload({ waitUntil: "load" });
-        await page.getByTestId("factory-home").waitFor();
-        await settle(page);
-        ck(t("a long name wraps and never pushes the page wider"), (await heading(page)) === ctl.planTitle && (await overflow(page)) <= 0, `${await overflow(page)}px over`);
-        await shot(page, "plan-long-name", width);
-        await ctx.close();
-      }
-      // a reading sent with the cell's own token names nobody: nobody is told it is theirs
-      const unclaimed = await fetch(`${BASE}/ingest/claude_code`, { method: "POST", headers: { "content-type": "application/x-ndjson", authorization: `Bearer ${ROOT}` },
-        body: JSON.stringify({ type: "claude_plan", timestamp: new Date().toISOString(), usage_report: { rate_limits: { limits: [
-          { kind: "session", percent: 40, severity: "normal", is_active: true }, { kind: "weekly_all", percent: 9, severity: "normal", is_active: false }] } } }) + "\n" });
-      ck("a plan reading with no person arrives", unclaimed.status === 202, String(unclaimed.status));
-      await new Promise((r) => setTimeout(r, 5500));   // past the home's five seconds of keeping
-      for (const width of [390, 1440]) {
-        for (const who of ["kim", "alex"]) {
-          const { ctx, page } = await openHome(who, width);
-          ck(`@${width}: ${who} reads "Claude plan" when the cell cannot tell whose it is`, (await heading(page)) === "Claude plan" && (await label(page)) === "Claude plan", await heading(page));
-          ck(`@${width}: ${who}: the limits still show`, /40% used/.test(await planSection(page).innerText()));
-          await shot(page, `plan-unknown-${who}`, width);
-          await checkWords(page, ck, `@${width}: the plan nobody claims, read by ${who}`);
-          await ctx.close();
-        }
-      }
     }
     // ── the Projects page on a cell of three (TR-1277, TR-1831): the lock, the lead, the line about the private project ──
     const TEAM_NAMES = ["Shop", "Portal", "Notes", "Billing", "Search", "Mobile"];
@@ -1091,7 +1026,7 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
         const wrongSingle = [];
         for (const [name, re] of Object.entries(SINGLE)) { const h = await headline(name); if (!re.test(h)) wrongSingle.push(`${name}: ${h}`); }
         ck(t("three people, no licence: the single-person samples are offered"), wrongSingle.length === 0, wrongSingle.join(" | "));
-        const TEAM = ["threePeople", "nothingWaitingTeam", "longText", "manyItems", "privateNotOn", "privateOnly", "noOwnedRepos", "ownCrewQuiet", "onePerson"];
+        const TEAM = ["threePeople", "nothingWaitingTeam", "longText", "manyItems", "privateNotOn", "privateOnly", "noOwnedRepos", "onePerson"];
         const offered = [];
         for (const name of TEAM) {
           const h = await headline(name);

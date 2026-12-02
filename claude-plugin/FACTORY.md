@@ -121,8 +121,8 @@ not woken, and neither is one stopped on a question or a permission prompt: a re
 the wake (and the pace note) waits until it answers or moves on. Turn the setting off and each station is told once to arm its tick again.
 
 The crew setting `pace` (off by default; `set_crew_settings(pace=True)` or the Crew page) slows the crew before the plan's
-limit instead of hitting it and restarting every station at once. The watch reads the plan usage Tares keeps
-(`GET /api/claude-code/usage`, through `GET /api/crew/pace`) once a round. At 85% of the 5-hour window or 90% of the week no new
+limit instead of hitting it and restarting every station at once. The watch reads its own person's plan usage, which
+Tares keeps per person (`GET /api/crew/pace`), once a round: another person's crew never paces it. At 85% of the 5-hour window or 90% of the week no new
 builder starts (`tares factory spawn builder` refuses and says until when; helpers are not affected) and every station ticks every
 45 minutes: each is told once, in its own conversation (with `idle_wake` on the liveness wake simply waits 45 minutes). At 95% of
 the window a builder also finishes the step it is on, pushes, writes in its report where it is and waits; with `idle_wake` on it
@@ -243,9 +243,16 @@ person's) or the cell's own token, answers `{token, expires_at, kind, login, nam
 - A key that no credential following the repository may serve gets `403 repo_not_allowed`.
 - `login`, `name` and `email` say who to commit as: the App's bot, or the token's user. A field the
   cell cannot tell is null.
+- A person who set **Commit as** to themselves on the factory Setup screen gets their own GitHub user
+  token and identity instead (`kind` `user`), through a Tares Cloud connection that follows the
+  repository. It needs Tares Cloud, which sets `TARES_GITHUB_USER_LINK_URL`. A person's own key only:
+  the cell's own token always gets the bot or a stored token, as above.
 - Refusals: `404 no_credential` (no github.com credential), `403 repo_not_allowed` (the repository or
   the key does not qualify), `409 app_permissions_missing` (approve the permissions for the App on
-  GitHub), `400` (a `repo` that is not `owner/name`), `502` (GitHub or the token service failed).
+  GitHub), `409 user_not_linked` with a `link_url` (Commit as is you, and no token of yours can be
+  asked: no linked account, no email, or no Tares Cloud connection that follows the repository),
+  `400` (a `repo` that is not `owner/name`), `502` (GitHub or the token service failed). No other
+  token is handed out in place of yours.
 - With auth off, only a program that calls the cell by `localhost` or an IP address is answered:
   a request from a browser, or to any other host name, is refused.
 

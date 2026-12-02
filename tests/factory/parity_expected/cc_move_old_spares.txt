@@ -205,6 +205,7 @@ tares factory: crew-reviewer keeps coming back on an older Claude Code than 1.2.
     "FACTORY_CREW": "crew",
     "FACTORY_CREW_HOME": "<TMP>/crew",
     "FACTORY_HOME": "<TMP>/crew",
+    "FACTORY_MACHINE": "<MACHINE>",
     "FACTORY_ORCHESTRATOR": "crew-orchestrator",
     "FACTORY_PARENT": "",
     "FACTORY_ROLE": "reviewer",

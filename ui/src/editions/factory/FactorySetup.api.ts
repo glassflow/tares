@@ -146,10 +146,22 @@ export interface SetupData {
   onboarding?: HomeOnboarding;
   terminal?: StartStep[];
   /** GitHub and Slack, for the Integrations page's Code and Notifications. */
-  tools?: Partial<Record<"github" | "slack", { connected: boolean; detail: string }>>;
+  tools?: { github?: SetupTool & { commit_as?: CommitAs }; slack?: SetupTool };
   steps: SetupStep[];
   /** Steps setup's walk leaves out that Integrations shows: Monitoring, where station telemetry is set. */
   integrations_only?: SetupStep[];
+}
+
+export interface SetupTool { connected: boolean; detail: string }
+
+/** Whose GitHub account the signed-in person's crew commits as (TR-1426): the Tares bot's, or their own.
+ *  `linked` is null when the link could not be checked. A null `link_url` means "me" is not offered; a
+ *  saved "me" is still told then, when no Tares Cloud GitHub connection is left. */
+export interface CommitAs {
+  value: "bot" | "me";
+  linked: boolean | null;
+  login: string | null;
+  link_url: string | null;
 }
 
 export interface SetupProgress { set: number; total: number; text: string }
@@ -181,6 +193,9 @@ export const testIntegration = (slot: SetupSlot, name: string, settings: Record<
   request<TestResult>(`${slotPath(slot)}/test`, { method: "POST", body: JSON.stringify({ name, settings }) });
 
 export const makeDefault = (slot: SetupSlot, name: string) => put(`${slotPath(slot)}/default`, { name });
+
+/** Save whose GitHub account the signed-in person's crew commits as. */
+export const saveCommitAs = (value: CommitAs["value"]) => put("/api/factory/setup/commit-as", { value });
 
 /** Keep the step's default: the step reads as set, and nothing about the integrations changes. */
 export const keepDefault = (slot: SetupSlot, name: string) =>

@@ -50,7 +50,7 @@ import httpx  # noqa: E402
 
 from tares.integrations import registry, resolve  # noqa: E402
 from tares.integrations.builtin.runtime_claude_code import ROLES, RuntimeClaudeCode  # noqa: E402
-from tares.integrations.builtin.runtime_codex import CLOSED, GUARD_HOOK, LEAN_FLAGS, MCP_HELPER, MCP_IDENTITY, RuntimeCodex  # noqa: E402
+from tares.integrations.builtin.runtime_codex import CLOSED, FACTORY_ALLOWS, GUARD_HOOK, LEAN_FLAGS, MCP_HELPER, MCP_IDENTITY, RuntimeCodex  # noqa: E402
 from tares.integrations.runtime import PLACEHOLDERS, fill_placeholders  # noqa: E402
 from tares.screens import factory_setup  # noqa: E402
 
@@ -129,7 +129,9 @@ ck("commands run in a plain shell, so a station keeps the PATH it was started wi
 ck("the MCP server is named, with its address and the identity headers read from the station's variables, and no token",
    spec.settings["mcp_servers"]["tares"]["url"] == "http://cell.test/mcp"
    and spec.settings["mcp_servers"]["tares"]["env_http_headers"] == MCP_IDENTITY
-   and all(v in spec.env or v == "TARES_PROJECT" for v in MCP_IDENTITY.values()), spec.settings["mcp_servers"])
+   # FACTORY_MACHINE is put in by the machine that starts the station, not the cell's spec (TR-1856)
+   and all(v in spec.env or v in ("TARES_PROJECT", "FACTORY_MACHINE") for v in MCP_IDENTITY.values())
+   and MCP_IDENTITY.get("X-Tares-Machine") == "FACTORY_MACHINE", spec.settings["mcp_servers"])
 ck("it is required, and the crew's key reaches it through the plugin's headers helper, told the key file by its path (TR-1596)",
    spec.settings["mcp_servers"] == {"tares": {"url": "http://cell.test/mcp", "env_http_headers": MCP_IDENTITY, "required": True,
                                               "default_tools_approval_mode": "approve", "http_headers_helper": MCP_HELPER}}
@@ -199,6 +201,14 @@ ck("it holds every rule the station has, filled, each under what it is",
                        + "\n".join(f"- {s}" for s in rules["soft_deny"]))
    and len(rules["allow"]) == 1 and rules["allow"][0].startswith("Pat lets this station work in the repository of "
                                                                  "project alpha"), policy)
+factory_part = policy.split("Authorized for every station by the factory itself (not a grant):\n", 1)
+ck("and, apart from the person's rules, what the factory lets every Codex station do: record what a cut-off call of "
+   "its own did (TR-1893: without it Codex's reviewer refused `tares factory outcome`, the only way to settle one)",
+   len(factory_part) == 2 and factory_part[1].split("\n\n")[0] == "\n".join(f"- {s}" for s in FACTORY_ALLOWS)
+   and "`tares factory outcome <call> done" in FACTORY_ALLOWS[0] and "`tares factory outcome <call> not-done" in FACTORY_ALLOWS[0]
+   and "as one command and nothing else" in FACTORY_ALLOWS[0]
+   and policy.index("Authorized for this station") < policy.index("by the factory itself")
+   < policy.index("Not authorized for this station"), policy[-900:])
 granted = {**proj, "rules": {"allow": [*proj["rules"]["allow"], "Pushing to the `release` branch of {where} is fine (Pat)"],
                              "soft_deny": proj["rules"]["soft_deny"]}}
 spec2 = RuntimeCodex().launch_spec("builder", "shop-build-api", granted)

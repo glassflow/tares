@@ -27,8 +27,9 @@ from tares.session_store.types import UTCDateTime  # noqa: E402
 from tares.store import Store, StoreUnavailable  # noqa: E402
 
 PG = os.environ.get("TARES_TEST_PG")
-HEAD = "0002_rc1_stores"          # the newest revision: tests that count revisions move with it
-REVISIONS = 2                     # 0001_baseline and 0002_rc1_stores
+HEAD = "0008_plan_by_person"       # the newest revision: tests that count revisions move with it
+REVISIONS = 8                     # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
+                                  # 0005_grants_rows, 0006_standup_sends, 0007_project_budget, 0008_plan_by_person
 FAILS = []
 
 
@@ -245,7 +246,8 @@ TICKET_TABLES = ["tickets", "ticket_history", "ticket_numbers"]                 
 REVIEW_TABLES = ["milestones", "milestone_check_results", "milestone_acceptances", "ticket_checks",
                  "challenges", "reviews", "review_findings", "rule_proposals"]    # TR-1615
 CREW_TABLES = ["assumptions", "desk_items", "decisions", "handovers", "grants", "pending_memory", "crews",
-               "spec_questions", "signoffs", "handover_overrides", "answers", "waiting_told"]  # TR-1616
+               "spec_questions", "signoffs", "handover_overrides", "answers", "waiting_told",  # TR-1616
+               "standup_sends"]                                                                 # TR-1858
 INTEGRATION_TABLES = ["guardrail_rules", "guardrail_pairs", "integration_choices", "integration_connections",
                       "project_integrations", "pending_writeback", "project_secrets",
                       "project_required_checks", "merge_queue", "project_merge_method"]    # TR-1617
@@ -259,7 +261,8 @@ ALL_TABLES = SESSION_TABLES + ["settings"] + ACCOUNT_TABLES + ["sessions",
                                "session_usage_hourly", "session_rollup_state",     # TR-1632
                                "report_weeks", "report_texts", "merge_records",
                                "integration_keys", "pr_events",                     # TR-1807
-                               "pull_requests"]                                     # TR-1833
+                               "pull_requests",                                     # TR-1833
+                               "plan_readings"]                                     # TR-1857
 
 
 def shape(engine, names=ALL_TABLES):

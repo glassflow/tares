@@ -5,7 +5,6 @@ as tares/mcp_server.py, which imports this module at its end.
 from __future__ import annotations
 
 import json
-import re
 
 from .mcp_server import (LIST_CAP, TARESD, _caller, _clip, _cx, _default_project, _fingerprint, _fit,
                          _out, _person_in, _project_id, mcp, writable)
@@ -15,7 +14,8 @@ from .mcp_server import (LIST_CAP, TARESD, _caller, _clip, _cx, _default_project
 
 @writable()
 async def write_milestone(name: str, goal: str | None = None, checks: list[dict] | None = None,
-                          position: float | None = None, id: str = "", project: str = "") -> str:
+                          position: float | None = None, id: str = "", project: str = "",
+                          target: str | None = None) -> str:
     """Write one of the project's milestones, or change it when one with this `name` exists
     (names are unique). Each milestone ships something a person can check: `goal` says what in
     one line, `checks` are its acceptance checks, [{"check": "<command or short manual step>",
@@ -28,7 +28,9 @@ async def write_milestone(name: str, goal: str | None = None, checks: list[dict]
     the project's tickets live in Linear or GitHub (link_tickets), a new milestone is created
     there, one per call, and a repeat of the same name finds it again; `goal` goes to Linear or
     GitHub as its description and `checks` stay here. Rename, reorder and delete a milestone in
-    Linear or GitHub (`position` is ignored there)."""
+    Linear or GitHub (`position` is ignored there).
+    `target` is the day it is due, YYYY-MM-DD ("" clears it), on a Tares milestone only: in
+    Linear or GitHub, set the date there."""
     body: dict = {"name": name}
     if goal is not None:               # a change keeps the goal and checks it was not given
         body["goal"] = goal
@@ -36,6 +38,8 @@ async def write_milestone(name: str, goal: str | None = None, checks: list[dict]
         body["checks"] = checks
     if position is not None:
         body["position"] = position
+    if target is not None:
+        body["target"] = target
     async with _cx(15) as cx:
         uid, why = await _project_id(cx, project)
         if uid is None:
@@ -49,7 +53,7 @@ async def write_milestone(name: str, goal: str | None = None, checks: list[dict]
             r = await cx.put(f"{TARESD}/api/projects/{uid}/milestones/{id}", json=body)
         else:
             r = await cx.post(f"{TARESD}/api/projects/{uid}/milestones", json=body)
-    return _out(r, ("id", "name", "goal", "checks", "tickets"))
+    return _out(r, ("id", "name", "goal", "target", "checks", "tickets"))
 
 
 @writable()
@@ -71,8 +75,9 @@ async def record_milestone_check(milestone: str, n: int, result: str, note: str 
 
 @mcp.tool()
 async def list_milestones(project: str = "", detail: str = "") -> str:
-    """The project's milestones in order: name, goal, acceptance checks, `check_results` (each
-    check's `n`, `for` crew or person, and its latest `result`), how many tickets and how many are done, which are
+    """The project's milestones in order: name, goal, `target` (the day it is due, null when none
+    is set), acceptance checks, `check_results` (each check's `n`, `for` crew or person, and its
+    latest `result`), how many tickets and how many are done, which are
     ready, whether the milestone is finished and accepted, and `crew_to_run` (the crew checks not
     recorded yet) and `crew_failed` / `person_wrong` (failed ones: open a ticket for each, where
     the project's tickets live). Work one milestone at a time, in this order.
@@ -86,9 +91,9 @@ async def list_milestones(project: str = "", detail: str = "") -> str:
         r = await cx.get(f"{TARESD}/api/projects/{uid}/milestones")
     if r.status_code >= 400:
         return _out(r)
-    rows = [{k: m.get(k) for k in ("name", "goal", "checks", "check_results", "tickets", "done",
-                                   "ready", "finished", "accepted", "needs_person", "crew_to_run",
-                                   "crew_failed", "person_wrong")}
+    rows = [{k: m.get(k) for k in ("name", "goal", "target", "checks", "check_results", "tickets",
+                                   "done", "ready", "finished", "accepted", "needs_person",
+                                   "crew_to_run", "crew_failed", "person_wrong")}
             for m in r.json().get("milestones") or []]
     if detail != "full":
         rows = [{**{k: v for k, v in m.items() if k != "check_results"},
@@ -738,35 +743,14 @@ async def read_grants(project: str = "") -> str:
     live = [g for g in rows if g.get("in_effect")]
     waiting = [g for g in rows if g["state"] == "waiting"]
     waiting += [g for g in d.get("waiting_for_me") or [] if g["id"] not in {w["id"] for w in waiting}]
-    seen = {g["words"] for g in rows} | set(d.get("known_words") or [])
-    # grants written to the docs by a path that does not make rows yet (a standing answer)
-    older = [line for body in (d.get("all"), d.get("project") if project else None)
-             for line in _doc_grants(body) if _doc_words(line) not in seen]
     parts = []
     if live:
         parts.append("In effect:\n" + "\n".join(_grant_line(g) for g in live))
-    if older:
-        parts.append("In effect (older, no kind yet):\n" + "\n".join(f"- {ln}" for ln in older))
     if waiting:
         parts.append("Waiting for consent, not in effect:\n"
                      + "\n".join(_grant_line(g) for g in waiting))
     return "\n\n".join(parts) or ("No grants yet." if not project
                                    else f"No grants for every project or for {project} yet.")
-
-
-def _doc_words(line: str) -> str:
-    """The words inside `"words" (date)`, or the whole line when it is not in that shape."""
-    m = re.match(r'^"(.*)" \(\d{4}-\d{2}-\d{2}\)', line)
-    return m.group(1) if m else line
-
-
-def _doc_grants(body) -> list[str]:
-    """The lines of an old grants doc, `"words" (date)` as kept, and their words."""
-    out = []
-    for raw in (body or "").splitlines():
-        if raw.startswith("- ") and raw[2:].strip():
-            out.append(raw[2:].strip())
-    return out
 
 
 @writable()

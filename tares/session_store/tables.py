@@ -12,7 +12,8 @@ secret and guardrail tables (`merge_queue`, `project_merge_method`, `project_req
 `integration_choices`, `integration_connections`, `integration_keys`, `project_integrations`,
 `pending_writeback`, `pr_events`, `pull_requests`, `project_secrets`, `guardrail_rules`, `guardrail_pairs`) and the
 repo map and brain tables (`repo_maps`, `repo_map_history`, `brain_repos`, `brain_repo_folders`,
-`brain_repo_updates`, `brain_calls`). The column types are TEXT, BIGINT, DOUBLE PRECISION and
+`brain_repo_updates`, `brain_calls`) and the morning status sends (`standup_sends`). The column
+types are TEXT, BIGINT, DOUBLE PRECISION and
 TIMESTAMPTZ on Postgres; JSON that callers read as text is `Text`.
 
 The revision 0001_baseline makes these tables, column for column and index for index;
@@ -46,6 +47,9 @@ session_stations = Table(
 )
 Index("session_stations_station_seen_at", session_stations.c.station, session_stations.c.seen_at)
 Index("session_stations_project", session_stations.c.project)
+# a crew's stations and each one's newest session, walked station to station (TR-1856)
+Index("session_stations_crew_station_seen_at", session_stations.c.crew_id, session_stations.c.station,
+      session_stations.c.seen_at)
 
 # What a session is doing now (store.py)
 session_states = Table(
@@ -106,8 +110,17 @@ session_usage_hourly = Table(
     Column("cache_read_tokens", BigInteger, nullable=False),
     Column("cost_usd", Double),
     Column("unpriced", BigInteger, nullable=False),
+    # the session's crew (and so its person) and the project the bucket's replies count for (TR-1857),
+    # written as the bucket is built and again when the session's station or project links change
+    # (claude_usage_hourly.py), so the Crew page sums a person's week with no join at read time
+    Column("crew_id", Text),
+    Column("counts_for", Text),
 )
 Index("session_usage_hourly_hour", session_usage_hourly.c.hour)
+# a person's crews over the last 7 days, the Crew page's plan section (TR-1857)
+Index("session_usage_hourly_crew_hour", session_usage_hourly.c.crew_id, session_usage_hourly.c.hour)
+# a budgeted project's own replies of a month, without reading every project's (TR-1684)
+Index("session_usage_hourly_project_hour", session_usage_hourly.c.project, session_usage_hourly.c.hour)
 
 # How far the fill of `session_usage_hourly` has got (TR-1632): one row, `usage_hourly`. `cursor` is
 # the last session rebuilt (sessions go in order; null before the first chunk), `ready_at` is set
@@ -130,6 +143,19 @@ session_meters = Table(
     Column("context_at", UTCDateTime),
     Column("context_asked_at", UTCDateTime),
     Column("status_person", Text),
+)
+
+# Each person's Claude plan readings (claude_usage_store.py, TR-1857): their newest status line report
+# that carried the plan's limits (`at`, `rate_limits` as JSON) and their newest /usage report from the
+# factory watch (`usage_at`, `usage_report` as JSON). `person_id` is the person of the credential that sent
+# them (`local` for one that names nobody). The Crew page and pacing read one row per person.
+plan_readings = Table(
+    "plan_readings", metadata,
+    Column("person_id", Text, primary_key=True),
+    Column("at", UTCDateTime),
+    Column("rate_limits", Text),
+    Column("usage_at", UTCDateTime),
+    Column("usage_report", Text),
 )
 
 # What a session's lines add up to (session_ingest.py): written as each claude_code line is
@@ -474,6 +500,8 @@ Index("project_members_person_id", project_members.c.person_id)
 
 # Projects (store.py create_project, TR-1610). `linear` and `github_issues` are JSON the Store
 # parses, so they are `JSONText`. `kind` is `software_factory` for a project the factory works in.
+# `budget_usd` is the monthly budget (budget.py), NULL for none; `budget_asked_month` ("YYYY-MM")
+# and `budget_desk_item` record the desk question the budget raised, so it is asked once.
 projects = Table(
     "projects", metadata,
     Column("id", Text, primary_key=True),
@@ -488,6 +516,9 @@ projects = Table(
     Column("lead_person_id", Text),
     Column("scope", Text),
     Column("icon", Text),
+    Column("budget_usd", Double),
+    Column("budget_asked_month", Text),
+    Column("budget_desk_item", Text),
 )
 
 # The docs a project includes (store.py use_doc, remove_doc): a doc of the cell (`docs.id`) can be
@@ -615,6 +646,9 @@ tickets = Table(
     Column("bounce_count", Integer),
     Column("bounce_reason", Text),
     Column("ladder_step", Integer),
+    # who holds it (TR-1856): the crew whose station `holder` is, and that station's session
+    Column("holder_crew_id", Text),
+    Column("holder_session", Text),
 )
 Index("tickets_pr", tickets.c.pr_repo, tickets.c.pr_number)
 Index("tickets_assignee", tickets.c.assignee_person_id)
@@ -623,6 +657,8 @@ Index("tickets_milestone", tickets.c.milestone)
 Index("tickets_holder", tickets.c.holder)
 # the Tickets board sorts a project's tickets by their last change, and finds its newest (TR-1850)
 Index("tickets_project_updated_at", tickets.c.project, tickets.c.updated_at)
+# what a crew's builders work on: the Crew page's read (TR-1856)
+Index("tickets_holder_crew_session", tickets.c.holder_crew_id, tickets.c.holder_session)
 
 # Every change to a ticket's holder or stage (factory_store.py). No key: two lines can be alike
 ticket_history = Table(
@@ -636,6 +672,9 @@ ticket_history = Table(
     Column("by_station", Text),
     Column("by_role", Text),
     Column("person_id", Text),
+    # on a `holder` line (TR-1856): the crew whose station took the ticket, and that station's session
+    Column("holder_crew_id", Text),
+    Column("holder_session", Text),
 )
 Index("ticket_history_ticket", ticket_history.c.ticket)
 Index("ticket_history_project_field_changed_at", ticket_history.c.project, ticket_history.c.field, ticket_history.c.changed_at)
@@ -664,6 +703,9 @@ milestones = Table(
     # when every ticket of the milestone that is not canceled was merged or closed; cleared when
     # that stops being true. Kept by the ticket writes that can change it (TR-1839)
     Column("done_at", UTCDateTime),
+    # the day the milestone is due, empty when nobody set one (milestone_targets.py, TR-1868): set
+    # in Tares for a Tares milestone, read from the tracker for one in Linear or GitHub
+    Column("target", Date),
 )
 Index("milestones_project_position", milestones.c.project, milestones.c.position)
 
@@ -778,6 +820,8 @@ rule_proposals = Table(
     Column("created_at", UTCDateTime),
     Column("decided_at", UTCDateTime),
 )
+# the open proposals, for the Crew page's Rules tab (TR-1856)
+Index("rule_proposals_state_created_at", rule_proposals.c.state, rule_proposals.c.created_at)
 
 # What a builder assumed instead of asking, and what the person decided; `tickets` is [ticket]
 assumptions = Table(
@@ -831,6 +875,8 @@ desk_items = Table(
     Column("crew_person_id", Text),
 )
 Index("desk_items_state_project", desk_items.c.state, desk_items.c.project)
+# a desk item by its label (D<number>): the question a grant answered (TR-1860)
+Index("desk_items_number", desk_items.c.number)
 
 # The person's answers, in their words
 decisions = Table(
@@ -899,6 +945,9 @@ grants = Table(
     Column("needs_lead", Boolean, server_default=false()),
 )
 Index("grants_project", grants.c.project)
+# the grants that apply to a caller, a project or the same words, read by index (TR-1860)
+Index("grants_kind_project_holder_state", grants.c.kind, grants.c.project, grants.c.holder_person_id,
+      grants.c.state)
 
 # Memory lines that could not be written yet; `scope` is a project or `global`
 pending_memory = Table(
@@ -921,6 +970,8 @@ crews = Table(
     Column("machine", Text),
     Column("first_seen", UTCDateTime),
     Column("last_seen", UTCDateTime),
+    # when every station's newest session had ended, NULL while one runs (TR-1856)
+    Column("ended_at", UTCDateTime),
     UniqueConstraint("person_id", "name", "machine", name="crews_person_id_name_machine_key"),
 )
 
@@ -1225,3 +1276,24 @@ brain_calls = Table(
     Column("via", Text),
 )
 
+
+# Every morning status that went out (TR-1858), by the timer (`trigger` timer) or by "Send one now"
+# (`trigger` now, and `person_id` who pressed it): the range it covers, where it went (`slack_channel`;
+# `email_to` a list of {person_id, email} as sent), what failed (`failures`, a list of {to, error}), and
+# the markdown that went out. A report that could not be put together has no `text` and says why in
+# `reason`. Kept forever; the Crew page's Standup tab reads the newest by `sent_at`, a page at a time.
+standup_sends = Table(
+    "standup_sends", metadata,
+    Column("id", Text, primary_key=True),
+    Column("sent_at", UTCDateTime, nullable=False),
+    Column("trigger", Text),
+    Column("person_id", Text),
+    Column("since", UTCDateTime),
+    Column("until", UTCDateTime),
+    Column("slack_channel", Text),
+    Column("email_to", JSONText),
+    Column("failures", JSONText),
+    Column("text", Text),
+    Column("reason", Text),
+)
+Index("standup_sends_sent_at", standup_sends.c.sent_at)

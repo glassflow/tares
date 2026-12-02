@@ -5,14 +5,13 @@ import { Banner, Button, EmptyState, ListRow, Skeleton } from "../../components/
 import { cn } from "@/lib/utils";
 import { api, ApiError } from "../../api";
 import type { CrewSettingField } from "../../types";
-import { Slot } from "@/eeSlots";
 import { useWho } from "../who";
 import { CopyCommand, Tick } from "../StartChecklist";
 import { hideStart, type StartStep } from "../StartChecklist.api";
 import { saveCrewChoices } from "./FactoryHome.api";
 import { factoryPeople } from "./FactoryPeople.api";
 import { joinProject } from "./FactoryProject.api";
-import { COLS, isTeam, LEFT, MUTED, PAGE, reason, RIGHT, SectionHead } from "./homeShared";
+import { COLS, LEFT, MUTED, PAGE, reason, SectionHead } from "./homeShared";
 import { InlineIcon } from "./ProjectIcon";
 import { ChoicesForm } from "./SetupParts";
 import type { HomeData, HomeOnboarding, HomeStart, HomeTeam, HomeTeamProject } from "./home.types";
@@ -307,11 +306,6 @@ export default function JoinerStart({ data, onChanged, notice, waiting }: {
           {machine.length > 0 && <MachineStep steps={machine} n={++n} of={of} />}
           {project && <ProjectStep step={project} n={++n} of={of} team={data.joiner?.team} onChanged={onChanged} />}
         </div>
-        {isTeam(data) && (
-          <aside className={RIGHT}>
-            <Slot name="home.teamCrews" crews={data.crews ?? []} quiet={data.crews_quiet ?? []} />
-          </aside>
-        )}
       </div>
     </div>
   );

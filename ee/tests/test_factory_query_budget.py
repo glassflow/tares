@@ -5,7 +5,7 @@ A licensed factory cell with a team's worth of work: 25 projects of 10 tickets e
 3 of them handed to a crew, 40 crew sessions over 6 stations, and one person who signs in with a key
 (next to the cell's own `local` person, so the team parts of the pages run). That person reads the
 pages the console opens on: Home, the Projects list, one project, one ticket, and the two raw ticket
-routes (and Setup, its progress and the Crew page, counted only). Every statement a route runs is
+routes (and Setup, its progress, the Crew page and the Report, counted only). Every statement a route runs is
 counted, through SQLAlchemy's cursor events on the session store (a SQLite transaction's BEGIN is a
 statement there). A route that runs more than its BUDGET fails the test.
 
@@ -93,16 +93,23 @@ NOW = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
 # count of the tickets: no waiting list, no stations, no ticket rows. TR-1838: the project page reads
 # its rows of the pull request table, one statement more. TR-1835: the waiting list reads only what
 # waits (grants, spec questions, the desk with its crew).
-_TODAY = {"home": 18, "projects": 8, "project": 20, "ticket": 23, "raw_tickets": 6, "raw_ticket": 13}
+# TR-1857: Home reads neither the Claude plan nor the 7-day usage by project (18 and 36 before).
+# TR-1684 adds the one read of the budgeted projects (29 on SQLite before).
+_TODAY = {"home": 15, "projects": 8, "project": 20, "ticket": 23, "raw_tickets": 6, "raw_ticket": 13}
 # The Projects list with 12 finished projects added to the cell: the same statements as the same page
 # without them (TR-1831: every project's tickets are counted in one grouped statement).
 DONE_PROJECTS = 12
-_SQLITE = {**_TODAY, "home": 36, "projects": 15, "project": 40, "ticket": 44, "raw_tickets": 11,
+_SQLITE = {**_TODAY, "home": 30, "projects": 15, "project": 40, "ticket": 44, "raw_tickets": 11,
            "raw_ticket": 25}
 # Setup, its progress and Crew had no entry before TR-1634 and TR-1633; their counts are kept the
-# same way.
-BUDGET = {"sqlite": {**_SQLITE, "setup": 23, "setup_progress": 21, "crew": 33},
-          "postgres": {**_TODAY, "setup": 12, "setup_progress": 11, "crew": 17}}
+# same way. TR-1856: the Crew tab reads the crews and people, not the stations (33 and 17 before).
+# TR-1858: the Crew tab has no standup line, so it reads no ticket, milestone or history (29 and 15 before).
+# TR-1857: the Crew tab reads the person's one saved plan reading and their crews' hourly totals, no
+# search of the session meters and no join to the stations or project links (19 and 10 before).
+# TR-1867: the Report, on a cell that has every kind of figure it shows (reviews, merge records, a
+# merged queue row with no record, desk questions, decisions).
+BUDGET = {"sqlite": {**_SQLITE, "setup": 23, "setup_progress": 21, "crew": 13, "report": 25},
+          "postgres": {**_TODAY, "setup": 12, "setup_progress": 11, "crew": 7, "report": 13}}
 
 FLOOR = 0.9   # a count under this share of its budget means BUDGET is stale: the PR that saved the queries lowers it
 
@@ -122,6 +129,11 @@ SETUP_ROUTES = [
 # counted the same way, with no body in the golden file
 CREW_ROUTES = [
     ("crew", "/api/factory/crew"),
+]
+# counted the same way, once the cell has figures to report (report_growth, which seeds them after
+# the routes above are measured, so their counts and bodies do not move)
+REPORT_ROUTES = [
+    ("report", "/api/factory/report?from={from_}"),
 ]
 
 P = F = 0
@@ -305,9 +317,9 @@ async def done_projects(store, sam, call, base):
     ck("no ticket row is read", read[0] == 0, read[0])
 
 
-# Crew's standup reads the handed-over projects together (TR-1633): this many more of them, half open
-# and half finished in the last day, add no statement of its own. What each still adds is one: the
-# page's cut of the open desk to the caller (team.own_desk) reads the project of each desk item.
+# The Crew tab does not read the handed-over projects at all since its standup line went (TR-1858; before
+# that the standup read them together, TR-1633): this many more of them, half open and half finished in
+# the last day, add no statement.
 CREW_MORE = 8
 
 
@@ -350,20 +362,126 @@ async def crew_growth(store, sam, call):
     after_resp, after = await measure()
     ck("the Crew page answers 200 with more handed-over projects",
        before_resp.status_code == 200 and after_resp.status_code == 200, after_resp.text[:200])
-    was, now = before_resp.json()["standup"], after_resp.json()["standup"]
-    ck(f"its standup counts the added projects ({2 + CREW_MORE} questions asked)",
-       bool(now) and f"{2 + CREW_MORE} questions asked" in now["text"], (was, now))
+    ck("the Crew page has no standup line (TR-1858)", "standup" not in after_resp.json(), sorted(after_resp.json()))
     print(f"  crew: {before} statements; with {CREW_MORE} more handed-over projects: {after}")
-    # the one read left for each project is the desk cut's get_project: BEGIN and SELECT on SQLite
-    counter = [0]
-    token = _COUNTER.set(counter)
-    try:
-        store.get_project("uc_budgetcrew00")
-    finally:
-        _COUNTER.reset(token)
-    allowed = before + CREW_MORE * counter[0]
-    ck(f"{CREW_MORE} more handed-over projects add only the desk cut's {CREW_MORE} project reads "
-       f"({after} against {before})", 0 < counter[0] <= 2 and after <= allowed, f"{after} over {allowed}")
+    ck(f"{CREW_MORE} more handed-over projects add no statement ({after} against {before})", after == before,
+       (after, before))
+
+
+# The Report reads only what it shows (TR-1867): the page, and the background pass behind it, run the
+# same statements however many projects, tickets, weeks and merges the cell has, and walk no
+# project's ticket rows.
+REPORT_PROJECTS = (3, 12)     # the projects with report figures, before and after the cell grows
+REPORT_WEEKS = (3, 30)        # the weeks their tickets are spread over, before and after
+
+
+async def report_growth(store, sam, call) -> int:
+    """Seed report figures, count the page and the pass, grow all of projects, tickets, weeks and
+    merges, count both again. Returns the page's count on the smaller cell, for BUDGET."""
+    from tares import merge_ledger, report
+    sam_id = store.find_person_by_email("sam-budget@example.com")["id"]
+
+    def add(i, weeks, tickets):
+        """A handed-over project of `tickets` merged and reviewed tickets over the last `weeks`
+        weeks, each with a merge record, plus one merged queue row with no record, an open and an
+        answered question and a decision."""
+        uid, repo = f"uc_budgetreport{i:02d}", f"example-org/report-{i:02d}"
+        store.create_project(uid, f"Report project {i:02d}", goal=f"Goal {i:02d}")
+        store.set_project_kind(uid, "software_factory")
+        store.set_handover(uid, [{"path": f"/Users/sam/code/report-{i:02d}", "name": repo}], None, None,
+                           ago(weeks=weeks + 1), person_id=sam_id)
+        for n in range(1, tickets + 1):
+            at = ago(weeks=(n - 1) % weeks, hours=1)
+            tid = store.create_ticket(uid, "tares", f"Report ticket {n} of {i:02d}", repo=repo)
+            store.update_ticket(tid, stage="merged", status="done", pr={
+                "url": f"https://github.com/{repo}/pull/{n}", "repo": repo, "number": n, "head": "abc1234",
+                "state": "closed", "merged": True, "ci": "success"})
+            for field, value, before in (("status", "todo", 5), ("stage", "doing", 4), ("stage", "review", 3),
+                                         ("stage", "merged", 1)):
+                store.add_ticket_history(tid, uid, field, value, None, "crew-orchestrator", "builder",
+                                         at - timedelta(hours=before))
+            store.add_review(uid, tid, str(n), "abc1234", "pass", "ran the tests", "", "crew-reviewer",
+                             [{"severity": "P2", "file": "a.py", "line": 1, "blocking": False,
+                               "text": "the new path has no test"}], {}, lambda text: "tests",
+                             at - timedelta(hours=2))
+            row = store.merge_queue_add(repo, "main", n, "abc1234", tid, uid)
+            store.merge_queue_update(row["id"], state="merged")
+            merge_ledger.save(store, row, level="L3-review", ci_state="success", rounds=1, outside=False,
+                              approver_id=sam_id, merged_at=at)
+        # a queue row that says merged with no record of it: the ledger asks which rows have one
+        row = store.merge_queue_add(repo, "main", tickets + 1, "abc1234", tid, uid)
+        store.merge_queue_update(row["id"], state="merged")
+        for state in ("open", "answered"):
+            item = store.add_desk_item(uid, f"Which {state} way?", "", [], "this", "", "", [tid], True, "crew",
+                                       [], ago(hours=6), to_person_id=sam_id)
+            if state == "answered":
+                store.close_desk_item(item["id"], "answered", None, ago(hours=5))
+                store.add_decision(uid, item["id"], "Which way?", "this", "", False, "project", False, None,
+                                   False, [tid], ago(hours=5), person_id=sam_id)
+
+    async def count(weeks):
+        """(the pass's statements, the page's, the page's body, the ticket walks of both) over a
+        range of `weeks` weeks. The pass counted is one with nothing new to write."""
+        report.rebuild_all(store)
+        walked = [0]
+        real = store.tickets_by_project
+
+        def counted(ids):
+            walked[0] += 1
+            return real(ids)
+
+        passed, page = [0], [0]
+        store.tickets_by_project = counted
+        try:
+            token = _COUNTER.set(passed)
+            try:
+                report.rebuild_all(store)
+            finally:
+                _COUNTER.reset(token)
+            path = REPORT_ROUTES[0][1].format(from_=ago(weeks=weeks - 1).date().isoformat())
+            token = _COUNTER.set(page)
+            try:
+                resp = await call(sam, path)
+            finally:
+                _COUNTER.reset(token)
+        finally:
+            store.tickets_by_project = real
+        ck(f"GET {REPORT_ROUTES[0][1]} answers 200", resp.status_code == 200, resp.text[:300])
+        return passed[0], page[0], resp.json(), walked[0]
+
+    def figures(body):
+        s = body["sections"]
+        return {"weeks": len(body["range"]["weeks"]), "merged": body["range"]["merged"],
+                "merges": s["merges"]["total"], "levels": len(s["merges"]["levels"]),
+                "stuck": s["time"]["stuck"]["tickets"]["count"] if s["time"]["stuck"] else 0,
+                "costed": sum(w["merged"] for w in s["cost"]["by_ticket"]["weeks"]) if s["cost"]["by_ticket"] else 0,
+                "recurring": len(s["review"]["recurring"]["rows"]) if s["review"]["recurring"] else 0,
+                "decided": sum(r["decisions_total"] for r in s["architecture"]["repos"])
+                + s["architecture"]["unplaced"]["decisions_total"]}
+
+    few, many = REPORT_PROJECTS
+    short, long = REPORT_WEEKS
+    for i in range(few):
+        add(i, short, 4)
+    pass_before, before, body, walked_before = await count(short)
+    small = figures(body)
+    for i in range(few, many):
+        add(i, long, 40)
+    pass_after, after, body, walked_after = await count(long)
+    large = figures(body)
+    print(f"  report figures before: {small}\n  report figures after:  {large}")
+    print(f"  page: {before} statements, then {after}; pass: {pass_before} statements, then {pass_after}")
+    ck("the Report has merges, merged tickets, recurring findings and decisions to show",
+       all(small[k] > 0 for k in ("merged", "merges", "levels", "recurring", "decided")), small)
+    ck("the cell grew in weeks, merged tickets, merges and decisions",
+       all(large[k] > small[k] for k in ("weeks", "merged", "merges", "levels", "decided")), (small, large))
+    ck(f"the Report page runs the same statements on the larger cell ({after} against {before})",
+       0 < before == after, (before, after))
+    ck(f"the Report's pass runs the same statements on the larger cell ({pass_after} against {pass_before})",
+       0 < pass_before == pass_after, (pass_before, pass_after))
+    ck("neither the page nor the pass walks a project's ticket rows", walked_before == walked_after == 0,
+       (walked_before, walked_after))
+    return before
 
 
 _EVENTS_SCAN = re.compile(r"\bFROM\s+events\b", re.IGNORECASE)
@@ -437,6 +555,18 @@ async def main():
         await done_projects(store, sam, call, counts["projects"])
         print("== Crew does not grow with the handed-over projects (TR-1633) ==")
         await crew_growth(store, sam, call)
+        print("== the Report does not grow with the cell (TR-1867) ==")
+        empty = [0]
+        token = _COUNTER.set(empty)
+        try:
+            resp = await call(sam, "/api/factory/report")
+        finally:
+            _COUNTER.reset(token)
+        ck("a Report with nothing recorded yet answers 200, with no merge",
+           resp.status_code == 200 and resp.json()["sections"]["merges"]["total"] == 0, resp.text[:300])
+        counts["report"] = await report_growth(store, sam, call)
+        ck(f"a Report with nothing recorded yet runs no more statements ({empty[0]} against {counts['report']})",
+           0 < empty[0] <= counts["report"], (empty[0], counts["report"]))
         print("== event reads after a private project is deleted (TR-1716) ==")
 
     print("== the team home is built once per request ==")
@@ -462,7 +592,7 @@ async def main():
 
     print("== the budget ==")
     budget = BUDGET[backend]
-    for name, _ in ROUTES + SETUP_ROUTES + CREW_ROUTES:
+    for name, _ in ROUTES + SETUP_ROUTES + CREW_ROUTES + REPORT_ROUTES:
         ck(f"{name} runs statements the counter can see", counts[name] > 0, counts[name])
         ck(f"{name}: {counts[name]} statements, budget {budget.get(name)}",
            name in budget and counts[name] <= budget[name],

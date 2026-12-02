@@ -260,6 +260,10 @@ def content_checks(label: str, out: str, pg: bool):
     ck(f"{label}: no 1.x table is left",
        not [t for t in sa.inspect(e).get_table_names() if t in ("usecases", "catalog_sources", "skills",
                                                                 "session_moves", "session_store_copies")])
+    cols = {c["name"] for c in sa.inspect(e).get_columns("milestones")}
+    held = q(e, "SELECT count(*), count(target) FROM milestones")[0] if "target" in cols else None
+    ck(f"{label}: milestones has the target column, empty, since 1.x holds no date (TR-1868)",
+       held is not None and held[0] > 0 and held[1] == 0, (sorted(cols), held))
     e.dispose()
 
 
@@ -595,6 +599,28 @@ def skills_and_drop():
         e.dispose()
 
 
+def plan_readings():
+    print("== each person's Claude plan readings (TR-1857) ==")
+    status = '{"rate_limits": {"five_hour": {"used_percentage": 41, "resets_at": 1}}}'
+    d = variant([
+        "INSERT INTO session_meters (session, status, status_at, status_person) VALUES "
+        f"('pm-1', '{status}', '2026-11-30 09:00:00.000000', 'kim')",
+        "INSERT INTO session_meters (session, status, status_at, status_person) VALUES "
+        "('pm-2', '{\"rate_limits\": null}', '2026-11-30 10:00:00.000000', 'kim')",
+        "INSERT INTO settings (key, value) VALUES ('claude_plan', "
+        "'{\"at\": \"2026-11-30T08:00:00+00:00\", \"person_id\": \"lee\", \"plan\": {\"limits\": []}}')"])
+    out = os.path.join(SCRATCH, "out-plan")
+    rc, text = run("--apply", d, "--to", out, "--pr-events-since", SINCE, expect=0)
+    ck("a cell with plan readings is moved and verified", rc == 0, text[-1500:])
+    if rc == 0:
+        e = engine_of(out)
+        got = {r[0]: (r[1] is not None, r[2] is not None) for r in
+               q(e, "SELECT person_id, rate_limits, usage_report FROM plan_readings")}
+        ck("Kim's newest status line with the limits and Lee's /usage report are each their own reading",
+           got == {"kim": (True, False), "lee": (False, True)}, got)
+        e.dispose()
+
+
 def desk_crews():
     print("== the crew of open desk items (TR-1835) ==")
     # a second open item asked by a station no crew has, and a closed one by the crew's station
@@ -915,6 +941,7 @@ def main() -> int:
         skills_and_drop()
         review_fixes()
         desk_crews()
+        plan_readings()
         broken()
         milestones_done()
         bounces_and_handovers()

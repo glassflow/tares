@@ -63,8 +63,12 @@ class GithubCI(CISource):
         # a status or check-run read that failed, or more checks than were read: what is here may
         # be all green while the rest is red, so nothing here may say success or none
         partial = bool(got.get("ci_partial"))
+        # what was not read and why, for the merge gate's reason (TR-1862); a partial read with
+        # no account of it (an older read) still says something
+        unread = (fg.ci_unread_text(got.get("ci_unread")) or "GitHub gave only part of the checks"
+                  if partial else "")
         if not checks and partial:
-            return CIState("pending", head=head, url=url)
+            return CIState("pending", head=head, url=url, unread=unread)
         if not checks:
             has = await fg.has_workflows(self.store, repo, head)
             # no workflow files: no CI. Files, or no answer: CI has not started, so wait.
@@ -80,7 +84,7 @@ class GithubCI(CISource):
         if failing:
             return CIState("failure", head=head, failing=failing, url=url)
         if partial or missing or any(c.get("state") == "pending" for c in checks):
-            return CIState("pending", head=head, url=url)
+            return CIState("pending", head=head, url=url, unread=unread)
         return CIState("success", head=head, url=url)
 
     # ── settings ──────────────────────────────────────────────────────────────

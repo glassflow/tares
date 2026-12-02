@@ -285,9 +285,8 @@ class ClaudeCodeLines:
         elif typ == "session_context" and sid and isinstance(o.get("context_usage"), dict):
             self.store.set_session_context(sid, cu.compact_context(o["context_usage"]), at)
         elif typ == "claude_plan" and isinstance(o.get("usage_report"), dict):
-            self.store.set_setting(cu.PLAN_SETTING, json.dumps(
-                {"at": at.isoformat(), "plan": cu.compact_plan(o["usage_report"]),
-                 "person_id": self.person_id}))
+            # kept as the sender's own reading (TR-1857): another person's report never replaces it
+            self.store.set_plan_usage(self.person_id, at, cu.compact_plan(o["usage_report"]))
 
     def _record_usage(self, o: dict, projects: dict) -> None:
         """A model reply's line: its token usage, counted once per reply, for the project the line

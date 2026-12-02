@@ -43,6 +43,7 @@ import re
 from fastapi import HTTPException, Request
 
 from .. import factory as factory_mod
+from .. import factory_github
 from .. import merge_queue
 from .. import status_words
 from ..envelope import now_utc
@@ -175,6 +176,10 @@ def register(app, h: Deps):
         pr = t.get("pr") or {}
         state = pr.get("ci")
         checks = pr.get("ci_checks") or []
+        if pr.get("ci_partial") and state != "failure":
+            # part of CI could not be read: not "running" and not "no checks" (TR-1862)
+            said = factory_github.ci_unread_text(pr.get("ci_unread"))
+            return f"{status_words.CI_UNREAD}: {said}" if said else status_words.CI_UNREAD
         if state == "success":
             return status_words.CI["success"]
         if state == "none":

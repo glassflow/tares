@@ -43,7 +43,7 @@ sys.path.insert(0, str(ROOT))
 import httpx  # noqa: E402
 
 from tares import codex_usage as cu  # noqa: E402
-from tares.claude_usage_store import PLAN_SETTING as CLAUDE_PLAN  # noqa: E402
+CLAUDE_PLAN = "claude_plan"   # a setting of another runtime's plan on the same cell (Claude's /usage until TR-1857)
 from tares.factory import PACE_HOLD, PACE_SLOW, pace_now  # noqa: E402
 
 P = F = 0
@@ -217,9 +217,10 @@ async def main():
                has(r.json(), {"on": True, "known": False, "level": 0}) and "source" not in r.json(), r.text[:300])
             r = await root.get("/api/crew/pace", params={"runtime": "claude_code"})
             ck("and the same when it names its runtime", has(r.json(), {"known": False, "level": 0}) and "source" not in r.json())
-            store.set_setting(CLAUDE_PLAN, json.dumps({"at": now.isoformat(), "person_id": None, "plan": {"limits": [
+            # the cell's own token names nobody: its /usage reading is the person `local`'s (TR-1857)
+            store.set_plan_usage(None, now, {"limits": [
                 {"kind": "session", "label": "Current session (5 hours)", "percent": 99,
-                 "resets_at": (now + timedelta(hours=1)).isoformat()}]}}))
+                 "resets_at": (now + timedelta(hours=1)).isoformat()}]})
             claude = (await root.get("/api/crew/pace")).json()
             ck("a Claude plan at 99% holds the Claude Code crew", has(claude, {"known": True, "level": 2, "session_pct": 99}), claude)
             await root.put("/api/crew/codex-limits", json={"limits": limits(6, 20, now=now), "account": {"type": "chatgpt"}})

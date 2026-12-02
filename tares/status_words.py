@@ -45,6 +45,8 @@ PR_STATE = {"open": "Open", "draft": "Draft", "merged": "Merged",
 # failing" say the same. `none` (no checks on the repo) reads NO_CI
 CI = {"success": "Checks passed", "failure": "Checks failing", "pending": "Checks running"}
 NO_CI = "No checks"
+# a read of the checks that GitHub refused or did not answer: neither running nor absent (TR-1862)
+CI_UNREAD = "Checks not read"
 
 # ── projects ──────────────────────────────────────────────────────────────────
 
@@ -53,6 +55,9 @@ NO_CI = "No checks"
 PROJECT_DRAFT = "Draft"
 PROJECT_LATER = "Later"
 PROJECT_DONE = "Done"
+
+# a project's health line on the Report (report_health.judge)
+PROJECT_HEALTH = {"on_track": "on track", "slipping": "slipping", "stuck": "stuck"}
 
 # the waiting item that asks a person to close a project
 SIGNOFF = "Close the project?"

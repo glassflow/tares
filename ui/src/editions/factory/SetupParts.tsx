@@ -219,7 +219,7 @@ export function YourCrew({ o }: { o: HomeOnboarding }) {
       </ul>
       {c.up && (
         <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-border px-[18px] py-3 text-[13px]" data-testid="crew-links">
-          <Link to="/settings#crew" className="text-foreground underline underline-offset-2">Change in Settings</Link>
+          <Link to="/crew?tab=autonomy" className="text-foreground underline underline-offset-2">Change its autonomy</Link>
           <Link to="/crew" className="text-foreground underline underline-offset-2">Open the Crew page</Link>
         </div>
       )}

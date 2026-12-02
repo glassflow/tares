@@ -13,6 +13,7 @@ rearm_text reads the pace with pace.read.
 A station on Codex (TR-1593)
   revive, restart and retire work for a station recorded on Codex: its app-server is started, handed a prompt
   and ended by tares.crew.codex_station, and no `claude` is looked for when the crew runs on Codex (`proc`).
+  On Windows, revive and restart refuse such a station before its lock or any file of it is written (TR-1852).
   See _restart_codex for what a restart is there. The rest of this note is about Claude Code.
 
 Differences from bash
@@ -129,8 +130,10 @@ def _remove_session(job_id: str, binary: str) -> None:
         pass
 
 
-def revive(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str) -> None:
-    """factory revive <station> [--fresh] [prompt]: same name, same env; the conversation resumed, or a new one."""
+def revive(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str, platform: str | None = None) -> None:
+    """factory revive <station> [--fresh] [prompt]: same name, same env; the conversation resumed, or a new one.
+    A station on Codex is refused on Windows before anything of it is written (TR-1852). `platform` is for tests
+    ("win32")."""
     state.require_crew(paths)
     if not args or not args[0]:
         _usage(REVIVE_USAGE)
@@ -143,6 +146,8 @@ def revive(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str
     role = get("role")
     if not role:
         raise CrewError(f"{station} is not a recorded station")
+    if _codex_station(paths, station):
+        launch.cx.refuse_windows(platform)   # before its lock, its marks, its launch or its settings
     parent, project, repo = get("parent"), get("project"), get("repo")
     cwd = get("cwd") or paths.raw
     model, effort, session = get("model"), get("effort"), get("sessionId")
@@ -204,20 +209,23 @@ def _keep_earlier(paths: CrewPaths, station: str, old_id: str, session: str) -> 
 
 
 def restart(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str,
-            only_between_turns: bool = False, prompt_wait=0, past_limit: bool = False) -> None:
+            only_between_turns: bool = False, prompt_wait=0, past_limit: bool = False,
+            platform: str | None = None) -> None:
     """factory restart <station> [--fresh]: stop it and start it again with freshly generated settings.
     With `only_between_turns` (a wake) the station is looked at again under its lock, right before it is
     stopped, and left running (NotBetweenTurnsError) when it has started a turn or been attached since.
     A station waiting on a person (a question or a permission prompt) is stopped only when it has waited
     `prompt_wait` seconds (`claude.quiet`'s `wait`: 0 at once, None the quiet wait of 30 minutes, `math.inf`
     never). On Codex a wake (`only_between_turns`) is also refused (LimitHeldError) for a station the account's
-    limit holds, unless `past_limit`: the pace step's own carrying on after the reset."""
+    limit holds, unless `past_limit`: the pace step's own carrying on after the reset. `platform` is for tests
+    ("win32"): a station on Codex is refused on Windows before it is stopped or anything of it is written."""
     state.require_crew(paths)
     if not args or not args[0]:
         _usage(RESTART_USAGE)
     station = stations.station_name(args[0], paths)
     if _codex_station(paths, station):
-        return _restart_codex(client, paths, station, list(args[1:]), claude_bin, only_between_turns, past_limit)
+        return _restart_codex(client, paths, station, list(args[1:]), claude_bin, only_between_turns, past_limit,
+                              platform)
     job_id = state.stations_get(station, "id", paths=paths)
     if not job_id:
         raise CrewError(f"{station} is not a recorded station")
@@ -245,7 +253,7 @@ def _codex_station(paths: CrewPaths, station: str) -> bool:
 
 
 def _restart_codex(client: TaresClient, paths: CrewPaths, station: str, rest: list, claude_bin,
-                   only_between_turns: bool, past_limit: bool = False) -> None:
+                   only_between_turns: bool, past_limit: bool = False, platform: str | None = None) -> None:
     """restart for a station on Codex. A station that runs, is between turns and would be started with exactly
     what it runs on now is handed the prompt as its next turn, and its app-server is left alone: on Codex a
     prompt needs no restart. Anything else is a real restart: the app-server is stopped (a running turn is
@@ -257,7 +265,8 @@ def _restart_codex(client: TaresClient, paths: CrewPaths, station: str, rest: li
     goes on only when this call's own stop compared the last turn: when the stop could not, when an earlier
     one could not, or when the station was not running (nobody to ask), the station is left down and the
     error names the two ways on. A restart without `--fresh` goes on in all three: its start compares first,
-    in the same conversation."""
+    in the same conversation. On Windows it is refused first, before the lock (TR-1852)."""
+    launch.cx.refuse_windows(platform)
     locks.station_lock(station, paths)
     fresh = bool(rest) and rest[0] == "--fresh"
     prompt = (rest[1:] if fresh else rest)[:1]
@@ -477,12 +486,37 @@ def resume(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str
 # ---------- the commands ----------
 
 
+HELP_WORDS = ("-h", "--help")
+# `crew restart` is `crew update --force`: its own line says only "the same", so its help shows both
+HELP_SHOWS = {"crew restart": ("crew update", "crew restart")}
+
+
+def command_help(name: str) -> str:
+    """The lines of the crew's help (usage.USAGE) about one command ("restart", "crew update"): its line and
+    the lines under it that go on describing it. The whole help when it has none (TR-1863)."""
+    from .usage import USAGE
+    out: list = []
+    for word in HELP_SHOWS.get(name, (name,)):
+        head = f"  {ME} {word}"
+        taking = False
+        for line in USAGE.splitlines():
+            if line.startswith(f"  {ME} "):
+                taking = line == head or line.startswith(head + " ")
+            elif not line.startswith("    "):   # a blank line or a heading ends a command's lines
+                taking = False
+            if taking:
+                out.append(line)
+    return "\n".join(out) + "\n" if out else USAGE
+
+
 def _command(fn, *, local_only: bool, name: str = "", offline_ok: bool = False):
     """cmd_x(argv, env) for fn(client, paths, args, claude_bin=...). argv is everything after `tares factory`:
     the command word, or `crew` and its subcommand, then the arguments. A refusal prints its line to stderr
     and exits 1, as bash's die does. With --json (TR-1283) it runs the same and prints one result document
     named `name` on stdout (jsonrun.py). `offline_ok`: the command goes on with Tares down, from what an earlier
-    start kept (a revive or restart starts from the station's launch copy)."""
+    start kept (a revive or restart starts from the station's launch copy). `-h` or `--help` among the
+    arguments prints the command's lines of the help and exits 0, before anything is looked for: no crew
+    home, no Tares and no `claude` are needed for it (TR-1863)."""
     def body(argv: list, env: dict) -> int:
         words = 2 if argv[:1] == ["crew"] else 1
         paths = CrewPaths.from_env()
@@ -516,6 +550,10 @@ def _command(fn, *, local_only: bool, name: str = "", offline_ok: bool = False):
         print(e.line, file=sys.stderr)
 
     def run(argv: list, env: dict) -> int:
+        words = 2 if argv[:1] == ["crew"] else 1
+        if any(a in HELP_WORDS for a in argv[words:]):
+            sys.stdout.write(command_help(name or fn.__name__))
+            return 0
         return jsonrun.run(argv, name or fn.__name__, lambda a: body(a, env), text_fail=text_fail)
     run.__name__ = f"cmd_{fn.__name__}"
     run.__doc__ = fn.__doc__

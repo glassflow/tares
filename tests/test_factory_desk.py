@@ -91,6 +91,13 @@ def unit():
        and not factory.says_every_project("fine for staging"))
 
 
+def in_effect(doc: dict, kind: str) -> str:
+    """The grants of `kind` in effect in a GET /api/grants answer, one `"words" (day)` line each, as the
+    crew's watch builds a station's grants from the rows (TR-1860: no grants doc)."""
+    return "".join(f'"{g["words"]}" ({str(g["given_at"])[:10]})\n' for g in doc.get("grants") or []
+                   if g["kind"] == kind and g["in_effect"])
+
+
 async def main():
     from tares.daemon import make_app
     app = make_app()
@@ -425,8 +432,8 @@ async def main():
            and out["line"].startswith(f'"{words}" (20'), r.text)
         async with mk() as cx:
             g = (await cx.get("/api/grants", params={"project": shop})).json()
-        ck("into the project's grants", f'"{words}" (20' in g["project"], g)
-        ck("not the grants for every project", words not in g["all"], g)
+        ck("into the project's grants", f'"{words}" (20' in in_effect(g, "project"), g)
+        ck("not the grants for every project", words not in in_effect(g, "team"), g)
         ck("the item is answered", out["desk_item"]["state"] == "answered"
            and pq["label"] not in [d["label"] for d in json.loads(await mf.desk_list())], out)
         dec = out["decision"]
@@ -519,8 +526,8 @@ async def main():
         ck("as one team grant in effect, given by the person who allowed it",
            [(g["kind"], g["state"], g["project"], g["given_by"]) for g in rows]
            == [("team", "active", None, "local")], rows)
-        ck("with its line in the grants doc once", (await get("/api/grants")).json()["all"].count(out["line"]) == 1,
-           (await get("/api/grants")).json()["all"])
+        ck("in effect once for every project", in_effect((await get("/api/grants")).json(), "team").count(out["line"]) == 1,
+           (await get("/api/grants")).json())
         allowed = await rules_allow("sam-crew-reviewer", "reviewer")
         ck("the station's rules carry the sentence with the exact call", says(allowed, exact), allowed)
         async with mk() as cx:
@@ -633,9 +640,9 @@ async def main():
         ck("the answer is recorded, but it did not make a grant", out["recorded"] and not out["became_a_grant"], out)
         async with mk() as cx:
             d = (await cx.get("/api/grants", params={"project": shop})).json()
-        ck("the waiting grant is still waiting, not in effect, and not in the project's grants doc",
-           row["state"] == "waiting" and "linter" not in d["project"]
-           and all(not g["in_effect"] for g in d["grants"] if g["id"] == left["id"]), (row, d["project"]))
+        ck("the waiting grant is still waiting, and not in effect",
+           row["state"] == "waiting" and "linter" not in in_effect(d, "project")
+           and all(not g["in_effect"] for g in d["grants"] if g["id"] == left["id"]), (row, d["grants"]))
 
         print("== commit reviews have stopped (TR-530) ==")
         as_station("shop-build-m1", "builder", "crew-orchestrator")
@@ -689,7 +696,7 @@ async def main():
 
         async def shop_grants():
             async with mk() as cx:
-                return (await cx.get("/api/grants", params={"project": shop})).json()["project"]
+                return in_effect((await cx.get("/api/grants", params={"project": shop})).json(), "project")
 
         mine = await filed(ann["id"], "gh pr merge 7")
         theirs = await filed(ben["id"], "gh pr merge 8")
@@ -705,7 +712,7 @@ async def main():
             """Everything an Allow writes, to show a refused one wrote none of it."""
             async with mk() as cx:
                 g = (await cx.get("/api/grants", params={"project": shop})).json()
-            return (len(store.all_grant_rows()), g["all"], g["project"],
+            return (len(store.all_grant_rows()), in_effect(g, "team"), in_effect(g, "project"),
                     len(json.loads(await mf.list_decisions(project="Shop"))))
 
         before = await written()

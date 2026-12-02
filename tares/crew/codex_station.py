@@ -515,7 +515,11 @@ def unknown_of(turn: str, items, record: list) -> list:
 
 
 def note_unknown(paths: CrewPaths, station: str, found: list) -> list:
-    """Add `found` to the station's unknown calls (one row a call); the rows that are new."""
+    """Add `found` to the station's unknown calls (one row a call); the rows that are new. A call Codex's own
+    reviewer refused never ran, so its outcome is known and it is left out (`codex_reviews.never_ran`, TR-1893)."""
+    from . import codex_reviews   # here: it imports codex, which this module imports too
+    refused = codex_reviews.never_ran(paths, station, found)
+    found = [r for r in found if r["call"] not in refused]
     rows = unknown(paths, station)
     new = [r for r in found if r["call"] not in {x.get("call") for x in rows}]
     if new:

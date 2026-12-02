@@ -315,9 +315,12 @@ async def main():
            and q["actions"] == [{"label": "Answer", "primary": True,
                                  "href": f"/projects/{pw}#desk-{q['id'].split(':')[1]}"}], q)
         qn = next(i for i in qs.values() if not i["project"])
-        ck("a question for every project says so, and opens on the crew page",
+        ck("a question for every project says so, and Home answers it in place (TR-1856)",
            qn["title"] == "Every project" and qn["detail"] == "Where do the release notes go?"
-           and qn["actions"][0]["href"].startswith("/crew#desk-D"), qn)
+           and qn["actions"] == [{"label": "Answer", "primary": True, "do": "answer",
+                                  "desk": qn["id"].split(":")[1], "options": []}], qn)
+        ck("no Home item links to the Crew page's questions",
+           not [x for i in w for x in i["actions"] if str(x.get("href") or "").startswith("/crew#desk-")], w)
         perms = {i["project"]["name"] if i["project"] else None: i for i in k["permission"]}
         px_perm = perms["project-x"]
         ck("a permission request names who wants what, in a monospace span", px_perm["label"] == "Permission"
@@ -332,6 +335,10 @@ async def main():
         cp = perms[None]
         ck("a crew station's request is the reviewer's, for every project", cp["title"] == "Every project"
            and cp["detail"] == "The reviewer wants to use: `gh pr comment 12 --body ok`", cp)
+        ck("a request for every project is answered in place too, and allowed in one click",
+           cp["actions"][0] == {"label": "Answer", "primary": False, "do": "answer",
+                                "desk": cp["id"].split(":")[1], "options": []}
+           and cp["actions"][1]["do"] == "allow", cp["actions"])
         ck("a crew station's grant cannot be limited to one project, a builder's can",
            cp["actions"][-1].get("may_limit") is False and px_perm["actions"][-1]["may_limit"] is True)
         ck("the answered question is not there", all("Which font?" not in i["detail"] for i in w))
@@ -477,7 +484,7 @@ async def main():
            rules.get(f"rule:{rp2['id']}", {}).get("title") == "Every project"
            and rules.get(f"rule:{rp2['id']}", {}).get("project") is None, rules.get(f"rule:{rp2['id']}"))
         ck("its one action is a primary link to the rules on Crew", all(i["actions"] == [
-            {"label": "Accept or reject", "primary": True, "href": "/crew#rules"}] for i in rules.values()),
+            {"label": "Accept or reject", "primary": True, "href": "/crew?tab=rules"}] for i in rules.values()),
            [i["actions"] for i in rules.values()])
         ck("a proposal about a project the person may not see is left out",
            f"rule:{rp1['id']}" not in {i["id"] for i in fh.waiting_items(store, fx, now_utc(), {pr_})}
