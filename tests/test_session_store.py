@@ -28,8 +28,8 @@ from tares.store import Store, StoreUnavailable  # noqa: E402
 
 PG = os.environ.get("TARES_TEST_PG")
 HEAD = "0008_pr_facts"            # the newest revision: tests that count revisions move with it
-REVISIONS = 7                     # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
-                                  # 0005_grants_rows, 0006_standup_sends, 0008_pr_facts (0007 is #1091)
+REVISIONS = 8                     # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
+                                  # 0005_grants_rows, 0006_standup_sends, 0007_project_budget, 0008_pr_facts
 FAILS = []
 
 

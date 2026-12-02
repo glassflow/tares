@@ -1,7 +1,8 @@
 """GET /api/home on a factory cell (TR-729): the frame of the factory home in one call.
 
-A headline, the things that wait for the person, the open projects, the crew, the Claude plan and
-the connected tools, all worded for people: every string is shown as it is, so durations are in
+A headline, the things that wait for the person, the open projects (and in `budgets` those at 80%
+of their monthly budget or more), the crew, the Claude plan and the connected tools, all worded
+for people: every string is shown as it is, so durations are in
 plain words ("6 days", never "9007 min") and tests/test_factory_home.py checks the body against
 tares/words.py.
 
@@ -16,6 +17,7 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+from . import budget as budget_mod
 from . import claude_usage
 from . import factory as factory_mod
 from . import factory_owners as owners_mod
@@ -630,6 +632,8 @@ def home(store, fx, now, credential_key: str = "open", request=None, hidden=None
     body = {"edition": "factory",
             "headline": _headline(crew, open_ps, len(projects) - len(open_ps), working, waiting, silent),
             "waiting_for_you": waiting, "waiting_total": len(waiting), "project_count": len(open_ps),
+            # the open projects at 80% of their monthly budget or more (budget.py, TR-1684)
+            "budgets": budget_mod.home_rows(store, now, hidden),
             "finished_count": len(projects) - len(open_ps) - later_count, "later_count": later_count,
             "crew": crew,
             "plan": _plan(store, now, {p["id"]: p["name"] for p in projects}, hidden, fx, request),

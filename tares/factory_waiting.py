@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from urllib.parse import urlencode
 
+from . import budget as budget_mod
 from . import factory as factory_mod
 from . import read_sets as reads
 from . import factory_home as fh
@@ -490,9 +491,11 @@ def desk_items(store, fx, now, only: str | None = None) -> list[dict]:
                           "primary": True, "do": "keep_batch", "desk": d["label"],
                           "kept": [a["label"] for a in calls]}]), o, ids, fell))
         else:
+            # the budget's own question (budget.py) comes from Tares, not from a crew
+            asked = "Asked by Tares, " if budget_mod.is_ours(d) else "Asked by the crew, "
             out.append(owners_mod.tag(fh.home_item(
                 "question", label="Question for you", title=names[pid] if pid else "Every project",
-                detail=d["question"], meta="Asked by the crew, " + fh.plain_ago(d["created_at"], now),
+                detail=d["question"], meta=asked + fh.plain_ago(d["created_at"], now),
                 since=d["created_at"], now=now, project=project, id=f"question:{d['label']}",
                 blocking=desk_blocks(d), question=desk_question(d), ask=ask_question(d["question"]),
                 holds_up=holds_desk(d),

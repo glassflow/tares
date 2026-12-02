@@ -18,6 +18,7 @@ Run: .venv/bin/python tests/test_reads.py
 """
 import asyncio
 import contextlib
+import contextvars
 import os
 import sys
 import tempfile
@@ -276,10 +277,23 @@ async def daemon_cases():
                r.status_code in (200, 201) and len(after) == len(before) + 1, (r.status_code, len(before), len(after)))
 
 
+def reading_cases(store):
+    print("== reading(): a request that is not a GET reads through sets (TR-1675) ==")
+    with Counter(store) as c, reads.reading() as ctx:
+        a, a2 = store.get_setting("reads.a"), store.get_setting("reads.a")
+        seen = contextvars.copy_context()        # background work started inside takes a copy of it
+        ck("inside it, a read is kept and served again", a == a2 and c.n == 1, c.n)
+    ck("after it, the context is off and keeps nothing", not ctx.on and not ctx.kept and reads.current() is None)
+    with Counter(store) as c:
+        got = seen.run(store.get_setting, "reads.a")
+    ck("background work that outlives it reads the database itself, not the kept rows", got == "1" and c.n == 1, c.n)
+
+
 def main():
     store = Store(os.path.join(_TMP, "store"))
     seed(store)
     store_cases(store)
+    reading_cases(store)
     store.close()
     asyncio.run(daemon_cases())
     print(f"\n{PASS} passed, {FAIL} failed")

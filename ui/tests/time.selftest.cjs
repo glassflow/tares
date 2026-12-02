@@ -52,6 +52,11 @@ eq("short day", t.formatDayShortUTC("2026-11-16"), "Nov 16");
 eq("short day reads UTC at the edge", t.formatDayShortUTC("2026-11-30T23:30:00-02:00"), "Dec 1");
 eq("short day of a bad string passes it through", t.formatDayShortUTC("soon"), "soon");
 
+// --- formatMonthUTC: a calendar month by its name ---
+eq("month", t.formatMonthUTC("2026-12"), "Dec 2026");
+eq("month, the first of the year", t.formatMonthUTC("2027-01"), "Jan 2027");
+for (const b of ["2026-13", "2026-00", "2026-12-01", "soon", ""]) eq(`month of ${b} passes through`, t.formatMonthUTC(b), b);
+
 // --- formatRelative: the tooltip's backward ladder, floored ---
 for (const [ago, want] of [
   [0, "just now"], [4 * S, "just now"], [5 * S, "5s ago"], [59 * S, "59s ago"], [60 * S, "1m ago"],
@@ -126,6 +131,10 @@ eq("formatCount groups millions", n.formatCount(12408000), "12,408,000");
 eq("formatDecimal keeps the digits asked for", n.formatDecimal(0.0025, 4), "0.0025");
 eq("formatDecimal trims to the digits asked for", n.formatDecimal(1250.56, 1), "1,250.6");
 eq("formatDecimal with no digits", n.formatDecimal(2.5, 0), "3");
+eq("formatUSD writes the cents", n.formatUSD(100), "$100.00");
+eq("formatUSD groups", n.formatUSD(1234.5), "$1,234.50");
+eq("formatUSD rounds to the cent", n.formatUSD(23.004), "$23.00");
+eq("formatUSD of nothing", n.formatUSD(0), "$0.00");
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

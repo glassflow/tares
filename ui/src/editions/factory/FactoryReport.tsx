@@ -8,9 +8,12 @@ import { DAY, formatDayUTC, formatDistance, formatStampUTC } from "../../lib/tim
 import { usePagePolling } from "../usePagePolling";
 import { factoryReport, isRefused, type ReportData, type SectionKey, type TimeData } from "./FactoryReport.api";
 import { Architecture } from "./report/Architecture";
+import { Budget } from "./report/Budget";
 import { Cost } from "./report/Cost";
 import { Delivered } from "./report/Delivered";
+import { Health } from "./report/Health";
 import { Merges } from "./report/Merges";
+import { Paragraph } from "./report/Paragraph";
 import { Review } from "./report/Review";
 import { TimeSpent } from "./report/TimeSpent";
 
@@ -29,6 +32,9 @@ const RANGES = [
 ];
 const DEFAULT_RANGE = "8w";
 const DEFAULT_SCOPE = "factory";
+/** While the paragraph is being written the page is read again this often, and no longer than this. */
+const WRITING_POLL_MS = 2000;
+const WRITING_FOR_MS = 120_000;
 
 /** A scope in the picker's words; `name` is its team lead's or its project's. */
 function scopeLabel(value: string, name: string | null) {
@@ -42,6 +48,8 @@ function scopeLabel(value: string, name: string | null) {
  *  when no ticket was merged (cost or waiting can exist without a merge), so a `body` says for itself
  *  when it has nothing. */
 const SECTIONS: { key: SectionKey; title: string; aside?: string; body: (data: ReportData) => React.ReactNode }[] = [
+  { key: "health", title: "Project health", body: (data) => <Health data={data} /> },
+
   { key: "delivered", title: "Delivered", body: (data) => <Delivered data={data} /> },
 
   { key: "time", title: "Time", body: (data) => <TimeSpent data={data} /> },
@@ -49,6 +57,8 @@ const SECTIONS: { key: SectionKey; title: string; aside?: string; body: (data: R
   { key: "review", title: "Review", body: (data) => <Review data={data} /> },
 
   { key: "cost", title: "Cost", aside: "API-equivalent cost", body: (data) => <Cost data={data} /> },
+
+  { key: "budget", title: "Budget", aside: "API-equivalent cost", body: (data) => <Budget data={data} /> },
 
   { key: "merges", title: "Merges", body: (data) => <Merges data={data} /> },
 
@@ -126,8 +136,8 @@ function PrintHead({ data, at }: { data: ReportData; at: number }) {
   );
 }
 
-/** What one read has to show, under the pickers. */
-export function ReportView({ data }: { data: ReportData }) {
+/** What one read has to show, under the pickers; `top` comes first. */
+export function ReportView({ data, top }: { data: ReportData; top: React.ReactNode }) {
   const { from, to, merged, running_week: running } = data.range;
   const printedAt = usePrintedAt();
   const waiting = (data.sections.time as TimeData | undefined)?.waiting_percent;
@@ -140,6 +150,7 @@ export function ReportView({ data }: { data: ReportData }) {
   return (
     <div className="grid grid-cols-1 gap-5 md:gap-6" data-testid="report-read" data-print="report">
       {printedAt !== null && <PrintHead data={data} at={printedAt} />}
+      {top}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="grid min-w-0 flex-1 basis-80 gap-1.5">
           <p className="m-0 text-[15px]" data-testid="report-summary">{summary}</p>
@@ -172,9 +183,18 @@ export function ReportView({ data }: { data: ReportData }) {
 
 /** One read. `key` on the query starts a fresh one when the address changes. */
 function ReportRead({ query, onRead, onStartOver }: { query: string; onRead: (data: ReportData) => void; onStartOver: () => void }) {
-  const { data, error, reload } = usePagePolling(() => factoryReport(query), 0);
+  const [every, setEvery] = React.useState(0);
+  const { data, error, reload } = usePagePolling(() => factoryReport(query), every);
   const read = data && !isRefused(data) ? data : undefined;
   React.useEffect(() => { if (read) onRead(read); }, [read, onRead]);
+  const writing = read?.sections.paragraph?.writing ?? false;
+  const [slow, setSlow] = React.useState(false);
+  React.useEffect(() => {
+    if (!writing) { setSlow(false); return undefined; }
+    const stop = setTimeout(() => setSlow(true), WRITING_FOR_MS);
+    return () => clearTimeout(stop);
+  }, [writing]);
+  React.useEffect(() => { setEvery(writing && !slow ? WRITING_POLL_MS : 0); }, [writing, slow]);
 
   if (data && isRefused(data)) {
     return (
@@ -184,14 +204,17 @@ function ReportRead({ query, onRead, onStartOver }: { query: string; onRead: (da
       </Banner>
     );
   }
-  if (error) {
+  // a read that fails while the page is up leaves the page as it is
+  if (error && !read) {
     return (
       <Banner tone="error" data-testid="report-error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
         <b>The report did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
       </Banner>
     );
   }
-  return read ? <ReportView data={read} /> : <LoadingBlocks data-testid="report-loading" widths={["55%", "35%", "70%"]} />;
+  return read
+    ? <ReportView data={read} top={<Paragraph data={read} query={query} reread={reload} slow={slow} />} />
+    : <LoadingBlocks data-testid="report-loading" widths={["55%", "35%", "70%"]} />;
 }
 
 export default function FactoryReport() {

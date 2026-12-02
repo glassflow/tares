@@ -14,7 +14,8 @@ The cell has three people and every kind of item, on two projects:
     merge, a builder stuck
     on a prompt in its terminal, and a builder whose old session was left waiting while its new
     one works (not stuck);
-  - Atlas (Alex leads): its spec complete and nobody building it (Ready to start), and a question;
+  - Atlas (Alex leads): its spec complete and nobody building it (Ready to start), a question, and
+    the question Tares asks when the month's budget is spent (TR-1684), from Tares and no crew;
   - Kim's orchestrator stuck on a prompt, on no project: on Kim's Home as "Every project", on no
     project page.
 
@@ -48,6 +49,7 @@ os.environ["TARES_EDITION"] = "factory"
 
 import httpx
 
+from session_helpers import seed_usage
 from tares import factory as factory_mod
 from tares import factory_home as fh
 from tares import merge_queue as mq
@@ -179,6 +181,9 @@ async def main():
         mq._ask(store, row, store.get_ticket(shop, pr_t))
         store.add_desk_item(atlas, "Which font?", "", [], "serif", "it reads well", "", [], False,
                             "crew-orchestrator", [], ago(hours=1))
+        seed_usage(store, "atlas-spend", "m1", project=atlas, cost_usd=5.0)
+        r = await call("alex", "PUT", f"/api/projects/{atlas}/budget", {"budget_usd": 1})
+        ck("Atlas's budget is spent", r.status_code == 200 and r.json()["budget"]["state"] == "over", r.text)
 
         # Kim's crew: a builder of Shop stuck on a prompt, its other builder's old session left waiting
         # while its new one works, and the orchestrator stuck on no project
@@ -235,14 +240,27 @@ async def main():
                        all((i.get("project") or {}).get("id") == uid for i in pg["waiting"] + pg["waiting_others"])
                        and not any("k-orchestrator" in i["id"] for i in pg["waiting"] + pg["waiting_others"]))
 
+        async def asked(fragment):
+            """Alex's Home item whose words hold `fragment`."""
+            got = [i for i in await home("alex") if fragment in (i["detail"] or "")]
+            return got[0] if len(got) == 1 else {"from": got, "meta": ""}
+
         print("== with the ee team ==")
         await agree("team")
+        budget, font = await asked("Budget reached:"), await asked("Which font?")
+        ck("team: the budget's question is from Tares", budget["from"] == {"name": "Tares"}, budget["from"])
+        ck("team: a crew's question is not", bool(font["meta"]) and font["from"] != {"name": "Tares"},
+           font["from"])
 
         print("== without it: the core builders ==")
         from tares import team as team_mod
         team_mod._set_ee_for_tests(None)
         ck("no ee team now", not team_mod.enabled())
         await agree("core")
+        budget, font = await asked("Budget reached:"), await asked("Which font?")
+        ck("core: the budget's question is asked by Tares", budget["meta"].startswith("Asked by Tares, "),
+           budget["meta"])
+        ck("core: a crew's question by the crew", font["meta"].startswith("Asked by the crew, "), font["meta"])
 
     print(f"\n{P} passed, {F} failed")
     return F

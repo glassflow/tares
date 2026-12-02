@@ -9,13 +9,13 @@ written since its last one, and three on `pull_requests` let the Report read the
 range and the pass order what is due.
 
 Revision ID: 0008_pr_facts
-Revises: 0006_standup_sends
+Revises: 0007_project_budget
 """
 from alembic import op
 import sqlalchemy as sa
 
 revision = "0008_pr_facts"
-down_revision = "0006_standup_sends"
+down_revision = "0007_project_budget"
 branch_labels = None
 depends_on = None
 

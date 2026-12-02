@@ -23,6 +23,7 @@ import { actionName, deskLabels, deskTarget, GroupHead, groupWaiting, OlderFold,
 import { PageHead, pageHref, ProjectShell, waitingItems, type ProjectCtx, type ProjectPage } from "./ProjectShell";
 import { formatDistance, formatStampUTC } from "../../lib/time";
 import { usePagePolling } from "../usePagePolling";
+import { BudgetStatus } from "./budget";
 
 // A factory project's Overview (/projects/:id, TR-734, TR-1245): only what needs attention. What
 // waits for you, a line for what waits for others, three cards that open the project's pull
@@ -927,6 +928,7 @@ function Overview({ ctx }: { ctx: ProjectCtx }) {
         {d.goal && <p className="m-0 max-w-[760px] text-[15px] [overflow-wrap:anywhere]" data-user-text data-testid="project-goal">{d.goal}</p>}
         <Steps stage={d.stage} finished={finished} />
       </PageHead>
+      {d.budget && <BudgetStatus budget={d.budget} />}
       <div className="grid min-w-0 gap-3">
         <Waiting items={items} target={target} onKeep={onKeep}
                  onAllow={sample ? undefined : (item, a) => { if (typeof a.desk === "string") setAllowing({ item, desk: a.desk, mayLimit: a.may_limit === true }); }} />
