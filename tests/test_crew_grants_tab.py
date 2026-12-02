@@ -142,8 +142,9 @@ async def main():
             mia_read = key("mia-read", mia, scopes=("read",))
             r = await cx.get("/api/factory/crew/grants", headers=mia_read)
             a = r.json()
-            ck("a key of Mia's that may only read: her view, but nothing to add or revoke",
-               r.status_code == 200 and a["person"] == mia and a["editable"] is False and a["can_add"] is False
+            ck("a key of Mia's that may only read: her view, titled hers, but nothing to add or revoke",
+               r.status_code == 200 and a["person"] == mia and a["title"] == "What you allowed"
+               and a["editable"] is False and a["can_add"] is False
                and not any(g["can_revoke"] for g in a["grants"]), a)
             r = await cx.get("/api/factory/crew/grants", params={"person": "all"}, headers=mia_read)
             ck("... and All crews read only too", r.json()["editable"] is False and r.json()["can_add"] is False)

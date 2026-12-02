@@ -546,7 +546,7 @@ def register(app, h: Deps):
         refs = store._person_refs([holder]) if holder else {}
         if chosen == "all":
             title, whose = "What the team allowed", "its holder's"
-        elif editable:
+        elif holder == viewer(request):   # the reader's own, whether or not their key may change them
             title, whose = "What you allowed", "your"
         else:
             name = (refs.get(holder) or {}).get("name") or "this person"
