@@ -134,6 +134,7 @@ def _openai_env() -> dict | None:
 
 
 PLATFORM_ID = "platform"
+_warned_kinds: set[str] = set()
 
 
 def _platform_env() -> dict | None:
@@ -148,7 +149,9 @@ def _platform_env() -> dict | None:
     key = os.getenv("TARES_PLATFORM_PROVIDER_KEY", "").strip()
     kind = os.getenv("TARES_PLATFORM_PROVIDER_KIND", "").strip().lower() or "openai_compatible"
     if kind not in ("openai_compatible", "anthropic"):
-        print(f"taresd: TARES_PLATFORM_PROVIDER_KIND={kind!r} is not openai_compatible or anthropic; using openai_compatible")
+        if kind not in _warned_kinds:     # _entries runs on every request; say it once
+            _warned_kinds.add(kind)
+            print(f"taresd: TARES_PLATFORM_PROVIDER_KIND={kind!r} is not openai_compatible or anthropic; using openai_compatible")
         kind = "openai_compatible"
     entry = {"id": PLATFORM_ID, "kind": kind,
              "name": os.getenv("TARES_PLATFORM_PROVIDER_NAME", "").strip() or "Platform",
