@@ -34,20 +34,21 @@ is tares.crew.codex_station (TR-1593).
 
 Windows (TR-1906). Python has no Unix sockets there, so the app-server listens on a port of 127.0.0.1 instead
 (`transport`): `--listen ws://127.0.0.1:PORT --ws-auth capability-token --ws-token-file FILE`, with a new random
-token in the station's own Codex folder at every start, in a file only the current user can read from the moment
-it exists (`write_token`). Codex answers 401 to a connection without the token and 403 to one with an Origin header
-(a web page), and the token is in no argument list, record or log. The token goes out only on a connection whose
-far end the app-server, or a process under it, holds (`owned_by`): another program that took the port, before the
-app-server or after it ended, is sent nothing. The record holds the port and the token file's path. `TARES_CODEX_TRANSPORT=ws` picks the port on macOS and Linux too, so the
-Windows way can run against a real Codex there. Also on Windows: npm's `codex.cmd` starts `codex.exe` through
-node, so the station starts that `codex.exe` itself (`native`); the app-server is started with no window, in a
-process group of its own; ending one ends what runs under it too (`stop`); its folder's `config.toml` turns on
-Codex's unelevated Windows sandbox, without which every command the sandbox would allow asks for approval; and
-the login link stays a symbolic link, which Windows makes only in Developer Mode or for an administrator (a hard
-link would part from the person's file at Codex's first renewal, which replaces the file). It is a preview, off
-until a real Windows run has passed (TR-1897): on Windows a Codex station is refused before anything of it is
-written (refuse_windows, TR-1852) unless TARES_CODEX_WINDOWS=1: `crew up` asks first (up.codex_ready), then spawn,
-revive, restart and launch, and `start` last. psutil and the standard library.
+token in the station's own Codex folder at every start, in a file only the current user can read from the moment it
+exists (`write_token`). Codex answers 401 to a connection without the token and 403 to one with an Origin header (a
+web page), and the token is in no argument list, record or log. The token goes out only on a connection whose far
+end the app-server, or a process under it, holds (`owned_by`): another program that took the port, before the
+app-server or after it ended, is sent nothing. The record holds the port and the token file's path.
+`TARES_CODEX_TRANSPORT=ws` picks the port on macOS and Linux too, so the Windows way can run against a real Codex
+there. Also on Windows: npm's `codex.cmd` starts `codex.exe` through node, so the station starts that `codex.exe`
+itself (`native`); the app-server is started with no window, in a process group of its own; ending one ends what
+runs under it too (`stop`); its folder's `config.toml` turns on Codex's unelevated Windows sandbox, without which
+every command the sandbox would allow asks for approval; and the login link stays a symbolic link, which Windows
+makes only in Developer Mode or for an administrator (a hard link would part from the person's file at Codex's first
+renewal, which replaces the file). It is a preview, off until a real Windows run has passed (TR-1897): on Windows a
+Codex station is refused before anything of it is written (refuse_windows, TR-1852) unless TARES_CODEX_WINDOWS=1:
+`crew up` asks first (up.codex_ready), then spawn, revive, restart and launch, and `start` last. psutil and the
+standard library.
 """
 from __future__ import annotations
 
