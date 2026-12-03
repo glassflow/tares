@@ -6,6 +6,7 @@ another host.
 Run: python tests/test_github_tickets_hosts.py
 """
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
@@ -44,14 +45,19 @@ def cred(name, token, api_url=""):
 
 
 SEEN = []
+PAGES = [1]   # how many pages of issues the fake has
 
 
 def handler(req):
     token = req.headers["authorization"].removeprefix("Bearer ")
     SEEN.append((str(req.url), token))
+    if "down.test" in str(req.url):
+        raise httpx.ConnectError("no route")
+    after = json.loads(req.content)["variables"]["after"]
+    more = (after or 0) + 1 < PAGES[0]
     repo = {"nameWithOwner": "acme/app", "url": "https://x/acme/app",
             "milestones": {"nodes": [], "pageInfo": {"hasNextPage": False}},
-            "issues": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}}
+            "issues": {"nodes": [{"id": f"i{after or 0}"}], "pageInfo": {"hasNextPage": more, "endCursor": (after or 0) + 1}}}
     return httpx.Response(200, json={"data": {"repository": repo}})
 
 
@@ -84,6 +90,38 @@ sync(Store(cred("plain", "tok-p"), cred("ghe", "tok-ghe", "https://ghe.example.c
 ck("a credential with its own address keeps it whatever the cell's is",
    SEEN == [("https://ghe.example.com/api/graphql", "tok-ghe")], SEEN)
 os.environ.pop("TARES_GITHUB_API_URL")
+
+_i, _m, issues = sync(Store(cred("down", "tok-d", "https://down.test/api/v3"), cred("plain", "tok-p")))
+ck("a host that does not answer is passed over for the next credential",
+   SEEN == [("https://down.test/api/graphql", "tok-d"), ("https://api.github.com/graphql", "tok-p")], SEEN)
+try:
+    sync(Store(cred("down", "tok-d", "https://down.test/api/v3")))
+    said = ""
+except gt.GitHubTicketsError as e:
+    said = str(e)
+ck("with no other credential the error is still raised", "cannot reach GitHub" in said, said)
+
+PAGES[0] = 3
+_i, _m, issues = sync(Store(cred("ghe", "tok-ghe", "https://ghe.example.com/api/v3")))
+ck("every page goes to the credential's host with its token", len(issues) == 3
+   and SEEN == [("https://ghe.example.com/api/graphql", "tok-ghe")] * 3, SEEN)
+PAGES[0] = 1
+
+# the integration reads the same address and token for a ticket call
+from tares.integrations.builtin.tickets_github import TicketsGithub
+
+
+class Projects(Store):
+    def get_project(self, uid):
+        return {"id": uid, "name": "app"}
+
+    def get_project_github(self, uid):
+        return LINK
+
+
+ctx = asyncio.run(TicketsGithub(Projects(cred("ghe", "tok-ghe", "https://ghe.example.com/api/v3")))._ctx("p1"))
+ck("a ticket call of the integration goes to the credential's host with its token",
+   (ctx.api, ctx.token) == ("https://ghe.example.com/api/v3", "tok-ghe"), (ctx.api, ctx.token))
 
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)

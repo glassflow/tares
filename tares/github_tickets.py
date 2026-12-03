@@ -7,8 +7,8 @@ one repo and one issue label: every issue of the repo carrying that label is a t
 integration sync runner (tares/integrations/sync.py) calls the sync once a minute; the change events
 it returns are not stored (Tares 2.0, TR-1806).
 
-Credentials are the cell's stored GitHub ones (Settings > GitHub), github.com only. Each is tried
-until one can read the repo; the one that worked is remembered on the link.
+Credentials are the cell's stored GitHub ones (Settings > GitHub), each for its own host (the cell's
+GitHub when it names none). Each is tried until one can read the repo; the one that worked is remembered on the link.
 
 Everything here is read-only towards GitHub.
 """
@@ -147,6 +147,7 @@ async def fetch(store, link: dict) -> tuple[dict, list[dict], list[dict]]:
     base = {"owner": owner, "name": name, "label": label}
     forbidden: GitHubTicketsError | None = None
     limited: GitHubTicketsError | None = None
+    failed: GitHubTicketsError | None = None   # a host that did not answer: the next credential may be on another
     cred, token, url, data = None, None, None, None
     for cred_name, tok, api in await _candidates(store, link, repo):
         gql = github_hosts.graphql_url(api)
@@ -160,13 +161,13 @@ async def fetch(store, link: dict) -> tuple[dict, list[dict], list[dict]]:
             elif e.rate_limited:
                 limited = e
             elif e.kind not in ("not_found", "unauthorized"):
-                raise
+                failed = e
             continue
         if data.get("repository"):
             cred, token, url = cred_name, tok, gql
             break
     if cred is None:
-        raise (forbidden or limited or GitHubTicketsError(
+        raise (forbidden or limited or failed or GitHubTicketsError(
             f"no stored GitHub credential can read {repo}; add one in Settings > GitHub"))
     repository = first = data["repository"]
     milestones = _need(first, "milestones")
