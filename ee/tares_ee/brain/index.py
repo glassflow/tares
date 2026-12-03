@@ -234,8 +234,9 @@ class Indexer:
                              "Add one under Settings, GitHub, then retry.")
         reasons = []
         for cred in creds:
-            if clone and github_app._api(cred).lower() != github_hosts.api_url().lower():
-                continue
+            api = github_app._api(cred).lower()
+            if clone and (api != github_hosts.api_url().lower() or (cred.get("kind") == "app_broker" and api != github_hosts.API_GITHUB_COM)):
+                continue   # a Tares Cloud broker serves github.com only
             try:
                 found = await asyncio.wait_for(github_credentials.list_repos_for(cred), GITHUB_TIMEOUT)
                 if not any(str(g.get("full_name") or "").strip().lower() == repo for g in found):

@@ -34,7 +34,7 @@ class Store:
         return self.creds
 
 
-async def target(store, repo="acme/web"):
+async def target(store, repo="acme/web", api=False):
     """Which connection the indexer picks: every one 'reads' the repo, its token says which it was."""
     async def repos(cred):
         return [{"full_name": repo}]
@@ -44,7 +44,8 @@ async def target(store, repo="acme/web"):
 
     idx.github_credentials.list_repos_for, idx.github_credentials.get_token = repos, token
     try:
-        return await idx.Indexer(store, lambda: None).github_token(repo)
+        got = idx.Indexer(store, lambda: None)
+        return await got.github_target(repo) if api else await got.github_token(repo)
     except ValueError:
         return None
 
@@ -59,6 +60,9 @@ for name, api, web, host in (("github.com", None, None, "github.com"),
        == f"https://{host}/acme/web/blob/{{commit}}/{{path}}#L{{start}}-L{{end}}", idx.web_url_template("acme/web"))
     other = {"name": "other", "api_url": "https://api.github.com" if api else "https://x.test/api/v3"}
     ck("a connection on another host is not used", asyncio.run(target(Store(other))) is None)
+    broker = {"name": "broker", "kind": "app_broker"}
+    ck("a broker is used for the clone on github.com only", asyncio.run(target(Store(broker))) == ("tok-broker" if api is None else None))
+    ck("API reads keep a connection on another host and its own address", asyncio.run(target(Store(other), api=True)) == ("tok-other", other["api_url"]))
     ck("a connection with no address is used", asyncio.run(target(Store(other, {"name": "mine"}))) == "tok-mine")
     ck("a connection with the cell's own address is used", asyncio.run(target(Store(other, {"name": "own", "api_url": (api or "https://api.github.com") + "/"}))) == "tok-own")
 cell(None, None)
