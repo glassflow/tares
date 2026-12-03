@@ -1,7 +1,7 @@
 import * as React from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 
-import { Banner, Button, Collapse, LoadingBlocks, ProgressBar, Skeleton, StatusDot, Tabs, toneOf } from "../../components/edition";
+import { Banner, Button, Collapse, LinkTabs, LoadingBlocks, ProgressBar, Skeleton, StatusDot, tabAddress, toneOf } from "../../components/edition";
 import { ApiError } from "../../api";
 import { cn } from "@/lib/utils";
 import { usePagePolling } from "../usePagePolling";
@@ -535,40 +535,43 @@ export function RulesTabView({ data, error, reload, actions }: {
 
 /** The page: its heading, the person dropdown (`picker`, over the tabs that follow it) and the tabs, each
  *  its own address (?tab=autonomy, ?tab=grants, ?tab=rules, ?tab=standup), and each drawn only while it is open (the kit's tabs mount
- *  the open one alone), so each reads its own data only then. The Rules tab's count comes from whichever
- *  read is there. Standup, the last, is there only when `standup` is given: for an admin (TR-1858). */
-export function FactoryCrewView({ tab, onTab, picker, crew, autonomy, grants, rules, standup, notice }: {
-  tab: CrewTab; onTab: (t: CrewTab) => void; picker?: React.ReactNode;
+ *  the open one alone), so each reads its own data only then. The Proposed rules tab
+ *  carries no count. Standup, the last, is there only when `standup` is given: for an admin (TR-1858). */
+export function FactoryCrewView({ tab, tabTo, picker, crew, autonomy, grants, rules, standup, notice }: {
+  tab: CrewTab;
+  /** The address of a tab: this page's, with the tab in it. */
+  tabTo: (t: CrewTab) => string;
+  picker?: React.ReactNode;
   crew: React.ReactNode; autonomy: React.ReactNode; grants: React.ReactNode; rules: React.ReactNode;
   standup?: React.ReactNode;
   /** Said above the tabs: why a tab is not shown when the cell could not say who this is. */
   notice?: React.ReactNode;
 }) {
+  const follows = BY_PERSON.includes(tab);
+  const shown = { crew, autonomy, grants, rules, standup }[tab];
+  const items: { key: CrewTab; label: string }[] = [
+    { key: "crew", label: "Crew" }, { key: "autonomy", label: "Autonomy" }, { key: "grants", label: "Grants" },
+    { key: "rules", label: "Proposed rules" },
+    ...(standup ? [{ key: "standup" as const, label: "Standup" }] : []),
+  ];
   return (
     <div className="grid gap-4 md:gap-5" data-testid="factory-crew">
-      {/* the dropdown keeps its place on every tab, hidden where the tab does not follow it, so the tabs never move */}
-      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-        <h1 className="m-0 text-[22px] md:text-[28px]">Crew</h1>
-        {picker && (
-          <div className={cn("w-full sm:w-64", !BY_PERSON.includes(tab) && "invisible")}
-               aria-hidden={!BY_PERSON.includes(tab) || undefined}
-               {...(BY_PERSON.includes(tab) ? {} : { inert: "" } as React.HTMLAttributes<HTMLDivElement>)}
-               data-testid="crew-person-slot">
-            {picker}
-          </div>
-        )}
-      </div>
+      <h1 className="m-0 text-[22px] md:text-[28px]">Crew</h1>
       <Collapse>{notice}</Collapse>
-      <Tabs aria-label="Crew" value={tab}
-            onValueChange={(v) => onTab(v === "rules" || v === "autonomy" || v === "grants" || (v === "standup" && standup) ? v : "crew")}
-            data-testid="crew-tabs"
-            items={[
-              { value: "crew", label: "Crew", content: crew },
-              { value: "autonomy", label: "Autonomy", content: autonomy },
-              { value: "grants", label: "Grants", content: grants },
-              { value: "rules", label: "Proposed rules", content: rules },
-              ...(standup ? [{ value: "standup", label: "Standup", content: standup }] : []),
-            ]} />
+      <div className="min-w-0">
+        {/* the dropdown sits on the tabs' line and keeps its place on every tab, hidden where the tab does not
+            follow it, so nothing moves when the reader changes tab */}
+        <LinkTabs label="Crew" current={tab} data-testid="crew-tabs"
+                  items={items.map((t) => ({ key: t.key, label: t.label, to: tabTo(t.key), "data-testid": `crew-tab-${t.key}` }))}
+                  aside={picker && (
+                    <div className={cn("w-full sm:w-64", !follows && "invisible")} aria-hidden={!follows || undefined}
+                         {...(follows ? {} : { inert: "" } as React.HTMLAttributes<HTMLDivElement>)}
+                         data-testid="crew-person-slot">
+                      {picker}
+                    </div>
+                  )} />
+        <div className="mt-3 min-w-0" data-testid={`crew-panel-${tab}`}>{shown}</div>
+      </div>
     </div>
   );
 }
@@ -614,6 +617,7 @@ export default function FactoryCrew() {
   const named = useSample();
   const sample = isSample(named) ? named : null;
   const [params, setParams] = useSearchParams();
+  const { search } = useLocation();
   const asked = params.get("tab");
   // the Standup tab is an admin's (TR-1858): a sample shows it, anyone else gets the Crew tab and reads none
   // of it; until the cell has said who this is, an address that asks for it waits
@@ -634,14 +638,10 @@ export default function FactoryCrew() {
     for (const k of ["crew", "member"]) n.delete(k);
     return n;
   }), [setParams]);
-  const onTab = (t: CrewTab) => setParams((q) => {
-    const n = new URLSearchParams(q);
-    if (t === "crew") n.delete("tab"); else n.set("tab", t);
-    return n;
-  });
+  const tabTo = (t: CrewTab) => tabAddress(search, t, { byDefault: "crew" });
   const actions = sample ? SAMPLE_ACTIONS : LIVE_ACTIONS;
   return (
-    <FactoryCrewView tab={tab} onTab={onTab}
+    <FactoryCrewView tab={tab} tabTo={tabTo}
       picker={<CrewPersonPicker sample={sample} person={person} crew={crew} onPerson={onPerson} />}
       crew={<CrewTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} actions={actions} />}
       autonomy={<AutonomyTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} />}

@@ -126,13 +126,15 @@ async function waitFor(url, tries = 100) {
          && !pages.some((t) => /merge queue/i.test(t)), pages.join(" | "));
       ck(`${width}: the Pull requests entry is the current page`, (await page.getByTestId("project-page-prs").getAttribute("aria-current")) === "page");
       ck(`${width}: the page is Pull requests`, (await text(page.getByTestId("page-title"))) === "Pull requests");
-      const tabs = page.getByRole("tablist", { name: "Pull requests page" });
-      ck(`${width}: a strip of two tabs sits in the page`, (await tabs.getByRole("tab").count()) === 2);
-      ck(`${width}: the Merge queue tab is first and selected`, (await tabs.getByRole("tab").first().getAttribute("aria-selected")) === "true"
-         && (await text(tabs.getByRole("tab").first())).startsWith("Merge queue"), await text(tabs));
+      const tabs = page.getByRole("navigation", { name: "Pull requests page" });
+      ck(`${width}: a strip of two link tabs sits in the page`, (await tabs.getByRole("link").count()) === 2);
+      ck(`${width}: the Merge queue tab is first and current`, (await tabs.getByRole("link").first().getAttribute("aria-current")) === "page"
+         && (await text(tabs.getByRole("link").first())).startsWith("Merge queue"), await text(tabs));
+      ck(`${width}: the tab row draws no scrollbar`, await page.getByTestId("pr-tabs").evaluate((e) => e.scrollWidth <= e.clientWidth
+         && getComputedStyle(e).overflowX === "visible" && getComputedStyle(e).overflowY === "visible"));
       ck(`${width}: the tab says how many are in line`, (await text(page.getByTestId("tab-queue-n"))) === "4", await text(tabs));
       ck(`${width}: nothing needs you, so the tab has no need chip`, (await page.getByTestId("tab-queue-need").count()) === 0);
-      ck(`${width}: the Pull requests tab is not selected`, (await page.getByTestId("tab-prs").getAttribute("aria-selected")) === "false");
+      ck(`${width}: the Pull requests tab is not selected`, (await page.getByTestId("tab-prs").getAttribute("aria-current")) === null);
       const h = await css(page.getByTestId("mq-heading"), ["fontSize", "fontWeight"]);
       ck(`${width}: the heading is ${narrow ? 20 : 22}px bold`, h.fontSize === (narrow ? "20px" : "22px") && Number(h.fontWeight) >= 700, JSON.stringify(h));
       ck(`${width}: the intro is 13px`, (await css(page.getByTestId("mq-intro"), ["fontSize"])).fontSize === "13px");
@@ -170,24 +172,24 @@ async function waitFor(url, tries = 100) {
       console.log(`== the tab is in the address, the footer link switches tabs at ${width} ==`);
       await page.getByTestId("mq-foot-prs").click();
       await page.getByTestId("pr-queue-note").waitFor();
-      ck(`${width}: the footer link opens the Pull requests tab`, !page.url().includes("tab=queue") && (await page.getByTestId("tab-prs").getAttribute("aria-selected")) === "true", page.url());
+      ck(`${width}: the footer link opens the Pull requests tab`, !page.url().includes("tab=queue") && (await page.getByTestId("tab-prs").getAttribute("aria-current")) === "page", page.url());
       ck(`${width}: the Pull requests tab shows its own content and no queue rows`, (await page.getByTestId("mq-page").count()) === 0 && (await page.getByTestId("github-page").count()) === 1);
       ck(`${width}: the Pull requests tab says how many are in the queue`, (await text(page.getByTestId("pr-queue-note"))).startsWith("4 pull requests are in the merge queue."), await text(page.getByTestId("pr-queue-note")));
       await state(page, "pull requests tab", width, "tab-pull-requests");
       await page.reload({ waitUntil: "load" });
       await page.getByTestId("pr-queue-note").waitFor();
-      ck(`${width}: a reload keeps the Pull requests tab`, (await page.getByTestId("tab-prs").getAttribute("aria-selected")) === "true");
+      ck(`${width}: a reload keeps the Pull requests tab`, (await page.getByTestId("tab-prs").getAttribute("aria-current")) === "page");
       await page.getByTestId("pr-queue-link").click();
       await page.getByTestId("mq-page").waitFor();
-      ck(`${width}: the note on that tab opens the queue, in the address`, page.url().endsWith("?tab=queue") && (await page.getByTestId("tab-queue").getAttribute("aria-selected")) === "true", page.url());
+      ck(`${width}: the note on that tab opens the queue, in the address`, page.url().endsWith("?tab=queue") && (await page.getByTestId("tab-queue").getAttribute("aria-current")) === "page", page.url());
       await page.reload({ waitUntil: "load" });
       await page.getByTestId("mq-page").waitFor();
-      ck(`${width}: a reload keeps the Merge queue tab`, (await page.getByTestId("tab-queue").getAttribute("aria-selected")) === "true");
+      ck(`${width}: a reload keeps the Merge queue tab`, (await page.getByTestId("tab-queue").getAttribute("aria-current")) === "page");
       await page.getByTestId("tab-prs").click();
       await page.getByTestId("pr-queue-note").waitFor();
       await page.getByTestId("tab-queue").click();
       await page.getByTestId("mq-page").waitFor();
-      ck(`${width}: the tabs switch back and forth`, (await page.getByTestId("tab-queue").getAttribute("aria-selected")) === "true");
+      ck(`${width}: the tabs switch back and forth`, (await page.getByTestId("tab-queue").getAttribute("aria-current")) === "page");
       await ctx.close();
 
       ({ ctx, page } = await newPage(width));
