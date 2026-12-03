@@ -1270,7 +1270,8 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
     read = read_weeks(store, ids + ([NO_PROJECT] if rest else []),
                       min(compared, finished - timedelta(weeks=RISE_WEEKS - 1)), weeks[-1])
     began = _began(read, [visible[i] for i in ids]) if not from_ else None
-    if began and weeks[0] < began <= weeks[-1]:      # a young scope: its weeks, not empty ones before it
+    cut = bool(began and weeks[0] < began <= weeks[-1])
+    if cut:      # a young scope: its weeks, not empty ones before it
         weeks = [w for w in weeks if w >= began]
         compared = weeks[0] - timedelta(weeks=len(weeks))
     rows = [r for r in read if r["week"] >= weeks[0]]
@@ -1303,7 +1304,7 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
                   "to": (weeks[-1] + timedelta(days=6)).isoformat(),
                   "weeks": [w.isoformat() for w in weeks],
                   "running_week": running.isoformat() if running in weeks else None,
-                  "began": began.isoformat() if began and began == weeks[0] else None,
+                  "began": weeks[0].isoformat() if cut else None,
                   "merged": sum(r["merged"] for r in rows)},
         "scope": {"value": scope, "name": name, "count": len(ids), "teams": teams,
                   "projects": [{"id": p["id"], "name": p["name"]} for p in factory_projects]},

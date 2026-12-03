@@ -140,13 +140,15 @@ def figures(rows: list[dict], week: date, stuck: dict | None) -> dict:
     return out
 
 
-# a figure that is there only when the week had work in it, or that says so when it is not zero
-_WORK = ("merged_tickets", "merged_tickets_week_before", "start_to_merge_median_s",
-         "start_to_merge_median_week_before_s", "first_round_pass_pct",
-         "first_round_pass_week_before_pct", "review_rounds_per_ticket",
-         "review_rounds_per_ticket_week_before", "api_equivalent_cost_usd",
-         "api_equivalent_cost_week_before_usd", "api_equivalent_cost_is",
-         "api_equivalent_cost_week_before_is")
+# a count or a cost: work when it is not zero (or, for `_is`, when some of it had no price)
+_COUNTED = ("merged_tickets", "merged_tickets_week_before", "api_equivalent_cost_usd",
+            "api_equivalent_cost_week_before_usd", "api_equivalent_cost_is",
+            "api_equivalent_cost_week_before_is")
+# a measure of work: there only when the week had that work, and work even at 0 (every first
+# review failed reads 0%)
+_MEASURED = ("start_to_merge_median_s", "start_to_merge_median_week_before_s",
+             "first_round_pass_pct", "first_round_pass_week_before_pct",
+             "review_rounds_per_ticket", "review_rounds_per_ticket_week_before")
 
 
 def quiet(facts: dict) -> bool:
@@ -154,7 +156,8 @@ def quiet(facts: dict) -> bool:
     either. A cell that has just started reads so until its first finished week with work in it,
     and the page says that in one line instead of a paragraph of zeros. What is stuck now does not
     count: the Time section shows it."""
-    return not any(facts.get(k) for k in _WORK)
+    return (not any(facts.get(k) for k in _COUNTED)
+            and all(facts.get(k) is None for k in _MEASURED))
 
 
 class Subject(NamedTuple):

@@ -124,7 +124,7 @@ export function ReportView({ data, top }: { data: ReportData; top: React.ReactNo
     merged > 0 && `${formatCount(merged)} ${merged === 1 ? "ticket" : "tickets"} merged.`,
     typeof waiting === "number" && `Waiting on a person: ${formatCount(waiting)}% of stage time.`,
     `${formatDayUTC(from)} to ${formatDayUTC(to)}, in weeks that start on Monday (UTC).`,
-    began && "The range starts at the first week this scope has a project in.",
+    began && "The range starts at the first week with anything in this scope.",
     running && "This week is not over yet.",
   ].filter(Boolean).join(" ");
   return (
@@ -204,6 +204,8 @@ export default function FactoryReport() {
   // The last read that answered: its teams and projects fill the scope list, also while the next one
   // is on its way or after the cell refused it.
   const [last, setLast] = React.useState<ReportData>();
+  // which query `last` answered: what describes the weeks in view is read only from the read of this one
+  const [lastQuery, setLastQuery] = React.useState("");
   useLightPrint();
 
   const { from, to } = dates(range, params, Date.now());
@@ -223,7 +225,8 @@ export default function FactoryReport() {
   };
 
   // A young scope's default read starts at its first week, so its option says so rather than "8 weeks".
-  const ranges = RANGES.map((r) => r.value === DEFAULT_RANGE && range === DEFAULT_RANGE && last?.range.began
+  const onRead = React.useCallback((data: ReportData) => { setLast(data); setLastQuery(query); }, [query]);
+  const ranges = RANGES.map((r) => r.value === DEFAULT_RANGE && range === DEFAULT_RANGE && lastQuery === query && last?.range.began
     ? { ...r, label: "Since the start" } : r);
 
   const scopes = [
@@ -259,7 +262,7 @@ export default function FactoryReport() {
           </>
         )}
       </div>
-      <ReportRead key={query} query={query} onRead={setLast} onStartOver={() => setParams({})} />
+      <ReportRead key={query} query={query} onRead={onRead} onStartOver={() => setParams({})} />
     </div>
   );
 }

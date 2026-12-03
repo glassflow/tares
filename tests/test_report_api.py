@@ -596,6 +596,12 @@ async def young_cell():
         ck("a first date asked for is kept: 8 weeks, not cut",
            len(body.get("range", {}).get("weeks") or []) == 8 and body["range"]["began"] is None,
            body.get("range"))
+        exact = datetime.combine(week(7), datetime.min.time(), tzinfo=timezone.utc)
+        project(s, "uc_eight", "Eight", made=exact)              # made in the range's first week
+        body = (await get(root)).json()
+        ck("a scope that starts in the range's first week: 8 weeks, and nothing was cut",
+           len(body.get("range", {}).get("weeks") or []) == 8 and body["range"]["began"] is None,
+           body.get("range"))
         project(s, "uc_older", "Older")                            # a year ago, open to all
         body = (await get(root)).json()
         ck("an older project in the scope keeps the 8 weeks",

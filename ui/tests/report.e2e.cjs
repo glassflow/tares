@@ -643,12 +643,17 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
     // ---- a young cell: last week had no work and the default range starts at the first week
     {
       const { ctx, page } = await fresh(1440);
+      const STARTS = "The range starts at the first week with anything in this scope.";
+      let hold = null;     // a read of another scope waits on this while set, so the page is seen loading it
       await page.route(/\/api\/factory\/report\?/, async (r) => {
+        const url = new URL(r.request().url());
+        if (hold && url.searchParams.get("scope") !== "factory") await hold;
         const res = await r.fetch();
         const body = await res.json();
         body.sections.paragraph = { week: plus(ids.monday, -7), writing: false, source: "quiet", written_at: null,
                                     can_rewrite: false, stale: false, segments: [] };
-        if (!new URL(r.request().url()).searchParams.get("from")) body.range.began = body.range.from;
+        // only the whole factory is young here; a project's read is 8 whole weeks
+        if (!url.searchParams.get("from") && url.searchParams.get("scope") === "factory") body.range.began = body.range.from;
         await r.fulfill({ response: res, json: body });
       });
       await open(page, "/report");
@@ -658,14 +663,34 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          && (await count(page, "report-paragraph-state")) === 0 && (await count(page, "report-paragraph-why")) === 0
          && (await count(page, "report-paragraph-again")) === 0, await text(page, "report-paragraph-text"));
       ck("young: the summary says the range starts at the scope's first week",
-         (await text(page, "report-summary")).includes("The range starts at the first week this scope has a project in."),
-         await text(page, "report-summary"));
+         (await text(page, "report-summary")).includes(STARTS), await text(page, "report-summary"));
       ck("young: the default range reads Since the start", (await text(page, "report-range")) === "Since the start",
          await text(page, "report-range"));
+
+      // another scope, its read held: the label is not taken from the young scope's read
+      let release;
+      hold = new Promise((done) => { release = done; });
+      await pick(page, "report-scope", "Project: project-b");
+      await page.getByTestId("report-loading").waitFor();
+      ck("young: while another scope loads, the range does not say Since the start",
+         (await text(page, "report-range")) === "Last 8 weeks", await text(page, "report-range"));
+      const projectRead = page.waitForResponse((res) => /scope=project/.test(res.url()));
+      release();
+      hold = null;
+      await projectRead;
+      await page.getByTestId("report-summary").waitFor();
+      ck("young: that scope's 8 whole weeks read Last 8 weeks, and the summary says nothing of a cut",
+         (await text(page, "report-range")) === "Last 8 weeks" && !(await text(page, "report-summary")).includes(STARTS),
+         `${await text(page, "report-range")} / ${await text(page, "report-summary")}`);
+
+      await pick(page, "report-scope", "The whole factory");
+      await page.getByTestId("report-range").filter({ hasText: "Since the start" }).waitFor();
+      const fourWeeks = page.waitForResponse((res) => /\/api\/factory\/report\?.*from=/.test(res.url()));
       await pick(page, "report-range", "Last 4 weeks");
-      await page.getByTestId("report-summary").filter({ hasNotText: "first week this scope" }).waitFor({ timeout: 8000 }).catch(() => {});
+      await fourWeeks;
+      await page.getByTestId("report-summary").waitFor();
       ck("young: a range with a first date is not cut, and says nothing of it",
-         !(await text(page, "report-summary")).includes("first week this scope"), await text(page, "report-summary"));
+         !(await text(page, "report-summary")).includes(STARTS), await text(page, "report-summary"));
       await checkWords(page, ck, "young @1440");
       await ctx.close();
     }
