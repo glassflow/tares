@@ -589,8 +589,9 @@ rec = cs.info(paths, S)
 port = ws_port(rec.get("listen") or "")
 token_file = Path(rec.get("token_file") or SCRATCH / "none")
 token = token_file.read_text().strip() if token_file.is_file() else ""
+station_log = paths.station_file(S, "codex.log")
 ck("the station starts on a port of 127.0.0.1 and is alive", err is None and port and cs.is_alive(paths, S),
-   (err, out[-600:], rec))
+   (err, out[-600:], rec, station_log.read_text(errors="replace")[-1500:] if station_log.exists() else "no log"))
 ck("its record holds the port and the token file, in its own Codex folder, and no socket",
    "socket" not in rec and token_file.parent == cx.station_home(paths, S) and token_file.name == cx.TOKEN_NAME, rec)
 ck("the token is 64 hex digits, in a file only its owner can read",

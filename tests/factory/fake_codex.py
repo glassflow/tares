@@ -120,6 +120,12 @@ import time
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 # What a headers helper is run with (0.171.0, macOS): none of the station's own variables.
 HELPER_ENV = ("HOME", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER")
+# On Windows 0.171.0 hands it its Windows list instead (codex_protocol::shell_environment::WINDOWS_CORE_ENV_VARS,
+# through rmcp-client's create_env_for_mcp_server): Python needs SYSTEMROOT to start and USERPROFILE for its home.
+HELPER_ENV_WINDOWS = ("PATH", "PATHEXT", "SHELL", "COMSPEC", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "USERNAME",
+                      "USERDOMAIN", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "PROGRAMFILES", "PROGRAMFILES(X86)",
+                      "PROGRAMW6432", "PROGRAMDATA", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "TMPDIR",
+                      "POWERSHELL", "PWSH")
 RUST = "Send message error Transport [fake_rmcp::Worker<fake_rmcp::StreamableHttp<fake_rmcp::Adapter>>] error: "
 
 
@@ -154,7 +160,8 @@ def mcp_connect(config):
         server = {"url": c["url"], "headers": {}, "status": "connected", "error": None}
         try:
             if c.get("http_headers_helper"):
-                env = {k: os.environ[k] for k in HELPER_ENV if k in os.environ}
+                env = {k: os.environ[k] for k in (HELPER_ENV_WINDOWS if os.name == "nt" else HELPER_ENV)
+                       if k in os.environ}
                 helper = c["http_headers_helper"]
                 if os.name == "nt":   # Codex 0.171.0 on Windows: cmd.exe /Q /D /C "<helper>", the line as it is
                     shell = os.environ.get("COMSPEC") or "cmd.exe"
@@ -164,6 +171,8 @@ def mcp_connect(config):
                 done = subprocess.run(run, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                       timeout=30)
                 if done.returncode != 0:
+                    print(f"fake codex: the headers helper ended {done.returncode}: {done.stderr.strip()[-600:]}",
+                          file=sys.stderr)   # into the station's log, where a test can show it
                     raise McpDown(f"{RUST}Client error: HTTP request failed: MCP HTTP headers helper exited with "
                                   f"status {done.returncode}")
                 server["headers"].update({str(k): str(v) for k, v in json.loads(done.stdout or "{}").items()})
