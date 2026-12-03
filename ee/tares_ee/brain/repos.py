@@ -411,8 +411,8 @@ def register_routes(app, deps) -> None:
         """The repo's git tree as `github_credentials.git_tree` answers it. Raises ValueError in plain
         words when no GitHub connection can read the repo or GitHub did not answer in time."""
         async def run():
-            token = await indexer.github_token(repo)
-            return await github_credentials.git_tree(token, repo)
+            token, api = await indexer.github_target(repo)
+            return await github_credentials.git_tree(token, repo, api_url=api)
         try:
             return await asyncio.wait_for(run(), SCAN_TIMEOUT)
         except asyncio.TimeoutError:

@@ -87,6 +87,16 @@ async def main():
 
     ck("a credential's api_url is trimmed", github_app._api({"api_url": " https://x.test/api/v3/ "}) == "https://x.test/api/v3")
     ck("a blank api_url falls back to the cell's host", github_app._api({"api_url": "  "}) == gh.api_url())
+    # the ticket sync's GraphQL call goes to the cell's host
+    from tares import github_tickets
+    seen = []
+    github_tickets._transport = httpx.MockTransport(lambda req: seen.append(str(req.url)) or httpx.Response(200, json={"data": {}}))
+    try:
+        await github_tickets._post("tok", {})
+    finally:
+        github_tickets._transport = None
+    ck("the ticket sync posts GraphQL to the cell's host", seen == ["https://ghe.example.com/api/graphql"], str(seen))
+
     # a github.com credential keeps its token on github.com while the cell's host is another one
     com = {"name": "c", "kind": "token", "token": "tok", "api_url": "https://api.github.com"}
     url, _ = await called(github_crew_token._follows, com, "o/r")
