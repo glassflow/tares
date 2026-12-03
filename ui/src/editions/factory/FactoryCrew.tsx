@@ -476,7 +476,7 @@ const BY_PERSON: CrewTab[] = ["crew", "autonomy", "grants"];
 function LoadFailed({ reload, what }: { reload: () => void; what: string }) {
   return (
     <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
-      <b>{what} did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+      <b>{what} did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
     </Banner>
   );
 }
@@ -649,7 +649,7 @@ export default function FactoryCrew() {
       rules={<RulesTabLoad sample={sample} actions={actions} />}
       notice={!sample && failed ? (
         <Banner tone="error" data-testid="crew-who-failed" action={<Button variant="secondary" onClick={() => void askWho()}>Retry</Button>}>
-          <b>The Standup tab is not shown.</b> <span className="text-foreground">The cell did not say whether this key may change settings. Try again in a moment.</span>
+          <b>The Standup tab is not shown.</b> <span className="text-foreground">The workspace did not say whether this key may change settings. Try again in a moment.</span>
         </Banner>
       ) : undefined}
       standup={standup || waiting ? (waiting ? <LoadingBlocks data-testid="standup-loading" count={4} widths={["35%", "60%", "80%"]} />

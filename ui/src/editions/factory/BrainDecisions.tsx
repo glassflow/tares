@@ -199,7 +199,7 @@ export default function BrainDecisions() {
         if (mine !== latest.current) return;
         setReading(false);
         if (e instanceof ApiError && e.status === 404) { setLoad({ state: "no-brain" }); return; }
-        const message = e instanceof ApiError && e.status !== 502 ? (e.message || "") : "The cell did not answer. Try again in a moment.";
+        const message = e instanceof ApiError && e.status !== 502 ? (e.message || "") : "The workspace did not answer. Try again in a moment.";
         setLoad((l) => ({ state: "error", message, list: l.state === "ready" && l.list.key === listKey ? l.list : undefined }));
       },
     );

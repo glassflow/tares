@@ -271,7 +271,7 @@ function SettingsPage() {
         )}
         <Collapse>{error && (
           <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
-            <b>Settings did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+            <b>Settings did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
           </Banner>
         )}</Collapse>
         {(!page || waiting) && !error && <LoadingBlocks data-testid="settings-loading" count={5} widths={["35%", "60%", "80%"]} />}

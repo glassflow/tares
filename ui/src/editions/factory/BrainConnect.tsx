@@ -25,7 +25,7 @@ import {
 
 const MUTED = "m-0 text-[13px] text-muted-foreground";
 const LINK = "text-brand-deep underline";
-const GENERIC_READ = "The cell did not answer. Try again in a moment.";
+const GENERIC_READ = "The workspace did not answer. Try again in a moment.";
 const FOLDERS_READ = "Tares could not look for decision folders. Add one below if your decisions live in the repo.";
 
 function Head({ children }: { children?: React.ReactNode }) {
@@ -247,7 +247,7 @@ function OthersConnect() {
       <Panel data-testid="brain-connect-admin-only">
         <p className="m-0 text-sm font-semibold">{NOT_ADMIN_WORDS}</p>
         {names === undefined ? null : names && names.length > 0 ? (
-          <p className="m-0 mt-2 text-sm" data-testid="brain-connect-admins">Admins on this cell: <Names names={names} />.</p>
+          <p className="m-0 mt-2 text-sm" data-testid="brain-connect-admins">Admins on this workspace: <Names names={names} />.</p>
         ) : (
           <p className="m-0 mt-2 text-sm" data-testid="brain-connect-admins">{ASK_ADMIN_WORDS}</p>
         )}

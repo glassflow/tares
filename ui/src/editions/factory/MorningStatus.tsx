@@ -130,7 +130,7 @@ export function MorningStatusPane({ value, slackConnected, people, dim, onSave, 
             <div className="grid gap-2">
               <Checkbox label="Email" className={TICK} checked={draft.to_email && emailAvailable}
                         disabled={off || !emailAvailable}
-                        hint={emailAvailable ? undefined : "Not available on this cell"}
+                        hint={emailAvailable ? undefined : "Not available on this workspace"}
                         onCheckedChange={(v) => set({ to_email: v === true })} data-testid="morning-to-email" />
               {draft.to_email && emailAvailable && (
                 <div className="ml-7 grid gap-1.5" data-testid="morning-recipients" data-user-text>

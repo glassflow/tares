@@ -169,8 +169,8 @@ const isBrainApi = (u) => u.pathname === "/api/brain" || u.pathname.startsWith("
       T.formProblem({ title: "t", text: "", file: { name: "a.md", size: 0 } }), T.formProblem({ title: "t", text: "", file: { name: "a.markdown", size: 10 } }),
     ], ["Give the decision a title.", "Keep the title to 200 characters.", "Paste the decision, or upload a file.", "", "Upload a Markdown, text or PDF file.",
         "That file is over 5 MB. Upload a smaller one, or paste the text.", "That file is empty.", ""]);
-    eq("addErrorWords", [T.addErrorWords({ status: 400, message: "decided_by: nobody on the cell is called Zed" }), T.addErrorWords({ status: 413 }), T.addErrorWords({ status: 501 }), T.addErrorWords({ status: 502 }), T.addErrorWords({ status: 403 }), T.addErrorWords(null)],
-       ["Nobody on the cell is called Zed.", T.TOO_BIG_WORDS, "This cell can't read PDF files yet. Paste the text or upload a Markdown file.", "Couldn't save it. Try again.", T.NO_WRITE_WORDS, "Couldn't save it. Try again."]);
+    eq("addErrorWords", [T.addErrorWords({ status: 400, message: "decided_by: nobody on the workspace is called Zed" }), T.addErrorWords({ status: 413 }), T.addErrorWords({ status: 501 }), T.addErrorWords({ status: 502 }), T.addErrorWords({ status: 403 }), T.addErrorWords(null)],
+       ["Nobody on the workspace is called Zed.", T.TOO_BIG_WORDS, "This workspace can't read PDF files yet. Paste the text or upload a Markdown file.", "Couldn't save it. Try again.", T.NO_WRITE_WORDS, "Couldn't save it. Try again."]);
     eq("rangeWords", [T.rangeWords(1, 50, 238), T.rangeWords(51, 100, 238), T.rangeWords(5, 5, 5), T.rangeWords(51, 100, null), T.rangeWords(1, 1200, 1500), T.rangeWords(3, 2, 9)],
        ["1 to 50 of 238", "51 to 100 of 238", "5 of 5", "51 to 100", "1 to 1,200 of 1,500", ""]);
     eq("deleteErrorWords", [T.deleteErrorWords({ status: 404 }), T.deleteErrorWords({ status: 403 }), T.deleteErrorWords({ status: 502 })], [T.ALREADY_GONE_WORDS, T.NOT_YOURS_WORDS, T.DELETE_FAILED_WORDS]);
@@ -405,13 +405,13 @@ const isBrainApi = (u) => u.pathname === "/api/brain" || u.pathname.startsWith("
       await T("brain-decision-add-file").setInputFiles({ name: "a.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.4 x") });
       await T("brain-decision-add-submit").click();
       await until(async () => (await T("brain-decision-add-error").count()) === 1 && (await text(T("brain-decision-add-error"))).startsWith("This cell"));
-      eq("a 501: this cell can't read PDF files", await text(T("brain-decision-add-error")), "This cell can't read PDF files yet. Paste the text or upload a Markdown file.");
+      eq("a 501: this cell can't read PDF files", await text(T("brain-decision-add-error")), "This workspace can't read PDF files yet. Paste the text or upload a Markdown file.");
       await T("brain-decision-add-file-clear").click();
-      mock.post = async () => ({ status: 400, json: { detail: "decided_by: nobody on the cell is called that" } });
+      mock.post = async () => ({ status: 400, json: { detail: "decided_by: nobody on the workspace is called that" } });
       await T("brain-decision-add-text").fill("Some text.");
       await T("brain-decision-add-submit").click();
       await until(async () => (await T("brain-decision-add-error").count()) === 1 && (await text(T("brain-decision-add-error"))).startsWith("Nobody"));
-      eq("a 400: the cell's own sentence, without the field's name", await text(T("brain-decision-add-error")), "Nobody on the cell is called that.");
+      eq("a 400: the cell's own sentence, without the field's name", await text(T("brain-decision-add-error")), "Nobody on the workspace is called that.");
       mock.post = async () => ({ status: 502, json: { detail: "lore said no" } });
       await T("brain-decision-add-submit").click();
       await until(async () => (await text(T("brain-decision-add-error"))) === "Couldn't save it. Try again.");
@@ -547,9 +547,9 @@ const isBrainApi = (u) => u.pathname === "/api/brain" || u.pathname.startsWith("
       await page.route((u) => u.pathname === "/api/people", (r) => r.fulfill({ status: 500, json: { detail: "boom" } }));
       await page.goto(d.base + "/brain/decisions/new");
       await page.getByTestId("brain-decision-add-title").waitFor();
-      await until(async () => (await page.getByText("The people on this cell did not load.").count()) === 1);
+      await until(async () => (await page.getByText("The people on this workspace did not load.").count()) === 1);
       ck("people that don't load: Decided by stays, off, and says why",
-         (await page.getByTestId("brain-decision-add-who").isDisabled()) && (await page.getByText("The people on this cell did not load. Reload the page to choose who decided.").count()) === 1);
+         (await page.getByTestId("brain-decision-add-who").isDisabled()) && (await page.getByText("The people on this workspace did not load. Reload the page to choose who decided.").count()) === 1);
       await ctx.close();
     }
 
@@ -569,7 +569,7 @@ const isBrainApi = (u) => u.pathname === "/api/brain" || u.pathname.startsWith("
     // ---- no brain, a failed read
     {
       const none = await open({ mock: brainMock({ status: 404 }), wait: "brain-decisions-not-set-up" });
-      eq("no brain: not set up", await text(none.T("brain-decisions-not-set-up")), "Not set up The second brain is not set up on this cell.");
+      eq("no brain: not set up", await text(none.T("brain-decisions-not-set-up")), "Not set up The second brain is not set up on this workspace.");
       await none.ctx.close();
       const mock = brainMock({ status: 502 });
       const bad = await open({ mock, wait: "brain-decisions-error" });

@@ -169,7 +169,7 @@ function ProjectsPage({ named, eeSample }: { named: string | null; eeSample: Fac
 
   const banner = error && (
     <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
-      <b>Projects did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+      <b>Projects did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
     </Banner>
   );
   if (!data) return <ProjectsHead>{banner || <LoadingBlocks data-testid="projects-loading" />}</ProjectsHead>;

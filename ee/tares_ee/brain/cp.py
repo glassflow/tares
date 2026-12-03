@@ -176,7 +176,7 @@ class CpClient:
 
 
 def not_configured_words(missing: list[str]) -> str:
-    return ("This cell cannot start an index: the control plane is not set up here "
+    return ("This workspace cannot start an index: the control plane is not set up here "
             f"({', '.join(missing)} not set).")
 
 
@@ -185,7 +185,7 @@ def _status_words(res: httpx.Response) -> str:
     if 300 <= code < 400:
         return f"The control plane answered with a redirect (status {code}). Check {ENV_URL}."
     if code == 401:
-        return "The control plane refused this cell's brain token."
+        return "The control plane refused this workspace's brain token."
     if code == 404:
         return "The control plane has no index job for that repo."
     if code == 503:

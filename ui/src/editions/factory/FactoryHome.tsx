@@ -405,7 +405,7 @@ export function FactoryHomeError({ onRetry }: { onRetry?: () => void }) {
     <div className={PAGE} data-testid="factory-home-error">
       <TopBar name={name} />
       <Banner tone="error" action={<Button variant="secondary" onClick={onRetry}>Retry</Button>}>
-        <b>Home did not load.</b> The cell did not answer, so nothing here is current. Try again in a moment.
+        <b>Home did not load.</b> The workspace did not answer, so nothing here is current. Try again in a moment.
       </Banner>
     </div>
   );

@@ -151,7 +151,7 @@ export const isSample = (name: string | null): name is string => !!name && name 
 export function sampleLoad(name: string): Promise<MergeQueueData> {
   const s = SAMPLES[name];
   if (s === "load") return new Promise(() => {});
-  if (s === "err") return Promise.reject(new Error("The cell did not answer."));
+  if (s === "err") return Promise.reject(new Error("The workspace did not answer."));
   return Promise.resolve(s);
 }
 

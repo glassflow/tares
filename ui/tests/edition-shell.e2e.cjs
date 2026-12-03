@@ -282,10 +282,10 @@ async function waitFor(url, tries = 150) {
         const ver = (await page.getByTestId("account-version").innerText()).replace(/\s+/g, " ");
         ck(`${tag}: it has a version row`, /^Version Tares \d/.test(ver), ver);
         ck(`${tag}: no key, no Sign out`, (await menu.getByText("Sign out").count()) === 0);
-        ck(`${tag}: no workspace link on a self-hosted cell`, (await menu.getByText("Workspace").count()) === 0);
+        ck(`${tag}: no workspace link on a self-hosted cell`, (await menu.getByText("Workspace", { exact: true }).count()) === 0);
         const top = (await menu.innerText()).split("\n").map((t) => t.trim()).filter(Boolean);
         ck(`${tag}: a cell with no sign-in does not name a person`, !/no auth configured/i.test(top.join(" ")) && top[0] === "Account", top.join(" | "));
-        ck(`${tag}: and says so`, top[1] === "This cell has no sign-in", top.join(" | "));
+        ck(`${tag}: and says so`, top[1] === "This workspace has no sign-in", top.join(" | "));
         await shellWords(page, `${tag} account menu`);
         await shot(page, `${e}-${w}-account.png`);
         ck(`${tag}: opening the account menu reads the version once`, reads.filter((p) => p === "/api/capabilities").length === atLoad + 1,

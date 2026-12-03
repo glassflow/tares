@@ -64,7 +64,7 @@ export function AutonomyTabView({ data, error, reload, onChange, problem }: {
   if (!data) {
     return error ? (
       <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
-        <b>The autonomy did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+        <b>The autonomy did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
       </Banner>
     ) : <LoadingBlocks data-testid="crew-autonomy-loading" count={3} widths={["50%", "70%", "40%"]} />;
   }
@@ -163,7 +163,7 @@ function saveProblem(e: unknown, whose: CrewAutonomy["whose"]): string {
   if (e.status === 403) return whose === "team" ? "Only an admin can change this." : "Your key can look but not change these.";
   if (e.status === 400) {
     return /looser/.test(e.message ?? "") ? "The team does not allow that. Yours can be stricter, not looser."
-      : "The cell did not take that value. Try another one.";
+      : "The workspace did not take that value. Try another one.";
   }
   return SAVE_FAILED;
 }

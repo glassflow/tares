@@ -367,7 +367,7 @@ async def main():
                and a["ci"]["state"] == c.state, a)
         # TR-1862: a CI source that could not read part of CI says so, and the reason is not "not finished"
         refused = ("GitHub refused to read the check runs (HTTP 403: Resource not accessible by personal "
-                   "access token); the cell's GitHub credential needs the Checks: read permission")
+                   "access token); the workspace's GitHub credential needs the Checks: read permission")
         reset()
         CI["answer"] = CIState(state="pending", head=HEAD, unread=refused)
         a = await ask()

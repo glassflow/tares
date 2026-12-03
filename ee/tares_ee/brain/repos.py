@@ -477,7 +477,7 @@ def register_routes(app, deps) -> None:
         repo = repo_from(owner, name)
         _, seen, failures, answered = await visible_repos()
         if repo not in seen and not (failures and not answered):
-            deps.err(KeyError(f"{repo} is not a repo this cell's GitHub connection can read"), 404)
+            deps.err(KeyError(f"{repo} is not a repo this workspace's GitHub connection can read"), 404)
         chosen = await asyncio.to_thread(store.list_brain_folders, repo)
         entries, partial, scanned, scan_error, suggested = [], False, False, None, []
         if repo not in seen:   # GitHub did not answer the list, so the repo cannot be told apart from another

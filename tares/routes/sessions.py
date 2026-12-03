@@ -73,7 +73,7 @@ def router(deps: Deps) -> APIRouter:
         cls = integrations_registry.get("runtime", name)
         if cls is None:
             raise HTTPException(status_code=503, detail=f"the {name} runtime is not loaded on this "
-                                                        "cell, so its lines cannot be stored now")
+                                                        "workspace, so its lines cannot be stored now")
         try:
             envs = cls().push_lines(body, store=store, person_id=person["id"] if person else None)
             n = await _store(SESSION_SOURCE, envs)

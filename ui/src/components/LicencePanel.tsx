@@ -79,11 +79,11 @@ export default function LicencePanel() {
     <div className="panel" data-testid="licence-panel">
       <h2 style={{ marginTop: 0 }}>Enterprise licence</h2>
       <p className="help" style={{ marginTop: 0 }}>
-        The licence turns on the team features: more than one person on a cell, and the screens built for a team.{" "}
+        The licence turns on the team features: more than one person on a workspace, and the screens built for a team.{" "}
         <a href={ENTERPRISE_URL} target="_blank" rel="noreferrer">About the enterprise licence</a>
       </p>
       {!st ? (
-        loading && !failed ? <div className="muted">loading…</div> : <div className="alert error">The cell did not answer.</div>
+        loading && !failed ? <div className="muted">loading…</div> : <div className="alert error">The workspace did not answer.</div>
       ) : (
         <>
           <div data-testid="licence-state">
@@ -95,7 +95,7 @@ export default function LicencePanel() {
                     testid="licence-expires" />
             </>}
             {!st.valid && <p style={{ margin: "0 0 6px" }} data-testid="licence-none">
-              {st.source === "none" ? "This cell has no enterprise licence." : "The licence key in use is not valid."}
+              {st.source === "none" ? "This workspace has no enterprise licence." : "The licence key in use is not valid."}
             </p>}
             <Line label="Key comes from" value={SOURCE[st.source]} testid="licence-source" />
           </div>
@@ -109,7 +109,7 @@ export default function LicencePanel() {
       )}
       {note && <p className="help" role="status" data-testid="licence-note">{note}</p>}
       {admin === false && <p className="help" data-testid="licence-admin-only">Only an admin can change the licence.</p>}
-      {admin === null && <p className="help" data-testid="licence-who-failed">The cell did not say who you are, so the licence box is hidden. Reload to try again.</p>}
+      {admin === null && <p className="help" data-testid="licence-who-failed">The workspace did not say who you are, so the licence box is hidden. Reload to try again.</p>}
       {admin && (
         <>
           <label className="field">
@@ -123,7 +123,7 @@ export default function LicencePanel() {
             <button className="primary" data-testid="licence-save" disabled={busy || !key.trim()} onClick={save}>Save</button>
             {st?.stored && <button className="danger" data-testid="licence-remove" disabled={busy} onClick={remove}>Remove</button>}
           </div>
-          <p className="help">The key is kept on this cell and never shown again.</p>
+          <p className="help">The key is kept on this workspace and never shown again.</p>
         </>
       )}
     </div>

@@ -210,9 +210,9 @@ async def post_email(subject: str, text: str, recipients: list[str]) -> None:
     url = _workspace_url()
     token = (os.getenv("TARES_AUTH_TOKEN") or "").strip()
     if not url:
-        raise EmailFailed("not available on this cell")
+        raise EmailFailed("not available on this workspace")
     if not token:
-        raise EmailFailed("this cell has no key for Tares Cloud")
+        raise EmailFailed("this workspace has no key for Tares Cloud")
     try:
         async with httpx.AsyncClient(timeout=EMAIL_TIMEOUT) as cx:
             r = await cx.post(f"{url}/status-email", headers={"authorization": f"Bearer {token}"},
@@ -224,7 +224,7 @@ async def post_email(subject: str, text: str, recipients: list[str]) -> None:
     except ValueError:
         data = {}
     if r.status_code in (401, 403):
-        raise EmailFailed("Tares Cloud did not accept this cell's key")
+        raise EmailFailed("Tares Cloud did not accept this workspace's key")
     if r.status_code >= 300:
         detail = str(data.get("detail") or "") if isinstance(data, dict) else ""
         raise EmailFailed(_safe(detail)[:200] or f"Tares Cloud answered {r.status_code}")
@@ -326,7 +326,7 @@ class MorningStatus:
     def _check_destinations(self, cfg: dict) -> None:
         """At least one place the report can really go, or ValueError saying what is missing."""
         if cfg["to_email"] and not email_available():
-            raise ValueError("email is not available on this cell")
+            raise ValueError("email is not available on this workspace")
         slack, mail = cfg["to_slack"], cfg["to_email"]
         if not slack and not mail:
             raise ValueError("choose where to send it: Slack, Email, or both")
@@ -347,7 +347,7 @@ class MorningStatus:
             if cfg["enabled"]:
                 self._check_destinations(cfg)
             elif cfg["to_email"] and not email_available():
-                raise ValueError("email is not available on this cell")
+                raise ValueError("email is not available on this workspace")
             _write(self.store, cfg)
         return self.page()
 

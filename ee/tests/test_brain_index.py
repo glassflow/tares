@@ -375,7 +375,7 @@ async def main():
         await state_is("acme/c1", "cloning")
         cp.set(src("acme/c1"), "done")
         await state_is("acme/c1", "ready")
-        await failed_connect("acme/c2", "refused this cell's brain token", lambda: cp.fail("start_index", 401, "invalid cell token"), "refused")
+        await failed_connect("acme/c2", "refused this workspace's brain token", lambda: cp.fail("start_index", 401, "invalid cell token"), "refused")
         await failed_connect("acme/c3", "did not answer within", lambda: cp.raise_next("start_index", httpx.ReadTimeout("slow")), "timeout")
         await failed_connect("acme/c4", "could not run the index job", lambda: cp.fail(
             "start_index", 502, f"clone of https://x:{T1}@github.com/a/b failed for token {T1}"), "a 502 that echoes the token")
@@ -388,11 +388,11 @@ async def main():
         await failed_connect("acme/leak", "Could not start the index", lambda: None, "an error that holds the token")
         index_mod.cp_client = cp.client
         index_mod.cp_client = real_cp_client
-        await failed_connect("acme/nocp", "This cell cannot start an index", lambda: None, "not configured")
+        await failed_connect("acme/nocp", "This workspace cannot start an index", lambda: None, "not configured")
         e = row("acme/nocp")["error"]
         ck("not configured: all three settings are named", all(n in e for n in ("TARES_BRAIN_CP_URL", "TARES_BRAIN_CP_TOKEN", "TARES_CELL_SLUG")), e)
         os.environ["TARES_BRAIN_CP_URL"] = "http://cp.invalid"
-        await failed_connect("acme/nocp2", "This cell cannot start an index", lambda: None, "token missing")
+        await failed_connect("acme/nocp2", "This workspace cannot start an index", lambda: None, "token missing")
         e = row("acme/nocp2")["error"]
         ck("only the missing settings are named", "TARES_BRAIN_CP_URL" not in e and "TARES_BRAIN_CP_TOKEN" in e, e)
         os.environ.pop("TARES_BRAIN_CP_URL")
@@ -435,7 +435,7 @@ async def main():
         await connect("acme/inprog")
         await state_is("acme/inprog", "failed")
         e = row("acme/inprog")["error"]
-        ck("the error names the repo and what to do", "No GitHub connection on this cell can read acme/inprog" in e and "Settings, GitHub" in e, e)
+        ck("the error names the repo and what to do", "No GitHub connection on this workspace can read acme/inprog" in e and "Settings, GitHub" in e, e)
         ck("no control plane job was asked for it", not jobs_for("acme/inprog"))
         readable.append({"full_name": "acme/inprog"})
         store.delete_github_credential("setup")

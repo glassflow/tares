@@ -294,7 +294,7 @@ async def main():
         ck("deleting an unknown repo is a 404", e is not None and e.status == 404)
 
         # -- failures in plain words --------------------------------------------------------
-        for status, want in ((401, "refused this cell's key"), (403, "may not do that"), (404, "no such repo"),
+        for status, want in ((401, "refused this workspace's key"), (403, "may not do that"), (404, "no such repo"),
                              (429, "too many requests"), (500, "had a problem (status 500"), (502, "git remote"),
                              (400, "refused the request (status 400: bad things")):
             fake.fail("list_repos", status, "git remote failed" if status == 502 else "bad things")

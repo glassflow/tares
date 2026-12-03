@@ -199,12 +199,12 @@ function Row({ row, pid, sample, onChanged }: {
                 <b>Saving your answer.</b> {approveOnly || choice === "yes" ? YES.choice : NO.choice}
                 {a?.commit ? <> for commit <code className="font-mono text-[0.92em]" data-user-text>{a.commit}</code></> : null}.
               </p>
-              <p className="m-0 mt-0.5 text-[13px] text-muted-foreground">The question stays open until the cell has saved it.</p>
+              <p className="m-0 mt-0.5 text-[13px] text-muted-foreground">The question stays open until the workspace has saved it.</p>
             </>
           ) : failed ? (
             <>
               <p className="m-0 [overflow-wrap:anywhere]" data-testid="mq-failed">
-                <b className="text-err">Your answer was not saved.</b> The cell did not answer, so the question is still open on every page.
+                <b className="text-err">Your answer was not saved.</b> The workspace did not answer, so the question is still open on every page.
               </p>
               <p className="m-0 mt-0.5 text-[13px] text-muted-foreground">Nothing was sent to GitHub. Answer again when you are ready.</p>
             </>
@@ -394,7 +394,7 @@ export function MergeQueuePanel({ id, data, error, reload, prsHref, sample }: {
         {error ? (
           <Banner tone="error" action={<Button variant="secondary" onClick={() => void reload()}>Try again</Button>} data-testid="mq-error">
             <b>The merge queue did not load.</b>{" "}
-            <span className="text-foreground">The cell did not answer the read, so Tares cannot say what is waiting. The pull requests are not affected.</span>
+            <span className="text-foreground">The workspace did not answer the read, so Tares cannot say what is waiting. The pull requests are not affected.</span>
           </Banner>
         ) : (
           <div role="status" aria-busy="true" aria-label="Loading the merge queue" className="grid gap-4" data-testid="mq-loading">

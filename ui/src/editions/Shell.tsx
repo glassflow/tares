@@ -346,7 +346,7 @@ export default function EditionShell() {
   const overview = useWorkspaceOverview(logoutUrl ? cloud.health?.workspace_api_url || undefined : undefined);
   const email = overview.result?.status === "ok" ? overview.result.data.you?.email : undefined;
   const who = email || credentialName || "Account";
-  const small = email ? "Signed in to this workspace" : openCell ? "This cell has no sign-in" : "Signed in with an API key";
+  const small = email ? "Signed in to this workspace" : openCell ? "This workspace has no sign-in" : "Signed in with an API key";
   // Wide, the workspace switcher sits in the header (it names the workspace, so it is the cell name
   // too). Narrow, it moves to the top of the menu.
   const switcher = cloud.switcher ? <WorkspaceSwitcher cloud={cloud} /> : null;

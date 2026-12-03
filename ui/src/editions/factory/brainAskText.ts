@@ -8,21 +8,21 @@ import type { AskRepoRow, BrainCitation } from "./BrainAsk.api";
 /** The cell refuses a longer question (ee brain/ask.py, MAX_QUESTION). */
 export const MAX_QUESTION = 2000;
 
-export const NOT_SET_UP_WORDS = "The second brain is not set up on this cell.";
+export const NOT_SET_UP_WORDS = "The second brain is not set up on this workspace.";
 export const NOTHING_TO_ASK_TITLE = "Nothing to ask yet";
 export const CONNECT_FIRST_WORDS = "Connect a repo first.";
 export const NOT_READY_WORDS = "No repo is ready yet.";
 export const ANSWER_READY_WORDS = "Answer ready.";
 export const NO_ANSWER_WORDS = "No answer came back. Try asking again.";
-export const NO_ACCESS_WORDS = "You do not have access to the brain. Ask an admin of this cell.";
-export const NOT_AVAILABLE_WORDS = "The second brain is not available on this cell.";
+export const NO_ACCESS_WORDS = "You do not have access to the brain. Ask an admin of this workspace.";
+export const NOT_AVAILABLE_WORDS = "The second brain is not available on this workspace.";
 const LIMIT_RESET_WORDS = "Try again after midnight UTC.";
 export const WAITING_WORDS = "Asking the brain...";
 export const WAITING_DEEP_WORDS = "Asking the brain to look deeper... This can take a minute.";
 export const TOO_LONG_WORDS = "That question is too long. Keep it to 2,000 characters or fewer.";
-export const NETWORK_WORDS = "Could not reach the cell. Check your connection and try again.";
+export const NETWORK_WORDS = "Could not reach the workspace. Check your connection and try again.";
 export const NOT_ANSWERED_WORDS = "The brain could not answer. Try again in a moment.";
-export const READ_FAILED_WORDS = "The cell did not answer. Try again in a moment.";
+export const READ_FAILED_WORDS = "The workspace did not answer. Try again in a moment.";
 
 /** The characters of a question as the cell counts them (a person's emoji is one, not two). */
 export const questionLength = (q: string): number => Array.from(q.trim()).length;
@@ -145,8 +145,8 @@ export function askErrorWords(e: { message?: string; status?: number } | null | 
   if (status === 404) return !said || /^not found\.?$/i.test(said) ? NOT_SET_UP_WORDS : `${plainError(said, "")} Try again in a moment.`;
   if (status === 429) {
     const cap = /has used its ([\d,]+) (deep answers|answers) for today/i.exec(said);
-    if (cap) return `This cell has used its ${cap[1]} ${cap[2].toLowerCase()} for today. ${LIMIT_RESET_WORDS}`;
-    if (/for today/i.test(said)) return deep ? `This cell has used its deep answers for today. ${LIMIT_RESET_WORDS}` : `This cell has used its answers for today. ${LIMIT_RESET_WORDS}`;
+    if (cap) return `This workspace has used its ${cap[1]} ${cap[2].toLowerCase()} for today. ${LIMIT_RESET_WORDS}`;
+    if (/for today/i.test(said)) return deep ? `This workspace has used its deep answers for today. ${LIMIT_RESET_WORDS}` : `This workspace has used its answers for today. ${LIMIT_RESET_WORDS}`;
     return plainError(said, "The brain is busy. Try again in a moment.");
   }
   if (status === 502) return said ? `${plainError(said, "")} Try again in a moment.` : NOT_ANSWERED_WORDS;

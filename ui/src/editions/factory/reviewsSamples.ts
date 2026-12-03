@@ -54,7 +54,7 @@ const WITH_CREW: ReviewRow[] = ([
 ] as Spec[]).map(row);
 
 const NOBODY: ReviewRow[] = ([
-  { project: "project-w", ref: "T5", title: "Add a bench script for the cell's endpoints", number: 250, waited: "1 week",
+  { project: "project-w", ref: "T5", title: "Add a bench script for the workspace's endpoints", number: 250, waited: "1 week",
     review: "Not reviewed yet", why: "The project is finished, so the crew no longer works on it" },
   { project: "project-z", ref: "T61", title: "Split the long answer pages", number: 270, waited: "4 days",
     review: "Not reviewed yet", repo: B, why: "The pull request was closed without merging" },
@@ -93,6 +93,6 @@ export const isSample = (name: string | null): name is string => !!name && name 
 export function sampleLoad(name: string): Promise<FactoryReviewsData> {
   const s = SAMPLES[name];
   if (s === "load") return new Promise(() => {});
-  if (s === "err") return Promise.reject(new Error("The cell did not answer."));
+  if (s === "err") return Promise.reject(new Error("The workspace did not answer."));
   return Promise.resolve(s);
 }

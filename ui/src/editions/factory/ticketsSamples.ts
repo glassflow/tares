@@ -160,7 +160,7 @@ const MOVING = new Set(["in_progress", "in_review", "changes_asked"]);
 export function sampleLoad(name: string, q: TicketsQuery): Promise<FactoryTicketsData> {
   const s = SETS[name];
   if (s === "load") return new Promise(() => {});
-  if (s === "err") return Promise.reject(new Error("The cell did not answer."));
+  if (s === "err") return Promise.reject(new Error("The workspace did not answer."));
   const want = q.state ? q.state.replace(/-/g, "_") : "";
   const needle = (q.q ?? "").trim().toLowerCase();
   const inScope = s.rows.filter((r) =>

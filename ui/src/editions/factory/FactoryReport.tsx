@@ -186,7 +186,7 @@ function ReportRead({ query, onRead, onStartOver }: { query: string; onRead: (da
   if (error && !read) {
     return (
       <Banner tone="error" data-testid="report-error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
-        <b>The report did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+        <b>The report did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
       </Banner>
     );
   }

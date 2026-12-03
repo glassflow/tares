@@ -207,7 +207,7 @@ const PEOPLE = [
   const listReady = (page) => page.getByTestId("brain-connect-rows").waitFor({ timeout: 15000 });
   // the checks every state gets: the words, and the notice under the heading. `fit` adds no sideways scroll and
   // nothing wider than the screen (the states shot at a width).
-  const NOTICE = "Everyone on this cell will be able to ask about the code in these repos, including people who cannot open them on GitHub.";
+  const NOTICE = "Everyone on this workspace will be able to ask about the code in these repos, including people who cannot open them on GitHub.";
   const audit = async (page, label, fit = false) => {
     await checkWords(page, ck, label);
     const n = page.getByTestId("brain-connect-notice");
@@ -237,7 +237,7 @@ const PEOPLE = [
       ck("Back to Second Brain links to /brain", (await text(back)) === "Back to Second Brain" && (await back.getAttribute("href")) === "/brain");
       ck("the line under the heading", (await text(page.locator("h1 + p"))) === "Repos the GitHub connection can read. Pick the ones the brain should know.");
       const notice = page.getByTestId("brain-connect-notice");
-      eq("the notice, always, in words", await text(notice), "Everyone on this cell will be able to ask about the code in these repos, including people who cannot open them on GitHub.");
+      eq("the notice, always, in words", await text(notice), "Everyone on this workspace will be able to ask about the code in these repos, including people who cannot open them on GitHub.");
       ck("the notice is boxed", await notice.evaluate((e) => parseFloat(getComputedStyle(e).borderTopWidth) >= 1 && getComputedStyle(e).backgroundColor !== "rgba(0, 0, 0, 0)"));
       const find = page.getByLabel("Find a repo");
       ck("the search is labelled Find a repo and has that placeholder", (await find.count()) === 1 && (await find.getAttribute("placeholder")) === "Find a repo");
@@ -468,7 +468,7 @@ const PEOPLE = [
       await page.getByTestId("brain-connect-admins").waitFor({ timeout: 15000 });
       await one("read key");
       ck("read key: Only admins can connect repos.", (await text(page.getByTestId("brain-connect-admin-only"))).startsWith("Only admins can connect repos."));
-      eq("read key: the admins are named", await text(page.getByTestId("brain-connect-admins")), "Admins on this cell: Ada Lovelace, Linus T.");
+      eq("read key: the admins are named", await text(page.getByTestId("brain-connect-admins")), "Admins on this workspace: Ada Lovelace, Linus T.");
       ck("read key: the admins' names are a person's text", await page.getByTestId("brain-connect-admins").locator("[data-user-text]").count() === 2);
       ck("read key: the admins' names are plain text, not mono", await page.getByTestId("brain-connect-admins").locator("[data-user-text]").first().evaluate((e) => !getComputedStyle(e).fontFamily.toLowerCase().includes("mono")));
       ck("read key: no list, no search, no button, no checkbox", (await page.getByTestId("brain-connect-list").count()) === 0 && (await page.getByLabel("Find a repo").count()) === 0
@@ -486,7 +486,7 @@ const PEOPLE = [
         await x.page.getByTestId("brain-connect-admins").waitFor({ timeout: 15000 });
         await x.one(`read key, ${what}`);
         await audit(x.page, `read key, ${what}`);
-        eq(`read key, ${what}: ask an admin`, await text(x.page.getByTestId("brain-connect-admins")), "Ask an admin of this cell.");
+        eq(`read key, ${what}: ask an admin`, await text(x.page.getByTestId("brain-connect-admins")), "Ask an admin of this workspace.");
         ck(`read key, ${what}: still no list or button`, (await x.page.getByTestId("brain-connect-list").count()) === 0 && (await x.page.getByTestId("brain-connect-submit").count()) === 0);
         if (what === "people fail") await shot(x.page, "brain-connect-readonly-ask-1280.png");
         await x.ctx.close();
@@ -560,7 +560,7 @@ const PEOPLE = [
         const o = await open({ mock: m, base, token });
         await o.page.getByTestId("brain-connect-not-set-up").waitFor({ timeout: 15000 });
         await o.one(`no brain (${what})`);
-        ck(`no brain (${what}): said plainly`, (await text(o.page.getByTestId("brain-connect-not-set-up"))).includes("The second brain is not set up on this cell."));
+        ck(`no brain (${what}): said plainly`, (await text(o.page.getByTestId("brain-connect-not-set-up"))).includes("The second brain is not set up on this workspace."));
         ck(`no brain (${what}): no list and no button`, (await o.page.getByTestId("brain-connect-list").count()) === 0 && (await o.page.getByTestId("brain-connect-submit").count()) === 0);
         await audit(o.page, `no brain (${what})`);
         if (what === "404") { await shot(o.page, "brain-connect-not-set-up-1280.png"); }

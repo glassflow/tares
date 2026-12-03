@@ -169,6 +169,6 @@ export function sampleLoad(name: string): Promise<FactoryTicketData> {
   const s = SAMPLES[name];
   if (s === "load") return new Promise(() => {});
   if (s === "missing") return Promise.reject(new ApiError("no ticket T99 in this project", 404));
-  if (s === "err") return Promise.reject(new Error("The cell did not answer."));
+  if (s === "err") return Promise.reject(new Error("The workspace did not answer."));
   return Promise.resolve(s);
 }

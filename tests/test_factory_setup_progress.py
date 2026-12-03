@@ -170,7 +170,7 @@ async def state(label, cx, want_o, setup_text="", projects=0):
     ck(f"{tag}: setup's other fields", sorted(s) == ["edition", "exit_label", "integrations_only", "licence", "onboarding",
        "progress", "steps", "terminal", "title", "tools"]
        and (s["title"], s["exit_label"]) == ("Set up your factory", "Exit setup")
-       and s["licence"] == {"state": "none", "ended_on": None, "text": "This cell has no licence."}
+       and s["licence"] == {"state": "none", "ended_on": None, "text": "This workspace has no licence."}
        and sum(1 for st in s["steps"] if st["set"]) == BASE
        and s["tools"]["github"]["connected"] == want_o["github"]["connected"], sorted(s))
     ck(f"{tag}: home's onboarding", h["onboarding"] == want_o, _diff(h["onboarding"], want_o))

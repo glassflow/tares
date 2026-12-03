@@ -235,7 +235,7 @@ async def main():
             ck("a self-hosted cell", body["edition"] == {"key": "self_hosted", "name": "Self-hosted", "cloud": False},
                body["edition"])
             ck("no licence says so", body["licence"]["state"] == "none" and body["licence"]["ended_on"] is None
-               and body["licence"]["text"] == "This cell has no licence.", body["licence"])
+               and body["licence"]["text"] == "This workspace has no licence.", body["licence"])
             ck("seven steps in order", [s["slot"] for s in body["steps"]] == [
                 "tickets", "review", "ci", "memory", "monitoring", "guardrails", "runtime"]
                and [s["number"] for s in body["steps"]] == list(range(1, 8)))
@@ -272,7 +272,7 @@ async def main():
             jira = avail(tix, "jira")
             ck("Jira needs a licence and says why in plain words",
                jira["enterprise"] is True and jira["allowed"] is False and jira["form"] is None and jira["app"] is None
-               and jira["reason"] == "This cell has no licence. Without it, Jira cannot be connected. Your crew "
+               and jira["reason"] == "This workspace has no licence. Without it, Jira cannot be connected. Your crew "
                                      "keeps using the built-in choice for this step."
                and jira["description"].startswith("Tickets live in a Jira project."), jira)
             lin = avail(tix, "linear")
@@ -375,7 +375,7 @@ async def main():
                jira["confirm"])
             ck("tags on Jira", [t["key"] for t in jira["tags"]] == [], jira["tags"])
             ck("the licence block of a cell with no key", body["licence"] == {
-                "state": "none", "ended_on": None, "text": "This cell has no licence."}, body["licence"])
+                "state": "none", "ended_on": None, "text": "This workspace has no licence."}, body["licence"])
             jf = jira["form"]
             ck("the Jira form is an edit", jf["mode"] == "edit" and jf["title"] == "Edit Jira" and jf["save_label"] == "Save"
                and jf["save_as_default"] is False and jf["lead"] == (
