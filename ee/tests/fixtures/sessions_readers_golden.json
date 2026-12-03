@@ -746,6 +746,7 @@
      "last_at": null,
      "state": "none"
     },
+    "ran": false,
     "reviewer": {
      "last_at": null,
      "state": "none"

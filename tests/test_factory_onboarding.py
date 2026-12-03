@@ -35,6 +35,7 @@ from fastapi import FastAPI
 from tares import crew_onboarding as co
 from tares import factory_api
 from tares import factory_home as fh
+from tares import start_steps as ss
 from tares import words
 from tares.crew.client import settings_defaults
 
@@ -167,6 +168,24 @@ def units():
     name = lambda pid: co.payload(old, [], {}, co.machine_key(pid), pid)["machine"]["name"]
     ck("its person's home names the machine of their own crew", name("p1") == "old-box")
     ck("another person's home does not take it", name("p2") == "" and name(None) == "")
+
+    print("== a crew that ran stays set up when it stops ==")
+    ran = lambda store, rows, pid="p1": co.payload(store, rows, {}, co.machine_key(pid), pid)["crew"]["ran"]  # noqa: E731
+    ck("a new cell: not run", ran(Store(), []) is False)
+    ck("the orchestrator alone, starting: not run yet", ran(Store(), [st("orchestrator", "working")]) is False)
+    ck("both up: run", ran(Store(), [st("orchestrator", "idle"), st("reviewer", "idle")]) is True)
+    down = [st("orchestrator", "ended"), st("reviewer", "ended")]
+    ck("both stopped by crew down: still run", ran(Store(), down) is True)
+    ck("one stopped, one running: run", ran(Store(), [st("orchestrator", "ended"), st("reviewer", "idle")]) is True)
+    ck("sessions archived, its own crew recorded: run", ran(old, []) is True)
+    ck("another person's crew record does not count", ran(old, [], "p2") is False and ran(old, [], None) is False)
+    steps = lambda o: {s["key"]: s for s in ss.factory_steps(fh._start_ctx(o))}  # noqa: E731
+    o = co.payload(Store(), down, {}, co.machine_key("p1"), "p1")
+    o["here"] = {}
+    crew_step = steps(o)["crew"]
+    ck("its Start the crew step stays done, with no Running line, and keeps the command",
+       crew_step["done"] is True and "detail" not in crew_step
+       and crew_step["command"] == "tares factory crew up", crew_step)
 
     print("== the words ==")
     texts = [co.choices_text(co.choices(full)), co.github_text(type("S", (), {

@@ -344,8 +344,8 @@ def _start_ctx(onboarding: dict) -> start_steps.StartCtx:
         here_machine=h.get("machine") or "", here_version=h.get("version") or "",
         choices_made=c["chosen"], github_connected=g["connected"],
         setup_text=". ".join(t for t in parts if t),
-        cli_version=m["version"], machine_name=m["name"], crew_up=crew["up"],
-        crew_text=("Running on " + m["name"]) if crew["up"] and m["name"] else "Running" if crew["up"] else "")
+        cli_version=m["version"], machine_name=m["name"], crew_up=crew["up"], crew_ran=bool(crew.get("ran")),
+        crew_text=(("Running on " + m["name"]) if m["name"] else "Running") if crew["up"] else "")
 
 
 def _onboarding(store, fx, request, mine: list, settings: dict) -> dict:

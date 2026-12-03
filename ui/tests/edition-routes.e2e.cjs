@@ -3,7 +3,7 @@
  *
  * Factory: /settings/advanced lands on Settings; /reviews opens the Reviews page (TR-735), /report the
  * Report page (TR-1667), /docs lands
- * on /projects, a ticket address opens the ticket page (the old ?view=ticket:<ref> goes there too); the menu is Home, Integrations, Projects, Tickets, Reviews, Report, Crew, People, Docs and memory, Settings;
+ * on /projects, a ticket address opens the ticket page (the old ?view=ticket:<ref> goes there too); the menu is Home, Integrations, Projects, Tickets, Reviews, Report, Crew, Commands, People, Docs and memory, Settings;
  * / on a new cell (no project, setup not done) opens Set up your factory;
  * ?sample=busy without the browser flag renders the same as /.
  * /welcome/edition lands on /; an AI SRE or platform address, or any other, is Page not found (TR-1817). The Advanced tab passes the words check, and is shot at
@@ -164,8 +164,8 @@ function loadSample(env) {
 
       await go(page, e, "/projects");
       const items = await menuLabels(page);
-      ck("factory: the menu is Home, Integrations, Projects, Tickets, Reviews, Report, Crew, People, Docs and memory, Settings",
-         items.join(",") === "Home,Integrations,Projects,Tickets,Reviews,Report,Crew,People,Docs and memory,Settings", items.join(","));
+      ck("factory: the menu is Home, Integrations, Projects, Tickets, Reviews, Report, Crew, Commands, People, Docs and memory, Settings",
+         items.join(",") === "Home,Integrations,Projects,Tickets,Reviews,Report,Crew,Commands,People,Docs and memory,Settings", items.join(","));
       ck("factory: the People entry opens /people", (await page.locator('nav[aria-label="Main"] a', { hasText: "People" }).getAttribute("href")) === "/people");
       ck("factory: the Reviews entry links to /reviews", (await page.getByTestId("menu-reviews").getAttribute("href")) === "/reviews");
       ck("factory: the Report entry links to /report", (await page.getByTestId("menu-report").getAttribute("href")) === "/report");

@@ -36,6 +36,7 @@ class StartCtx:
     cli_version: str = ""               # the version `tares login` reported
     machine_name: str = ""              # the machine that signed in or runs the crew
     crew_up: bool = False               # the orchestrator and the reviewer have both reported
+    crew_ran: bool = False              # this person's crew has reported at least once, running or not now
     crew_text: str = ""                 # "Running on <machine>"
     own_settings_set: bool = False      # joiner only: the person saved crew settings of their own
     member_of_project: bool = False     # joiner only: they lead or belong to an open project
@@ -98,7 +99,7 @@ def _local_steps(c: StartCtx) -> list[dict]:
         out.append(_where(_step("login", "Give the crew a key",
                                 "This Tares was started with sign-in on. Create a key, type this command, then "
                                 "paste the key and press Enter.",
-                                bool(c.machine_name or c.crew_up),
+                                bool(c.machine_name or c.crew_up or c.crew_ran),
                                 [{"label": "Create a key", "to": KEYS_LINK},
                                  {"label": "Copy the command", "copy": cmd}],
                                 f"Signed in from {c.machine_name}." if c.machine_name else None),
@@ -106,7 +107,7 @@ def _local_steps(c: StartCtx) -> list[dict]:
     cmd = crew_command(c.address)
     out.append(_where(_step("crew", "Start the crew",
                             "It reads your choices from this workspace and asks only what belongs to your machine.",
-                            c.crew_up, [{"label": "Copy the command", "copy": cmd}], c.crew_text),
+                            c.crew_up or c.crew_ran, [{"label": "Copy the command", "copy": cmd}], c.crew_text),
                       "terminal", cmd))
     return out
 
@@ -114,7 +115,9 @@ def _local_steps(c: StartCtx) -> list[dict]:
 def factory_steps(ctx) -> list[dict]:
     """The four steps of a factory's first run (TR-1312), in order: Set up your factory, done in the
     console on /setup (how the crew works, GitHub, and the integrations), then three commands in a
-    terminal. Each ticks from what the cell knows. The factory is set up once the crew is up; planning
+    terminal. Each ticks from what the cell knows. The factory is set up once the crew has run: a crew
+    stopped since (`crew down`) keeps setup done, and the home says it is not running and how to start
+    it again; planning
     the first project (SPEC_COMMAND) is what comes next, on the home, not a step of setup: it is a long
     conversation, not something to wait on."""
     c = _ctx(ctx)
@@ -127,16 +130,16 @@ def factory_steps(ctx) -> list[dict]:
     return [
         setup,
         _where(_step("install", "Install Tares", "The command that starts and watches the crew.",
-                     bool(c.cli_version or c.machine_name or c.crew_up),
+                     bool(c.cli_version or c.machine_name or c.crew_up or c.crew_ran),
                      [{"label": "Copy the command", "copy": INSTALL_COMMAND}],
                      f"Installed: tares {c.cli_version}." if c.cli_version else None), "terminal", INSTALL_COMMAND),
         _where(_step("login", "Sign your machine in", "So the crew on your machine reports here.",
-                     bool(c.machine_name or c.crew_up),
+                     bool(c.machine_name or c.crew_up or c.crew_ran),
                      [{"label": "Copy the command", "copy": LOGIN_COMMAND}],
                      f"Signed in from {c.machine_name}." if c.machine_name else None), "terminal", LOGIN_COMMAND),
         _where(_step("crew", "Start the crew",
                      "It reads your choices from this workspace and asks only what belongs to your machine.",
-                     c.crew_up, [{"label": "Copy the command", "copy": CREW_COMMAND}],
+                     c.crew_up or c.crew_ran, [{"label": "Copy the command", "copy": CREW_COMMAND}],
                      c.crew_text), "terminal", CREW_COMMAND),
     ]
 
@@ -151,7 +154,7 @@ def joiner_steps(ctx) -> list[dict]:
     return [
         _where(_step("settings", "Choose how your crew works",
                      "Your team's choices, or stricter ones for your machine.",
-                     c.own_settings_set or c.crew_up,
+                     c.own_settings_set or c.crew_up or c.crew_ran,
                      [{"label": "Review the choices", "to": JOIN_SETTINGS_LINK}]), "workspace"),
         *terminal,
         _where(_step("project", "Join a project",

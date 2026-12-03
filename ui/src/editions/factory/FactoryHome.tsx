@@ -34,6 +34,7 @@ import { AnswerPanel, type AnswerGiven } from "./WaitingActions";
 import { ItemIcon } from "./ProjectIcon";
 import { actionName, GroupHead, groupWaiting, OlderFold, QuestionChoices, topItem } from "./waitingGroups";
 import YourTeam from "./YourTeam";
+import { crewCommand } from "./crewCommand";
 
 // The factory home: what waits for the person, the crew and the connected tools. The Claude plan is the
 // Crew page's, per person (TR-1857).
@@ -343,6 +344,18 @@ function WaitingBlock({ data, onAction, rows, panels, focus }: {
   );
 }
 
+/** A crew that ran before and is not running now: the command that starts it again, and the page with
+ *  the rest of the commands. The headline above already says it is not running. */
+function StartAgain({ local }: { local: boolean }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm" data-testid="home-start-again">
+      <span className="text-muted-foreground">Start it again:</span>
+      <CopyCommand command={crewCommand("tares factory crew up", local)} />
+      <Link to="/commands" className="text-foreground underline underline-offset-2" data-testid="home-commands-link">All commands</Link>
+    </div>
+  );
+}
+
 // Setting the factory up lives on /setup (the Setup menu entry), so the home shows no first-run list.
 export function FactoryHomeView({ data, onAction, rows, notice, panels, focus, focusAnswer, answered }: {
   data: HomeData; onAction?: OnAction; rows?: Record<string, RowState>; notice?: React.ReactNode;
@@ -360,6 +373,7 @@ export function FactoryHomeView({ data, onAction, rows, notice, panels, focus, f
   return (
     <div className={PAGE} data-testid="factory-home">
       <TopBar name={name} headline={<p className="m-0 max-w-[640px] text-[15px] text-muted-foreground" data-testid="home-headline">{data.headline}</p>} />
+      {!data.crew.running && data.onboarding?.crew.ran && <StartAgain local={!!data.onboarding.here?.local} />}
       {notice}
       <HomeBudgets budgets={data.budgets} />
       {closed && <FocusNote answer={focusAnswer ?? null} more={data.waiting_for_you.length > 0} />}

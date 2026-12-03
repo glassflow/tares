@@ -11,6 +11,7 @@ edition-routes
 edition-shell
 ee-chunk
 embedded
+factory-commands
 factory-crew
 factory-docs
 factory-github

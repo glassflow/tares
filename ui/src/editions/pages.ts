@@ -37,6 +37,7 @@ export const PAGES: Record<string, Lazy> = {
   "/reviews": lazyPage(() => import("./factory/FactoryReviews")),
   "/report": lazyPage(() => import("./factory/FactoryReport")),
   "/crew": lazyPage(() => import("./factory/FactoryCrew")),
+  "/commands": lazyPage(() => import("./factory/FactoryCommands")),
   "/docs": lazyPage(() => import("./factory/FactoryDocs")),
   "/settings": lazyPage(() => import("./factory/FactorySettings")),
   "/people": lazyPage(() => import("./factory/FactoryPeople")),
