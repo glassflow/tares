@@ -1,2 +1,0 @@
-Fixed
-On a Tares running on your own machine, Setup's last step told you to install Tares and run `tares login`, which only signs in to Tares Cloud. It now shows Tares as running here, with its address, and only the command that starts the crew; that command names the port when Tares is not on 8787. A local Tares started with `--auth` asks for a key and gives the `tares login --cell` command for its own address. Done steps now have a green tick, so they no longer look like the step you are on.
