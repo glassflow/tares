@@ -17,6 +17,7 @@ import { GrantsTabLoad } from "./FactoryCrewGrants";
 import { StandupTabLoad } from "./CrewStandup";
 import { useWho } from "../who";
 import { CrewPersonPicker } from "./CrewPerson";
+import { TabLead } from "./CrewTabLead";
 import { InlineIcon } from "./ProjectIcon";
 import { ChevronDown, ChevronRight } from "../../components/icons";
 import { isSample, sampleDetail, sampleLoad, sampleOpened, sampleRules, sampleToolOutput } from "./crewSamples";
@@ -67,9 +68,6 @@ function SectionHead({ title, aside }: { title: string; aside?: React.ReactNode 
   );
 }
 
-const Count = ({ children }: { children: React.ReactNode }) => (
-  <span className="font-mono text-xs text-muted-foreground">{children}</span>
-);
 
 /** What it did lately, the terminal command and a way to ask for a fresh memory reading. Read only
  *  while the fold is open. */
@@ -123,7 +121,7 @@ function Fold({ member, actions }: { member: CrewMember; actions: CrewActions })
   const loadFull = React.useCallback((id: string) => actions.toolOutput(member.station, id, member.crew), [actions, member.station, member.crew]);
 
   return (
-    <div className="col-start-2 col-end-[-1] min-w-0">
+    <div className="min-w-0 md:col-start-2 md:col-end-[-1]">
       <button type="button" className={FOLD_BTN} aria-expanded={open} onClick={toggle} data-testid="member-fold">
         {open ? "Hide what it did" : "Show what it did"}
       </button>
@@ -212,54 +210,40 @@ function countsText(ms: CrewMember[]): string {
 function Member({ m, actions, reload }: { m: CrewMember; actions: CrewActions; reload: () => void }) {
   const pct = typeof m.memory_pct === "number" ? m.memory_pct : null;
   const helpers = m.helpers > 0 ? `${m.helpers} ${m.helpers === 1 ? "helper" : "helpers"}` : null;
+  // one row: the role, its state once (with when it was last heard from), what it runs on, and its memory;
+  // what it is doing only when that is more than what the role does
   return (
     <div
-      className="grid grid-cols-[10px_minmax(0,1fr)] gap-x-3 gap-y-1 border-b border-border px-4 py-3.5 last:border-b-0 md:grid-cols-[10px_minmax(0,1fr)_auto]"
+      className="grid grid-cols-[minmax(0,1fr)] gap-x-4 gap-y-1 border-b border-border px-4 py-3 last:border-b-0 md:grid-cols-[150px_minmax(0,1fr)_auto]"
       data-testid="crew-member" data-state={m.state}
     >
-      <StatusDot tone={toneOf("crew", m.state)} className="mt-1.5" />
-      <div className="min-w-0">
-        <div className="font-semibold" data-user-text>{m.doing}</div>
-        <div className={MUTED}>
-          <b className="font-semibold text-foreground">{m.role_label}</b> · <span data-testid="member-state">{m.state_text}</span>
-          {m.runtime_text && <span data-testid="crew-runtime"> · {m.runtime_text}</span>}
+      <div className="flex min-w-0 items-center gap-2.5 font-semibold">
+        <StatusDot tone={toneOf("crew", m.state)} />
+        <span>{m.role_label}</span>
+      </div>
+      <div className="min-w-0 text-sm">
+        <div>
+          <span data-testid="member-state">{m.state_text}</span>
+          {m.runtime_text && <span className="text-muted-foreground" data-testid="crew-runtime"> · {m.runtime_text}</span>}
         </div>
+        {m.doing && <div className="text-muted-foreground" data-user-text data-testid="member-doing">{m.doing}</div>}
         {m.ticket && <Where t={m.ticket} />}
-        {m.usage_text &&<div className={MUTED} data-testid="crew-usage">{m.usage_text}</div>}
+        {m.usage_text && <div className={MUTED} data-testid="crew-usage">{m.usage_text}</div>}
       </div>
-      <div className={cn(MUTED, "col-start-2 md:col-start-auto md:whitespace-nowrap md:text-right")}>
-        {m.heard ? `Heard ${m.heard}` : "Not heard from yet"}
-      </div>
-      {(pct !== null || helpers) && (
-        <div className={cn(MUTED, "col-start-2 col-end-[-1] flex flex-wrap items-center gap-x-2.5 gap-y-1")}>
-          {pct !== null && (
-            <>
-              <ProgressBar
-                value={pct} aria-label="Memory" data-testid="memory-bar"
-                className={cn("mt-0 h-1 w-[120px] shrink-0", INK_FILL)}
-              />
-              <span className={cn(pct >= WARN_AT && "font-medium text-foreground")}>{m.memory_text ?? `Memory ${Math.round(pct)}% full`}</span>
-            </>
-          )}
-          {helpers && <span>{helpers}</span>}
-        </div>
-      )}
-      {m.can_end && m.crew && (
-        <div className="col-start-2 col-end-[-1]">
+      <div className={cn(MUTED, "flex flex-wrap items-center gap-x-3 gap-y-1 md:justify-end")}>
+        {pct !== null && (
+          <span className="inline-flex items-center gap-2" title={m.memory_text ?? undefined}>
+            <ProgressBar value={pct} aria-label="Memory" data-testid="memory-bar" className={cn("mt-0 h-1 w-[60px] shrink-0", INK_FILL)} />
+            <span className={cn(pct >= WARN_AT && "font-medium text-foreground")} data-testid="memory-text">{Math.round(pct)}%</span>
+          </span>
+        )}
+        {helpers && <span>{helpers}</span>}
+        {m.can_end && m.crew && (
           <EndButton label="Mark as ended" testid="member-end" run={() => actions.end(m.station, m.crew as string).then(reload)} />
-        </div>
-      )}
+        )}
+      </div>
       {m.state !== "ended" && <Fold member={m} actions={actions} />}
     </div>
-  );
-}
-
-function Single({ title, m, actions, reload }: { title: string; m: CrewMember; actions: CrewActions; reload: () => void }) {
-  return (
-    <section>
-      <SectionHead title={title} />
-      <div className={CARD}><Member m={m} actions={actions} reload={reload} /></div>
-    </section>
   );
 }
 
@@ -283,23 +267,23 @@ function PersonCrew({ c, actions, changed, linked }: { c: CrewLine; actions: Cre
   React.useEffect(() => { if (linked) here.current?.scrollIntoView?.({ block: "start" }); }, [linked]);
   const toggle = () => { setOpen(!open); writeFold(c.id, !open); };
   return (
-    <section ref={here} className="min-w-0 scroll-mt-4 border border-border bg-card" data-testid="crew-of-person"
+    <section ref={here} className="min-w-0 scroll-mt-4 border-b border-border last:border-b-0" data-testid="crew-of-person"
              aria-label={`${name}'s crew`} data-crew={c.id}>
-      <h2 className="m-0">
-        <button type="button" className="block w-full px-4 py-3 text-left" aria-expanded={open} onClick={toggle}
+      <h2 className="m-0 text-base font-normal">
+        <button type="button" className="block w-full px-4 py-3 text-left hover:bg-row-hover" aria-expanded={open} onClick={toggle}
                 data-testid="crew-of-person-toggle">
           <span className="flex w-full min-w-0 items-center gap-3">
             {open ? <ChevronDown className="size-4 shrink-0" /> : <ChevronRight className="size-4 shrink-0" />}
-            <span className="min-w-0 flex-1">
-              <span className="text-lg font-semibold">
-                <span data-user-text>{name}</span>{c.mine && c.person.name && <span className="font-normal text-muted-foreground"> (you)</span>}
-                {c.name && c.name !== "crew" && <span className="font-normal text-muted-foreground">, crew <span data-user-text>{c.name}</span></span>}
-                {c.machine_shown && (c.machine
-                  ? <span className="font-normal text-muted-foreground"> on <span data-user-text>{c.machine}</span></span>
-                  : <span className="font-normal text-muted-foreground"> on an unknown machine</span>)}
+            <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5">
+              <span className="font-semibold" data-user-text>{c.name && c.name !== "crew" ? c.name : "crew"}</span>
+              <span className="text-sm text-muted-foreground">
+                <span data-user-text>{name}</span>{c.mine && c.person.name && " (you)"}
+                {c.machine
+                  ? <> on <span data-user-text>{c.machine}</span></>
+                  : " on an unknown machine"}
               </span>
-              <span className="block text-sm font-normal text-muted-foreground" data-testid="crew-of-person-line">{c.last_active}</span>
             </span>
+            <span className="shrink-0 text-sm text-muted-foreground" data-testid="crew-of-person-line">{c.last_active}</span>
           </span>
         </button>
       </h2>
@@ -307,11 +291,6 @@ function PersonCrew({ c, actions, changed, linked }: { c: CrewLine; actions: Cre
     </section>
   );
 }
-
-const buildersOn = (o: CrewOpened) => {
-  const n = o.builders.reduce((k, g) => k + g.members.length, 0);
-  return n === 0 ? "no builder on it" : n === 1 ? "1 builder on it" : `${n} builders on it`;
-};
 
 /** An opened crew: read on its own, and again every few seconds while it stays open. */
 function OpenedCrew({ id, actions, changed }: { id: string; actions: CrewActions; changed: () => void }) {
@@ -321,7 +300,7 @@ function OpenedCrew({ id, actions, changed }: { id: string; actions: CrewActions
   // a member marked ended may have been the crew's last one running: the list is read again with it
   const refresh = () => { reload(); changed(); };
   return (
-    <div className="grid min-w-0 gap-5 border-t border-border bg-background px-4 py-4" data-testid="crew-of-person-body">
+    <div className="grid min-w-0 gap-3 border-t border-border bg-background px-4 py-4" data-testid="crew-of-person-body">
       {error && !data && (
         <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
           <b>This crew did not load.</b> <span className="text-foreground">Try again in a moment.</span>
@@ -330,15 +309,16 @@ function OpenedCrew({ id, actions, changed }: { id: string; actions: CrewActions
       {!data && !error && <LoadingBlocks data-testid="crew-opened-loading" count={2} widths={["60%", "40%"]} />}
       {data && (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="m-0 text-sm text-muted-foreground" data-testid="crew-of-person-summary">{data.summary}, {buildersOn(data)}</p>
-            {data.can_end && <EndButton label="Mark crew as ended" testid="crew-end" run={endCrew} />}
-          </div>
-          {data.talk_to ? <Single title="Orchestrator" m={data.talk_to} actions={actions} reload={refresh} /> : (
-            <div className={cn(CARD, "px-4 py-3 text-muted-foreground")}>No orchestrator has reported for this crew.</div>
+          {data.can_end && (
+            <div className="flex justify-end"><EndButton label="Mark crew as ended" testid="crew-end" run={endCrew} /></div>
           )}
-          {data.reviewer && <Single title="Reviewer" m={data.reviewer} actions={actions} reload={refresh} />}
-          {data.releaser && <Single title="Releaser" m={data.releaser} actions={actions} reload={refresh} />}
+          <div className={CARD}>
+            {data.talk_to ? <Member m={data.talk_to} actions={actions} reload={refresh} /> : (
+              <div className="border-b border-border px-4 py-3 text-muted-foreground">No orchestrator has reported for this crew.</div>
+            )}
+            {data.reviewer && <Member m={data.reviewer} actions={actions} reload={refresh} />}
+            {data.releaser && <Member m={data.releaser} actions={actions} reload={refresh} />}
+          </div>
           <Builders groups={data.builders} actions={actions} reload={refresh} />
         </>
       )}
@@ -355,14 +335,22 @@ function People({ crews, actions, changed, openCrew }: {
   const [showEnded, setShowEnded] = React.useState(() => ended.some((c) => c.id === openCrew));
   return (
     <div className="grid min-w-0 gap-3" data-testid="crew-people">
-      {live.map((c) => <PersonCrew key={c.id} c={c} actions={actions} changed={changed} linked={c.id === openCrew} />)}
+      {live.length > 0 && (
+        <div className={CARD}>
+          {live.map((c) => <PersonCrew key={c.id} c={c} actions={actions} changed={changed} linked={c.id === openCrew} />)}
+        </div>
+      )}
       {ended.length > 0 && (
         <button type="button" className={cn(FOLD_BTN, "justify-self-start")} aria-expanded={showEnded}
                 onClick={() => setShowEnded(!showEnded)} data-testid="crew-ended-toggle">
           {showEnded ? "Hide" : "Show"} {ended.length} ended {ended.length === 1 ? "crew" : "crews"}
         </button>
       )}
-      {showEnded && ended.map((c) => <PersonCrew key={c.id} c={c} actions={actions} changed={changed} linked={c.id === openCrew} />)}
+      {showEnded && (
+        <div className={CARD}>
+          {ended.map((c) => <PersonCrew key={c.id} c={c} actions={actions} changed={changed} linked={c.id === openCrew} />)}
+        </div>
+      )}
     </div>
   );
 }
@@ -384,7 +372,7 @@ function BuilderGroup({ g, actions, reload }: { g: CrewBuilders; actions: CrewAc
   return (
     <div data-testid="crew-group">
       <div className="flex items-baseline justify-between gap-3 border-b border-border bg-wash-strong px-4 py-2.5 text-[13px] font-semibold">
-        <span data-user-text><InlineIcon icon={g.project.icon} />{g.project.name}</span>
+        <span>Builders · <span data-user-text><InlineIcon icon={g.project.icon} />{g.project.name}</span></span>
         <span className="shrink-0 whitespace-nowrap font-mono text-xs font-normal text-muted-foreground" data-testid="crew-group-counts">{countsText(g.members)}</span>
       </div>
       {g.members.map((m) => <Member key={m.station} m={m} actions={actions} reload={reload} />)}
@@ -393,10 +381,8 @@ function BuilderGroup({ g, actions, reload }: { g: CrewBuilders; actions: CrewAc
 }
 
 function Builders({ groups, actions, reload }: { groups: CrewBuilders[]; actions: CrewActions; reload: () => void }) {
-  const live = groups.reduce((n, g) => n + g.members.length, 0);
   return (
     <section data-testid="crew-builders">
-      <SectionHead title="Builders" aside={<Count>{live} on the crew now</Count>} />
       <div className={CARD}>
         {groups.length === 0 && <div className="px-4 py-5 text-muted-foreground">No builder is on the crew.</div>}
         {groups.map((g) => <BuilderGroup key={g.project.id ?? "none"} g={g} actions={actions} reload={reload} />)}
@@ -404,6 +390,10 @@ function Builders({ groups, actions, reload }: { groups: CrewBuilders[]; actions
     </section>
   );
 }
+
+/** A proposal's text without the count its line under it already gives: "…for review: it came back in 13
+ *  tickets." reads "…for review." The rule written on accepting it keeps its whole text. */
+const ruleText = (t: string) => t.replace(/: it came back in \d+ tickets?\.$/, ".");
 
 function Proposals({ data, actions, reload }: { data: CrewRules; actions: CrewActions; reload: () => void }) {
   const [gone, setGone] = React.useState<Set<string>>(new Set());
@@ -417,25 +407,25 @@ function Proposals({ data, actions, reload }: { data: CrewRules; actions: CrewAc
       .catch(() => setFailed(id));
   };
   return (
-    <section className="grid gap-3" data-testid="crew-rules">
-      <p className="m-0 max-w-[720px] text-[15px]" data-testid="crew-rules-where">
-        Accepted rules are added to <Link to={data.rules_href || "/docs"} className={LINK} data-testid="crew-rules-link">the crew's rules in Docs and memory</Link>.
-        {" "}A rule for one project goes to that project's AGENTS.md, under the project's Docs and memory.
-      </p>
+    <section data-testid="crew-rules">
+      <TabLead data-testid="crew-rules-where">
+        Accepted rules go to <Link to={data.rules_href || "/docs"} className={LINK} data-testid="crew-rules-link">the crew's rules in Docs and memory</Link>, or to the project's AGENTS.md.
+      </TabLead>
       <div className={CARD}>
         {shown.length === 0 && <div className="px-4 py-5 text-muted-foreground">No rules are proposed.</div>}
         {shown.map((p: CrewProposal) => (
           <div key={p.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-4 py-3.5 last:border-b-0" data-testid="crew-rule">
             <div className="min-w-0 flex-[1_1_320px]">
-              <div data-user-text>{p.text}</div>
+              <div data-user-text>{ruleText(p.text)}</div>
               <div className={cn(MUTED, "mt-0.5")} data-testid="crew-rule-meta">
                 {p.for && (p.project
                   ? <><Link to={`/projects/${encodeURIComponent(p.project.id)}/docs`} className="font-semibold text-foreground underline" data-user-text>{p.for}</Link> · </>
                   : <><b className="font-semibold text-foreground">{p.for}</b> · </>)}
                 {p.tickets && p.tickets.length > 0 ? (
-                  <>came back in {p.tickets.length} {p.tickets.length === 1 ? "ticket" : "tickets"}
-                    {" "}(<span data-user-text>{p.tickets.slice(0, 4).join(", ")}{p.tickets.length > 4 ? ` and ${p.tickets.length - 4} more` : ""}</span>)</>
-                ) : <>from the reviews</>}, {p.when}
+                  <span title={p.tickets.join(", ")} data-user-text data-testid="crew-rule-tickets">
+                    {p.tickets.length} {p.tickets.length === 1 ? "ticket" : "tickets"}
+                  </span>
+                ) : <>from the reviews</>} · {p.when}
               </div>
               {failed === p.id && <div className="mt-1 text-xs text-err" role="alert">It could not be saved. Try again.</div>}
             </div>
@@ -491,6 +481,17 @@ function LoadFailed({ reload, what }: { reload: () => void; what: string }) {
   );
 }
 
+const HOUR_MS = 3_600_000;
+
+/** The Crew tab's line: how many crews are listed, and how many of them were active in the last hour. */
+function crewsLine(data: CrewPage): string {
+  const live = data.crews.filter((c) => !c.ended);
+  const now = Date.parse(data.now);
+  const recent = live.filter((c) => c.last_seen && now - Date.parse(c.last_seen) < HOUR_MS).length;
+  if (live.length === 0) return data.crews.length > 0 ? "No crew is running." : "No crew has reported yet.";
+  return `${live.length} ${live.length === 1 ? "crew" : "crews"}, ${recent} active in the last hour.`;
+}
+
 /** The Crew tab, drawn from its read. */
 export function CrewTabView({ data, error, reload, actions }: {
   data: CrewPage | undefined; error: string | undefined; reload: () => void; actions: CrewActions;
@@ -500,8 +501,9 @@ export function CrewTabView({ data, error, reload, actions }: {
       <Collapse>{error && <LoadFailed reload={reload} what="The crew" />}</Collapse>
       {!data && !error && <LoadingBlocks data-testid="crew-loading" count={4} widths={["60%", "40%", "75%"]} />}
       {data && (
-        <div className="grid gap-5">
-          <Collapse>{data.pacing && <Banner tone="warn" data-testid="crew-pacing">{data.pacing}</Banner>}</Collapse>
+        <div className="grid">
+          <TabLead data-testid="crew-count">{crewsLine(data)}</TabLead>
+          <Collapse>{data.pacing && <Banner tone="warn" className="mb-3" data-testid="crew-pacing">{data.pacing}</Banner>}</Collapse>
           <div className="flex flex-wrap items-start gap-8">
             <div className="grid min-w-0 flex-[2_1_560px] gap-7">
               {data.crews.length > 0 ? <People crews={data.crews} actions={actions} changed={reload} openCrew={data.open_crew ?? null} />
@@ -535,21 +537,28 @@ export function RulesTabView({ data, error, reload, actions }: {
  *  its own address (?tab=autonomy, ?tab=grants, ?tab=rules, ?tab=standup), and each drawn only while it is open (the kit's tabs mount
  *  the open one alone), so each reads its own data only then. The Rules tab's count comes from whichever
  *  read is there. Standup, the last, is there only when `standup` is given: for an admin (TR-1858). */
-export function FactoryCrewView({ tab, onTab, rulesCount, picker, crew, autonomy, grants, rules, standup, notice }: {
-  tab: CrewTab; onTab: (t: CrewTab) => void; rulesCount: number | undefined; picker?: React.ReactNode;
+export function FactoryCrewView({ tab, onTab, picker, crew, autonomy, grants, rules, standup, notice }: {
+  tab: CrewTab; onTab: (t: CrewTab) => void; picker?: React.ReactNode;
   crew: React.ReactNode; autonomy: React.ReactNode; grants: React.ReactNode; rules: React.ReactNode;
   standup?: React.ReactNode;
   /** Said above the tabs: why a tab is not shown when the cell could not say who this is. */
   notice?: React.ReactNode;
 }) {
   return (
-    <div className="grid gap-6 md:gap-8" data-testid="factory-crew">
-      <div>
-        <h1 className="m-0 mb-1.5 text-[22px] md:text-[28px]">Crew</h1>
-        <p className="m-0 max-w-[640px] text-[15px] text-muted-foreground">Who is working, what each is doing and the crew's autonomy.</p>
+    <div className="grid gap-4 md:gap-5" data-testid="factory-crew">
+      {/* the dropdown keeps its place on every tab, hidden where the tab does not follow it, so the tabs never move */}
+      <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
+        <h1 className="m-0 text-[22px] md:text-[28px]">Crew</h1>
+        {picker && (
+          <div className={cn("w-full sm:w-64", !BY_PERSON.includes(tab) && "invisible")}
+               aria-hidden={!BY_PERSON.includes(tab) || undefined}
+               {...(BY_PERSON.includes(tab) ? {} : { inert: "" } as React.HTMLAttributes<HTMLDivElement>)}
+               data-testid="crew-person-slot">
+            {picker}
+          </div>
+        )}
       </div>
       <Collapse>{notice}</Collapse>
-      {BY_PERSON.includes(tab) && picker}
       <Tabs aria-label="Crew" value={tab}
             onValueChange={(v) => onTab(v === "rules" || v === "autonomy" || v === "grants" || (v === "standup" && standup) ? v : "crew")}
             data-testid="crew-tabs"
@@ -557,7 +566,7 @@ export function FactoryCrewView({ tab, onTab, rulesCount, picker, crew, autonomy
               { value: "crew", label: "Crew", content: crew },
               { value: "autonomy", label: "Autonomy", content: autonomy },
               { value: "grants", label: "Grants", content: grants },
-              { value: "rules", label: rulesCount ? `Rules the crew proposes ${rulesCount}` : "Rules the crew proposes", content: rules },
+              { value: "rules", label: "Proposed rules", content: rules },
               ...(standup ? [{ value: "standup", label: "Standup", content: standup }] : []),
             ]} />
     </div>
@@ -583,23 +592,21 @@ const SAMPLE_ACTIONS: CrewActions = {
   endCrew: () => Promise.resolve(),
 };
 
-function CrewTabLoad({ sample, person, crew, onCount, actions }: {
-  sample: string | null; person: string; crew: string; onCount: (n: number) => void; actions: CrewActions;
+function CrewTabLoad({ sample, person, crew, actions }: {
+  sample: string | null; person: string; crew: string; actions: CrewActions;
 }) {
   const { data, error, reload } = usePagePolling<CrewPage>(
     () => (sample ? sampleLoad(sample, crew) : factoryCrew(person || undefined, crew || undefined)), POLL_MS,
   );
-  React.useEffect(() => { if (data) onCount(data.rules_open); }, [data, onCount]);
   return <CrewTabView data={data} error={error} reload={reload} actions={actions} />;
 }
 
-function RulesTabLoad({ sample, onCount, actions }: {
-  sample: string | null; onCount: (n: number) => void; actions: CrewActions;
+function RulesTabLoad({ sample, actions }: {
+  sample: string | null; actions: CrewActions;
 }) {
   const { data, error, reload } = usePagePolling<CrewRules>(
     () => (sample ? sampleRules(sample) : factoryCrewRules()), POLL_MS,
   );
-  React.useEffect(() => { if (data) onCount(data.rule_proposals.length); }, [data, onCount]);
   return <RulesTabView data={data} error={error} reload={reload} actions={actions} />;
 }
 
@@ -620,7 +627,6 @@ export default function FactoryCrew() {
   const person = params.get("person") ?? "";
   // a link to one crew (Home's "Open in Crew": ?crew=<id>&member=<station>) opens it; choosing a person drops it
   const crew = params.get("crew") ?? "";
-  const [count, setCount] = React.useState<number>();
   // a new choice keeps the tab: the tabs below the dropdown all follow it
   const onPerson = React.useCallback((p: string) => setParams((q) => {
     const n = new URLSearchParams(q);
@@ -635,12 +641,12 @@ export default function FactoryCrew() {
   });
   const actions = sample ? SAMPLE_ACTIONS : LIVE_ACTIONS;
   return (
-    <FactoryCrewView tab={tab} onTab={onTab} rulesCount={count}
+    <FactoryCrewView tab={tab} onTab={onTab}
       picker={<CrewPersonPicker sample={sample} person={person} crew={crew} onPerson={onPerson} />}
-      crew={<CrewTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} onCount={setCount} actions={actions} />}
+      crew={<CrewTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} actions={actions} />}
       autonomy={<AutonomyTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} />}
       grants={<GrantsTabLoad key={`${person}/${crew}`} sample={sample} person={person} crew={crew} />}
-      rules={<RulesTabLoad sample={sample} onCount={setCount} actions={actions} />}
+      rules={<RulesTabLoad sample={sample} actions={actions} />}
       notice={!sample && failed ? (
         <Banner tone="error" data-testid="crew-who-failed" action={<Button variant="secondary" onClick={() => void askWho()}>Retry</Button>}>
           <b>The Standup tab is not shown.</b> <span className="text-foreground">The cell did not say whether this key may change settings. Try again in a moment.</span>
