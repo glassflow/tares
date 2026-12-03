@@ -5,6 +5,13 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-03
+
+A Commands page in the console, and Set up your factory stays done after the crew stops.
+
+### Added
+- A Commands page in the console, under Team: the terminal commands that start, stop and follow the crew, each with a Copy button. When the crew is not running, the home shows the command that starts it again and links to the page. Set up your factory no longer comes back in the menu after `tares factory crew down`: once the crew has run, its step stays done.
+
 ## [2.1.1] - 2026-12-03
 
 Tares 2.1.1 fixes Setup on a Tares running on your own machine: it no longer asks for `tares login`, and the command that starts the crew names Tares's port.
