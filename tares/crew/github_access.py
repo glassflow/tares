@@ -27,8 +27,7 @@ from .client import TaresClient, TaresHTTPError
 from .paths import ME, CrewPaths
 
 CAPABILITY = "github_token"            # the cell capability of the token route
-HOST = "github.com"
-HELPER_KEY = f"credential.https://{HOST}.helper"
+HOST = "github.com"                    # the host when the cell names none
 SHIM_MARKER = "tares-factory gh shim"  # a line of both shim files: how a gh on PATH is known to be one
 IDENTITY_VARS = ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL")
 
@@ -43,6 +42,20 @@ _URL_STARTS = ("https://", "http://", "ssh://", "git://", "git@")
 _TEXT_FLAGS = ("--body", "-b", "--body-file", "--title", "-t", "--subject", "--notes", "--description",
                "--homepage", "--field", "--raw-field")   # their value is text, so an address in it names no target
 _GIT_PLACE = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR")
+
+
+# ---------- the host ----------
+
+
+def _host(env, port: bool = True) -> str:
+    """The GitHub host a station's git and gh go to: the cell's, which a launch puts in TARES_GITHUB_WEB_URL;
+    github.com without it. git names a host with its port, a repository address without."""
+    url = urlsplit((env.get("TARES_GITHUB_WEB_URL") or f"https://{HOST}").strip())
+    return (url.netloc if port else url.hostname or "").lower()
+
+
+def _helper_key(env) -> str:
+    return f"credential.https://{_host(env)}.helper"
 
 
 # ---------- repositories ----------
@@ -77,8 +90,8 @@ def _parse_ref(value: str) -> tuple:
 
 
 def _origin(folder: str, env) -> str:
-    """owner/name of the origin remote of `folder` ("" means the working folder) when it is on github.com,
-    else ""."""
+    """owner/name of the origin remote of `folder` ("" means the working folder) when it is on the cell's
+    GitHub, else ""."""
     command = ["git", *(["-C", folder] if folder else []), "remote", "get-url", "origin"]
     try:
         done = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
@@ -88,7 +101,7 @@ def _origin(folder: str, env) -> str:
     if done.returncode != 0:
         return ""
     host, name = _parse_ref(done.stdout)
-    return name if host.lower() == HOST else ""
+    return name if host.lower() == _host(env, False) else ""
 
 
 # ---------- the token ----------
@@ -122,7 +135,7 @@ def _asked(lines) -> dict:
 
 def _credential(asked: dict, env) -> str:
     """The answer to git's question, "" when there is none to give."""
-    if asked.get("protocol") != "https" or (asked.get("host") or "").lower() != HOST:
+    if asked.get("protocol") != "https" or (asked.get("host") or "").lower() != _host(env):
         return ""
     repo = _slug(asked.get("path") or "")
     if not repo:
@@ -203,8 +216,8 @@ def excluded(args: list) -> bool:
 
 
 def target_repo(args: list, env) -> str:
-    """owner/name of the github.com repository a gh call is about, "" when there is none or when the call or
-    the environment names another host. Looked for in this order: -R/--repo, GH_REPO, a `gh api` endpoint
+    """owner/name of the repository a gh call is about, "" when there is none or when the call or the
+    environment names a host other than the cell's GitHub. Looked for in this order: -R/--repo, GH_REPO, a `gh api` endpoint
     repos/<owner>/<name>, a repository's web address among the arguments, the origin remote of the working
     folder."""
     words = args[:_flags_end(args)]
@@ -219,7 +232,7 @@ def target_repo(args: list, env) -> str:
         hosts += _flag_values(words, "--hostname", "-h")
     hosts += [_parse_ref(v)[0] for v in [*flagged, from_env, *urls] if v]
     hosts += [w.split("/", 1)[0] for w in words if "/" in w and w.split("/", 1)[0].lower().endswith(".ghe.com")]
-    if any(h and h.lower() != HOST for h in hosts):
+    if any(h and h.lower() not in (_host(env), _host(env, False)) for h in hosts):
         return ""
     if flagged:
         return _parse_ref(flagged[-1])[1]
@@ -275,7 +288,7 @@ def has_login(gh: str, env) -> bool | None:
     """Whether gh has a login for github.com (GH_TOKEN and GITHUB_TOKEN count), None when that cannot be told.
     `gh auth token` prints the token, so all it reads and writes goes nowhere: only its exit code is used."""
     try:
-        done = subprocess.run([gh, "auth", "token", "--hostname", HOST], stdin=subprocess.DEVNULL,
+        done = subprocess.run([gh, "auth", "token", "--hostname", _host(env, False)], stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=dict(env),
                               timeout=LOGIN_CHECK)
     except (OSError, subprocess.SubprocessError):
@@ -353,7 +366,7 @@ def cmd_gh(argv: list, env: dict) -> int:
 
 
 def _station_repo(folders: list, env) -> str:
-    """The first github.com repository among the origin remotes of the folders, "" when there is none."""
+    """The first repository on the cell's GitHub among the origin remotes of the folders, "" when there is none."""
     clean = {k: v for k, v in env.items() if k not in _GIT_PLACE}
     for folder in folders:
         name = _origin(folder, clean)
@@ -370,7 +383,9 @@ def launch_env(client: TaresClient, station: str, tares_bin: str, folders, claud
     when the launching process is itself a station. `tares_bin` is the path with forward slashes."""
     if not tares_bin or CAPABILITY not in client.capabilities():
         return {}
-    repo = _station_repo(folders(), client.env)
+    web = client.github_web_url()
+    env = {**client.env, **({"TARES_GITHUB_WEB_URL": web} if web else {})}   # the cell's GitHub, for git and gh too
+    repo = _station_repo(folders(), env)
     if not repo:
         return {}
     try:
@@ -381,13 +396,16 @@ def launch_env(client: TaresClient, station: str, tares_bin: str, folders, claud
         return {}
     name, email = (body.get("name"), body.get("email")) if status == 200 else (None, None)
     del body   # the token in it goes no further
+    key = _helper_key(env)
     out = {
         "GIT_CONFIG_COUNT": "3",
-        "GIT_CONFIG_KEY_0": HELPER_KEY, "GIT_CONFIG_VALUE_0": "",   # drops the helpers set up before, for this host
-        "GIT_CONFIG_KEY_1": HELPER_KEY,
+        "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": "",   # drops the helpers set up before, for this host
+        "GIT_CONFIG_KEY_1": key,
         "GIT_CONFIG_VALUE_1": f"!{shlex.quote(tares_bin)} factory git-credential",
-        "GIT_CONFIG_KEY_2": f"credential.https://{HOST}.useHttpPath", "GIT_CONFIG_VALUE_2": "true",
+        "GIT_CONFIG_KEY_2": f"credential.https://{_host(env)}.useHttpPath", "GIT_CONFIG_VALUE_2": "true",
     }
+    if web:
+        out["TARES_GITHUB_WEB_URL"] = web
     if all(isinstance(v, str) and v.strip() and "\0" not in v for v in (name, email)):
         out.update(zip(IDENTITY_VARS, (str(name), str(email)) * 2))
     out.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"})
@@ -403,7 +421,7 @@ def launch_env(client: TaresClient, station: str, tares_bin: str, folders, claud
 
 def shell_path(env: dict) -> str:
     """The PATH a station's shell commands have to see when its launch env holds what launch_env adds, else ""."""
-    return (env.get("PATH") or "") if env.get("GIT_CONFIG_KEY_0") == HELPER_KEY else ""
+    return (env.get("PATH") or "") if env.get("GIT_CONFIG_KEY_0") == _helper_key(env) else ""
 
 
 def _sh_path(path: str, platform: str | None = None) -> str:
