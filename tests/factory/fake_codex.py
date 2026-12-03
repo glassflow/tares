@@ -3,6 +3,7 @@
 
     fake_codex.py --version
     fake_codex.py app-server --listen unix://PATH [--disable FEATURE ...]
+    fake_codex.py app-server --listen ws://127.0.0.1:PORT --ws-auth capability-token --ws-token-file FILE [...]
 
 `--version` prints `codex-cli $FAKE_CODEX_VERSION` (0.171.0 when unset). `app-server` opens the socket as
 Codex 0.171.0 does on macOS: the socket itself, owner-only, in a folder of its own under /tmp, and the path it
@@ -93,6 +94,13 @@ $FAKE_CODEX_RECORD as JSON. Switches, all from the environment:
   FAKE_CODEX_DEAF      when set, SIGTERM is ignored (only a kill ends it)
   FAKE_CODEX_DIE       when set, the app-server prints a line and exits 3 at once
   FAKE_CODEX_SILENT    when set, the app-server never opens its socket
+  FAKE_CODEX_BUSY      a file: when it does not exist yet, the app-server makes it and exits 1 at once as one
+                       whose port another program took ("Address already in use"); the next start goes on
+
+On a port (TR-1906), as 0.171.0 answers on Windows and with `--listen ws://...` anywhere: it listens on that
+address of 127.0.0.1, and with `--ws-auth capability-token` an upgrade without `Authorization: Bearer <the token in
+the file>` gets 401 and one with an Origin header 403. The frames are those of the socket. On Windows it runs a
+headers helper as Codex does there, through `cmd.exe /Q /D /C "<helper>"`.
 
 Standard library only.
 """
@@ -112,6 +120,12 @@ import time
 GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 # What a headers helper is run with (0.171.0, macOS): none of the station's own variables.
 HELPER_ENV = ("HOME", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER")
+# On Windows 0.171.0 hands it its Windows list instead (codex_protocol::shell_environment::WINDOWS_CORE_ENV_VARS,
+# through rmcp-client's create_env_for_mcp_server): Python needs SYSTEMROOT to start and USERPROFILE for its home.
+HELPER_ENV_WINDOWS = ("PATH", "PATHEXT", "SHELL", "COMSPEC", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "USERNAME",
+                      "USERDOMAIN", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "PROGRAMFILES", "PROGRAMFILES(X86)",
+                      "PROGRAMW6432", "PROGRAMDATA", "LOCALAPPDATA", "APPDATA", "TEMP", "TMP", "TMPDIR",
+                      "POWERSHELL", "PWSH")
 RUST = "Send message error Transport [fake_rmcp::Worker<fake_rmcp::StreamableHttp<fake_rmcp::Adapter>>] error: "
 
 
@@ -146,10 +160,19 @@ def mcp_connect(config):
         server = {"url": c["url"], "headers": {}, "status": "connected", "error": None}
         try:
             if c.get("http_headers_helper"):
-                env = {k: os.environ[k] for k in HELPER_ENV if k in os.environ}
-                done = subprocess.run(["/bin/sh", "-c", c["http_headers_helper"]], env=env, stdin=subprocess.DEVNULL,
-                                      capture_output=True, text=True, timeout=30)
+                env = {k: os.environ[k] for k in (HELPER_ENV_WINDOWS if os.name == "nt" else HELPER_ENV)
+                       if k in os.environ}
+                helper = c["http_headers_helper"]
+                if os.name == "nt":   # Codex 0.171.0 on Windows: cmd.exe /Q /D /C "<helper>", the line as it is
+                    shell = os.environ.get("COMSPEC") or "cmd.exe"
+                    run = f'"{shell}" /Q /D /C "{helper}"'
+                else:
+                    run = ["/bin/sh", "-c", helper]
+                done = subprocess.run(run, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                      timeout=30)
                 if done.returncode != 0:
+                    print(f"fake codex: the headers helper ended {done.returncode}: {done.stderr.strip()[-600:]}",
+                          file=sys.stderr)   # into the station's log, where a test can show it
                     raise McpDown(f"{RUST}Client error: HTTP request failed: MCP HTTP headers helper exited with "
                                   f"status {done.returncode}")
                 server["headers"].update({str(k): str(v) for k, v in json.loads(done.stdout or "{}").items()})
@@ -658,6 +681,21 @@ def answer(method, args, params):
     return None
 
 
+TOKEN = None   # the capability token an upgrade must bring, on a port with --ws-auth capability-token
+
+
+def _refused(head: bytes) -> bytes:
+    """The status an upgrade gets on a port before it is taken, as 0.171.0 answers: 403 with an Origin header, 401
+    without the token; b"" when it is taken."""
+    lines = [line.split(b":", 1) for line in head.split(b"\r\n")[1:] if b":" in line]
+    headers = {k.strip().lower(): v.strip() for k, v in lines}
+    if b"origin" in headers:
+        return b"403 Forbidden"
+    if TOKEN is not None and headers.get(b"authorization") != b"Bearer " + TOKEN.encode():
+        return b"401 Unauthorized"
+    return b""
+
+
 def serve(conn, args):
     try:
         head = b""
@@ -666,6 +704,10 @@ def serve(conn, args):
             if not chunk:
                 return
             head += chunk
+        refused = _refused(head)
+        if refused:
+            conn.sendall(b"HTTP/1.1 " + refused + b"\r\ncontent-length: 0\r\n\r\n")
+            return
         key = [line.split(b":", 1)[1].strip() for line in head.split(b"\r\n") if line.lower().startswith(b"sec-websocket-key")][0]
         accept = base64.b64encode(hashlib.sha1(key + GUID.encode()).digest()).decode()
         conn.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
@@ -714,21 +756,30 @@ def main(argv):
         return 2
     listen = argv[argv.index("--listen") + 1]
     path = listen.removeprefix("unix://")
+    port = int(listen.rsplit(":", 1)[1]) if listen.startswith("ws://") else None
     record = os.environ.get("FAKE_CODEX_RECORD")
     if record:
         keep = {k: v for k, v in os.environ.items()
                 if k.startswith(("FACTORY_", "TARES", "CODEX_HOME", "NO_COLOR")) or k in ("PATH", "HOME")}
         with open(record, "w", encoding="utf-8") as f:
-            json.dump({"argv": argv, "cwd": os.getcwd(), "env": keep, "pid": os.getpid(), "sid": os.getsid(0),
+            json.dump({"argv": argv, "cwd": os.getcwd(), "env": keep, "pid": os.getpid(),
+                       "sid": os.getsid(0) if hasattr(os, "getsid") else None,
                        "stdin_tty": sys.stdin.isatty(),   # and which variables Codex signs in with it was given:
                        "login_env": sorted(k for k in ("CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY")
                                            if k in os.environ)}, f)   # names only
     if os.environ.get("FAKE_CODEX_DIE"):
         print("fake codex: told to end at once", file=sys.stderr)
         return 3
+    busy = os.environ.get("FAKE_CODEX_BUSY")
+    if busy and not os.path.exists(busy):
+        open(busy, "w").close()
+        print("Error: Address already in use (os error 48)", file=sys.stderr)
+        return 1
     if os.environ.get("FAKE_CODEX_SILENT"):
         time.sleep(600)
         return 0
+    if port is not None:
+        return serve_port(port, argv)
     real = path
     if not os.environ.get("FAKE_CODEX_PLAIN"):
         folder = os.environ.get("FAKE_CODEX_DAEMON") or f"/tmp/fake-codex-daemon-{os.getuid()}"
@@ -757,6 +808,24 @@ def main(argv):
                 pass
         os._exit(0)
     signal.signal(signal.SIGTERM, signal.SIG_IGN if os.environ.get("FAKE_CODEX_DEAF") else end)
+    _load()
+    while True:
+        conn, _ = server.accept()
+        threading.Thread(target=serve, args=(conn, argv), daemon=True).start()
+
+
+def serve_port(port: int, argv) -> int:
+    """The app-server on ws://127.0.0.1:PORT, with the token check of `--ws-auth capability-token`."""
+    global TOKEN
+    if "--ws-auth" in argv:
+        with open(argv[argv.index("--ws-token-file") + 1], encoding="ascii") as f:
+            TOKEN = f.read().strip()
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", port))
+    time.sleep(float(os.environ.get("FAKE_CODEX_LATE") or 0))
+    server.listen(8)
+    if os.name != "nt":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN if os.environ.get("FAKE_CODEX_DEAF") else lambda *_a: os._exit(0))
     _load()
     while True:
         conn, _ = server.accept()

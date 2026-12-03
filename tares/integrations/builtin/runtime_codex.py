@@ -1,7 +1,9 @@
 """The Codex runtime (TR-1592): how a crew station is started on Codex.
 
 A station on Codex is one `codex app-server` of its own. It runs detached and listens on a private Unix
-socket in the crew home, so it outlives whatever talks to it (TR-1576 measured this on Codex 0.171.0). The
+socket in the crew home, so it outlives whatever talks to it (TR-1576 measured this on Codex 0.171.0). On
+Windows the machine that starts it puts it on a port of 127.0.0.1 with a token instead (tares.crew.codex,
+TR-1906); the spec is the same for every machine. The
 cell builds the launch spec here; the `tares factory` command line fills the `{PLACEHOLDER}`s only its
 machine knows, checks the Codex version, and starts the process (`tares.crew.codex`). The spec:
 

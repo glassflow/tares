@@ -39,6 +39,7 @@ test_crew_codex_login
 test_crew_codex_mail
 test_crew_codex_pace
 test_crew_codex_planning
+test_crew_codex_port
 test_crew_codex_prompts
 test_crew_codex_station
 test_crew_codex_up
