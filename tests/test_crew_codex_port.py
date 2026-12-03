@@ -367,28 +367,45 @@ ck("no file, a missing file and an empty one are refused, naming the file", all(
 
 # a program that took the port: it listens, records what it is sent, and answers nothing
 import threading  # noqa: E402
+
+
+def listen_and_record(sock, into):
+    """Accept on `sock` and keep what each connection sends in `into`, answering nothing, until the returned
+    `stop()`, which ends the thread before it closes the socket. Closed first, a thread blocked in accept() on Linux
+    goes on with the socket's number, and takes the connections of whatever socket gets that number next."""
+    done = threading.Event()
+    sock.settimeout(0.1)
+
+    def serve():
+        while not done.is_set():
+            try:
+                c, _ = sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            c.settimeout(1)
+            try:
+                into.append(c.recv(4096))
+            except OSError:
+                pass
+            c.close()
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+
+    def stop():
+        done.set()
+        thread.join(5)
+        sock.close()
+    return stop
+
+
 stranger = socket.socket()
 stranger.bind(("127.0.0.1", 0))
 stranger.listen(4)
 taken = stranger.getsockname()[1]
 heard = []
-
-
-def _listen():
-    while True:
-        try:
-            c, _ = stranger.accept()
-        except OSError:
-            return
-        c.settimeout(1)
-        try:
-            heard.append(c.recv(4096))
-        except OSError:
-            pass
-        c.close()
-
-
-threading.Thread(target=_listen, daemon=True).start()
+stop_stranger = listen_and_record(stranger, heard)
 import subprocess  # noqa: E402
 sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
 other = sleeper.pid   # a process that listens on no port, with nothing under it
@@ -417,7 +434,7 @@ except WireError as e:
 time.sleep(0.3)
 ck("the wire does not connect to a port with nothing to check whose it is", "nothing would check" in said
    and not heard, (said, heard))
-stranger.close()
+stop_stranger()
 
 # The gap a look at the listener leaves: the app-server listened when it was looked at, then let the port go, and
 # another program took it before the connection was made. The connection itself is asked.
@@ -436,22 +453,7 @@ thief = socket.socket()
 thief.bind(("127.0.0.1", gone_port))
 thief.listen(4)
 stolen = []
-
-
-def _steal():
-    try:
-        c, _ = thief.accept()
-    except OSError:
-        return
-    c.settimeout(2)
-    try:
-        stolen.append(c.recv(4096))
-    except OSError:
-        pass
-    c.close()
-
-
-threading.Thread(target=_steal, daemon=True).start()
+stop_thief = listen_and_record(thief, stolen)
 try:
     Wire(f"ws://127.0.0.1:{gone_port}", 5, token_file=str(secret_file), peer=cx.owned_by(let_go.pid, gone_port, 0.5))
     said = "connected"
@@ -460,7 +462,7 @@ except WireError as e:
 time.sleep(0.3)
 ck("a port that was the app-server's when looked at and another program's when connected to: the token is not sent",
    looked and said.startswith("PeerError") and "token was not sent" in said and not any(stolen), (looked, said, stolen))
-thief.close()
+stop_thief()
 let_go.kill()
 let_go.wait()
 tries = []
@@ -502,9 +504,10 @@ finally:
     if old_mask is not None:
         os.umask(old_mask)
 if WINDOWS:
-    listed = subprocess.run(["icacls", str(tok)], capture_output=True, text=True).stdout
+    shown = doctor._run(["icacls", str(tok)])   # read as UTF-8: icacls writes in the console's code page
+    listed = shown.stdout if shown is not None and shown.returncode == 0 else None
     ok = (doctor.owner_only_state(plain)[0] is False and doctor.owner_only_state(tok) == (True, "")
-          and "(I)" not in listed)
+          and listed is not None and "(I)" not in listed)
     detail = (doctor.owner_only_state(plain), doctor.owner_only_state(tok), listed)
 else:
     ok = stat.S_IMODE(plain.stat().st_mode) & 0o077 and stat.S_IMODE(tok.stat().st_mode) == 0o600
