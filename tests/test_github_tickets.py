@@ -616,20 +616,13 @@ async def main():
 
     print("== (j) credentials tried in turn ==")
     store.upsert_github_credential("cred-b", "tok-b")
-    store.upsert_github_credential("cred-ghe", "tok-ghe", api_url="https://ghe.example.com/api/v3")
-    # an Enterprise credential sorts first by name and is the one the link remembers, and GitHub
-    # would answer it well: only the api_url filter keeps it from being called
-    store.upsert_github_credential("aaa-ghe", "tok-aaa", api_url="https://ghe.example.com/api/v3")
-    store.set_project_github(uid, {**store.get_project_github(uid), "credential": "cred-ghe"})
-    STATE["tokens"] = {"tok-a": "not_found", "tok-b": "ok", "tok-ghe": "ok", "tok-aaa": "ok"}
+    STATE["tokens"] = {"tok-a": "not_found", "tok-b": "ok"}
     STATE["calls"].clear()
     envs, err = await sync(store, uid)
     order = [tok for tok, _after in STATE["calls"]]
     ck("(j) the second credential is used when the first gets NOT_FOUND", err is None
        and order[:2] == ["tok-a", "tok-b"], (err, order))
     ck("(j) and is remembered on the link", store.get_project_github(uid)["credential"] == "cred-b")
-    ck("(j) an Enterprise credential is never tried, remembered or not",
-       "tok-ghe" not in order and "tok-aaa" not in order and order, order)
     STATE["calls"].clear()
     envs, err = await sync(store, uid)
     ck("(j) next time the remembered credential goes first and alone", err is None

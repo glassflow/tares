@@ -68,13 +68,14 @@ _QUERY = """query($owner: String!, $name: String!, $label: String!, $after: Stri
       pageInfo { hasNextPage endCursor } } } }"""
 
 
-async def _post(token: str, variables: dict) -> dict:
-    """One page of `_QUERY`: its `data`. Raises GitHubTicketsError."""
+async def _post(token: str, variables: dict, url: str | None = None) -> dict:
+    """One page of `_QUERY`, sent to `url` (the cell's GitHub unless a credential names its own): its `data`.
+    Raises GitHubTicketsError."""
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28"}
     try:
         async with httpx.AsyncClient(timeout=20, transport=_transport) as cx:
-            r = await cx.post(github_hosts.graphql_url(), json={"query": _QUERY, "variables": variables},
+            r = await cx.post(url or github_hosts.graphql_url(), json={"query": _QUERY, "variables": variables},
                               headers=headers)
     except httpx.HTTPError as e:
         raise GitHubTicketsError(f"cannot reach GitHub: {type(e).__name__}") from e
@@ -103,11 +104,13 @@ async def _post(token: str, variables: dict) -> dict:
     return body.get("data") or {}
 
 
-async def _candidates(store, link: dict, repo: str) -> list[tuple[str, str]]:
-    """[(credential name, token)] for the stored credentials of the cell's GitHub host that can give a token,
-    the one the link remembers first. Whether a token can read `repo` is not checked here."""
+async def _candidates(store, link: dict, repo: str) -> list[tuple[str, str, str]]:
+    """[(credential name, token, API address)] for the stored credentials that can give a token, each with the
+    host it was made for (the cell's GitHub when it names none), the one the link remembers first.
+    Whether a token can read `repo` is not checked here."""
     from .github_credentials import get_token
-    names = [c["name"] for c in await asyncio.to_thread(store.list_github_credentials) if not c.get("api_url")]
+    creds = {c["name"]: c for c in await asyncio.to_thread(store.list_github_credentials)}
+    names = list(creds)
     first = link.get("credential")
     if first in names:
         names.remove(first)
@@ -115,7 +118,8 @@ async def _candidates(store, link: dict, repo: str) -> list[tuple[str, str]]:
     out = []
     for name in names:
         try:
-            out.append((name, await get_token(store, name, repo)))
+            out.append((name, await get_token(store, name, repo),
+                        creds[name].get("api_url") or github_hosts.api_url()))
         except Exception:
             continue
     return out
@@ -143,10 +147,11 @@ async def fetch(store, link: dict) -> tuple[dict, list[dict], list[dict]]:
     base = {"owner": owner, "name": name, "label": label}
     forbidden: GitHubTicketsError | None = None
     limited: GitHubTicketsError | None = None
-    cred, token, data = None, None, None
-    for cred_name, tok in await _candidates(store, link, repo):
+    cred, token, url, data = None, None, None, None
+    for cred_name, tok, api in await _candidates(store, link, repo):
+        gql = github_hosts.graphql_url(api)
         try:
-            data = await _post(tok, {**base, "after": None})
+            data = await _post(tok, {**base, "after": None}, gql)
         except GitHubTicketsError as e:
             if e.kind == "forbidden":
                 forbidden = GitHubTicketsError(
@@ -158,7 +163,7 @@ async def fetch(store, link: dict) -> tuple[dict, list[dict], list[dict]]:
                 raise
             continue
         if data.get("repository"):
-            cred, token = cred_name, tok
+            cred, token, url = cred_name, tok, gql
             break
     if cred is None:
         raise (forbidden or limited or GitHubTicketsError(
@@ -176,7 +181,7 @@ async def fetch(store, link: dict) -> tuple[dict, list[dict], list[dict]]:
         info_page = _need(page, "pageInfo")
         if not info_page.get("hasNextPage"):
             break
-        data = await _post(token, {**base, "after": _need(info_page, "endCursor")})
+        data = await _post(token, {**base, "after": _need(info_page, "endCursor")}, url)
         repository = data.get("repository")
         if not repository:
             raise GitHubTicketsError(f"GitHub stopped returning {repo} part way through")
