@@ -144,7 +144,7 @@ function waitFor(url, tries = 150) {
     ck("the form is empty again", (await page.getByTestId("people-email").inputValue()) === "");
     await page.getByTestId("people-email").fill("sam@example.com");
     await page.getByTestId("people-submit").click();
-    await page.getByText("sam@example.com is already on this cell.").waitFor({ timeout: 10000 });
+    await page.getByText("sam@example.com is already on this workspace.").waitFor({ timeout: 10000 });
     ck("the same email twice says so", true);
     await page.getByTestId("people-email").fill("");
     await page.getByTestId("people-submit").click();
@@ -154,7 +154,7 @@ function waitFor(url, tries = 150) {
     // ---- a read key
     const r = await open(alice.json.secret);
     ck("a read key: no form, and the page says why", (await r.page.getByTestId("people-add").count()) === 0
-       && (await r.page.getByTestId("people-add-text").innerText()).trim() === "Only an admin can add people to this cell.");
+       && (await r.page.getByTestId("people-add-text").innerText()).trim() === "Only an admin can add people to this workspace.");
     ck("a read key: the list still shows", (await r.page.getByTestId("person-row").count()) >= 4);
     await r.ctx.close();
 

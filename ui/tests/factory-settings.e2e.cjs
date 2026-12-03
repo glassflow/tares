@@ -333,7 +333,7 @@ const until = async (fn, tries = 40) => {
             && (await sw.getAttribute("data-state")) === "checked");
           ck(`${tag}: the switch has its label`, (await n.page.getByLabel("Message me on Slack when something new waits for me").count()) === 1);
           ck(`${tag}: with Slack not connected it says nothing is sent`,
-            (await text(n.page, "slack-me-blocked")) === "Slack is not connected on this cell yet, so nothing is sent.",
+            (await text(n.page, "slack-me-blocked")) === "Slack is not connected on this workspace yet, so nothing is sent.",
             await n.page.getByTestId("slack-me-blocked").count() ? await text(n.page, "slack-me-blocked") : "none");
           await checkWords(n.page, ck, "Messages to you");
           await shot(n.page, "slack-me-unconnected-1440.png");
@@ -702,7 +702,7 @@ const until = async (fn, tries = 40) => {
     await grants.first().getByTestId("grant-revoke").click();
     await rd.getByTestId("grant-revoke-yes").click();
     await rd.waitFor({ state: "hidden" });
-    ck("Revoke revokes it on the cell", await until(async () => !JSON.stringify((await api(TOKEN, "GET", "/api/factory/crew/grants")).body.grants.map((g) => g.text)).includes("close stale pull requests")));
+    ck("Revoke revokes it on the workspace", await until(async () => !JSON.stringify((await api(TOKEN, "GET", "/api/factory/crew/grants")).body.grants.map((g) => g.text)).includes("close stale pull requests")));
     await settle(page);
     ck("and the tab drops it", (await grants.count()) === 10, `${await grants.count()}`);
 
@@ -945,7 +945,7 @@ const until = async (fn, tries = 40) => {
             ck(`${tag}: Save is live`, await p.getByTestId("morning-save").isEnabled());
           }
           if (name === "morningself") {
-            ck(`${tag}: Email cannot be ticked and says why`, (await p.getByTestId("morning-to-email").isDisabled()) && /Not available on this cell/.test(await text(p, "morning-send-to")), await text(p, "morning-send-to"));
+            ck(`${tag}: Email cannot be ticked and says why`, (await p.getByTestId("morning-to-email").isDisabled()) && /Not available on this workspace/.test(await text(p, "morning-send-to")), await text(p, "morning-send-to"));
             ck(`${tag}: no list of people`, (await p.getByTestId("morning-recipients").count()) === 0);
             ck(`${tag}: Slack still works`, await p.getByTestId("morning-to-slack").isEnabled());
           }
@@ -970,7 +970,7 @@ const until = async (fn, tries = 40) => {
         await n.page.goto(`${BASE}/crew?tab=standup`, { waitUntil: "load" });
         await n.page.getByTestId("morning-status").waitFor();
         await settle(n.page);
-        ck("self-hosted: Email is off and says it is not available", (await n.page.getByTestId("morning-to-email").isDisabled()) && /Not available on this cell/.test(await text(n.page, "morning-send-to")));
+        ck("self-hosted: Email is off and says it is not available", (await n.page.getByTestId("morning-to-email").isDisabled()) && /Not available on this workspace/.test(await text(n.page, "morning-send-to")));
         ck("self-hosted: Slack not connected says so", (await n.page.getByTestId("morning-no-slack").count()) === 1);
         ck("self-hosted without Slack: the switch and Save wait", (await n.page.getByTestId("morning-toggle").isDisabled()) && (await n.page.getByTestId("morning-save").isDisabled()));
         ck("the page says the feature is off", (await api(TOKEN, "GET", "/api/factory/crew/standup")).body.morning.enabled === false);

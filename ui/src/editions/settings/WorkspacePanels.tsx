@@ -249,7 +249,7 @@ export function TeamPanel({ apiUrl, slug, loginUrl, isOwner, you, cell }: Omit<P
                     <p className="m-0 font-semibold [overflow-wrap:anywhere]" data-user-text>{m.email}</p>
                     <Input label="GitHub login" className="font-mono" placeholder="octocat" autoFocus value={edit.github}
                            onChange={(e) => setEdit({ ...edit, github: e.target.value })} />
-                    <Checkbox label="Admin" hint="An admin manages people, keys and settings on this cell."
+                    <Checkbox label="Admin" hint="An admin manages people, keys and settings on this workspace."
                               checked={edit.is_admin} onCheckedChange={(v) => setEdit({ ...edit, is_admin: v === true })} />
                     <div className="flex flex-wrap gap-2">
                       <Button type="submit" busy={busy === edit.id} disabled={!!busy}>Save</Button>
@@ -271,7 +271,7 @@ export function TeamPanel({ apiUrl, slug, loginUrl, isOwner, you, cell }: Omit<P
                       <span data-testid="team-role">{owner ? "Owner" : "Member"}</span>
                       {!owner && m.status === "invited" && <span className="text-foreground" data-testid="team-invited">Invited, not signed in yet</span>}
                       {cell && person?.github && <span>GitHub <span className="font-mono text-foreground" data-user-text>{person.github}</span></span>}
-                      {cell && person?.is_admin && <span data-testid="team-admin">Admin on this cell</span>}
+                      {cell && person?.is_admin && <span data-testid="team-admin">Admin on this workspace</span>}
                     </p>
                   </div>
                   {(isOwner || cell?.admin) && (
@@ -293,7 +293,7 @@ export function TeamPanel({ apiUrl, slug, loginUrl, isOwner, you, cell }: Omit<P
         )}
         {strays.length > 0 && (
           <div className="grid gap-2" data-testid="team-strays">
-            <p className={TEXT}>On this cell's records, but not on the team:</p>
+            <p className={TEXT}>On this workspace's records, but not on the team:</p>
             <div className={ROW}>
               {strays.map((p) => (
                 <ListRow key={p.id} className="justify-between hover:bg-transparent" data-testid="team-stray">

@@ -151,7 +151,7 @@ class TicketsLinear(tickets.TicketBackend):
     settings_schema = [
         Field("api_key", "API key", "secret", False,
               "A Linear personal API key (in Linear: Settings, Security and access, Personal API "
-              "keys). Left empty, the connection already saved on this cell is used.")]
+              "keys). Left empty, the connection already saved on this workspace is used.")]
 
     def __init__(self, store=None):
         self.store = store

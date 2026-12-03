@@ -69,6 +69,6 @@ export const isSample = (name: string | null): name is string => !!name && name 
 /** `load` never answers (the page shows its loading state); `err` fails as a cell that is down. */
 export function sampleLoad(name: string): Promise<SettingsPage> {
   if (name === "load") return new Promise(() => {});
-  if (name === "err") return Promise.reject(new Error("The cell did not answer."));
+  if (name === "err") return Promise.reject(new Error("The workspace did not answer."));
   return Promise.resolve(SAMPLES[name]);
 }

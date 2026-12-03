@@ -247,7 +247,7 @@ const today = () => {
           } else if (name === "load") {
             ck("load: the loading rows, and no row", (await at.count()) === 0 && (await p.getByTestId("projects-loading").isVisible()));
           } else if (name === "err") {
-            ck("err: the banner and Retry", (await p.getByRole("alert").innerText()).includes("Projects did not load. The cell did not answer. Try again in a moment.")
+            ck("err: the banner and Retry", (await p.getByRole("alert").innerText()).includes("Projects did not load. The workspace did not answer. Try again in a moment.")
                && (await p.getByRole("button", { name: "Retry" }).count()) === 1);
           }
         }

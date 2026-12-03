@@ -28,5 +28,5 @@ export function SectionHead({ title, aside }: { title: string; aside?: React.Rea
 /** The sentence of a refusal, or a plain one when the cell could not be reached. */
 export function reason(e: unknown): string {
   if (isLicenceRequired(e)) return licenceSentence();   // plain words under the row, never the raw answer
-  return e instanceof ApiError && e.message ? e.message : "Could not reach the cell. Try again in a moment.";
+  return e instanceof ApiError && e.message ? e.message : "Could not reach the workspace. Try again in a moment.";
 }

@@ -397,7 +397,7 @@ def _warnings(st: dict) -> list[tuple[str, str]]:
         out.append(("30", f"The enterprise licence for {org} ends in {_plural(days, 'day')} ({exp})."))
     if st["over_seats"]:
         out.append(("seats", f"The enterprise licence for {org} covers {_plural(st['seats'], 'seat')} "
-                             f"and {'1 person is' if st['used'] == 1 else str(st['used']) + ' people are'} on the cell."))
+                             f"and {'1 person is' if st['used'] == 1 else str(st['used']) + ' people are'} on the workspace."))
     return out
 
 

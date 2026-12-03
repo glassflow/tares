@@ -787,7 +787,7 @@ async def main():
         store.update_ticket(t1, pr={**pr, "ci": "none", "ci_checks": [], "ci_partial": True, "ci_unread": refused})
         ck("check runs the credential may not read: says so, with the permission, not 'No checks on this repo'",
            (await page(uid))["groups"][0]["rows"][0]["ci"] == "Checks not read: GitHub refused to read the check "
-           "runs (HTTP 403: Resource not accessible by personal access token); the cell's GitHub credential needs "
+           "runs (HTTP 403: Resource not accessible by personal access token); the workspace's GitHub credential needs "
            "the Checks: read permission", (await page(uid))["groups"][0]["rows"][0]["ci"])
         store.update_ticket(t1, pr={**pr, "ci": "pending", "ci_partial": True})
         ck("a partial read with no account of it (an older read) still says the checks were not read",

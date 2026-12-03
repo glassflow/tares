@@ -147,7 +147,7 @@ FIELD_COPY = {
         "picker_loading": "Loading your repositories from GitHub.",
         "picker_more": "{n} more. Type to narrow the list."},
     ("tickets", "github", "credential"): {
-        "help": "The name of a GitHub credential stored on this cell. It needs to write issues. "
+        "help": "The name of a GitHub credential stored on this workspace. It needs to write issues. "
                 "Left empty, every stored credential is tried."},
     ("tickets", "github", "issue_label"): {
         "help": "The label every issue of the project carries. Left empty, it is tares: followed "
@@ -204,7 +204,7 @@ FIELD_COPY = {
         "error": "Enter the address of your policy service."},
     ("guardrails", "webhook", "secret"): {
         "label": "Signing secret",
-        "help": "Used to sign each request, so your service can tell it came from this cell.",
+        "help": "Used to sign each request, so your service can tell it came from this workspace.",
         "error": "Enter the signing secret."},
 }
 
@@ -494,7 +494,7 @@ def register(app, h: Deps):
             via, who = via_of(slot, n, row)
             ee = bool(cls and cls.ee)
             desc = DESCRIPTIONS.get((slot, n)) or ("" if cls else
-                                                   f"{title} is not installed on this cell.")
+                                                   f"{title} is not installed on this workspace.")
             if via == "app":
                 desc = f"{title} is connected through the {APPS[(slot, n)]['app_name']}" \
                        + (f" {who}." if who else ".")
@@ -579,7 +579,7 @@ def register(app, h: Deps):
             if not ok:
                 why_not = (licence.CLOUD_WORDS + " " if cloud() else
                            "Your licence ended on " + lic["ended_on"] + ". " if lic["state"] == "ended"
-                           and lic["ended_on"] else "This cell has no licence. ")
+                           and lic["ended_on"] else "This workspace has no licence. ")
                 reason = (f"{why_not}Without it, {title_of(slot, cls.name)} cannot be connected. "
                           "Your crew keeps using the built-in choice for this step.")
             block = app_block(slot, cls.name) if ok else None
@@ -597,7 +597,7 @@ def register(app, h: Deps):
             kept = store.get_choice(slot)
             if eff.reason == resolve.NEEDS_LICENCE and kept and not cloud():
                 lead = (f"Your licence ended on {lic['ended_on']}." if lic["state"] == "ended"
-                        and lic["ended_on"] else "This cell has no licence.")
+                        and lic["ended_on"] else "This workspace has no licence.")
                 kept_title = title_of(slot, kept["name"])
                 banner = {"lead": lead,
                           "text": f"{lead} {kept_title} is still connected, but the crew now keeps "
@@ -791,7 +791,7 @@ def register(app, h: Deps):
             "licence": {"state": state, "ended_on": lic["ended_on"] or None,
                         "text": ("" if cloud() else
                                  "Your licence ended on " + lic["ended_on"] + "." if ended and lic["ended_on"]
-                                 else "This cell has no licence." if state == "none" else "")},
+                                 else "This workspace has no licence." if state == "none" else "")},
             "progress": progress_of(steps, extra),
             "onboarding": extra["onboarding"], "terminal": extra["terminal"],
             "tools": tools,

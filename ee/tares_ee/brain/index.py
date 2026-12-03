@@ -107,7 +107,7 @@ def failed_words(repo: str, error) -> str:
         return line   # the control plane already worded it (a stall, the deadline): show it as it is
     if any(h in line.lower() for h in _REFUSED):
         return (f"GitHub refused to let the brain clone {repo}: the token could not read it. "
-                "Check that a GitHub connection on this cell can read the repo, then retry.")
+                "Check that a GitHub connection on this workspace can read the repo, then retry.")
     return f"The index of {repo} failed: {line.rstrip('.')}. Retry to start it again."
 
 
@@ -230,7 +230,7 @@ class Indexer:
         the cell's host). Raises ValueError in plain words when there is none."""
         creds = await asyncio.to_thread(self.store.list_github_credentials)
         if not creds:
-            raise ValueError(f"This cell has no GitHub connection, so the brain cannot read {repo}. "
+            raise ValueError(f"This workspace has no GitHub connection, so the brain cannot read {repo}. "
                              "Add one under Settings, GitHub, then retry.")
         reasons = []
         for cred in creds:
@@ -248,7 +248,7 @@ class Indexer:
             except ValueError as e:
                 reasons.append(_line(e))
         why = f" ({reasons[0]})" if reasons else ""
-        raise ValueError(f"No GitHub connection on this cell can read {repo}{why}. "
+        raise ValueError(f"No GitHub connection on this workspace can read {repo}{why}. "
                          "Add the repo to a connection under Settings, GitHub, then retry.")
 
     # -- the poll ---------------------------------------------------------------------------

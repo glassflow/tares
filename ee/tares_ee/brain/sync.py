@@ -357,7 +357,7 @@ class Syncer:
         reads it (its webhooks cover it). Raises ValueError in plain words."""
         creds = self.store.list_github_credentials()
         if not creds:
-            raise ValueError("this cell has no GitHub connection")
+            raise ValueError("this workspace has no GitHub connection")
         reader, reasons = None, []
         for cred in creds:
             try:
@@ -375,7 +375,7 @@ class Syncer:
             reader = reader or cred
         if reader is None:
             why = f" ({reasons[0]})" if reasons else ""
-            raise ValueError(f"no GitHub connection on this cell can read {repo}{why}")
+            raise ValueError(f"no GitHub connection on this workspace can read {repo}{why}")
         return await github_credentials.get_token(self.store, reader["name"], repo), reader.get("api_url") or None
 
     async def _poll_repo(self, row: dict) -> int:

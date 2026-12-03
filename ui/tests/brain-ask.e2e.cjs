@@ -162,11 +162,11 @@ const deferred = () => { let go; const p = new Promise((r) => { go = r; }); retu
     eq("sourceHref: a javascript address is not a link", T.sourceHref({ path: null, url: "javascript:alert(1)" }, []), "");
     eq("plainError: capital and full stop", T.plainError("could not reach the brain", "x"), "Could not reach the brain.");
     eq("plainError: keeps a full stop, falls back", [T.plainError("Done.", "x"), T.plainError("  ", "Fallback."), T.plainError(undefined, "Fallback.")], ["Done.", "Fallback.", "Fallback."]);
-    const quickCap = "This cell has used its 200 answers for today. Search instead, or try again after midnight UTC.";
-    const deepCap = "This cell has used its 20 deep answers for today. Ask without looking deeper, or try again after midnight UTC.";
-    eq("askErrorWords: quick cap names the cap", T.askErrorWords({ status: 429, message: quickCap }, false), "This cell has used its 200 answers for today. Try again after midnight UTC.");
-    eq("askErrorWords: deep cap names the cap", T.askErrorWords({ status: 429, message: deepCap }, true), "This cell has used its 20 deep answers for today. Try again after midnight UTC.");
-    eq("askErrorWords: a cap with other words still says which", [T.askErrorWords({ status: 429, message: "daily limit for today reached" }, false), T.askErrorWords({ status: 429, message: "daily limit for today reached" }, true)], ["This cell has used its answers for today. Try again after midnight UTC.", "This cell has used its deep answers for today. Try again after midnight UTC."]);
+    const quickCap = "This workspace has used its 200 answers for today. Search instead, or try again after midnight UTC.";
+    const deepCap = "This workspace has used its 20 deep answers for today. Ask without looking deeper, or try again after midnight UTC.";
+    eq("askErrorWords: quick cap names the cap", T.askErrorWords({ status: 429, message: quickCap }, false), "This workspace has used its 200 answers for today. Try again after midnight UTC.");
+    eq("askErrorWords: deep cap names the cap", T.askErrorWords({ status: 429, message: deepCap }, true), "This workspace has used its 20 deep answers for today. Try again after midnight UTC.");
+    eq("askErrorWords: a cap with other words still says which", [T.askErrorWords({ status: 429, message: "daily limit for today reached" }, false), T.askErrorWords({ status: 429, message: "daily limit for today reached" }, true)], ["This workspace has used its answers for today. Try again after midnight UTC.", "This workspace has used its deep answers for today. Try again after midnight UTC."]);
     eq("askErrorWords: the brain's own 429", T.askErrorWords({ status: 429, message: "slow down" }, false), "Slow down.");
     eq("askErrorWords: 502 keeps the cell's words and says to retry", T.askErrorWords({ status: 502, message: "Could not reach the brain." }, false), "Could not reach the brain. Try again in a moment.");
     eq("askErrorWords: 502 without words", T.askErrorWords({ status: 502, message: "" }, false), T.NOT_ANSWERED_WORDS);
@@ -412,24 +412,24 @@ const deferred = () => { let go; const p = new Promise((r) => { go = r; }); retu
         await ctx.close();
         return page;
       };
-      await failure("the day's quick cap", async () => ({ status: 429, json: { detail: "This cell has used its 200 answers for today. Search instead, or try again after midnight UTC." } }), "This cell has used its 200 answers for today. Try again after midnight UTC.");
+      await failure("the day's quick cap", async () => ({ status: 429, json: { detail: "This workspace has used its 200 answers for today. Search instead, or try again after midnight UTC." } }), "This workspace has used its 200 answers for today. Try again after midnight UTC.");
       await failure("the brain is down (502)", async () => ({ status: 502, json: { detail: "Could not reach the brain." } }), "Could not reach the brain. Try again in a moment.");
-      await failure("a network error", null, "Could not reach the cell. Check your connection and try again.", { abort: true });
-      await failure("no brain on the cell (404 on ask)", async () => ({ status: 404, json: { detail: "Not Found" } }), "The second brain is not set up on this cell.");
+      await failure("a network error", null, "Could not reach the workspace. Check your connection and try again.", { abort: true });
+      await failure("no brain on the workspace (404 on ask)", async () => ({ status: 404, json: { detail: "Not Found" } }), "The second brain is not set up on this workspace.");
       await failure("a 404 with the brain's own words is not 'not set up'", async () => ({ status: 404, json: { detail: "glassflow/x is not connected to the brain" } }), "Glassflow/x is not connected to the brain. Try again in a moment.");
-      await failure("no right to the brain (402)", async () => ({ status: 402, json: { detail: "payment required" } }), "The second brain is not available on this cell.");
-      await failure("a key that may not ask (403)", async () => ({ status: 403, json: { detail: "forbidden" } }), "You do not have access to the brain. Ask an admin of this cell.");
+      await failure("no right to the brain (402)", async () => ({ status: 402, json: { detail: "payment required" } }), "The second brain is not available on this workspace.");
+      await failure("a key that may not ask (403)", async () => ({ status: 403, json: { detail: "forbidden" } }), "You do not have access to the brain. Ask an admin of this workspace.");
       await failure("a blank answer", async () => ({ status: 200, json: { answer: "   \n ", citations: [], repos: ["glassflow/tares"] } }), "No answer came back. Try asking again.");
       await failure("an answer that is not text", async () => ({ status: 200, json: { answer: null, citations: null, repos: null } }), "No answer came back. Try asking again.");
       await failure("the cell refuses a long question (400)", async () => ({ status: 400, json: { detail: "question: at most 2,000 characters" } }), "Question: at most 2,000 characters.");
       // the deep cap shows on a deep ask, with the quick answer kept
-      const mock = brainMock(THREE(), { answer: async (b) => (b.deep ? { status: 429, json: { detail: "This cell has used its 20 deep answers for today. Ask without looking deeper, or try again after midnight UTC." } } : { status: 200, json: QUICK }) });
+      const mock = brainMock(THREE(), { answer: async (b) => (b.deep ? { status: 429, json: { detail: "This workspace has used its 20 deep answers for today. Ask without looking deeper, or try again after midnight UTC." } } : { status: 200, json: QUICK }) });
       const { ctx, page } = await open({ mock });
       await ask(page, "Q");
       await page.getByTestId("brain-ask-deeper").waitFor({ timeout: 15000 });
       await page.getByTestId("brain-ask-deeper").click();
       await page.getByTestId("brain-ask-error").waitFor({ timeout: 15000 });
-      eq("the day's deep cap", await text(page.getByTestId("brain-ask-error")), "This cell has used its 20 deep answers for today. Try again after midnight UTC.");
+      eq("the day's deep cap", await text(page.getByTestId("brain-ask-error")), "This workspace has used its 20 deep answers for today. Try again after midnight UTC.");
       ck("the quick answer stays", (await page.getByTestId("brain-ask-text").count()) === 1);
       await page.getByTestId("brain-ask-deeper").waitFor();
       await ctx.close();
@@ -574,18 +574,18 @@ const deferred = () => { let go; const p = new Promise((r) => { go = r; }); retu
     // ---- no brain, a failed read, loading
     {
       const nb = await open({ mock: brainMock([], { configured: false }), wait: "brain-ask-not-set-up" });
-      eq("no brain settings: said plainly", await text(nb.page.getByTestId("brain-ask-not-set-up")), "Not set up The second brain is not set up on this cell.");
+      eq("no brain settings: said plainly", await text(nb.page.getByTestId("brain-ask-not-set-up")), "Not set up The second brain is not set up on this workspace.");
       eq("no question box", await nb.page.getByTestId("brain-ask-question").count(), 0);
       await checkWords(nb.page, ck, "not set up 1280");
       await shot(nb.page, "brain-ask-not-set-up-1280.png");
       await nb.ctx.close();
       const n404 = await open({ mock: brainMock([], { readStatus: 404 }), wait: "brain-ask-not-set-up" });
-      eq("a 404 on the read is the same", await text(n404.page.getByTestId("brain-ask-not-set-up")), "Not set up The second brain is not set up on this cell.");
+      eq("a 404 on the read is the same", await text(n404.page.getByTestId("brain-ask-not-set-up")), "Not set up The second brain is not set up on this workspace.");
       await n404.ctx.close();
 
       const bad = brainMock(THREE(), { readStatus: 500 });
       const f = await open({ mock: bad, wait: "brain-ask-read-error" });
-      eq("a failed read says so", await text(f.page.getByTestId("brain-ask-read-error")), "Ask did not load. The cell did not answer. Try again in a moment. Retry");
+      eq("a failed read says so", await text(f.page.getByTestId("brain-ask-read-error")), "Ask did not load. The workspace did not answer. Try again in a moment. Retry");
       await checkWords(f.page, ck, "read failed 1280");
       await shot(f.page, "brain-ask-read-error-1280.png");
       bad.readStatus = 200;
@@ -598,7 +598,7 @@ const deferred = () => { let go; const p = new Promise((r) => { go = r; }); retu
       const nul = brainMock(THREE(), {});
       nul.readBody = null;
       const nu = await open({ mock: nul, wait: "brain-ask-read-error" });
-      eq("a null body on the read is a failed read", await text(nu.page.getByTestId("brain-ask-read-error")), "Ask did not load. The cell did not answer. Try again in a moment. Retry");
+      eq("a null body on the read is a failed read", await text(nu.page.getByTestId("brain-ask-read-error")), "Ask did not load. The workspace did not answer. Try again in a moment. Retry");
       await nu.ctx.close();
 
       const gate = deferred();
@@ -648,7 +648,7 @@ const deferred = () => { let go; const p = new Promise((r) => { go = r; }); retu
           await done(o.page, "answer"); await o.ctx.close(); }
         { const o = await open({ mock: brainMock([row("glassflow/tares", "indexing")]), width: w, wait: "brain-ask-empty" }); await done(o.page, "empty"); await o.ctx.close(); }
         { const o = await open({ mock: brainMock([], { configured: false }), width: w, wait: "brain-ask-not-set-up" }); await done(o.page, "not-set-up"); await o.ctx.close(); }
-        { const o = await open({ mock: brainMock(THREE(), { answer: async () => ({ status: 429, json: { detail: "This cell has used its 200 answers for today. Search instead, or try again after midnight UTC." } }) }), width: w });
+        { const o = await open({ mock: brainMock(THREE(), { answer: async () => ({ status: 429, json: { detail: "This workspace has used its 200 answers for today. Search instead, or try again after midnight UTC." } }) }), width: w });
           await ask(o.page, "Q"); await o.page.getByTestId("brain-ask-error").waitFor({ timeout: 15000 }); await done(o.page, "error"); await o.ctx.close(); }
         // the states of the definition of done, at 1280 and at 390: loading, quick waiting, deep waiting, deep answer, deep error, too long, read error
         const Q = "A question that is long enough to wrap on a phone, with a lot of words in it, to see how the box behaves";

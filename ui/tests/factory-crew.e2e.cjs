@@ -812,7 +812,7 @@ async function waitFor(url, tries = 100) {
       await p.getByTestId("grant-revoke-yes").click();
       await p.waitForFunction(() => document.querySelectorAll("[data-testid=grant]").length === 1);
       const left = await (await api("/api/grants")).json();
-      ck("Revoke ends it on the cell", !left.grants.some((x) => /delete merged factory branches/.test(x.words)), JSON.stringify(left.grants.map((x) => x.words)));
+      ck("Revoke ends it on the workspace", !left.grants.some((x) => /delete merged factory branches/.test(x.words)), JSON.stringify(left.grants.map((x) => x.words)));
       await p.getByTestId("crew-person").click();
       await p.getByRole("option", { name: "All crews (1)" }).click();
       await p.waitForURL(/\?tab=grants&person=all$/);
@@ -1058,7 +1058,7 @@ s.close()
       await p.goto(`${BASE}/crew?tab=standup`, { waitUntil: "load" });
       await p.getByTestId("crew-who-failed").waitFor();
       ck("whoami fails: the page says the Standup tab is not shown, and why",
-         /^The Standup tab is not shown\. The cell did not say whether this key may change settings\. Try again in a moment\./.test((await p.getByTestId("crew-who-failed").innerText()).trim())
+         /^The Standup tab is not shown\. The workspace did not say whether this key may change settings\. Try again in a moment\./.test((await p.getByTestId("crew-who-failed").innerText()).trim())
          && (await p.getByTestId("crew-tab-standup").count()) === 0 && (await p.getByTestId("morning-status").count()) === 0,
          await p.getByTestId("crew-who-failed").innerText());
       await checkWords(p, ck, "whoami failed");

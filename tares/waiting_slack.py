@@ -55,9 +55,9 @@ NO_SCOPE = ("the Slack app cannot look people up by email: add the users:read.em
 # is a fault on our side: the person is told it did not go, the log has the code.
 APP_REFUSED = {
     **dict.fromkeys(("invalid_auth", "not_authed", "token_revoked", "token_expired"),
-                    "Slack no longer accepts the cell's bot token: connect Slack again with a new one"),
+                    "Slack no longer accepts the workspace's bot token: connect Slack again with a new one"),
     **dict.fromkeys(("account_inactive", "team_access_not_granted", "ekm_access_denied", "org_login_required"),
-                    "Slack refuses the cell's app: its workspace is gone, or no longer lets the app in"),
+                    "Slack refuses the app: its Slack workspace is gone, or no longer lets the app in"),
     **dict.fromkeys(("missing_scope", "no_permission"),
                     "the Slack app cannot send messages: add the chat:write bot scope and reinstall it"),
 }
@@ -71,7 +71,7 @@ PERSON_REFUSED = {
                     "Slack would not deliver your last message: your workspace does not let the app "
                     "message you"),
 }
-OTHER_REFUSED = "Slack would not take your last message: the cell's log has the reason"
+OTHER_REFUSED = "Slack would not take your last message: the workspace's log has the reason"
 
 
 def slack_code(err: str | None) -> str:

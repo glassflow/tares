@@ -111,12 +111,12 @@ export function StandupSendsView({ data, more, error, moreError, reload, onMore,
       </div>
       <Collapse>{error && (
         <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
-          <b>The standups sent did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+          <b>The standups sent did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
         </Banner>
       )}</Collapse>
       <Collapse>{moreError && (
         <Banner tone="error" data-testid="standup-sends-older-failed" action={onMore && <Button variant="secondary" onClick={onMore}>Retry</Button>}>
-          <b>The older standups did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+          <b>The older standups did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
         </Banner>
       )}</Collapse>
       {!data && !error && <LoadingBlocks data-testid="standup-sends-loading" count={3} widths={["60%", "45%", "70%"]} />}
@@ -202,7 +202,7 @@ export function StandupTabLoad({ sample }: { sample: string | null }) {
       <TabLead data-testid="standup-lead">A short report each weekday morning: what got done, what is moving and what waits for you.</TabLead>
       <Collapse>{tab.error && (
         <Banner tone="error" action={<Button variant="secondary" onClick={tab.reload}>Retry</Button>}>
-          <b>The morning status did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+          <b>The morning status did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
         </Banner>
       )}</Collapse>
       {!tab.data && !tab.error && <LoadingBlocks data-testid="standup-loading" count={4} widths={["35%", "60%", "80%"]} />}

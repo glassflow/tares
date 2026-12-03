@@ -100,7 +100,7 @@ function available(id: string, title: string, description: string, f: SetupForm 
 }
 
 const FOOTER = (n: number) => `Step ${n} of 7. Projects pick one of the connected integrations; they never hold a key.`;
-const NO_LICENCE = "This cell has no licence. Without it, {t} cannot be connected. Your crew keeps using the built-in choice for this step.";
+const NO_LICENCE = "This workspace has no licence. Without it, {t} cannot be connected. Your crew keeps using the built-in choice for this step.";
 
 function step(slot: SetupSlot, o: Partial<SetupStep> & { connected: SetupConnected[]; available: SetupAvailable[] }): SetupStep {
   const i = SLOTS.indexOf(slot);
@@ -120,7 +120,7 @@ function page(steps: SetupStep[], o: Partial<SetupData> = {}): SetupData {
   const done = steps.filter((s) => s.set).length;
   return {
     title: "Set up your factory", exit_label: "Exit setup", edition: { key: "self_hosted", name: "Self-hosted", cloud: false },
-    licence: { state: "none", ended_on: null, text: "This cell has no licence." },
+    licence: { state: "none", ended_on: null, text: "This workspace has no licence." },
     progress: { set: done, total: steps.length, text: `${done} of ${steps.length} steps set` }, steps, ...o,
   };
 }
@@ -252,7 +252,7 @@ function filled(): SetupData {
           title: "Policy webhook", description: "Ask your own policy service before an action.", isDefault: true, use: "1 check uses it.", actions: ["edit"],
           form: edit("Policy webhook", "Ask your own policy service before an action.", [
             field("url", "Address", "url", { required: true, value: "https://policy.northwind.example/check", help: "Where your policy service answers." }),
-            field("secret", "Signing secret", "secret", { saved: true, help: "Used to sign each request, so your service can tell it came from this cell." }),
+            field("secret", "Signing secret", "secret", { saved: true, help: "Used to sign each request, so your service can tell it came from this workspace." }),
           ]),
         }),
       ],
@@ -356,7 +356,7 @@ function cloud(stage: "start" | "done" = "start"): SetupData {
     available("linear", "Linear", "Tickets live in a Linear project. Each project picks its Linear project on its own Integrations page.",
       form("connect", "Linear", "Tickets live in a Linear project. It becomes the default.", [LINEAR_KEY(false)]), { button: "Connect Linear", app: LINEAR_APP }),
     available("github", "GitHub", "Tickets are issues in one repository.",
-      form("connect", "GitHub", "Tickets are issues in one repository. It becomes the default.", [...GITHUB_FIELDS(), field("credential", "GitHub credential", "text", { help: "The name of a GitHub credential stored on this cell." })]),
+      form("connect", "GitHub", "Tickets are issues in one repository. It becomes the default.", [...GITHUB_FIELDS(), field("credential", "GitHub credential", "text", { help: "The name of a GitHub credential stored on this workspace." })]),
       { button: "Connect GitHub", app: gh }),
   ];
   d.edition = { key: "cloud", name: "Tares Cloud", cloud: true };
@@ -386,6 +386,6 @@ export const isSample = (name: string | null): name is string => !!name && (name
 /** `load` never answers (the page shows its loading state); `err` fails as a cell that is down. */
 export function sampleLoad(name: string): Promise<SetupData> {
   if (name === "load") return new Promise(() => {});
-  if (name === "err") return Promise.reject(new Error("The cell did not answer."));
+  if (name === "err") return Promise.reject(new Error("The workspace did not answer."));
   return Promise.resolve(SAMPLES[name]());
 }

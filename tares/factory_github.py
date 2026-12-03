@@ -314,7 +314,7 @@ def ci_unread_text(unread) -> str:
         elif status in (401, 403, 404):
             need = CI_READ_PERMISSION.get(read)
             parts.append(f"GitHub refused to read the {read} (HTTP {status}" + (f": {msg}" if msg else "")
-                         + ")" + (f"; the cell's GitHub credential needs the {need} permission" if need else ""))
+                         + ")" + (f"; the workspace's GitHub credential needs the {need} permission" if need else ""))
         elif status:
             parts.append(f"GitHub answered HTTP {status} to the {read} read; it is read again later")
         else:

@@ -922,14 +922,14 @@ def register(app, h: Deps) -> SimpleNamespace:
             if not person:
                 h.err(PermissionError("This key has no person"), 403)
             if person["id"] == "local":
-                h.err(PermissionError("The cell's settings need the admin scope"), 403)
+                h.err(PermissionError("The workspace's settings need the admin scope"), 403)
             key = personal_key(person)
             if body.get("kit") is not None:
                 # the kit (the freeze) is the crew's: settings() leaves a person's copy out, so
                 # storing it would answer 200 and change nothing. A null is no change (as
                 # crew_settings_ok reads it), so it passes.
-                h.err(PermissionError("The kit (the freeze) belongs to the whole cell: only the "
-                                      "cell's own credential, or its local admin, changes it"), 403)
+                h.err(PermissionError("The kit (the freeze) belongs to the whole workspace: only the "
+                                      "workspace's own credential, or its local admin, changes it"), 403)
         try:
             if key != CREW_SETTING:
                 factory_mod.personal_ceiling_ok(stored(CREW_SETTING), body)
@@ -950,7 +950,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         h.require_admin(request)
         deny(request, "grants")
         if body.get("kit") is not None:
-            h.err(PermissionError("The kit (the freeze) belongs to the cell's own credential: change it "
+            h.err(PermissionError("The kit (the freeze) belongs to the workspace's own credential: change it "
                                   "with PUT /api/crew/settings"), 403)
         try:
             out = factory_mod.crew_settings_ok(body, stored(CREW_SETTING))
@@ -3126,7 +3126,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         if said:
             person = store.get_person(said) or store.find_person_by_email(said)
             if person is None:
-                h.err(KeyError(f"no person {said!r} on this cell: give a person id or an email "
+                h.err(KeyError(f"no person {said!r} on this workspace: give a person id or an email "
                                "(list_people shows who is here)"), 404)
             if not team_mod.enabled():
                 # addressing a second person is a team feature; the caller, or `local` on a

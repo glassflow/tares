@@ -151,10 +151,10 @@ def sample_setup():
              "form": _form("connect", "Connect GitHub Issues", [
                  _field("repo", "Repository", required=True, placeholder="owner/name", picker="github_repo",
                         help="The repository that holds the issues, as owner/name."),
-                 _field("credential", "GitHub credential", help="The name of a GitHub credential stored on this cell."),
+                 _field("credential", "GitHub credential", help="The name of a GitHub credential stored on this workspace."),
                  _field("issue_label", "Issue label")])},
             {"id": "jira", "title": "Jira", "description": "Tickets live in a Jira project.", "enterprise": True, "allowed": False,
-             "button": "Connect", "reason": "This cell has no licence. Without it, Jira cannot be connected.", "app": None, "form": None}],
+             "button": "Connect", "reason": "This workspace has no licence. Without it, Jira cannot be connected.", "app": None, "form": None}],
         "footer": {"hint": "", "next": "Next: Review"}}
     review = {
         "slot": "review", "number": 2, "name": "Review", "why": "Who reviews each pull request before it can merge.",
@@ -187,7 +187,7 @@ def sample_setup():
         "footer": {"hint": "", "next": "Finish setup"}}
     return {"title": "Set up your factory", "exit_label": "Exit setup",
             "edition": {"key": "self_hosted", "name": "Self-hosted", "cloud": False},
-            "licence": {"state": "none", "ended_on": None, "text": "This cell has no licence."},
+            "licence": {"state": "none", "ended_on": None, "text": "This workspace has no licence."},
             "progress": {"set": 3, "total": 6, "text": "3 of 6 done"},
             "onboarding": {"choices": {"chosen": False}, "github": {"connected": False}},
             "terminal": [{"id": "install", "where": "terminal", "done": True}],

@@ -160,7 +160,7 @@ function waitFor(url, tries = 100) {
       await page.waitForTimeout(2000); // authed API calls would clear a bad token; a real key persists
       const still = await page.evaluate(() => localStorage.getItem("tares_token"));
       ck("token persists (console authenticates, no clear)", !!still, "token=" + still);
-      ck("stays on the cell (no redirect once authed)", page.url().startsWith(base), "url=" + page.url());
+      ck("stays on the workspace (no redirect once authed)", page.url().startsWith(base), "url=" + page.url());
       // a new cell (no project, setup not done) opens Set up your factory once signed in
       ck("lands on /setup signed in", new URL(page.url()).pathname === "/setup", "url=" + page.url());
       ck("the app shows, not the login page", !(await page.content()).includes("STUB LOGIN") && (await page.locator("#root *").count()) > 3);

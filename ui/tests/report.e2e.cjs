@@ -347,7 +347,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       await page.route(failing, (r) => r.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
       await open(page, "/report");
       await page.getByTestId("report-error").waitFor();
-      ck("failed read: says so with Retry", (await text(page, "report-error")).includes("The report did not load. The cell did not answer. Try again in a moment.")
+      ck("failed read: says so with Retry", (await text(page, "report-error")).includes("The report did not load. The workspace did not answer. Try again in a moment.")
          && (await count(page, "report-read")) === 0, await text(page, "report-error"));
       await checkWords(page, ck, "failed read @1440");
       await page.unroute(failing);
@@ -1478,7 +1478,7 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
            && counted.includes("Findings recorded before this kind existed are not counted, so the first weeks can look like a rise.")
            && counted.includes("Only projects you can open are counted and named."), JSON.stringify(counted));
         ck("architecture: how it is counted, a newer ticket's decision being listed apart until the next pass, and stored weeks after an upgrade",
-           counted.includes("A decision's repo is as of the cell's last pass, made about every 5 minutes, so a decision on a newer ticket or pull request is under Not tied to a repo until the next one. After an upgrade, stored weeks read Repo not recorded until the first pass, about 30 seconds after the cell starts."),
+           counted.includes("A decision's repo is as of the workspace's last pass, made about every 5 minutes, so a decision on a newer ticket or pull request is under Not tied to a repo until the next one. After an upgrade, stored weeks read Repo not recorded until the first pass, about 30 seconds after the workspace starts."),
            JSON.stringify(counted));
         await checkWords(page, ck, "architecture @1440");
         await shot(page, "architecture-1440");

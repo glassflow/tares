@@ -106,7 +106,7 @@ def brokers(creds: list[dict]) -> list[dict]:
 def unavailable(store) -> str:
     """Why "me" cannot be chosen on this cell, "" when it can."""
     if not urls():
-        return ("this cell cannot link GitHub accounts, so the crew commits as the Tares bot "
+        return ("this workspace cannot link GitHub accounts, so the crew commits as the Tares bot "
                 "(committing as yourself needs Tares Cloud)")
     if not brokers(store.list_github_credentials()):
         return "connect GitHub through Tares Cloud first (Settings > GitHub)"

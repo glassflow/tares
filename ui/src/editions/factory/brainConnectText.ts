@@ -6,15 +6,15 @@ import type { AvailableRepo } from "./BrainConnect.api";
 /** The most repos one request connects (the cell refuses more). */
 export const MAX_CONNECT = 50;
 
-export const NOTICE_WORDS = "Everyone on this cell will be able to ask about the code in these repos, including people who cannot open them on GitHub.";
+export const NOTICE_WORDS = "Everyone on this workspace will be able to ask about the code in these repos, including people who cannot open them on GitHub.";
 export const SLOW_WORDS = "The first index of a large repo can take a while. Its card shows how far it has got.";
 export const SUBTITLE_WORDS = "Repos the GitHub connection can read. Pick the ones the brain should know.";
-export const NOT_SET_UP_WORDS = "The second brain is not set up on this cell.";
+export const NOT_SET_UP_WORDS = "The second brain is not set up on this workspace.";
 export const NO_GITHUB_WORDS = "The GitHub connection is not set up yet.";
 export const NO_REPOS_WORDS = "The connection cannot read any repos yet.";
 export const ALL_CONNECTED_WORDS = "Every repo the connection can read is already connected.";
 export const NOT_ADMIN_WORDS = "Only admins can connect repos.";
-export const ASK_ADMIN_WORDS = "Ask an admin of this cell.";
+export const ASK_ADMIN_WORDS = "Ask an admin of this workspace.";
 export const TOO_MANY_WORDS = `Connect at most ${MAX_CONNECT} repos at a time.`;
 export const NOT_DONE = "That did not go through. Try again in a moment.";
 /** Where the GitHub connection is set up: the GitHub tab of Settings. */

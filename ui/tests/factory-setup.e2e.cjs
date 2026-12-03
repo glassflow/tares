@@ -216,7 +216,7 @@ async function waitFor(url, tries = 100) {
       const put = writes.find((w) => w.method === "PUT" && w.path === "/api/factory/integrations/tickets");
       ck("a blank secret is sent blank, so the saved key stays", put && put.body.name === "linear" && put.body.settings.api_key === "" && typeof put.body.default === "boolean", JSON.stringify(put));
       ck("and says what was saved", (await flashText(page)) === "Linear integration settings are saved.", await flashText(page));
-      ck("the key is still saved on the cell", connectedOf(await read(page), "tickets", "linear").form.fields[0].saved === true);
+      ck("the key is still saved on the workspace", connectedOf(await read(page), "tickets", "linear").form.fields[0].saved === true);
 
       // a text field: required, empty, the API's sentence, nothing sent
       writes.length = 0;
@@ -900,7 +900,7 @@ async function waitFor(url, tries = 100) {
         && (await reason.getByTestId("tag-not_licensed").count()) === 1 && (await raw(reason.getByTestId("tag-not_licensed"))) === "Not licensed"
         && (await row.getByTestId("tag-enterprise").evaluate((el) => !!el.closest("[data-testid=row-reason]"))) === false);
       ck(`${name}: the reason reads Not licensed, then the API's words, and says the crew keeps its built-in choice`,
-        said.startsWith("Not licensed This cell has no licence. Without it, Jira cannot be connected.") && said.includes("built-in choice"), said);
+        said.startsWith("Not licensed This workspace has no licence. Without it, Jira cannot be connected.") && said.includes("built-in choice"), said);
       ck(`${name}: the tag sits on the same line as the first words of the reason`,
         await reason.evaluate((el) => { const t = el.querySelector("[data-testid=tag-not_licensed]").getBoundingClientRect(); const r = document.createRange();
           r.setStart(el.lastChild, 1); r.setEnd(el.lastChild, 2); const w = r.getBoundingClientRect(); return Math.abs((t.top + t.bottom) / 2 - (w.top + w.bottom) / 2) < t.height; }));

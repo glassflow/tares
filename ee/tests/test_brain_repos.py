@@ -278,7 +278,7 @@ async def main():
         ck("it can be connected again", r.status_code == 201, r.text[:200])
         lore.fail("create_repo", 401, "unauthorized")
         r = await cx.post("/api/brain/repos", json={"repos": ["acme/p4"]})
-        ck("lore refusing the key says so, without the key", r.status_code == 502 and "refused this cell's key" in r.text
+        ck("lore refusing the key says so, without the key", r.status_code == 502 and "refused this workspace's key" in r.text
            and BRAIN_KEY not in r.text, r.text[:300])
         os.environ["TARES_BRAIN_KEY"] = "bad key é"
         repos_mod.lore_client = LoreClient.from_env

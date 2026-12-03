@@ -118,7 +118,7 @@ export function sampleBox(name: string): { prefill: string; error: string } {
 export function sampleLoad(name: string, docId: string | null): Promise<DocsPage> {
   const s = SAMPLES[name];
   if (s === "load") return new Promise(() => {});
-  if (s === "err") return Promise.reject(new Error("The cell did not answer."));
+  if (s === "err") return Promise.reject(new Error("The workspace did not answer."));
   if (s === "empty") return Promise.resolve({ empty: true, shared: LIST.shared, projects: [], finished: [], doc: null });
   const open = docId && DOCS[docId] ? DOCS[docId] : DOCS[s.doc];
   return Promise.resolve({ empty: false, ...LIST, doc: open });

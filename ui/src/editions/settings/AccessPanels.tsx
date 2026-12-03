@@ -64,7 +64,7 @@ export function AccessPanel({ me }: { me?: Whoami }) {
   return (
     <Panel title="Access" data-testid="access">
       {authRequired === undefined ? (
-        failed ? <Banner tone="error">The cell did not answer. Reload the page to see who can reach it.</Banner> : <SkeletonRows count={1} />
+        failed ? <Banner tone="error">The workspace did not answer. Reload the page to see who can reach it.</Banner> : <SkeletonRows count={1} />
       ) : authRequired ? (
         <p className="m-0 text-[13px] leading-relaxed" data-testid="access-on">
           The console and the API ask for a sign-in.{" "}
@@ -73,7 +73,7 @@ export function AccessPanel({ me }: { me?: Whoami }) {
         </p>
       ) : (
         <Banner tone="warn" data-testid="access-open">
-          This cell is open: anyone who can reach it can read and change everything, and API keys are not checked. Start
+          This workspace is open: anyone who can reach it can read and change everything, and API keys are not checked. Start
           it with <code className={CODE}>tares up --auth</code> to ask for a sign-in.
         </Banner>
       )}
@@ -109,7 +109,7 @@ function YouPanel({ people, admin, err: loadErr, onChanged, me }: {
            action={mine && !editing ? <Button variant="secondary" data-testid="you-edit" onClick={() => setEditing(personDraft(mine))}>Edit</Button> : undefined}>
       <div className="grid gap-4">
         <p className={TEXT}>
-          You are the one person on this cell. Each API key belongs to a person, so you can tell whose agent or script is acting.
+          You are the one person on this workspace. Each API key belongs to a person, so you can tell whose agent or script is acting.
         </p>
         <Collapse>{loadErr && <Banner tone="error">{sentence(loadErr)}</Banner>}</Collapse>
         {!people ? (!loadErr && <SkeletonRows count={1} />) : mine && (editing ? (
@@ -168,7 +168,7 @@ function YouForm({ draft, admin, onCancel, onSaved }: {
       {admin && (
         <>
           <Input label="Email" type="email" autoComplete="email" value={d.email} error={errs.email} data-testid="you-email-input"
-                 hint="Where the cell writes to you. Your old address still finds you." onChange={(e) => set("email", e.target.value)} />
+                 hint="Where the workspace writes to you. Your old address still finds you." onChange={(e) => set("email", e.target.value)} />
           <Input label="GitHub login" className="font-mono" placeholder="octocat" autoComplete="off" spellCheck={false}
                  value={d.github} error={errs.github} data-testid="you-github-input"
                  hint="So the work you do on GitHub is known as yours." onChange={(e) => set("github", e.target.value)} />

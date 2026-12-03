@@ -16,7 +16,7 @@ import { sampleClose } from "./projectSamples";
 // and Delete, last.
 
 const NOT_SAVED = "That was not saved. Try again in a moment.";
-const NOT_REACHED = "Could not reach the cell. Try again in a moment.";
+const NOT_REACHED = "Could not reach the workspace. Try again in a moment.";
 const LINK = "text-foreground underline";
 /** "250", "99.50", "$1,250": dollars to the cent at most, commas only between thousands. */
 const AMOUNT = /^\$?\s*((\d{1,3}(,\d{3})+|\d+)(\.\d{1,2})?|\.\d{1,2})$/;

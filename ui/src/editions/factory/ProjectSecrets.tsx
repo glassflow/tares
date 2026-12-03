@@ -44,7 +44,7 @@ function SecretDialog({ project, name, onClose, onSaved }: {
     try {
       onSaved(await request<SecretsDoc>(url(project, n), { method: "PUT", body: JSON.stringify({ value }) }));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not reach the cell. Try again in a moment.");
+      setError(err instanceof ApiError ? err.message : "Could not reach the workspace. Try again in a moment.");
       setBusy(false);
     }
   };
@@ -82,7 +82,7 @@ export function ProjectSecrets({ project, initial }: { project: string; initial:
   const remove = async (name: string) => {
     setRemoving(name);
     try { setDoc(await request<SecretsDoc>(url(project, name), { method: "DELETE" })); setError(""); }
-    catch (err) { setError(err instanceof ApiError ? err.message : "Could not reach the cell. Try again in a moment."); }
+    catch (err) { setError(err instanceof ApiError ? err.message : "Could not reach the workspace. Try again in a moment."); }
     setRemoving("");
   };
 
@@ -97,7 +97,7 @@ export function ProjectSecrets({ project, initial }: { project: string; initial:
           <>
             {doc.secrets.length === 0 ? (
               <EmptyState className="py-1" data-testid="secrets-empty">
-                No secrets yet. Add a key the builders need, such as another cell's read-only key.
+                No secrets yet. Add a key the builders need, such as another workspace's read-only key.
               </EmptyState>
             ) : doc.secrets.map((s) => (
               <div key={s.name} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 border-b border-border py-2 last:border-b-0"

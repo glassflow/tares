@@ -383,7 +383,7 @@ export default function BrainRepos() {
 
   const banner = error && (
     <Banner tone="error" action={<Button variant="secondary" onClick={() => reload()} data-testid="brain-retry-read">Retry</Button>}>
-      <b>Repos did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+      <b>Repos did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
     </Banner>
   );
   const now = sample ? Date.parse(SAMPLE_NOW) : Date.now();

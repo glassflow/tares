@@ -124,12 +124,12 @@ export function GrantsTabView({ data, more, error, moreError, reload, onAdd, onR
     <>
       <Collapse>{error && (
         <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
-          <b>The grants did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+          <b>The grants did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
         </Banner>
       )}</Collapse>
       <Collapse>{moreError && (
         <Banner tone="error" data-testid="grants-more-failed" action={onMore && <Button variant="secondary" onClick={onMore}>Retry</Button>}>
-          <b>The next grants did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+          <b>The next grants did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
         </Banner>
       )}</Collapse>
       {!data && !error && <LoadingBlocks data-testid="crew-grants-loading" count={3} widths={["70%", "50%", "60%"]} />}

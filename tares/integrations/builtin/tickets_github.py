@@ -156,7 +156,7 @@ class TicketsGithub(tickets.TicketBackend):
               "The repository that holds the issues, as owner/name, for example glassflow/tares. "
               "A pasted GitHub address works too."),
         Field("credential", "GitHub credential", "text", False,
-              "The name of a GitHub credential stored on this cell. It needs to write issues. "
+              "The name of a GitHub credential stored on this workspace. It needs to write issues. "
               "Left empty, every stored credential is tried."),
         Field("issue_label", "Issue label", "text", False,
               "The label every issue of the project carries. Left empty it is tares: followed by "
@@ -177,7 +177,7 @@ class TicketsGithub(tickets.TicketBackend):
         except ValueError:
             return False, "Enter the repository as owner/name, for example glassflow/tares."
         if self.store is None:
-            return False, "The cell's stored GitHub credentials are needed to test the connection."
+            return False, "The workspace's stored GitHub credentials are needed to test the connection."
         given = credential_name(str(s.get("credential") or "").strip())
         try:
             names = [given] if given else [c["name"] for c in
@@ -185,7 +185,7 @@ class TicketsGithub(tickets.TicketBackend):
         except Exception as e:  # noqa: BLE001 - a connection test returns its answer, never raises
             return False, f"GitHub could not be tested: {type(e).__name__}"
         if not names:
-            return False, "No GitHub credential is stored on this cell. Add one first."
+            return False, "No GitHub credential is stored on this workspace. Add one first."
         said: list[str] = []
         for name in names:
             try:

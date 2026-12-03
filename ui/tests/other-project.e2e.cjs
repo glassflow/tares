@@ -278,7 +278,7 @@ async function waitFor(url, tries = 100) {
       await T("other-pause").click();
       await T("other-resume").waitFor();
       const after = await (await fetch(`${BASE}/api/projects/${w}/summary`)).json();
-      ck("Pause pauses it on the cell", after.status === "paused" && (await raw(T("other-status"))) === "Paused", after.status);
+      ck("Pause pauses it on the workspace", after.status === "paused" && (await raw(T("other-status"))) === "Paused", after.status);
       await T("other-resume").click();
       await T("other-pause").waitFor();
       ck("Turn back on turns it on", (await (await fetch(`${BASE}/api/projects/${w}/summary`)).json()).status === "active");

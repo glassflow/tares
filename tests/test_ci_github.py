@@ -680,7 +680,7 @@ ck("check runs refused: read_pr names the read, the status and GitHub's message"
 out = ci()
 ck("...the state is still pending, never none or success", out.state == "pending" and out.failing == [], out)
 ck("...and it says the read was refused, with the permission the credential needs",
-   out.unread == f"GitHub refused to read the check runs (HTTP 403: {PAT}); the cell's GitHub credential "
+   out.unread == f"GitHub refused to read the check runs (HTTP 403: {PAT}); the workspace's GitHub credential "
    "needs the Checks: read permission", out.unread)
 reset(st_code=403, msg=PAT, runs=[run("test")])
 out = ci()
@@ -688,7 +688,7 @@ ck("commit statuses refused: Commit statuses: read", out.state == "pending"
    and "the commit statuses (HTTP 403" in out.unread and "Commit statuses: read" in out.unread, out)
 reset(runs_code=404)
 ck("a 404 with no message is a refusal too, without an empty message",
-   ci().unread == "GitHub refused to read the check runs (HTTP 404); the cell's GitHub credential needs the "
+   ci().unread == "GitHub refused to read the check runs (HTTP 404); the workspace's GitHub credential needs the "
    "Checks: read permission", ci().unread)
 reset(runs=draft_jobs + ready_jobs, wruns=[], wruns_code=403, msg=PAT)
 out = ci()

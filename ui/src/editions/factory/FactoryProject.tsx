@@ -789,7 +789,7 @@ export function DeleteProject({ name, onDelete }: { name: string; onDelete: () =
   const go = async () => {
     setBusy(true);
     try { await onDelete(); }
-    catch (err) { setError(err instanceof ApiError ? err.message : "Could not reach the cell. Try again in a moment."); setBusy(false); }
+    catch (err) { setError(err instanceof ApiError ? err.message : "Could not reach the workspace. Try again in a moment."); setBusy(false); }
   };
   const shut = () => { if (busy) return; setOpen(false); setTyped(""); setError(""); };
   return (
@@ -903,7 +903,7 @@ function Overview({ ctx }: { ctx: ProjectCtx }) {
       await act.later(false);
       toast(`${d.name} is started again. It is back on your home.`);
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : "Could not reach the cell. Try again in a moment.");
+      toast(err instanceof ApiError ? err.message : "Could not reach the workspace. Try again in a moment.");
     } finally {
       setMoving(false);
     }

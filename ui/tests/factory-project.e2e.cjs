@@ -112,16 +112,16 @@ async function waitFor(url, tries = 100) {
       const first = reads;
       const goal = (await p0.getByTestId("project-goal").innerText()).trim();
       const put = (g) => p0.request.put(`${BASE}/api/projects/${y}`, { data: { goal: g } });
-      ck("the goal can be changed on the cell for the check", (await put("A goal changed on the cell.")).ok());
+      ck("the goal can be changed on the workspace for the check", (await put("A goal changed on the workspace.")).ok());
       await p0.clock.runFor(29_000);
       await p0.waitForTimeout(300);
       const at29 = reads;
       const still = (await p0.getByTestId("project-goal").innerText()).trim();
       await p0.clock.runFor(1_500);
-      await p0.getByText("A goal changed on the cell.").waitFor({ timeout: 5000 }).catch(() => {});
+      await p0.getByText("A goal changed on the workspace.").waitFor({ timeout: 5000 }).catch(() => {});
       ck("no second read before 30 seconds, one at 30 seconds, and the change shows then",
          first === 1 && at29 === 1 && reads === 2 && still === goal
-         && (await p0.getByTestId("project-goal").innerText()).trim() === "A goal changed on the cell.",
+         && (await p0.getByTestId("project-goal").innerText()).trim() === "A goal changed on the workspace.",
          JSON.stringify({ first, at29, reads, still }));
       ck("the goal is put back", (await put(goal)).ok());
       await c0.close();
@@ -1114,7 +1114,7 @@ async function waitFor(url, tries = 100) {
       };
       const WHO = "The project's lead or an admin can change it.";
       eq("budget, may not change: none set, with no field", await readOnly(), [0, "No budget set.", WHO]);
-      ck("the budget is set on the cell for the check",
+      ck("the budget is set on the workspace for the check",
          (await p.request.put(`${BASE}/api/projects/${id}/budget`, { data: { budget_usd: 1200 } })).ok());
       eq("budget, may not change: the amount, with no field", await readOnly(), [0, "Budget: $1,200.00 a month.", WHO]);
       ck("the budget is cleared again",
