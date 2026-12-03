@@ -221,19 +221,21 @@ class Indexer:
                                      only_in=("queued",))
 
     async def github_token(self, repo: str) -> str:
-        return (await self.github_target(repo))[0]
+        """The token the clone and the sync send to the cell's GitHub: only from a connection on that host,
+        since another host's token must never be sent there."""
+        return (await self.github_target(repo, clone=True))[0]
 
-    async def github_target(self, repo: str) -> tuple[str, str]:
-        """`(token, api base)` from the first GitHub connection that can read `repo`. Raises
-        ValueError in plain words when there is none."""
+    async def github_target(self, repo: str, clone: bool = False) -> tuple[str, str]:
+        """`(token, api base)` from the first GitHub connection that can read `repo` (with `clone`, one on
+        the cell's host). Raises ValueError in plain words when there is none."""
         creds = await asyncio.to_thread(self.store.list_github_credentials)
         if not creds:
             raise ValueError(f"This cell has no GitHub connection, so the brain cannot read {repo}. "
                              "Add one under Settings, GitHub, then retry.")
         reasons = []
         for cred in creds:
-            if github_app._api(cred).lower() != github_hosts.api_url().lower():
-                continue   # the clone goes to the cell's GitHub: another host's token must never be sent there
+            if clone and github_app._api(cred).lower() != github_hosts.api_url().lower():
+                continue
             try:
                 found = await asyncio.wait_for(github_credentials.list_repos_for(cred), GITHUB_TIMEOUT)
                 if not any(str(g.get("full_name") or "").strip().lower() == repo for g in found):

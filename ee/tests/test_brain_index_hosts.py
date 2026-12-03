@@ -44,7 +44,7 @@ async def target(store, repo="acme/web"):
 
     idx.github_credentials.list_repos_for, idx.github_credentials.get_token = repos, token
     try:
-        return (await idx.Indexer.github_target(type("I", (), {"store": store, "_fail": lambda *a: None})(), repo))[0]
+        return await idx.Indexer(store, lambda: None).github_token(repo)
     except ValueError:
         return None
 
