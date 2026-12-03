@@ -30,7 +30,7 @@ import contextlib
 import logging
 from datetime import datetime, timedelta, timezone
 
-from tares import github_app, github_credentials
+from tares import github_app, github_credentials, github_hosts
 from tares import licence
 from tares.envelope import now_utc
 
@@ -62,12 +62,12 @@ def cp_client() -> CpClient:
 
 
 def web_url_template(repo: str) -> str:
-    """How lore links a hit of this repo's code on GitHub."""
-    return f"https://github.com/{repo}/blob/{{commit}}/{{path}}#L{{start}}-L{{end}}"
+    """How lore links a hit of this repo's code on the cell's GitHub."""
+    return f"{github_hosts.repo_url(repo)}/blob/{{commit}}/{{path}}#L{{start}}-L{{end}}"
 
 
 def remote_url(repo: str) -> str:
-    return f"https://github.com/{repo}.git"
+    return f"{github_hosts.repo_url(repo)}.git"
 
 
 def _count(v) -> int:
@@ -232,6 +232,8 @@ class Indexer:
                              "Add one under Settings, GitHub, then retry.")
         reasons = []
         for cred in creds:
+            if github_app._api(cred).lower() != github_hosts.api_url().lower():
+                continue   # the clone goes to the cell's GitHub: another host's token must never be sent there
             try:
                 found = await asyncio.wait_for(github_credentials.list_repos_for(cred), GITHUB_TIMEOUT)
                 if not any(str(g.get("full_name") or "").strip().lower() == repo for g in found):

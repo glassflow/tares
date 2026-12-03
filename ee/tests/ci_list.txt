@@ -14,6 +14,7 @@ test_brain_decisions_repo_sync
 test_brain_folders
 test_brain_folders_available
 test_brain_index
+test_brain_index_hosts
 test_brain_lore_client
 test_brain_remove
 test_brain_repos
