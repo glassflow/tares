@@ -242,6 +242,28 @@ def started(tool: str, cmd, cwd, tool_input=None) -> dict:
     return line
 
 
+def takes_readings(rules) -> bool:
+    """Does the kit's guard.py read more than the command (`decide(..., readings=)`, TR-1906)? A kit from before
+    does not, and a frozen crew runs its stations from the kit it froze (tares.crew.kit) while this hook is the
+    installed Tares."""
+    code = getattr(rules.decide, "__code__", None)
+    return bool(code) and "readings" in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]
+
+
+def decide(rules, env, tool: str, cmd: str, cwd: str, more) -> None:
+    """Ask the kit's rules about the call: `cmd` and its other readings `more` (Windows). A kit that takes no
+    readings is asked about each reading as a command of its own after `cmd`: every rule reads every reading as
+    with a newer kit, and a grant then also matches a reading that is the granted command word for word (under the
+    shell that reads it so, it is that command). Raises the rules' Deny."""
+    if not more:
+        rules.decide(env, tool, cmd, cwd)
+    elif takes_readings(rules):
+        rules.decide(env, tool, cmd, cwd, readings=more)
+    else:
+        for text in (cmd, *more):
+            rules.decide(env, tool, text, cwd)
+
+
 def run(guard_py, env, raw: str, out, platform: str | None = None) -> int:
     """One run of the hook: `raw` is the payload, `out` takes the answer's bytes. Returns the exit code.
     `platform` is for tests ("win32")."""
@@ -257,10 +279,7 @@ def run(guard_py, env, raw: str, out, platform: str | None = None) -> int:
     call = _text(data.get("tool_use_id"))
     more = readings(cmd, platform) if tool == "Bash" else []
     try:
-        if more:
-            rules.decide(env, tool, cmd, rules.payload_cwd(raw), readings=more)
-        else:
-            rules.decide(env, tool, cmd, rules.payload_cwd(raw))
+        decide(rules, env, tool, cmd, rules.payload_cwd(raw), more)
     except rules.Deny as d:
         reason = str(d)
         note(env, {"turn": turn, "call": call, "tool": tool, "said": "deny"})

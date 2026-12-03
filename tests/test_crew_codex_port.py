@@ -259,7 +259,7 @@ ghome = SCRATCH / "guard-home"
 (ghome / "stations").mkdir(parents=True)
 
 
-def guard_says(command, role="reviewer", halted=False, platform="win32"):
+def guard_says(command, role="reviewer", halted=False, platform="win32", guard_py=None):
     """What the guard hook answers a station of `role` that asks for `command`: "allow", or the deny reason."""
     halt = ghome / "HALT"
     if halted:
@@ -270,7 +270,7 @@ def guard_says(command, role="reviewer", halted=False, platform="win32"):
     raw = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command},
                       "cwd": str(ghome), "turn_id": "t1", "tool_use_id": "c1"})
     out = io.BytesIO()
-    code = cg.run(GUARD_PY, env, raw, out, platform)
+    code = cg.run(guard_py or GUARD_PY, env, raw, out, platform)
     answer = json.loads(out.getvalue() or b"{}").get("hookSpecificOutput", {})
     if code != 0:
         return f"exit {code}"
@@ -343,6 +343,28 @@ ck("a grant is matched against the command as it was asked, whatever its reading
 ck("the guard's record says a refused call was refused",
    guard_says("git.exe push", halted=True) != "allow"
    and cg.read_record(cg.record_file(str(ghome), "crew-reviewer"))[-1].get("said") == "deny")
+# A frozen crew runs its stations from the kit it froze (tares.crew.kit), whose guard.py may be from before the
+# readings, while the hook is the installed Tares: its decide() takes no `readings`.
+old_kit = SCRATCH / "old-kit" / "hooks"
+old_kit.mkdir(parents=True)
+older = GUARD_PY.read_text(encoding="utf-8")
+for new_text, old_text in (('def decide(env, tool: str, cmd: str, cwd: str = "", readings=()) -> None:',
+                            'def decide(env, tool: str, cmd: str, cwd: str = "") -> None:'),
+                           ("for text in (cmd, *readings):", "for text in (cmd,):")):
+    assert new_text in older, new_text
+    older = older.replace(new_text, old_text)
+(old_kit / "guard.py").write_text(older, encoding="utf-8")
+OLD_GUARD = old_kit / "guard.py"
+old_refusals = (all_refused(PUSHES, role="builder", halted=True, guard_py=OLD_GUARD)
+                + all_refused(NOT_A_REVIEWERS, guard_py=OLD_GUARD))
+(ghome / "stations" / "crew-reviewer.grants").write_text("The reviewer may run `gh pr merge 12 --squash`.\n")
+ck("a kit's guard.py from before the readings still runs on Windows: an ordinary command and a grant are let "
+   "through, and a Windows spelling of a refused command is refused",
+   not cg.takes_readings(cg.load_rules(OLD_GUARD)) and cg.takes_readings(cg.load_rules(GUARD_PY))
+   and guard_says("git status", guard_py=OLD_GUARD) == "allow"
+   and guard_says("gh pr merge 12 --squash", guard_py=OLD_GUARD) == "allow" and old_refusals == [],
+   (guard_says("git status", guard_py=OLD_GUARD), old_refusals))
+(ghome / "stations" / "crew-reviewer.grants").unlink()
 
 # ---------------------------------------------------------------------------------------------
 print("d. the wire on a port")
