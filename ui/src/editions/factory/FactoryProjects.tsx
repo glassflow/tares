@@ -1,9 +1,8 @@
 import * as React from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 
-import { Banner, Button, EmptyState, LoadingBlocks, ProgressBar, STATUS_TONES, StatusLabel } from "../../components/edition";
+import { Banner, Button, EmptyState, LinkTabs, LoadingBlocks, ProgressBar, STATUS_TONES, StatusLabel, tabAddress } from "../../components/edition";
 import { Input } from "@paper-kit/ui/input";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@paper-kit/ui/tabs";
 import { Slot, useEeLoaded, useEePending, useEeSamples } from "../../eeSlots";
 import { cn } from "../../lib/utils";
 import { useWho } from "../who";
@@ -82,7 +81,8 @@ const NewProject = ({ amber = true }: { amber?: boolean }) => (
 );
 
 export function FactoryProjectsView({ data }: { data: FactoryProjectsData }) {
-  const [params, setParams] = useSearchParams();
+  const [params] = useSearchParams();
+  const { search } = useLocation();
   const asked = params.get("state");
   const tab: Filter = isFilter(asked) ? asked : "open";
   const [query, setQuery] = React.useState("");
@@ -90,11 +90,6 @@ export function FactoryProjectsView({ data }: { data: FactoryProjectsData }) {
   // the team's parts show only once ee can draw them
   const team = useEeLoaded() ? data.team : undefined;
 
-  const setTab = (k: string) => setParams((q) => {
-    const n = new URLSearchParams(q);
-    if (k === "open") n.delete("state"); else n.set("state", k);
-    return n;
-  });
   const count = (k: Filter) => k === "all" ? data.counts.all : (data.counts[k] ?? 0);
   const finished = data.counts.done;
 
@@ -119,17 +114,12 @@ export function FactoryProjectsView({ data }: { data: FactoryProjectsData }) {
         <div className="grid gap-4">
           <Input aria-label="Search projects" placeholder="Search by name or goal" value={query} data-testid="projects-search"
                  onChange={(e) => setQuery(e.target.value)} className="h-9 w-full max-w-[320px] bg-field" />
-          <Tabs value={tab} onValueChange={setTab}>
-            <TabsList aria-label="Projects by state" className="h-auto flex-wrap">
-              {TABS.map((t) => (
-                <TabsTrigger key={t.key} value={t.key} data-testid={`tab-${t.key}`}
-                             className="data-[state=active]:border-b-brand data-[state=active]:hover:border-b-brand">
-                  {t.label}
-                  <b className="ml-1 font-mono text-xs font-medium" data-testid="tab-count">{count(t.key)}</b>
-                </TabsTrigger>
-              ))}
-            </TabsList>
-            <TabsContent value={tab} className="mt-4">
+          <div>
+            <LinkTabs label="Projects by state" current={tab} data-testid="projects-tabs" items={TABS.map((t) => ({
+              key: t.key, label: t.label, to: tabAddress(search, t.key, { param: "state", byDefault: "open" }),
+              "data-testid": `tab-${t.key}`, count: <span data-testid="tab-count">{count(t.key)}</span>,
+            }))} />
+            <div className="mt-4">
               <div className="border border-border bg-card" data-testid="projects-list">
                 {shown.length === 0 && !summary && (
                   <div className="border-b border-border px-4 py-7 text-muted-foreground last:border-b-0" data-testid="projects-none">
@@ -146,8 +136,8 @@ export function FactoryProjectsView({ data }: { data: FactoryProjectsData }) {
                   </Link>
                 )}
               </div>
-            </TabsContent>
-          </Tabs>
+            </div>
+          </div>
         </div>
       )}
     </ProjectsHead>

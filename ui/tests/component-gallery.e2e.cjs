@@ -189,7 +189,7 @@ async function waitFor(url, tries = 100) {
 const TESTIDS = ["btn-primary", "btn-secondary", "btn-quiet", "list-section", "panel", "tabs", "dialog-open", "empty-state", "empty-line", "stat",
   "progress", "initials", "status-label", "skeleton", "loading", "loading-blocks", "input", "textarea", "select", "search-select", "switch", "checkbox", "banner", "toast-open",
   "sparkline", "line-chart", "week-chart-bars", "week-chart-lines", "probe-input", "probe-textarea", "probe-select", "probe-switch", "probe-checkbox", "inert-link", "live-link",
-  "collapse-toggle", "collapse-stack", "moving-list", "status-changing"];
+  "collapse-toggle", "collapse-stack", "moving-list", "status-changing", "link-tabs"];
 
 (async () => {
   const bin = path.join(REPO, ".venv/bin");
@@ -234,6 +234,38 @@ const TESTIDS = ["btn-primary", "btn-secondary", "btn-quiet", "list-section", "p
     ck("the dialog opens, square, with no shadow", dr === "0px" && dsh === "none", `${dr} / ${dsh}`);
     await page.keyboard.press("Escape");
     await id("dialog").waitFor({ state: "detached" });
+
+    // Link tabs: a nav of real links, the current one marked; the address picks the tab; nothing scrolls.
+    {
+      const nav = page.getByRole("navigation", { name: "Gallery tickets" });
+      const links = nav.getByRole("link");
+      ck("link tabs: a nav of three links", (await links.count()) === 3);
+      ck("link tabs: the default tab is current and its address drops the parameter",
+         (await id("link-tab-open").getAttribute("aria-current")) === "page" && (await id("link-tab-review").getAttribute("aria-current")) === null
+         && (await id("link-tab-open").getAttribute("href")) === "/dev/components", await id("link-tab-open").getAttribute("href"));
+      ck("link tabs: a count and a badge sit after the label", /^In review\s*3\s*1 waits$/.test((await id("link-tab-review").innerText()).trim())
+         && (await id("link-tab-badge").count()) === 1, await id("link-tab-review").innerText());
+      ck("link tabs: the aside sits on the tabs' line", await page.evaluate(() => {
+        const a = document.querySelector("[data-testid=link-tabs-aside]").getBoundingClientRect();
+        const row = document.querySelector("[data-testid=link-tabs]").getBoundingClientRect();
+        return a.top >= row.top && a.bottom <= row.bottom;
+      }));
+      const noScroll = () => id("link-tabs").evaluate((e) => {
+        const s = getComputedStyle(e);
+        return s.overflowX === "visible" && s.overflowY === "visible" && e.scrollWidth <= e.clientWidth;
+      });
+      ck("link tabs: the row draws no scrollbar", await noScroll());
+      await id("link-tab-done").click();
+      await page.waitForURL(/gallery-tab=done/);
+      ck("link tabs: a click puts the tab in the address and opens it",
+         (await id("link-tab-done").getAttribute("aria-current")) === "page" && (await id("link-tabs-panel").innerText()).trim() === "The done tickets.");
+      await page.goBack();
+      await page.waitForURL((u) => !u.search.includes("gallery-tab"));
+      ck("link tabs: back goes to the tab before", (await id("link-tab-open").getAttribute("aria-current")) === "page");
+      await page.setViewportSize({ width: 390, height: 900 });
+      ck("link tabs: at 390 px the row wraps and still draws no scrollbar", await noScroll());
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
 
     await id("toast-open").click();
     const toast = page.locator("li[data-state=open]").filter({ hasText: "Settings for project-x are saved." });

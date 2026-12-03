@@ -1,8 +1,6 @@
 import * as React from "react";
-import { Link } from "react-router-dom";
 
-import { Banner, Button, EmptyState, Loading, Skeleton } from "../../components/edition";
-import { cn } from "../../lib/utils";
+import { Banner, Button, EmptyState, LinkTabs, Loading, Skeleton } from "../../components/edition";
 import { usePagePolling } from "../usePagePolling";
 import { factoryProjectCalls, type FactoryProjectData, type ProjectCallsData } from "./FactoryProject.api";
 import { DecisionRow } from "./FactoryProject";
@@ -42,16 +40,10 @@ export function DecisionTabs({ d, calls, on }: { d: FactoryProjectData; calls?: 
     { key: "decisions", label: "Answered by you", n: calls ? calls.decisions.length : d.decisions_total, to: `${base}/decisions` },
   ] as const;
   return (
-    <nav aria-label="Crew questions" className="flex min-w-0 gap-1 border-b border-border" data-testid="decision-tabs">
-      {tabs.map((t) => (
-        <Link key={t.key} to={t.to} aria-current={on === t.key ? "page" : undefined} data-testid={`tab-${t.key}`}
-              className={cn("-mb-px flex items-center gap-2 border-b-2 border-transparent px-3 py-2 text-[14px] text-foreground no-underline hover:bg-row-hover",
-                            on === t.key && "border-b-brand font-semibold")}>
-          {t.label}
-          {t.n > 0 && <span className="font-mono text-xs font-normal text-muted-foreground">{t.key === "calls" ? `${t.n} to confirm` : t.n}</span>}
-        </Link>
-      ))}
-    </nav>
+    <LinkTabs label="Crew questions" current={on} data-testid="decision-tabs" items={tabs.map((t) => ({
+      key: t.key, label: t.label, to: t.to, "data-testid": `tab-${t.key}`,
+      count: t.n > 0 ? (t.key === "calls" ? `${t.n} to confirm` : t.n) : undefined,
+    }))} />
   );
 }
 

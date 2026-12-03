@@ -1,4 +1,5 @@
 import { Component, useMemo, useState, type ReactNode } from "react";
+import { useLocation } from "react-router-dom";
 
 import {
   Banner,
@@ -9,6 +10,8 @@ import {
   EmptyState,
   Initials,
   Input,
+  LinkTabs,
+  tabAddress,
   LineChart,
   ListRow,
   ListSection,
@@ -171,6 +174,27 @@ function GallerySearchSelect() {
     ...["checkout-redesign", "billing-export", "search-relevance", "mobile-onboarding", "state-store", "software-second-brain", "pricing-page", "audit-log"]
       .map((n) => ({ value: n, label: n }))];
   return <SearchSelect label="Project" options={options} value={v} onValueChange={setV} searchLabel="Search projects" noMatch="No project matches." data-testid="search-select" />;
+}
+
+/** Link tabs kept in the address as ?gallery-tab=, the way a page keeps its own: the second one has a count
+ *  and a badge, and a filter sits on the row's right. */
+function GalleryLinkTabs() {
+  const { search } = useLocation();
+  const current = new URLSearchParams(search).get("gallery-tab") ?? "open";
+  const to = (v: string) => tabAddress(search, v, { param: "gallery-tab", byDefault: "open" });
+  return (
+    <div className="grid gap-3">
+      <LinkTabs label="Gallery tickets" current={current} data-testid="link-tabs"
+                aside={<span className="text-xs text-muted-foreground" data-testid="link-tabs-aside">A filter the tabs follow</span>}
+                items={[
+                  { key: "open", label: "Open", to: to("open"), "data-testid": "link-tab-open" },
+                  { key: "review", label: "In review", to: to("review"), count: 3, "data-testid": "link-tab-review",
+                    badge: <span className="bg-brand px-[7px] py-px font-mono text-[11px] font-semibold text-brand-foreground" data-testid="link-tab-badge">1 waits</span> },
+                  { key: "done", label: "Done", to: to("done"), count: 128, "data-testid": "link-tab-done" },
+                ]} />
+      <p className="m-0 text-sm" data-testid="link-tabs-panel">The {current} tickets.</p>
+    </div>
+  );
 }
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
@@ -387,6 +411,10 @@ export default function Components() {
             content: `Content of environment ${i + 1}.`,
           }))}
         />
+      </Section>
+
+      <Section title="Link tabs">
+        <GalleryLinkTabs />
       </Section>
 
       <Section title="Dialog">

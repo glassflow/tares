@@ -1,14 +1,13 @@
 import * as React from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 
-import { Banner, Button, Collapse, EmptyState, Skeleton, STATUS_TONES, StatusLabel } from "../../components/edition";
+import { Banner, Button, Collapse, EmptyState, LinkTabs, Skeleton, STATUS_TONES, StatusLabel } from "../../components/edition";
 import { useSample } from "../sample";
 import { usePagePolling } from "../usePagePolling";
 import { MergeQueuePanel } from "./FactoryMergeQueue";
 import { mergeQueue, type MergeQueueData } from "./FactoryMergeQueue.api";
 import { isSample, sampleLoad, samplePrs } from "./mergeQueueSamples";
 import { PrSize, n } from "./prParts";
-import { cn } from "../../lib/utils";
 import { PageHead, ProjectShell } from "./ProjectShell";
 import { factoryProjectGitHub, type ProjectGitHubData, type ProjectPr, type ProjectRepoPrs } from "./FactoryProject.api";
 
@@ -108,16 +107,6 @@ function useQueueRead(id: string, sample: string | null) {
   return { data, error, refresh };
 }
 
-function Tab({ to, on, tab, children }: { to: string; on: boolean; tab: "queue" | "prs"; children: React.ReactNode }) {
-  return (
-    <Link to={to} replace role="tab" id={`tab-${tab}`} aria-selected={on} aria-controls={on ? `panel-${tab}` : undefined} data-testid={`tab-${tab}`}
-          className={cn("-mb-px flex items-center gap-2 whitespace-nowrap border-b-[3px] border-transparent px-3.5 py-2.5 text-sm text-muted-foreground no-underline hover:bg-row-hover hover:text-foreground",
-                        on && "border-b-brand font-semibold text-foreground")}>
-      {children}
-    </Link>
-  );
-}
-
 function PullRequests({ id }: { id: string }) {
   const named = useSample();
   const sample = isSample(named) ? named : null;
@@ -141,27 +130,23 @@ function PullRequests({ id }: { id: string }) {
           {countsText(data.counts)} on <span data-user-text>{data.name}</span>.
           {data.checked && <> Last read from GitHub {data.checked}.</>}
         </span>) : undefined} />
-      <div role="tablist" aria-label="Pull requests page" className="flex min-w-0 gap-1 overflow-x-auto border-b border-border" data-testid="pr-tabs">
-        <Tab to={to("queue")} on={tab === "queue"} tab="queue">
-          Merge queue
-          {tabInfo && <span className="font-mono text-xs font-normal text-muted-foreground" data-testid="tab-queue-n">{tabInfo.line}</span>}
-          {tabInfo && tabInfo.need > 0 && (
+      <LinkTabs label="Pull requests page" current={tab} replace data-testid="pr-tabs" items={[
+        { key: "queue", label: "Merge queue", to: to("queue"), "data-testid": "tab-queue",
+          count: tabInfo ? <span data-testid="tab-queue-n">{tabInfo.line}</span> : undefined,
+          badge: tabInfo && tabInfo.need > 0 ? (
             <span className="bg-brand px-[7px] py-px font-mono text-[11px] font-semibold leading-normal tracking-[0.04em] text-brand-foreground" data-testid="tab-queue-need">
               {tabInfo.need_text}
             </span>
-          )}
-        </Tab>
-        <Tab to={to("prs")} on={tab === "prs"} tab="prs">
-          Pull requests
-          {data && <span className="font-mono text-xs font-normal text-muted-foreground" data-testid="tab-prs-n">{data.counts.open}</span>}
-        </Tab>
-      </div>
+          ) : undefined },
+        { key: "prs", label: "Pull requests", to: to("prs"), "data-testid": "tab-prs",
+          count: data ? <span data-testid="tab-prs-n">{data.counts.open}</span> : undefined },
+      ]} />
       {tab === "queue" ? (
-        <div role="tabpanel" id="panel-queue" aria-labelledby="tab-queue">
+        <div data-testid="panel-queue">
           <MergeQueuePanel id={id} data={q.data} error={q.error} reload={q.refresh} prsHref={to("prs")} sample={!!sample} />
         </div>
       ) : (
-        <div role="tabpanel" id="panel-prs" aria-labelledby="tab-prs" className="grid min-w-0 gap-8">
+        <div className="grid min-w-0 gap-8" data-testid="panel-prs">
           <p className="m-0 text-sm text-muted-foreground" data-testid="pr-queue-note">
             {tabInfo ? (
               tabInfo.line > 0 ? (

@@ -99,12 +99,12 @@ const today = () => {
     await one(ck, "/projects");
     ck("the page has its heading", await page.getByRole("heading", { name: "Projects", exact: true }).isVisible());
     ck("New project links to /projects/new", (await page.getByTestId("new-project").getAttribute("href")) === "/projects/new");
-    ck("Open is the chosen tab", (await tab("open").getAttribute("aria-selected")) === "true");
+    ck("Open is the chosen tab", (await tab("open").getAttribute("aria-current")) === "page");
     ck("Open lists the open projects, the one that moved last first",
        JSON.stringify(await names()) === JSON.stringify(["project-b1", "project-b2", "project-w", "project-q", "project-z"]), (await names()).join(","));
     ck("a project that is not a factory project is not listed", !(await page.getByTestId("projects-list").innerText()).includes("project-n"));
     ck("the tabs are in order: Draft, Open, Later, Done, All",
-       JSON.stringify(await page.getByRole("tab").evaluateAll((t) => t.map((x) => x.firstChild.textContent.trim()))) ===
+       JSON.stringify(await page.getByTestId("projects-tabs").getByRole("link").evaluateAll((t) => t.map((x) => x.firstChild.textContent.trim()))) ===
        JSON.stringify(["Draft", "Open", "Later", "Done", "All"]));
     ck("each tab has its count", JSON.stringify(await counts()) === JSON.stringify(["1", "5", "1", "2", "9"]), (await counts()).join(","));
     ck("the finished ones are behind a link", (await page.getByTestId("show-finished").innerText()).trim() === "Show 2 finished");
@@ -166,15 +166,15 @@ const today = () => {
     await shot(page, "live-done-1440.png");
     await pick("open");
     await page.getByTestId("show-finished").click();
-    ck("Show 2 finished opens the Done filter", (await tab("done").getAttribute("aria-selected")) === "true" && new URL(page.url()).searchParams.get("state") === "done");
+    ck("Show 2 finished opens the Done filter", (await tab("done").getAttribute("aria-current")) === "page" && new URL(page.url()).searchParams.get("state") === "done");
 
     // 5. the filter survives a full load; a filter the page does not know falls back to Open
     await page.goto(`${BASE}/projects?state=later`, { waitUntil: "load" });
     await rows.first().waitFor();
-    ck("?state=later opens Later on a full load", (await tab("later").getAttribute("aria-selected")) === "true" && (await rows.count()) === 1);
+    ck("?state=later opens Later on a full load", (await tab("later").getAttribute("aria-current")) === "page" && (await rows.count()) === 1);
     await page.goto(`${BASE}/projects?state=building`, { waitUntil: "load" });
     await rows.first().waitFor();
-    ck("a filter the page no longer has opens Open", (await tab("open").getAttribute("aria-selected")) === "true" && (await rows.count()) === 5);
+    ck("a filter the page no longer has opens Open", (await tab("open").getAttribute("aria-current")) === "page" && (await rows.count()) === 5);
 
     // 6. search by name or goal, with no read of the cell
     const search = page.getByTestId("projects-search");
@@ -204,7 +204,7 @@ const today = () => {
       await p.goto(`${BASE}/projects?state=done`, { waitUntil: "load" });
       await p.getByTestId("project-row").first().waitFor();
       await shot(p, "done-390.png");
-      ck("390: the tabs wrap instead of scrolling", await p.getByRole("tablist").evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+      ck("390: the tabs wrap instead of scrolling", await p.getByTestId("projects-tabs").evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && getComputedStyle(e).overflowY === "visible"));
       await c.close();
     }
     {
@@ -234,7 +234,7 @@ const today = () => {
             ck("busy: Open lists three, with the link to four finished", (await at.count()) === 3 && (await p.getByTestId("show-finished").innerText()).trim() === "Show 4 finished");
           } else if (name === "empty") {
             ck("empty: a title, one sentence and New project", (await p.getByTestId("projects-empty").innerText()).replace(/\s+/g, " ").trim() === "No projects yet Start one and hand it to the crew. New project"
-               && (await p.getByTestId("projects-search").count()) === 0 && (await p.getByRole("tab").count()) === 0);
+               && (await p.getByTestId("projects-search").count()) === 0 && (await p.getByTestId("projects-tabs").count()) === 0);
           } else if (name === "many") {
             ck("many: 60 projects, 30 of them open", (await at.count()) === 30 && (await counts2(p))[4] === "60", String(await at.count()));
           } else if (name === "long") {

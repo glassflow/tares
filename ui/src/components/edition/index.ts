@@ -6,6 +6,7 @@ export { EmptyState, type EmptyStateProps } from "./EmptyState";
 export { Initials, initialsOf, type InitialsProps } from "./Initials";
 export { Input, type InputProps } from "./Input";
 export { LineChart, LineMarks, type LineChartProps, type LineMark, type LineSeries } from "./LineChart";
+export { LinkTabs, tabAddress, type LinkTab, type LinkTabsProps } from "./LinkTabs";
 export { ListRow, type ListRowProps } from "./ListRow";
 export { ListSection, type ListSectionProps } from "./ListSection";
 export { Panel, type PanelProps } from "./Panel";

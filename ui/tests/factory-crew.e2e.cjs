@@ -90,7 +90,7 @@ async function waitFor(url, tries = 100) {
       .filter((e) => !e.parentElement.matches("[data-testid=crew-of-person]")).map((e) => e.textContent.trim()));
     const api = (p, init) => fetch(BASE + p, { headers: { "content-type": "application/json" }, ...init });
     // a tab of the page, by the start of its name (the Rules tab's name ends with its count)
-    const tabOf = (page, name) => page.getByRole("tab", { name: new RegExp(`^${name}\\b`) }).first();
+    const tabOf = (page, name) => page.getByTestId("crew-tabs").getByRole("link", { name: new RegExp(`^${name}\\b`) }).first();
 
     const { ctx, page } = await newPage(1440);
 
@@ -113,12 +113,17 @@ async function waitFor(url, tries = 100) {
        && !pageCalls.includes("/api/factory/crew/grants") && !pageCalls.some((x) => x.startsWith("/api/factory/crew/standup")), pageCalls.join(", "));
     ck("the page has its heading", await page.getByRole("heading", { name: "Crew", exact: true }).isVisible());
     ck("five tabs, Crew the current one, Autonomy second, Grants third, Proposed rules with no count, Standup last",
-       (await tabOf(page, "Crew").getAttribute("aria-selected")) === "true"
-       && /^Crew\s+Autonomy\s+Grants\s+Proposed rules\s+Standup$/.test((await page.getByRole("tablist").innerText()).trim()),
+       (await tabOf(page, "Crew").getAttribute("aria-current")) === "page"
+       && /^Crew\s+Autonomy\s+Grants\s+Proposed rules\s+Standup$/.test((await page.getByRole("navigation", { name: "Crew" }).innerText()).trim()),
        await page.getByTestId("crew-tabs").innerText());
-    ck("the person dropdown sits beside the heading, above the tabs",
-       await page.evaluate(() => !!(document.querySelector("[data-testid=crew-person-filter]").compareDocumentPosition(
-         document.querySelector("[data-testid=crew-tabs]")) & Node.DOCUMENT_POSITION_FOLLOWING)));
+    ck("the person dropdown sits on the tabs' line, to the right of the last tab",
+       await page.evaluate(() => {
+         const f = document.querySelector("[data-testid=crew-person-slot]").getBoundingClientRect();
+         const row = document.querySelector("[data-testid=crew-tabs]").getBoundingClientRect();
+         const last = [...document.querySelectorAll("[data-testid=crew-tabs] nav a")].pop().getBoundingClientRect();
+         return f.left >= last.right && f.top >= row.top && f.bottom <= row.bottom;
+       }));
+    ck("the tab row draws no scrollbar", await page.getByTestId("crew-tabs").evaluate((e) => getComputedStyle(e).overflowY === "visible" && getComputedStyle(e).overflowX === "visible" && e.scrollWidth <= e.clientWidth));
     ck("no section headings over the members, no Autonomy box and no standup line: only the plan's",
        JSON.stringify(await heads(page)) === JSON.stringify(["Your Claude plan"]), JSON.stringify(await heads(page)));
     const roles = await page.getByTestId("crew-member").evaluateAll((a) => a.map((m) => m.firstElementChild.textContent.trim()));
@@ -662,7 +667,7 @@ async function waitFor(url, tries = 100) {
       await reads(ck, "/crew?tab=autonomy");
       ck("the Autonomy tab reads no crew, session or rule", !calls.some((x) => !["/api/factory/crew/autonomy", "/api/factory/crew/people"].includes(x)), calls.join(", "));
       ck("Autonomy is the current tab, under the dropdown on Your crews",
-         (await tabOf(p, "Autonomy").getAttribute("aria-selected")) === "true"
+         (await tabOf(p, "Autonomy").getAttribute("aria-current")) === "page"
          && /Your crews \(1\)/.test(await p.getByTestId("crew-person").innerText()));
       const au = p.getByTestId("crew-autonomy");
       ck("the cell's own person: their settings are the team's, so no team line, and they change them",
@@ -786,7 +791,7 @@ async function waitFor(url, tries = 100) {
       await reads(ck, "/crew?tab=grants");
       ck("the Grants tab reads no crew, session or rule", !calls.some((x) => !["/api/factory/crew/grants", "/api/factory/crew/people"].includes(x)), calls.join(", "));
       ck("Grants is the current tab, under the dropdown on Your crews, titled What you allowed",
-         (await tabOf(p, "Grants").getAttribute("aria-selected")) === "true"
+         (await tabOf(p, "Grants").getAttribute("aria-current")) === "page"
          && /Your crews \(1\)/.test(await p.getByTestId("crew-person").innerText())
          && (await p.getByTestId("crew-grants-title").innerText()) === "What you allowed");
       const g = p.getByTestId("grant");
@@ -818,7 +823,7 @@ async function waitFor(url, tries = 100) {
       ck("the Crew tab keeps the choice", new URL(p.url()).search === "?person=all", p.url());
       await p.goto(`${BASE}/crew?tab=allowed`, { waitUntil: "load" });
       await p.getByTestId("crew-grants").waitFor();
-      ck("?tab=allowed opens the Grants tab", (await tabOf(p, "Grants").getAttribute("aria-selected")) === "true");
+      ck("?tab=allowed opens the Grants tab", (await tabOf(p, "Grants").getAttribute("aria-current")) === "page");
       await c.close();
       const { ctx: c2, page: p2 } = await newPage(390);
       await p2.goto(`${BASE}/crew?tab=grants`, { waitUntil: "load" });
@@ -954,8 +959,8 @@ async function waitFor(url, tries = 100) {
          JSON.stringify([...new Set(crewCalls)].sort()) === JSON.stringify(["/api/factory/crew/people", "/api/factory/crew/standup", "/api/factory/crew/standup/sends"]),
          crewCalls.join(", "));
       ck("Standup is the current tab, the last, with the person dropdown hidden in its place",
-         (await tabOf(p, "Standup").getAttribute("aria-selected")) === "true"
-         && (await p.getByRole("tab").evaluateAll((a) => a.map((x) => x.textContent.trim()).pop())) === "Standup"
+         (await tabOf(p, "Standup").getAttribute("aria-current")) === "page"
+         && (await p.getByRole("navigation", { name: "Crew" }).getByRole("link").evaluateAll((a) => a.map((x) => x.textContent.trim()).pop())) === "Standup"
          && await p.getByTestId("crew-person-slot").evaluate((e) => getComputedStyle(e).visibility === "hidden"));
       ck("the morning status is there, as on Settings before: the switch, where to send it, the time, Save and Send one now",
          (await p.getByTestId("morning-toggle").count()) === 1 && (await p.getByTestId("morning-send-to").count()) === 1
@@ -1054,12 +1059,12 @@ s.close()
       await p.getByTestId("crew-who-failed").waitFor();
       ck("whoami fails: the page says the Standup tab is not shown, and why",
          /^The Standup tab is not shown\. The cell did not say whether this key may change settings\. Try again in a moment\./.test((await p.getByTestId("crew-who-failed").innerText()).trim())
-         && (await p.getByRole("tab", { name: "Standup" }).count()) === 0 && (await p.getByTestId("morning-status").count()) === 0,
+         && (await p.getByTestId("crew-tab-standup").count()) === 0 && (await p.getByTestId("morning-status").count()) === 0,
          await p.getByTestId("crew-who-failed").innerText());
       await checkWords(p, ck, "whoami failed");
       await p.unroute("**/api/whoami");
       await p.getByTestId("crew-who-failed").getByRole("button", { name: "Retry" }).click();
-      await p.getByRole("tab", { name: "Standup" }).waitFor();
+      await p.getByTestId("crew-tab-standup").waitFor();
       ck("Retry asks again: the Standup tab comes back and the banner goes",
          (await p.getByTestId("crew-who-failed").count()) === 0, "");
       await c.close();
