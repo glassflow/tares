@@ -3,6 +3,7 @@
 // The words are the cell's own ("Changes asked", "asked for changes", "fixed in round 3"). No sample
 // is real cell data.
 
+import { githubUrl } from "../../githubUrl";
 import { ApiError } from "../../api";
 import type {
   FactoryTicketData, TicketCall, TicketCheck, TicketFinding, TicketLink, TicketReview, TicketStateKey,
@@ -55,7 +56,7 @@ const MERGED: FactoryTicketData = {
   ...BASE,
   depends_on: [link("T2", "Script that turns a question into a draft", "merged"), link("T3", "Style rules for answers", "merged")],
   blocks: [link("T9", "Publish ten articles in a batch", "to_do"), link("T10", "Check published links every night", "to_do")],
-  pr: { number: 7, url: "https://github.com/example-org/docs-site/pull/7", state_text: "merged" },
+  pr: { number: 7, url: githubUrl("example-org/docs-site/pull/7"), state_text: "merged" },
   reviews: [
     review(3, "passed", "3 days ago", "the tests on the branch, the new page in a browser", "the live site", [
       find("The page title is missing a space after the colon.", "site/publish.py", 42, false, "fixed in round 3", 3),
@@ -90,7 +91,7 @@ const OPEN: FactoryTicketData = {
   ...BASE, ref: "T7", title: "Sample set of 10 questions", state: "changes_asked", state_label: "Changes asked", in: "GitHub",
   who: "Builder for M1",
   depends_on: [link("T1", "Answer template for the docs site", "merged")], blocks: [link("T8", "Score the first answers", "blocked")],
-  pr: { number: 9, url: "https://github.com/example-org/docs-site/pull/9", state_text: "open, checks passed" },
+  pr: { number: 9, url: githubUrl("example-org/docs-site/pull/9"), state_text: "open, checks passed" },
   reviews: [
     review(2, "asked for changes", "1 hour ago", "the tests on the branch, the diff", "the sample set in a browser", [
       find("Question 4 and question 7 are the same question.", "samples/questions.md", 31, true, "open", 5),

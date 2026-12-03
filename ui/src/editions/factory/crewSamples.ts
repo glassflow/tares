@@ -3,6 +3,7 @@
 // (sampleLoad), an opened crew's (sampleOpened, by the crew's id), the person dropdown's (samplePeople),
 // the Autonomy tab's (sampleAutonomy) and the Rules tab's (sampleRules). The Standup tab's are in standupSamples.ts.
 
+import { githubUrl } from "../../githubUrl";
 import type {
   CrewAutonomy, CrewBuilders, CrewLine, CrewMember, CrewOpened, CrewPage, CrewPeople, CrewPerson, CrewPlan, CrewProposal,
   CrewRules, HeldTicket, MemberDetail, MemberState,
@@ -45,7 +46,7 @@ const RELEASER = () => member({ role: "Releaser", state: "idle", since: "2 hours
 
 const held = (project: string, ref: string, title: string, stage: HeldTicket["stage"], pr?: number): HeldTicket => ({
   ref, title, stage, href: `/projects/${project}/tickets/${ref}`, repo: `example-org/${project}`,
-  pr: pr ? { number: pr, url: `https://github.com/example-org/${project}/pull/${pr}` } : null,
+  pr: pr ? { number: pr, url: githubUrl(`example-org/${project}/pull/${pr}`) } : null,
 });
 const X = (): CrewMember[] => [
   member({ doing: "Waiting for the review of Edition routes and Settings", mem: 63,

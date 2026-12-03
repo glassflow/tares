@@ -2,6 +2,7 @@
 // browser has the sample flag (see sample.ts). It is invented: example-org, Lee, Dana, ORD-41. Answering
 // a row on a sample calls nothing, so the page shows the state and nothing changes.
 
+import { githubUrl } from "../../githubUrl";
 import type { MergeQueueData, MqAnswer, MqChipKey, MqGroup, MqRow, MqState } from "./FactoryMergeQueue.api";
 import type { ProjectGitHubData, TicketTurnFields } from "./FactoryProject.api";
 
@@ -38,7 +39,7 @@ const turnOf = (s: Spec): TicketTurnFields => {
 
 const row = (s: Spec): MqRow => ({
   id: `row-${s.n}`, position: s.pos === undefined ? 1 : s.pos, state: s.state, chip: { key: s.chip[0], text: s.chip[1] },
-  ticket: { ref: s.ref, title: s.title }, pr: { number: s.n, url: `https://github.com/${API}/pull/${s.n}` },
+  ticket: { ref: s.ref, title: s.title }, pr: { number: s.n, url: githubUrl(`${API}/pull/${s.n}`) },
   branch: s.branch ?? `${s.ref.toLowerCase()}-change`,
   builder: s.builder ? { id: null, name: s.builder, text: `Built by ${s.builder}` } : null,
   review: s.review ?? GOOD.review, ci: s.ci ?? GOOD.ci, guardrail: s.guardrail ?? GOOD.guardrail,
@@ -159,9 +160,9 @@ export const samplePrs = (): Promise<ProjectGitHubData> => Promise.resolve({
   id: "sample", name: "Orders platform rebuild", counts: { open: 4, merged: 12, closed: 1 }, checked: "40 seconds ago", github_error: null,
   now: "2026-11-02T10:00:00+00:00",
   repos: [{
-    name: API, url: `https://github.com/${API}`, counts: { open: 4, merged: 12, closed: 1 }, added: 340, removed: 120,
+    name: API, url: githubUrl(`${API}`), counts: { open: 4, merged: 12, closed: 1 }, added: 340, removed: 120,
     prs: [{
-      number: 217, url: `https://github.com/${API}/pull/217`, repo: API, title: "Round prices to the order currency", ticket: "ORD-41",
+      number: 217, url: githubUrl(`${API}/pull/217`), repo: API, title: "Round prices to the order currency", ticket: "ORD-41",
       ticket_title: "Round prices to the order currency", ticket_href: "tickets/ORD-41", state: "open", state_label: "Open", ci: "Checks running",
       review: "round 1: passed", branch: "ord-41-price-rounding", base: "main", head: null, when: "opened 3 hours ago by Lee", size: null, error: null,
     }],

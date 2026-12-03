@@ -71,7 +71,7 @@ function loadTs(file, requires = {}) {
 }
 const timeMod = loadTs(path.join("lib", "time.ts"));
 const numberMod = loadTs(path.join("lib", "number.ts"));
-const T = loadTs(path.join("editions", "factory", "brainDecisionsText.ts"), { "../../lib/time": timeMod, "../../lib/number": numberMod });
+const T = loadTs(path.join("editions", "factory", "brainDecisionsText.ts"), { "../../lib/time": timeMod, "../../lib/number": numberMod, "../../githubUrl": loadTs("githubUrl.ts") });
 
 // ---- decisions, as GET /api/brain/decisions gives them
 const NOW = Date.now();
