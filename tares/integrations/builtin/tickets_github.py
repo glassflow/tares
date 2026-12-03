@@ -46,7 +46,8 @@ from ... import factory as factory_mod
 from ... import github_tickets as gt
 from ...github_repo import normalize_repo as _normalize_repo
 from ...envelope import now_utc
-from ...github_credentials import API_DEFAULT, credential_name, get_token, resolve_api_url
+from ... import github_hosts
+from ...github_credentials import credential_name, get_token, resolve_api_url
 
 log = logging.getLogger("tares.integrations.tickets_github")
 
@@ -144,10 +145,7 @@ class _Ctx:
 
     @property
     def graphql(self) -> str:
-        if self.api == API_DEFAULT:
-            return gt.API_URL
-        return (self.api[:-len("/api/v3")] + "/api/graphql") if self.api.endswith("/api/v3") \
-            else self.api + "/graphql"
+        return github_hosts.graphql_url(self.api)
 
 
 class TicketsGithub(tickets.TicketBackend):
@@ -192,7 +190,7 @@ class TicketsGithub(tickets.TicketBackend):
         for name in names:
             try:
                 token = await get_token(self.store, name, repo)
-                api = await asyncio.to_thread(resolve_api_url, self.store, name) or API_DEFAULT
+                api = await asyncio.to_thread(resolve_api_url, self.store, name) or github_hosts.api_url()
                 ok, msg = await self._probe(api, token, repo, name)
             except ValueError as e:
                 ok, msg = False, str(e)
@@ -616,9 +614,9 @@ class TicketsGithub(tickets.TicketBackend):
         if name and await asyncio.to_thread(self.store.get_github_credential, credential_name(name)):
             token = await get_token(self.store, name, repo)
             api = await asyncio.to_thread(resolve_api_url, self.store, name)
-            return _Ctx(api or API_DEFAULT, token, repo, label)
+            return _Ctx(api or github_hosts.api_url(), token, repo, label)
         for cred_name, token in await gt._candidates(self.store, link, repo):
-            return _Ctx(API_DEFAULT, token, repo, label)
+            return _Ctx(github_hosts.api_url(), token, repo, label)
         raise gt.GitHubTicketsError(f"no stored GitHub credential can be used for {repo}; "
                                     "add one in the GitHub credentials")
 

@@ -78,6 +78,15 @@ def unit():
     from tares.store import Store
     s = Store(os.path.join(tempfile.mkdtemp(dir=TMP), "unit"))   # its own folder: the session store is one file per data folder
     s.add_brain_repo("acme/web", "src-1", None, day(1))
+    s.upsert_github_credential("com", "tok-" + "com", api_url="https://api.acme.ghe.com")
+    real, github_credentials.list_repos_for = github_credentials.list_repos_for, lambda cred: asyncio.sleep(0, [{"full_name": "acme/web"}])
+    os.environ["TARES_GITHUB_API_URL"] = "https://ghe.example.com/api/v3"
+    try:
+        got = asyncio.run(index_mod.Indexer(s, lambda: None).github_target("acme/web"))
+    finally:
+        github_credentials.list_repos_for = real
+        del os.environ["TARES_GITHUB_API_URL"]
+    ck("github_target gives the token with the API base of the credential that reads the repo", got == ("tok-com", "https://api.acme.ghe.com"), str(got))
     ck("update_brain_repo changes the fields it is given", s.update_brain_repo("acme/web", {"state": "indexing", "files_done": 3,
        "files_total": 9, "place": 2}) and (s.get_brain_repo("acme/web")["state"], s.get_brain_repo("acme/web")["files_done"],
        s.get_brain_repo("acme/web")["files_total"], s.get_brain_repo("acme/web")["place"]) == ("indexing", 3, 9, 2))

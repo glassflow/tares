@@ -212,13 +212,13 @@ def _digest(d: dict) -> str:
 
 class RepoDecisions:
     """One per app. `lore_client` is a callable that gives a `LoreClient` (looked up per call, so a test
-    can swap it); `github_token` is `async (repo) -> token` (raises ValueError in plain words when no
+    can swap it); `github_target` is `async (repo) -> (token, api base)` (raises ValueError in plain words when no
     GitHub connection reads the repo). `transport` is for a test: an httpx transport for the GitHub calls."""
 
-    def __init__(self, store, lore_client, github_token, transport=None):
+    def __init__(self, store, lore_client, github_target, transport=None):
         self.store = store
         self._lore = lore_client
-        self._token = github_token
+        self._token = github_target
         self.transport = transport
         self._lock = asyncio.Lock()                   # one GitHub lookup at a time across the cell
         self._pending: dict[str, set[str]] = {}       # repo -> folders asked for while its import runs
@@ -608,7 +608,7 @@ class RepoDecisions:
             return 0
         await self._known()
         try:
-            token = await self._token(repo)
+            token, api = await self._token(repo)
         except asyncio.CancelledError:
             raise
         except ValueError as e:
@@ -621,7 +621,7 @@ class RepoDecisions:
             return 0
         put = 0
         counts = {"large": 0, "undated": 0, "gone": 0}
-        async with httpx.AsyncClient(transport=self.transport or TRANSPORT, timeout=TIMEOUT,
+        async with httpx.AsyncClient(transport=self.transport or TRANSPORT, timeout=TIMEOUT, base_url=api,
                                      headers=github_credentials._headers(token)) as gh:
             try:
                 entries, truncated = await self._tree(gh, repo)
@@ -765,7 +765,7 @@ class RepoDecisions:
         else a status means."""
         self.calls += 1
         try:
-            r = await gh.get(f"{github_credentials.API_DEFAULT}/repos/{repo}/{route}", params=params)
+            r = await gh.get(f"/repos/{repo}/{route}", params=params)
         except asyncio.CancelledError:
             raise
         except Exception as e:   # noqa: BLE001

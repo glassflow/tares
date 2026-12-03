@@ -30,7 +30,7 @@ import contextlib
 import logging
 from datetime import datetime, timedelta, timezone
 
-from tares import github_credentials
+from tares import github_app, github_credentials
 from tares import licence
 from tares.envelope import now_utc
 
@@ -221,8 +221,11 @@ class Indexer:
                                      only_in=("queued",))
 
     async def github_token(self, repo: str) -> str:
-        """A fresh token from the first GitHub connection that can read `repo`. Raises ValueError
-        in plain words when there is none."""
+        return (await self.github_target(repo))[0]
+
+    async def github_target(self, repo: str) -> tuple[str, str]:
+        """`(token, api base)` from the first GitHub connection that can read `repo`. Raises
+        ValueError in plain words when there is none."""
         creds = await asyncio.to_thread(self.store.list_github_credentials)
         if not creds:
             raise ValueError(f"This cell has no GitHub connection, so the brain cannot read {repo}. "
@@ -233,7 +236,8 @@ class Indexer:
                 found = await asyncio.wait_for(github_credentials.list_repos_for(cred), GITHUB_TIMEOUT)
                 if not any(str(g.get("full_name") or "").strip().lower() == repo for g in found):
                     continue
-                return await github_credentials.get_token(self.store, cred["name"], repo)
+                return (await github_credentials.get_token(self.store, cred["name"], repo),
+                        github_app._api(cred))
             except asyncio.TimeoutError:
                 reasons.append("GitHub took too long to answer")
             except ValueError as e:

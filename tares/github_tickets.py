@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 import httpx
 
 from .github_repo import normalize_repo as _normalize_repo
-from . import milestone_targets
+from . import github_hosts, milestone_targets
 from . import team as team_mod
 from .envelope import Envelope, now_utc
 
@@ -74,7 +74,7 @@ async def _post(token: str, variables: dict) -> dict:
                "X-GitHub-Api-Version": "2022-11-28"}
     try:
         async with httpx.AsyncClient(timeout=20, transport=_transport) as cx:
-            r = await cx.post(API_URL, json={"query": _QUERY, "variables": variables},
+            r = await cx.post(github_hosts.graphql_url(), json={"query": _QUERY, "variables": variables},
                               headers=headers)
     except httpx.HTTPError as e:
         raise GitHubTicketsError(f"cannot reach GitHub: {type(e).__name__}") from e
@@ -104,7 +104,7 @@ async def _post(token: str, variables: dict) -> dict:
 
 
 async def _candidates(store, link: dict, repo: str) -> list[tuple[str, str]]:
-    """[(credential name, token)] for the stored github.com credentials that can give a token,
+    """[(credential name, token)] for the stored credentials of the cell's GitHub host that can give a token,
     the one the link remembers first. Whether a token can read `repo` is not checked here."""
     from .github_credentials import get_token
     names = [c["name"] for c in await asyncio.to_thread(store.list_github_credentials) if not c.get("api_url")]
