@@ -11,7 +11,7 @@
     "licence": {
       "state": "none",
       "ended_on": null,
-      "text": "This cell has no licence."
+      "text": "This workspace has no licence."
     },
     "progress": {
       "set": 3,
@@ -219,7 +219,7 @@
                   "required": false,
                   "requirement": "Optional",
                   "placeholder": "",
-                  "help": "The name of a GitHub credential stored on this cell.",
+                  "help": "The name of a GitHub credential stored on this workspace.",
                   "error": "Enter github credential.",
                   "options": [],
                   "rows": [],
@@ -262,7 +262,7 @@
             "enterprise": true,
             "allowed": false,
             "button": "Connect",
-            "reason": "This cell has no licence. Without it, Jira cannot be connected.",
+            "reason": "This workspace has no licence. Without it, Jira cannot be connected.",
             "app": null,
             "form": null
           }
