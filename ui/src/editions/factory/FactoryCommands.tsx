@@ -76,7 +76,7 @@ function CommandRow({ r }: { r: Row }) {
 
 export function FactoryCommandsView({ local, address }: { local: boolean; address?: string | null }) {
   return (
-    <div className="grid max-w-[1100px] gap-5 md:gap-6" data-testid="factory-commands">
+    <div className="grid min-w-0 max-w-[1100px] grid-cols-[minmax(0,1fr)] gap-5 md:gap-6" data-testid="factory-commands">
       <div>
         <h1 className="m-0 mb-1.5 text-[22px] md:text-[28px]">Commands</h1>
         <p className="m-0 max-w-[640px] text-[15px] text-muted-foreground">
@@ -85,9 +85,9 @@ export function FactoryCommandsView({ local, address }: { local: boolean; addres
         </p>
       </div>
       {address && (
-        <div className="grid gap-2 text-sm" data-testid="commands-address">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 text-sm" data-testid="commands-address">
           <p className="m-0 text-muted-foreground">This Tares is not on the usual port, so first tell each new terminal where it is:</p>
-          <div><CopyCommand command={`export TARESD_URL=${address}`} /></div>
+          <div className="min-w-0"><CopyCommand command={`export TARESD_URL=${address}`} /></div>
         </div>
       )}
       {commandGroups(local).map((g) => (
