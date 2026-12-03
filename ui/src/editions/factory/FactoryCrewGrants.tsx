@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { usePagePolling } from "../usePagePolling";
 import { addGrant, factoryCrewGrants, revokeGrant, type CrewGrant, type CrewGrants } from "./FactoryCrewGrants.api";
 import { sampleGrantActions } from "./grantsSamples";
+import { TabLead } from "./CrewTabLead";
 
 // The Crew page's Grants tab (TR-1860): what the crew may do without asking again, moved here from
 // Settings. It follows the person dropdown: the viewer's own grants they change, another person's are
@@ -133,14 +134,11 @@ export function GrantsTabView({ data, more, error, moreError, reload, onAdd, onR
       )}</Collapse>
       {!data && !error && <LoadingBlocks data-testid="crew-grants-loading" count={3} widths={["70%", "50%", "60%"]} />}
       {data && (
-        <section className="grid gap-3" data-testid="crew-grants">
-          <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-            <div className="min-w-0">
-              <h2 className="m-0 text-base" data-testid="crew-grants-title" data-user-text>{data.title}</h2>
-              <p className="m-0 text-[13px] text-muted-foreground">What the crew may do without asking again.</p>
-            </div>
-            {data.can_add && <Button variant="primary" data-testid="grant-add" onClick={() => setAdding(true)}>Add a grant</Button>}
-          </div>
+        <section data-testid="crew-grants">
+          <TabLead action={data.can_add && <Button variant="primary" data-testid="grant-add" onClick={() => setAdding(true)}>Add a grant</Button>}>
+            <b className="font-semibold text-foreground" data-testid="crew-grants-title" data-user-text>{data.title}</b>.
+            {" "}What the crew may do without asking again.
+          </TabLead>
           <div className={CARD} data-testid="grants">
             {shown.length === 0 ? (
               <EmptyState className="p-4" data-testid="grants-empty">Nothing allowed yet. The crew asks when it needs something.</EmptyState>

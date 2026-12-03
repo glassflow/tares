@@ -318,7 +318,7 @@ def register(app, h: Deps):
         """The person dropdown above the Crew page's tabs (TR-1859): whose crews, from `crews` and `people`."""
         w = whose(request, person, crew)
         return {"person": w["chosen"], "people": w["people"], "crews_total": len(w["crews"]),
-                "now": now_utc().isoformat()}
+                "rules_open": rules_open(h.hidden_ids()), "now": now_utc().isoformat()}
 
     def build_autonomy(request, person: str = "", crew: str = "") -> dict:
         """The Autonomy tab (TR-1859): the crew settings of the person the dropdown chose (by its own rule,
@@ -343,9 +343,7 @@ def register(app, h: Deps):
             settings = crew_settings(store, None)
             can_change = h.is_admin(request)
             out = {"title": "The team's ceiling",
-                   "lead": ("Every person's crews start from these settings. Who merges and the second check "
-                            "are the most any crew may do: a person can choose stricter, never looser. The "
-                            "rest is a default each person can change for their own crews."),
+                   "lead": "The most any crew may do. Each person can choose stricter for their own crews.",
                    "team_line": None, "read_only": None if can_change else "Only an admin can change these."}
         elif kind == "person":
             name = named.get(chosen)
@@ -444,6 +442,8 @@ def register(app, h: Deps):
                 # another person's crew waits for them, not for the caller
                 m = {**m, "state_text": f"Waiting for {person.get('name') or 'its person'}"}
             doing, ended = m["doing"], s["state"] == "ended"
+            if doing == factory_home.ROLE_LINE.get(s["role"]):
+                doing = ""   # only what the role does, which the role's name already says
             reason = str(s.get("state_reason") or "")
             stopped = ended and reason.startswith(STOPPED)
             if stopped:   # not its work done: the crew stopped it, and says why (its guard, a turn not compared)
@@ -663,7 +663,9 @@ def register(app, h: Deps):
         false}); `local` is never listed as another person. `person` is the one chosen: the one asked
         (`?person=<id>` when listed, or `all`), else the caller, else `all` for a caller who is no person.
         `crew=<id>` (a link to one crew) chooses that crew's person when `person` names none, as GET
-        /api/factory/crew does. `crews_total` counts every crew on the cell. Reads `crews` and `people` only."""
+        /api/factory/crew does. `crews_total` counts every crew on the cell. `rules_open` counts the open rule
+        proposals, as GET /api/factory/crew does, so the Rules tab's name has its count on every tab. Reads
+        `crews` and `people`, and the open rule proposals."""
         return build_people(request, person, crew)
 
     @app.get("/api/factory/crew/autonomy")
