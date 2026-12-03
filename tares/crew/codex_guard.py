@@ -251,17 +251,24 @@ def takes_readings(rules) -> bool:
 
 
 def decide(rules, env, tool: str, cmd: str, cwd: str, more) -> None:
-    """Ask the kit's rules about the call: `cmd` and its other readings `more` (Windows). A kit that takes no
-    readings is asked about each reading as a command of its own after `cmd`: every rule reads every reading as
-    with a newer kit, and a grant then also matches a reading that is the granted command word for word (under the
-    shell that reads it so, it is that command). Raises the rules' Deny."""
+    """Ask the kit's rules about the call: `cmd` and its other readings `more` (Windows). Raises the rules' Deny.
+
+    A kit that takes no readings is asked once per reading, about `cmd` itself: its decide() reads the rules in
+    `blank_prose(cmd)` and matches a grant against `cmd` (every kit since Codex, v1.61.0), so for each reading its
+    blank_prose gives that reading's text. Every rule then reads every reading and a grant matches only the command
+    as it was asked, as with a newer kit."""
     if not more:
         rules.decide(env, tool, cmd, cwd)
     elif takes_readings(rules):
         rules.decide(env, tool, cmd, cwd, readings=more)
     else:
-        for text in (cmd, *more):
-            rules.decide(env, tool, text, cwd)
+        blank = rules.blank_prose
+        try:
+            for text in (cmd, *more):
+                rules.blank_prose = lambda _cmd, text=text: blank(text)
+                rules.decide(env, tool, cmd, cwd)
+        finally:
+            rules.blank_prose = blank
 
 
 def run(guard_py, env, raw: str, out, platform: str | None = None) -> int:

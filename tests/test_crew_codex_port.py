@@ -15,7 +15,8 @@ as a codex.exe whose app-server runs under it, as npm's codex.cmd runs node and 
   c. the guard on Windows lets a command through as asked (PowerShell does not run its POSIX line), and the
      audit does not ask a Windows command for that line; it reads a command as PowerShell, cmd and Git Bash
      would, so a push, a merge, a tag, a deploy or a station's start by a Windows spelling is refused, while
-     prose in double quotes and ordinary commands are let through, and a grant still matches what was asked;
+     prose in double quotes and ordinary commands are let through, and a grant matches only what was asked,
+     with a kit's guard.py from before the readings too;
   d. the wire: the port read from its address, the token from its file, and an error that never shows it; the
      token goes out only on a connection the app-server holds the far end of (a port that changed hands after it
      was looked at gets nothing, and so does one with nothing to check it), a refused connection is not tried
@@ -334,12 +335,23 @@ ORDINARY = [
 ]
 let_through = [c for c in ORDINARY if guard_says(c, halted=True) != "allow"]
 ck("halted, prose in double quotes and ordinary commands are let through on Windows", let_through == [], let_through)
-(ghome / "stations" / "crew-reviewer.grants").write_text(
-    'The reviewer may run `& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 12`.\n')
+GRANTED = '& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 12'   # its readings differ from it
+GRANTS = ghome / "stations" / "crew-reviewer.grants"
+
+
+def grants_said(guard_py=None):
+    """What the guard answers to a granted command, a command one of whose readings is a granted one, and an
+    ungranted one: a grant matches only the command as it was asked."""
+    GRANTS.write_text(f"The reviewer may run `{GRANTED}`.\nThe reviewer may run `gh pr merge 14`.\n")
+    try:
+        return [guard_says(c, guard_py=guard_py) for c in (GRANTED, "g`h pr merge 14", "gh.exe pr merge 13")]
+    finally:
+        GRANTS.unlink()
+
+
+said = grants_said()
 ck("a grant is matched against the command as it was asked, whatever its readings",
-   guard_says('& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 12') == "allow"
-   and guard_says("gh.exe pr merge 13") != "allow")
-(ghome / "stations" / "crew-reviewer.grants").unlink()
+   said[0] == "allow" and "allow" not in said[1:], said)
 ck("the guard's record says a refused call was refused",
    guard_says("git.exe push", halted=True) != "allow"
    and cg.read_record(cg.record_file(str(ghome), "crew-reviewer"))[-1].get("said") == "deny")
@@ -357,14 +369,14 @@ for new_text, old_text in (('def decide(env, tool: str, cmd: str, cwd: str = "",
 OLD_GUARD = old_kit / "guard.py"
 old_refusals = (all_refused(PUSHES, role="builder", halted=True, guard_py=OLD_GUARD)
                 + all_refused(NOT_A_REVIEWERS, guard_py=OLD_GUARD))
-(ghome / "stations" / "crew-reviewer.grants").write_text("The reviewer may run `gh pr merge 12 --squash`.\n")
-ck("a kit's guard.py from before the readings still runs on Windows: an ordinary command and a grant are let "
-   "through, and a Windows spelling of a refused command is refused",
+ck("a kit's guard.py from before the readings still runs on Windows: an ordinary command is let through, and a "
+   "Windows spelling of a refused command is refused",
    not cg.takes_readings(cg.load_rules(OLD_GUARD)) and cg.takes_readings(cg.load_rules(GUARD_PY))
-   and guard_says("git status", guard_py=OLD_GUARD) == "allow"
-   and guard_says("gh pr merge 12 --squash", guard_py=OLD_GUARD) == "allow" and old_refusals == [],
+   and guard_says("git status", guard_py=OLD_GUARD) == "allow" and old_refusals == [],
    (guard_says("git status", guard_py=OLD_GUARD), old_refusals))
-(ghome / "stations" / "crew-reviewer.grants").unlink()
+said = grants_said(OLD_GUARD)
+ck("with that kit too a grant matches only the command as it was asked: a granted Windows spelling is let through, "
+   "and a command is not let through because one of its readings is granted", said == grants_said(), said)
 
 # ---------------------------------------------------------------------------------------------
 print("d. the wire on a port")
