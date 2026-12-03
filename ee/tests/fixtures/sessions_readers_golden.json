@@ -756,6 +756,9 @@
     "connected": false,
     "text": ""
    },
+   "here": {
+    "local": false
+   },
    "machine": {
     "at": null,
     "name": "",

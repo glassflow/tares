@@ -18,11 +18,11 @@ const MUTED = "text-xs text-muted-foreground";
 const HIDE_FAILED = "Could not hide the list. Try again in a moment.";
 const SHOW_FAILED = "Could not show the list. Try again in a moment.";
 
-export function Tick({ done }: { done: boolean }) {
+export function Tick({ done, className }: { done: boolean; className?: string }) {
   return (
     <span role="img" aria-label={done ? "Done" : "Not done"} data-testid="start-tick" data-done={done}
           className={cn("mt-0.5 grid size-5 flex-none place-items-center border-[1.5px] border-foreground",
-                        done && "bg-foreground text-background")}>
+                        done && "bg-foreground text-background", done && className)}>
       {done && (
         <svg aria-hidden viewBox="0 0 16 16" className="size-3.5" fill="none" stroke="currentColor" strokeWidth="2.2">
           <path d="M3 8.5l3.2 3.2L13 4.8" />

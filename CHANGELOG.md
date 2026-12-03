@@ -5,6 +5,13 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-03
+
+Tares 2.1.1 fixes Setup on a Tares running on your own machine: it no longer asks for `tares login`, and the command that starts the crew names Tares's port.
+
+### Fixed
+- On a Tares running on your own machine, Setup's last step told you to install Tares and run `tares login`, which only signs in to Tares Cloud. It now shows Tares as running here, with its address, and only the command that starts the crew; that command names the port when Tares is not on 8787. A local Tares started with `--auth` asks for a key and gives the `tares login --cell` command for its own address. Done steps now have a green tick, so they no longer look like the step you are on.
+
 ## [2.1.0] - 2026-12-02
 
 Tares 2.1.0 fixes the crew. The Crew page starts from people and crews and reads only each crew's newest sessions, and it takes over Autonomy, Grants and the morning Standup from Settings, with each person's own Claude plan. Linear now connects on the Tickets step only, and that slot holds the credential: a cell that used Linear before connects it again there once. The Report opens with project health and a weekly paragraph, prints as a PDF, and a project can have a monthly budget. Update the CLI along with the cell: a 2.0 CLI keeps its grants, but its stations may restart once.

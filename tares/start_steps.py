@@ -23,6 +23,8 @@ GITHUB_ISSUES_DOCS = "https://docs.glassflow.ai/tares/software-factory/get-start
 INSTALL_COMMAND = "uv tool install tares"
 LOGIN_COMMAND = "tares login"
 CREW_COMMAND = "tares factory crew up"
+LOCAL_PORT = "8787"                     # the port every tares command tries when nothing names one
+KEYS_LINK = "/settings?tab=keys"
 SPEC_COMMAND = "tares factory spec"     # the name the command line accepts (tares/crew/dispatch.py PORTED)
 
 
@@ -37,6 +39,11 @@ class StartCtx:
     crew_text: str = ""                 # "Running on <machine>"
     own_settings_set: bool = False      # joiner only: the person saved crew settings of their own
     member_of_project: bool = False     # joiner only: they lead or belong to an open project
+    local: bool = False                 # this Tares runs on the machine whose browser asks (factory_home.here)
+    auth_on: bool = False               # local only: it was started with sign-in on, so the crew needs a key
+    address: str = ""                   # local only: where this Tares listens, http://127.0.0.1:<port>
+    here_machine: str = ""              # local only: this machine's name
+    here_version: str = ""              # local only: the tares serving this page
 
 
 def _ctx(ctx, cls=StartCtx):
@@ -64,6 +71,46 @@ def _where(step: dict, where: str, command: str | None = None) -> dict:
     return step
 
 
+def crew_command(address: str = "") -> str:
+    """The command that starts the crew. Every tares command looks for Tares at port 8787 when
+    nothing names it, so a local Tares on another port is named in the command itself."""
+    if address and not address.endswith(":" + LOCAL_PORT):
+        return f"TARESD_URL={address} {CREW_COMMAND}"
+    return CREW_COMMAND
+
+
+def login_command(address: str) -> str:
+    """Connects the crew to a local Tares started with sign-in on: `tares login` alone signs in
+    to Tares Cloud, so the address is named and the key pasted at the prompt."""
+    return f"{LOGIN_COMMAND} --cell {address} --key-stdin"
+
+
+def _local_steps(c: StartCtx) -> list[dict]:
+    """The terminal steps when this Tares runs on the machine the crew starts on: installed already
+    (it serves this page), no sign-in to Tares Cloud, and a key only when it was started with
+    sign-in on."""
+    running = _step("install", "Tares is running on this machine", "", True, [],
+                    f"tares {c.here_version} on {c.here_machine}, at {c.address}." if c.here_version
+                    else f"Running on {c.here_machine}, at {c.address}.")
+    out = [_where(running, "terminal")]
+    if c.auth_on:
+        cmd = login_command(c.address)
+        out.append(_where(_step("login", "Give the crew a key",
+                                "This Tares was started with sign-in on. Create a key, type this command, then "
+                                "paste the key and press Enter.",
+                                bool(c.machine_name or c.crew_up),
+                                [{"label": "Create a key", "to": KEYS_LINK},
+                                 {"label": "Copy the command", "copy": cmd}],
+                                f"Signed in from {c.machine_name}." if c.machine_name else None),
+                          "terminal", cmd))
+    cmd = crew_command(c.address)
+    out.append(_where(_step("crew", "Start the crew",
+                            "It reads your choices from this workspace and asks only what belongs to your machine.",
+                            c.crew_up, [{"label": "Copy the command", "copy": cmd}], c.crew_text),
+                      "terminal", cmd))
+    return out
+
+
 def factory_steps(ctx) -> list[dict]:
     """The four steps of a factory's first run (TR-1312), in order: Set up your factory, done in the
     console on /setup (how the crew works, GitHub, and the integrations), then three commands in a
@@ -71,11 +118,14 @@ def factory_steps(ctx) -> list[dict]:
     the first project (SPEC_COMMAND) is what comes next, on the home, not a step of setup: it is a long
     conversation, not something to wait on."""
     c = _ctx(ctx)
+    setup = _where(_step("setup", "Set up your factory",
+                         "How your crew works, your GitHub, and where tickets, reviews and checks live.",
+                         c.choices_made and c.github_connected,
+                         [{"label": "Set up your factory", "to": SETUP_LINK}], c.setup_text), "workspace")
+    if c.local:
+        return [setup, *_local_steps(c)]
     return [
-        _where(_step("setup", "Set up your factory",
-                     "How your crew works, your GitHub, and where tickets, reviews and checks live.",
-                     c.choices_made and c.github_connected,
-                     [{"label": "Set up your factory", "to": SETUP_LINK}], c.setup_text), "workspace"),
+        setup,
         _where(_step("install", "Install Tares", "The command that starts and watches the crew.",
                      bool(c.cli_version or c.machine_name or c.crew_up),
                      [{"label": "Copy the command", "copy": INSTALL_COMMAND}],
@@ -93,17 +143,17 @@ def factory_steps(ctx) -> list[dict]:
 
 def joiner_steps(ctx) -> list[dict]:
     """The steps of a person joining a factory someone else set up (TR-1314), in order: look at the
-    team's crew choices, the three terminal commands of `factory_steps`, then join a project. The
+    team's crew choices, the terminal steps of `factory_steps`, then join a project. The
     first ticks once they saved crew settings of their own (saving no change keeps the team's), or
     their crew is up."""
     c = _ctx(ctx)
-    own = {s["key"]: s for s in factory_steps(c)}
+    terminal = [s for s in factory_steps(c) if s["where"] == "terminal"]
     return [
         _where(_step("settings", "Choose how your crew works",
                      "Your team's choices, or stricter ones for your machine.",
                      c.own_settings_set or c.crew_up,
                      [{"label": "Review the choices", "to": JOIN_SETTINGS_LINK}]), "workspace"),
-        own["install"], own["login"], own["crew"],
+        *terminal,
         _where(_step("project", "Join a project",
                      "So the project shows up as yours, with its plan and tickets.",
                      c.member_of_project,

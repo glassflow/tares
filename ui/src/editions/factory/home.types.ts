@@ -158,6 +158,9 @@ export interface HomeOnboarding {
   };
   github: { connected: boolean; text: string };
   machine: { name: string; version: string; at: string | null };
+  /** This Tares runs on the machine whose browser asks (factory_home.here): no install and no
+   *  Tares Cloud sign-in, the crew starts here. The rest is only there when `local`. */
+  here?: { local: boolean; address?: string; auth?: boolean; machine?: string; version?: string };
   crew: {
     machine: string;
     orchestrator: OnboardingMember;
