@@ -449,8 +449,11 @@ sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]
 other = sleeper.pid   # a process that listens on no port, with nothing under it
 ck("whose port it is: this process listens on the one it opened, another process does not",
    cx.listens(os.getpid(), taken) and not cx.listens(other, taken) and not cx.listens(other, 1))
-# the far end of a connection, held by a process under the app-server's that is not Codex (a command a station
-# runs): not the app-server's. Held by the recorded process itself: the app-server's.
+# the far end of a connection, held by a process under the one the start began (here a child of this process; the
+# app-server is under npm's codex.cmd and node, or python.exe under a launcher codex.exe). At the start nothing else
+# runs under it, so that process is the app-server's own, and the check keeps which it is. With it recorded, the
+# check passes for that process alone: not for the one the start began, nor for one born at another time (an id
+# used again), nor when nothing under the pid holds the far end.
 holder = subprocess.Popen([sys.executable, "-c",
                            "import socket, sys, time\n"
                            "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(4)\n"
@@ -461,9 +464,28 @@ held_port = int(holder.stdout.readline())
 near_sock = socket.create_connection(("127.0.0.1", held_port))
 holder.stdout.readline()
 near = near_sock.getsockname()[:2]
-ck("the far end held by a process under this one that is not Codex is not the app-server's; held by the recorded "
-   "process itself it is", not cx.holds(os.getpid(), held_port, near) and cx.holds(holder.pid, held_port, near)
-   and not cx.is_codex(psutil.Process(holder.pid)), (near, held_port))
+
+
+def peer_said(check, sock) -> str:
+    try:
+        check(sock)
+    except cx.PeerError as e:
+        return str(e)
+    return "passed"
+
+
+at_start = cx.owned_by(os.getpid(), held_port, 0.5)
+found = cx.holder(os.getpid(), held_port, near)
+ck("at the start, the process under the one the start began that holds the far end is the app-server's own, and "
+   "the check keeps which process it is", peer_said(at_start, near_sock) == "passed" and found is not None
+   and found.pid == holder.pid and at_start.server == (holder.pid, cx._born(holder.pid))
+   and cx.holder(other, held_port, near) is None, (near, held_port, at_start.server))
+ck("with its own process recorded, the check passes for that process alone",
+   peer_said(cx.owned_by(os.getpid(), held_port, 0.3, server=at_start.server), near_sock) == "passed"
+   and "is not the app-server's" in peer_said(cx.owned_by(os.getpid(), held_port, 0.3,
+                                                          server=(os.getpid(), cx._born(os.getpid()))), near_sock)
+   and "token was not sent" in peer_said(cx.owned_by(os.getpid(), held_port, 0.3, server=(holder.pid, 1.0)), near_sock)
+   and "is not the app-server's" in peer_said(cx.owned_by(other, held_port, 0.3, server=at_start.server), near_sock))
 holder.stdin.write("\n")
 holder.stdin.flush()
 near_sock.close()
@@ -480,12 +502,21 @@ ck("a start whose port another program took is stopped before the token goes out
    "is not the app-server's" in said and "token was not sent" in said and not any(heard)
    and time.monotonic() - began < 10, (said, heard))
 try:
-    cx.reach({"listen": f"ws://127.0.0.1:{taken}", "token_file": str(secret_file), "pid": other}, None, "crew-x").close()
+    cx.reach({"listen": f"ws://127.0.0.1:{taken}", "token_file": str(secret_file), "pid": other,
+              "server_pid": other, "server_born": cx._born(other)}, None, "crew-x").close()
     said = "connected"
 except WireError as e:
     said = str(e)
 ck("a visit to a recorded port another program has sends it nothing", "is not the app-server's" in said
    and not any(heard), (said, heard))
+try:
+    cx.reach({"listen": f"ws://127.0.0.1:{taken}", "token_file": str(secret_file), "pid": other}, None,
+             "crew-x").close()
+    said = "connected"
+except WireError as e:
+    said = str(e)
+ck("a record that does not name the app-server's own process gets no token either", "does not name" in said
+   and "token is not sent" in said and not any(heard), (said, heard))
 heard.clear()
 try:
     Wire(f"ws://127.0.0.1:{taken}", 5, token_file=str(secret_file)).close()
@@ -655,6 +686,11 @@ ck("the station starts on a port of 127.0.0.1 and is alive", err is None and por
    (err, out[-600:], rec, station_log.read_text(errors="replace")[-1500:] if station_log.exists() else "no log"))
 ck("its record holds the port and the token file, in its own Codex folder, and no socket",
    "socket" not in rec and token_file.parent == cx.station_home(paths, S) and token_file.name == cx.TOKEN_NAME, rec)
+first_server = rec.get("server_pid")
+ck("its record names the app-server's own process: alive, the recorded one or under it, listening on the port, born "
+   "as recorded", isinstance(first_server, int) and alive(first_server)
+   and first_server in {rec.get("pid"), *(p.pid for p in cx.under(rec["pid"]))} and cx.listens(first_server, port)
+   and rec.get("server_born") == cx._born(first_server), (first_server, rec))
 ck("the token is 64 hex digits, in a file only its owner can read",
    len(token) == 64 and all(c in "0123456789abcdef" for c in token)
    and doctor.owner_only_state(token_file) == (True, ""), (token_file, doctor.owner_only_state(token_file)))
@@ -696,6 +732,9 @@ if rec.get("pid") and rec["pid"] not in STARTED:
 ck("a restart: a new app-server on a port, in the same conversation, with a new token",
    err is None and rec.get("pid") != old_pid and not alive(old_pid) and ws_port(rec.get("listen") or "")
    and cs._recorded_thread(paths, S) == thread and len(new_token) == 64 and new_token != token, (err, out[-400:], rec))
+ck("the new record names the new app-server's own process", isinstance(rec.get("server_pid"), int)
+   and rec.get("server_pid") != first_server and alive(rec["server_pid"])
+   and cx.listens(rec["server_pid"], ws_port(rec.get("listen") or "")), (first_server, rec))
 old_file = SCRATCH / "old-token"
 old_file.write_text(token + "\n")
 try:
