@@ -15,12 +15,11 @@ from urllib.parse import quote
 
 import httpx
 
-from . import status_words
+from . import github_hosts, status_words
 from .envelope import now_utc
 
 READ_EVERY = 60
 REVIEW_CONTEXT = "factory/review"
-API = "https://api.github.com"
 
 _PR_URL = re.compile(r"github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)")
 
@@ -350,7 +349,7 @@ async def _tokens(store, repo: str) -> list[tuple[str, str]]:
     for c in await asyncio.to_thread(store.list_github_credentials):   # never on the event loop
         try:
             out.append((await get_token(store, c["name"], repo),
-                        (c.get("api_url") or API).rstrip("/")))
+                        (c.get("api_url") or github_hosts.api_url()).rstrip("/")))
         except Exception:
             continue
     return out
@@ -592,7 +591,7 @@ async def post_review(store, repo: str, number: int, head: str, verdict: str, co
         except Exception as e:
             refused = f"the App {c['name']!r} has no token for {repo}: {e}"
             continue
-        api = (c.get("api_url") or API).rstrip("/")
+        api = (c.get("api_url") or github_hosts.api_url()).rstrip("/")
         try:
             async with httpx.AsyncClient(timeout=15, transport=_transport,
                                          headers=_headers(tok)) as cx:

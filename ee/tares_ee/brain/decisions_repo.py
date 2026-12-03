@@ -66,7 +66,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
-from tares import github_credentials, licence
+from tares import github_credentials, github_hosts, licence
 
 from . import folders as folders_mod
 from .lore import LoreClient, LoreError, scrub
@@ -765,7 +765,7 @@ class RepoDecisions:
         else a status means."""
         self.calls += 1
         try:
-            r = await gh.get(f"{github_credentials.API_DEFAULT}/repos/{repo}/{route}", params=params)
+            r = await gh.get(f"{github_hosts.api_url()}/repos/{repo}/{route}", params=params)
         except asyncio.CancelledError:
             raise
         except Exception as e:   # noqa: BLE001

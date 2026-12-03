@@ -17,7 +17,8 @@ import time
 
 import httpx
 
-API_DEFAULT = "https://api.github.com"
+from . import github_hosts
+
 CREDENTIAL_PREFIX = "credential:github/"
 _REPOS_TTL = 300   # seconds a repo listing is reused (the wizard re-reads it on every keystroke)
 _repos_cache: dict[str, tuple[float, list[dict]]] = {}
@@ -113,7 +114,7 @@ def redact(cred: dict) -> dict:
 async def test_credential(token: str, api_url: str | None = None) -> dict:
     """GET /user with the token: the login it belongs to and, for classic tokens, the scopes.
     Raises ValueError with a message that names the cause."""
-    api = (api_url or API_DEFAULT).rstrip("/")
+    api = (api_url or github_hosts.api_url()).rstrip("/")
     async with httpx.AsyncClient(timeout=15) as cx:
         try:
             r = await cx.get(f"{api}/user", headers=_headers(token))
@@ -135,7 +136,7 @@ async def list_repos(name: str, token: str, api_url: str | None = None, query: s
     pushed_at}]`. Paginates /user/repos; the full list is cached per credential for 5 minutes and
     the query filters the cached list, so a wizard's search box does not hit GitHub per keystroke.
     Fine-grained tokens list only the repositories they were granted."""
-    api = (api_url or API_DEFAULT).rstrip("/")
+    api = (api_url or github_hosts.api_url()).rstrip("/")
     cache_key = f"{name}@{api}"
     now = time.monotonic()
     hit = _repos_cache.get(cache_key) if use_cache else None
@@ -208,7 +209,7 @@ async def list_tree(token: str, repo: str, ref: str = "", path: str = "",
     """What is at `path` in `repo` at `ref`: `{ref, path, dirs: [...], files: [...], markdown: [...],
     exists: bool}`. One call to the contents API (a directory listing), used by the project wizard
     to show the layout of a context repo before the agent is asked to maintain it."""
-    api = (api_url or API_DEFAULT).rstrip("/")
+    api = (api_url or github_hosts.api_url()).rstrip("/")
     clean = path.strip("/")
     url = f"{api}/repos/{repo}/contents/{clean}" if clean else f"{api}/repos/{repo}/contents"
     params = {"ref": ref} if ref else {}
@@ -240,7 +241,7 @@ async def git_tree(token: str, repo: str, ref: str = "HEAD", api_url: str | None
     pages on, so the caller must treat a truncated answer as partial. An empty repo answers 409 and
     gives `{entries: [], truncated: False}`; a repo GitHub does not know (or the token cannot see) is a
     ValueError."""
-    api = (api_url or API_DEFAULT).rstrip("/")
+    api = (api_url or github_hosts.api_url()).rstrip("/")
     async with httpx.AsyncClient(timeout=30) as cx:
         try:
             r = await cx.get(f"{api}/repos/{repo}/git/trees/{ref}", headers=_headers(token),

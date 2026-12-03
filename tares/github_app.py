@@ -31,8 +31,8 @@ from dataclasses import dataclass, field
 
 import httpx
 
-API_DEFAULT = "https://api.github.com"
-WEB_DEFAULT = "https://github.com"
+from . import github_hosts
+
 REFRESH_MARGIN = 300        # seconds: refresh a token with less than this left
 REPOS_TTL = 300             # seconds an installation's repo list is reused
 STATE_TTL = 3600            # seconds a signed state is accepted (GitHub's manifest code lives 1h)
@@ -72,12 +72,12 @@ _repos: dict[tuple[str, int], tuple[float, list[dict]]] = {}
 
 
 def _api(cred: dict) -> str:
-    return (cred.get("api_url") or API_DEFAULT).rstrip("/")
+    return (cred.get("api_url") or github_hosts.api_url()).rstrip("/")
 
 
 def on_github_com(cred: dict) -> bool:
     """Whether a credential is for github.com: another host's token must never travel there."""
-    return (cred.get("api_url") or "").strip().rstrip("/").lower() in ("", API_DEFAULT)
+    return _api(cred).lower() == github_hosts.API_GITHUB_COM
 
 
 def _headers(token: str | None = None, bearer: str | None = None) -> dict:
@@ -406,7 +406,7 @@ def manifest(name: str, base_url: str, hook_url: str, *, public: bool = False) -
 
 def manifest_action(org: str = "", web_url: str | None = None) -> str:
     """Where the manifest form is POSTed: the personal account's or an organization's new-App page."""
-    web = (web_url or WEB_DEFAULT).rstrip("/")
+    web = (web_url or github_hosts.web_url()).rstrip("/")
     org = (org or "").strip()
     return f"{web}/organizations/{org}/settings/apps/new" if org else f"{web}/settings/apps/new"
 
@@ -414,7 +414,7 @@ def manifest_action(org: str = "", web_url: str | None = None) -> str:
 async def convert_manifest(code: str, api_url: str | None = None) -> dict:
     """Exchange the one-hour code GitHub returns for the App's id, slug, private key, webhook
     secret and client id (POST /app-manifests/{code}/conversions, no auth)."""
-    api = (api_url or API_DEFAULT).rstrip("/")
+    api = (api_url or github_hosts.api_url()).rstrip("/")
     async with httpx.AsyncClient(timeout=20) as cx:
         try:
             r = await cx.post(f"{api}/app-manifests/{code}/conversions", headers=_headers())
@@ -433,7 +433,7 @@ async def convert_manifest(code: str, api_url: str | None = None) -> dict:
 
 
 def install_url(slug: str, state: str, web_url: str | None = None) -> str:
-    web = (web_url or WEB_DEFAULT).rstrip("/")
+    web = (web_url or github_hosts.web_url()).rstrip("/")
     return f"{web}/apps/{slug}/installations/new?state={state}"
 
 
