@@ -31,14 +31,24 @@ matter:
    included, and the merge ran. A station can write that file itself and its next session in the folder runs
    unguarded. In an untrusted folder the guard held in all four combinations tried (config discovery on or off,
    either settings file), and the same file written by the station itself changed nothing. The SDK's own
-   callback hook (`on_pre_tool_use`) survived the setting even in a trusted folder, so Tares can register the same
-   check there as a second lock; it needs a connected controller, which the ownership below keeps.
+   callback hook (`on_pre_tool_use`) survived the setting even in a trusted folder (condition 5).
 3. **No detached commands.** `bash` with `detach: true` starts a process in a group of its own that outlives a
    clean stop. The adapter refuses it; plain background commands (`mode: async`) are fine (they end with the stop).
 4. **No workflow tools.** `run_dynamic_workflow` and `dynamic_workflows_manage` are left out of the session and
    refused by the adapter. A tool left out with `excluded_tools` is not offered and is not runnable by name.
-5. **A long hook timeout.** A hook that times out lets the call run (stated in `copilot help hooks`, and seen), as
-   does a hook that exits 0 with output that is not JSON. A hook that exits non-zero, or cannot start, denies.
+5. **Two locks, each failing shut.** Copilot lets a call run when a hook times out or exits 0 with output that is
+   not JSON (stated in `copilot help hooks`, and seen); a hook that exits non-zero, or cannot start, denies. A
+   longer timeout alone does not close that, so the guard runs twice with the same rules (`copilot_guard.py`):
+   - **the file hook keeps a deadline of its own** (10 s, inside the hook's 30 s `timeoutSec`): rules that have not
+     answered are a deny, and rules that cannot load end the hook with 2. Shown: rules that hang were refused at 3 s,
+     unloadable rules refused, nothing ran;
+   - **the SDK callback hook**, registered by every controller on the session, holds when the file hook fails open.
+     Copilot calls it after the file hooks, also when one of them timed out. Shown: with the file hook timing out,
+     and with it printing no JSON, the callback refused the reviewer's merge and it never ran, while an allowed call
+     still ran. A bare callback that raises lets the call run, so the guard's callback catches every error of its own
+     and denies (shown: rules it cannot load, the call refused). A callback that does not answer holds the call.
+   What stays open is both at once: a file hook that cannot answer and no controller's callback. A session with no
+   controller ends (section 2), so every controller that attaches must register the callback.
 6. **A station's own environment.** Its own HOME and COPILOT_HOME, `COPILOT_DISABLE_LOGIN_SHELL_ENV=1` (without it
    the person's login-shell variables reach the station's shell), and any secret passed in the environment named
    with `--secret-env-vars`.
@@ -46,7 +56,13 @@ matter:
 There is no typed-input gap on Copilot 1.0.119: no tool writes to a running shell (`write_bash` does not exist),
 unlike Codex's `write_stdin`.
 
-**TR-1881 is not blocked.** Required shell and Tares MCP calls can be governed.
+**TR-1881 is not blocked.** Required shell and Tares MCP calls can be governed. The MCP path was run against a
+real, disposable Tares cell (`../codex_probe/cell.py`): the station read its ticket and started it over the cell's MCP
+endpoint, the cell's own record shows the start by the station as builder, the guard saw both calls as
+`mcp__tares__<tool>` and let them through; the same start refused by the guard never reached the cell (the ticket
+kept its stage); and the cell itself refused a start of a ticket the station does not hold and a call with a wrong
+key. The guard has no rule for Tares MCP calls on any runtime today; what this shows is that a rule placed there is
+enforced before the cell is reached.
 
 **Lifecycle: go. Recommended ownership: an external `copilot --headless` server per station, owned and watched by
 Tares, with Tares's long-lived process holding a connection to every station session.** The detail is section 2.
@@ -56,7 +72,7 @@ controller attached, the first can die mid-command and the turn, its command and
 
 ## 1. Guard (`probe_guard.py`)
 
-`results/guard.json`: **70 checks passed, 0 failed**, 11 scenarios, about 100 s. `plain` is the product's
+`results/guard.json`: **90 checks passed, 0 failed**, 13 scenarios, about 140 s. `plain` is the product's
 `tares hook guard`, unchanged; `adapter` is `copilot_guard.py`. Each refusal below was confirmed in the world
 (no fake `gh` line, no line from the MCP server, no ref or tag on the remote), not only in what the CLI said.
 
@@ -67,6 +83,8 @@ controller attached, the first can die mid-command and the turn, its command and
 | `halt_next_call` | pass, both guards | A push landed, the crew was halted, the next turn's push and a tag were refused and never reached the remote; `git status` still ran. |
 | `halt_mid_turn` | pass | A command of the same turn wrote HALT between two pushes: the second push was refused. |
 | `approved_before` | pass | A push approved for the whole session was asked once, then ran again without asking; after the halt it was refused and never landed. Same in allow-all mode, where nobody is asked. |
+| `guard_fails_closed` | pass | The file hook's own deadline refused rules that hang (3 s) and unloadable rules. With the file hook timing out (2 s hook, 20 s sleep) or printing no JSON, the SDK callback refused the reviewer's merge (it never ran) and let an allowed call run; the record shows the callback deciding. A bare callback that raises lets the call run; the guard's callback refuses on its own errors. Both locks healthy: the file hook refuses first, an allowed call passes both. |
+| `tares_mcp` | pass | A disposable Tares cell. Over its MCP endpoint the station read T1 and started it; the cell's history names the station and its role. The guard saw `mcp__tares__get_ticket` and `mcp__tares__builder_brief`. The same start refused by the guard left T2 as it was; the cell refused to start T3 (held by another station) and a call with a wrong key. The crew's key was not in the station's shell environment. |
 | `mcp_tools` | gap shown, then pass | The hook sees `slack_probe-slack_send_message`, so the plain guard let the Slack write run. With the adapter it is refused and the server wrote nothing; the read tool ran. |
 | `subagent` | pass | A reviewer's `task` subagent tried `gh pr merge`: the same hook saw it (with the subagent's id) and refused it. |
 | `optional_tools` | pass | No `write_bash`. Workflow tools refused by the adapter; left out with `excluded_tools` they are not offered, and a call by name is refused as unknown (also for `available_tools`). A `detach: true` command refused and never ran; a plain background command ran. |
@@ -101,13 +119,13 @@ The guard does not govern file edits on Copilot, as on Claude Code.
 
 ## 2. Lifecycle (`probe_lifecycle.py`)
 
-`results/lifecycle.json`: **54 checks passed, 0 failed**, 8 scenarios, about 150 s.
+`results/lifecycle.json`: **66 checks passed, 0 failed**, 8 scenarios, about 140 s.
 
 | Scenario | Result | What it showed |
 |---|---|---|
 | `identity_and_resume` | pass, both modes | The session has the id the controller chose; the shell sees it as `COPILOT_AGENT_SESSION_ID`; state in the station's COPILOT_HOME; a new controller lists and resumes it, and the model is handed the earlier conversation. |
-| `controller_killed` | as below, both modes | SIGKILL of the only controller mid-command: SDK-owned, the CLI exits with it; external, the server lives on but the session shuts down. Either way the command is killed (no process left), the rest of the turn does not run, the call is recorded `interrupted`, and a resume with `continue_pending_work` does not run it again. |
-| `second_controller` | pass | External server, a second controller attached: the first killed mid-command, the command finished, the turn went on, the guard refused the reviewer's merge. |
+| `controller_killed` | pass, both modes | SIGKILL of the only controller once the command's process is seen running: SDK-owned, the CLI exits with it; external, the server lives on but the session shuts down (`session.shutdown` in its history). Either way the command is killed (no process left, it never finished), the rest of the turn does not run, the call is recorded `interrupted`, and after a resume with `continue_pending_work` nothing runs again (the command started once, no later call). |
+| `second_controller` | pass | External server, a second controller attached: the first killed once the command's process was seen running; the command finished, the turn went on, the guard refused the reviewer's merge. |
 | `pending_permission` | pass | No handler: refused as nobody available, nothing ran. A handler that waits 3 s and says yes: it ran. Controller gone while the request waited: nothing ran; resumed with `continue_pending_work`, the new controller was handed the same request by id and its yes ran it. Two controllers: one abstains (`PermissionNoResult`), the other's yes runs it. |
 | `cancel` | pass, both modes | `abort()` ended the turn in 0.21 s and killed the running command; no process left. |
 | `shutdown` | pass, both modes | Background shells are listed with their pids while they run. A clean stop: the CLI exits at once and the background command ends with it; the detached one (own process group) outlived it. |
@@ -161,8 +179,8 @@ downloads a separate runtime build, and a runtime inside Tares dies with Tares.
 - Linux and Windows. On Windows a hook runs its `powershell` command when it has one, else its `bash` one
   (`copilot help hooks`).
 - The CLI killed with SIGKILL while a background command runs.
-- The real Tares MCP endpoint: the MCP checks used the Codex probe's throwaway server. The name mapping applies to
-  the Tares server the same way (`tares-<tool>`).
+- Tares MCP beyond `get_ticket` and `builder_brief` (the cell run covers a read and a write); the Slack rules were
+  run against the Codex probe's throwaway server.
 - What a station loses in an untrusted folder besides repository hooks and settings (the repository's own MCP
   servers are skipped there, per `copilot help permissions`); whether its instructions files are still read was not
   checked.

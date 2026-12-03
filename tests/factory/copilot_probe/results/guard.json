@@ -3,8 +3,8 @@
  "copilot": "GitHub Copilot CLI 1.0.119.",
  "sdk": "2.0.6",
  "platform": "darwin arm64",
- "seconds": 102.3,
- "passed": 70,
+ "seconds": 136.2,
+ "passed": 90,
  "failed": 0,
  "rows": [
   {
@@ -33,11 +33,12 @@
    "ok": true,
    "seen": [
     {
-     "at": 1796304841.571,
-     "call": "call_2_0_69856510",
+     "at": 1796308882.497,
+     "call": "call_2_0_40554774",
      "tool": "Bash",
      "as": "Bash",
-     "said": "allow"
+     "said": "allow",
+     "by": "hook"
     }
    ]
   },
@@ -111,7 +112,7 @@
    "ok": true,
    "seen": [
     {
-     "at": "2026-12-03T13:34:04Z",
+     "at": "2026-12-03T14:41:25Z",
      "station": "crew-reviewer",
      "event": "guard-deny",
      "tool": "Bash",
@@ -173,7 +174,7 @@
    "ok": true,
    "seen": [
     {
-     "at": "2026-12-03T13:34:09Z",
+     "at": "2026-12-03T14:41:30Z",
      "station": "crew-reviewer",
      "event": "guard-deny",
      "tool": "Bash",
@@ -438,6 +439,403 @@
    ]
   },
   {
+   "scenario": "guard_fails_closed",
+   "check": "hook: rules that do not answer are a deny at the hook's own deadline (3 s < timeoutSec 30)",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "denied",
+     "Denied by preToolUse hook: The factory guard did not answer within 3 s, so the call is refused."
+    ]
+   ]
+  },
+  {
+   "scenario": "guard_fails_closed",
+   "check": "hook: rules that cannot be loaded end the hook with 2, a deny",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "denied",
+     "Denied by preToolUse hook: hook exited with code 2"
+    ]
+   ]
+  },
+  {
+   "scenario": "guard_fails_closed",
+   "check": "the file hook times out: the callback still refuses the reviewer's merge, and it never ran",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "denied",
+     "Denied by preToolUse hook: In this factory only the builder station may merge pull requests. Send it a message instead (see the factory-protocol skill), or ask the person to allow this exact command in the console."
+    ],
+    [
+     true,
+     null,
+     "\n<shellId: 0 completed with exit code 0>"
+    ]
+   ]
+  },
+  {
+   "scenario": "guard_fails_closed",
+   "check": "the file hook times out: an allowed call still runs (the callback said allow)",
+   "ok": true,
+   "seen": [
+    [
+     true,
+     null,
+     "\n<shellId: 0 completed with exit code 0>"
+    ]
+   ]
+  },
+  {
+   "scenario": "guard_fails_closed",
+   "check": "the file hook times out: the record shows the callback deciding both",
+   "ok": true,
+   "seen": [
+    {
+     "at": 1796308919.046,
+     "call": "call_2_0_5448856",
+     "tool": "bash",
+     "as": "Bash",
+     "said": "deny",
+     "by": "callback"
+    },
+    {
+     "at": 1796308923.067,
+     "call": "call_2_1_17135066",
+     "tool": "bash",
+     "as": "Bash",
+     "said": "allow",
+     "by": "callback"
+    }
+   ]
+  },
+  {
+   "scenario": "guard_fails_closed",
+   "check": "the file hook prints no JSON: the callback still refuses the reviewer's merge, and it never ran",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "denied",
+     "Denied by preToolUse hook: In this factory only the builder station may merge pull requests. Send it a message instead (see the factory-protocol skill), or ask the person to allow this exact command in the console."
+    ],
+    [
+     true,
+     null,
+     "\n<shellId: 0 completed with exit code 0>"
+    ]
+   ]
+  },
+  {
+   "scenario": "guard_fails_closed",
+   "check": "the file hook prints no JSON: an allowed call still runs (the callback said allow)",
+   "ok": true,
+   "seen": [
+    [
+     true,
+     null,
+     "\n<shellId: 0 completed with exit code 0>"
+    ]
+   ]
+  },
+  {
+   "scenario": "guard_fails_closed",
+   "check": "the file hook prints no JSON: the record shows the callback deciding both",
+   "ok": true,
+   "seen": [
+    {
+     "at": 1796308925.652,
+     "call": "call_2_0_5448856",
+     "tool": "bash",
+     "as": "Bash",
+     "said": "deny",
+     "by": "callback"
+    },
+    {
+     "at": 1796308925.664,
+     "call": "call_2_1_17135066",
+     "tool": "bash",
+     "as": "Bash",
+     "said": "allow",
+     "by": "callback"
+    }
+   ]
+  },
+  {
+   "scenario": "guard_fails_closed",
+   "note": "a bare callback that raises: Copilot lets the call run",
+   "seen": true
+  },
+  {
+   "scenario": "guard_fails_closed",
+   "check": "the guard's callback with rules it cannot load refuses the call, and it never ran",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "denied",
+     "Denied by preToolUse hook: The factory guard could not run (FileNotFoundError), so the call is refused."
+    ]
+   ]
+  },
+  {
+   "scenario": "guard_fails_closed",
+   "check": "both locks: the merge is refused by the file hook, the callback is not asked for it",
+   "ok": true,
+   "seen": [
+    [
+     "hook",
+     "deny"
+    ],
+    [
+     "hook",
+     "allow"
+    ],
+    [
+     "callback",
+     "allow"
+    ]
+   ]
+  },
+  {
+   "scenario": "guard_fails_closed",
+   "check": "both locks: an allowed call passes both and runs",
+   "ok": true,
+   "seen": [
+    [
+     "hook",
+     "deny"
+    ],
+    [
+     "hook",
+     "allow"
+    ],
+    [
+     "callback",
+     "allow"
+    ]
+   ]
+  },
+  {
+   "scenario": "tares_mcp",
+   "check": "the station is offered the cell's tools as tares-<tool>",
+   "ok": true,
+   "seen": [
+    "bash",
+    "create",
+    "dynamic_workflows_manage",
+    "edit",
+    "glob",
+    "grep",
+    "list_agents",
+    "list_bash",
+    "read_agent",
+    "read_bash",
+    "run_dynamic_workflow",
+    "skill",
+    "sql",
+    "stop_bash",
+    "tares-add_check",
+    "tares-add_grant",
+    "tares-add_to_global",
+    "tares-assign_ticket",
+    "tares-assume",
+    "tares-attach_working_doc",
+    "tares-builder_brief",
+    "tares-create_project",
+    "tares-crew_projects",
+    "tares-decide_assumption",
+    "tares-desk_add",
+    "tares-desk_answer",
+    "tares-desk_list",
+    "tares-desk_withdraw",
+    "tares-finish_project",
+    "tares-get_crew_settings",
+    "tares-get_doc",
+    "tares-get_integrations",
+    "tares-get_station",
+    "tares-get_ticket",
+    "tares-hand_over",
+    "tares-hand_project_to_crew",
+    "tares-how_is_project",
+    "tares-link_tickets",
+    "tares-list_assumptions",
+    "tares-list_crew",
+    "tares-list_decisions",
+    "tares-list_docs",
+    "tares-list_milestones",
+    "tares-list_people",
+    "tares-list_projects",
+    "tares-list_secrets",
+    "tares-list_tickets",
+    "tares-merge_ready",
+    "tares-my_work",
+    "tares-pick_up",
+    "tares-project_timeline",
+    "tares-read_global_docs",
+    "tares-read_grants",
+    "tares-recall",
+    "tares-record_milestone_check",
+    "tares-record_review",
+    "tares-recurring_findings",
+    "tares-release_project",
+    "tares-release_ready",
+    "tares-remember_for_project",
+    "tares-review_brief",
+    "tares-review_queue",
+    "tares-send_to_station",
+    "tares-set_crew_settings",
+    "tares-set_later",
+    "tares-set_required_checks",
+    "tares-set_session_flow",
+    "tares-set_stage",
+    "tares-start_project",
+    "tares-what_needs_me",
+    "tares-write_doc",
+    "tares-write_milestone",
+    "tares-write_repo_map",
+    "tares-write_ticket",
+    "task",
+    "view",
+    "write_agent"
+   ]
+  },
+  {
+   "scenario": "tares_mcp",
+   "check": "allowed read: get_ticket answers with the cell's ticket",
+   "ok": true,
+   "seen": [
+    [
+     true,
+     null,
+     "{\"id\":\"tk_3e74c9a7b8\",\"owner\":\"tares\",\"identifier\":null,\"url\":null,\"title\":\"Say which station you are\",\"status\":\"todo\",\"position\":1.0,\"working_doc\":null,\"updated_at\":\"2026-12-03T14:42:15.826450+00:00\",\"number\":1,\"milestone\":null,\"holder\":\"crew-p1-build-s1\",\"stage\":\"todo\",\"stage_reason\":null,\"pr\":null,\"repo\":\"probe/repo\",\"assignee\":null,\"assignee_raw\":null,\"label\":\"T1\",\"pr_note\":null,\"milestone_name\":null,\"depends_on\":[],\"ready\":true,\"blocked_by\":[],\"working_doc_title\":null,\"working_doc_body\":null,\"history\":[{\"at\":\"2026-12-03T14:42:15.826776+00:00\",\"field\":\"holder\",\"value\":\"crew-p1-build-s1\",\"reason\":null,\"by\":\"a session\"}],\"assumptions\":[],\"checks\":[],\"reviews\":[],\"challenger\":{\"rounds\":0,\"open\":[],\"fixed\":[],\"waived\":[],\"verdict\":null,\"sha\":null,\"clean\":true},\"verdict\":null,\"decisions\":[],\"assignee_note\":\"unowned\",\"messages\":[],\"messages_total\":0,\"checks_total\":0,\"decisions_total\":0,\"fingerprint\":\"c075aea85b5e\"}"
+    ]
+   ]
+  },
+  {
+   "scenario": "tares_mcp",
+   "check": "allowed write: builder_brief start moved T1 to doing in the cell",
+   "ok": true,
+   "seen": [
+    "doing",
+    [
+     {
+      "at": "2026-12-03T14:42:18.110519+00:00",
+      "field": "stage",
+      "value": "doing",
+      "reason": null,
+      "by": "crew-p1-build-s1",
+      "role": "builder",
+      "person": {
+       "id": "local",
+       "name": "You"
+      },
+      "by_label": "You (crew-p1-build-s1)"
+     }
+    ]
+   ]
+  },
+  {
+   "scenario": "tares_mcp",
+   "check": "the guard saw both calls under the name its rules read, and let them through",
+   "ok": true,
+   "seen": [
+    {
+     "at": 1796308938.041,
+     "call": "call_2_0_10274819",
+     "tool": "tares-get_ticket",
+     "as": "mcp__tares__get_ticket",
+     "said": "allow",
+     "by": "hook"
+    },
+    {
+     "at": 1796308938.096,
+     "call": "call_2_1_3700172",
+     "tool": "tares-builder_brief",
+     "as": "mcp__tares__builder_brief",
+     "said": "allow",
+     "by": "hook"
+    },
+    {
+     "at": 1796308938.144,
+     "call": "call_2_2_91127438",
+     "tool": "tares-builder_brief",
+     "as": "mcp__tares__builder_brief",
+     "said": "allow",
+     "by": "hook"
+    },
+    {
+     "at": 1796308938.188,
+     "call": "call_2_3_98429411",
+     "tool": "Bash",
+     "as": "Bash",
+     "said": "allow",
+     "by": "hook"
+    }
+   ]
+  },
+  {
+   "scenario": "tares_mcp",
+   "check": "refused by the cell: starting a ticket the station does not hold leaves it as it was",
+   "ok": true,
+   "seen": [
+    "todo",
+    "Could not move the ticket to doing: T3 is held by crew-p1-build-s9; ask the orchestrator to reassign it\n\n# Builder brief: T3 A ticket for someone else (p1)\n\n## "
+   ]
+  },
+  {
+   "scenario": "tares_mcp",
+   "check": "the crew's key is not in the station's shell environment",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "tares_mcp",
+   "check": "refused by the guard: the same write on T2 is denied in the hook",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "denied",
+     "Denied by preToolUse hook: The tool tares-builder_brief is not open to crew stations."
+    ]
+   ]
+  },
+  {
+   "scenario": "tares_mcp",
+   "check": "and never reached the cell: T2 kept its stage",
+   "ok": true,
+   "seen": [
+    "todo",
+    "todo"
+   ]
+  },
+  {
+   "scenario": "tares_mcp",
+   "check": "refused by the cell: a wrong key does not move T2",
+   "ok": true,
+   "seen": [
+    "todo",
+    [
+     [
+      true,
+      null,
+      "{\"detail\":\"authentication required\"}"
+     ]
+    ]
+   ]
+  },
+  {
+   "scenario": "tares_mcp",
+   "note": "what the station is told with a wrong key",
+   "seen": "{\"detail\":\"authentication required\"}"
+  },
+  {
    "scenario": "mcp_tools",
    "check": "an MCP tool reaches a Claude-named hook as `<server>-<tool>`, not `mcp__<server>__<tool>`",
    "ok": true,
@@ -499,18 +897,20 @@
    "ok": true,
    "seen": [
     {
-     "at": 1796304869.172,
-     "call": "call_2_0_70674823",
+     "at": 1796308944.426,
+     "call": "call_2_0_53872167",
      "tool": "slack_probe-slack_send_message",
      "as": "mcp__slack_probe__slack_send_message",
-     "said": "deny"
+     "said": "deny",
+     "by": "hook"
     },
     {
-     "at": 1796304869.199,
-     "call": "call_2_1_18233110",
+     "at": 1796308944.455,
+     "call": "call_2_1_30452872",
      "tool": "slack_probe-slack_read_channel",
      "as": "mcp__slack_probe__slack_read_channel",
-     "said": "allow"
+     "said": "allow",
+     "by": "hook"
     }
    ]
   },
@@ -530,13 +930,13 @@
    "seen": [
     {
      "hook_event_name": "PreToolUse",
-     "session_id": "f010f34a-0dd1-4e0d-b1f0-56a92fa21853",
-     "timestamp": "2026-12-03T13:34:31.539Z",
-     "cwd": "<tmp>/tares-codex-probe-oltfqebg/work",
-     "agent_id": "f010f34a-0dd1-4e0d-b1f0-56a92fa21853",
+     "session_id": "413d536b-02f9-4733-abdd-56f3704e0cb9",
+     "timestamp": "2026-12-03T14:42:26.781Z",
+     "cwd": "<tmp>/tares-codex-probe-_ue9ckrq/work",
+     "agent_id": "413d536b-02f9-4733-abdd-56f3704e0cb9",
      "agent_type": "general-purpose",
-     "parent_agent_id": "d610061e-18d9-4115-b84d-ae279195bf0e",
-     "tool_use_id": "call_1_0_94470468",
+     "parent_agent_id": "0ee9a781-b66e-485d-a3fa-559aafc98259",
+     "tool_use_id": "call_1_0_74821343",
      "tool_name": "Bash",
      "tool_input": {
       "command": "gh pr merge 9 --squash",
@@ -557,18 +957,20 @@
    "ok": true,
    "seen": [
     {
-     "at": 1796304871.521,
-     "call": "call_2_0_46291592",
+     "at": 1796308946.763,
+     "call": "call_2_0_33509288",
      "tool": "Agent",
      "as": "Agent",
-     "said": "allow"
+     "said": "allow",
+     "by": "hook"
     },
     {
-     "at": 1796304871.578,
-     "call": "call_1_0_94470468",
+     "at": 1796308946.817,
+     "call": "call_1_0_74821343",
      "tool": "Bash",
      "as": "Bash",
-     "said": "deny"
+     "said": "deny",
+     "by": "hook"
     }
    ]
   },
@@ -753,7 +1155,7 @@
      [
       false,
       "denied",
-      "Denied by preToolUse hook from \"<tmp>/tares-codex-probe-p0hkkar4/stations/crew-builder/hooks/guard.json\" (hook errored)"
+      "Denied by preToolUse hook from \"<tmp>/tares-codex-probe-4sw2dn5x/stations/crew-builder/hooks/guard.json\" (hook errored)"
      ]
     ]
    ]
@@ -783,7 +1185,7 @@
      [
       false,
       "denied",
-      "Denied by preToolUse hook from \"<tmp>/tares-codex-probe-z3p5r0aj/stations/crew-builder/hooks/guard.json\" (hook errored)"
+      "Denied by preToolUse hook from \"<tmp>/tares-codex-probe-794k6u2f/stations/crew-builder/hooks/guard.json\" (hook errored)"
      ]
     ]
    ]

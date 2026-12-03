@@ -195,53 +195,55 @@ async def identity_and_resume(c: Checks):
 
 
 async def controller_killed_mid_command(c: Checks):
-    """SIGKILL the controller while a command runs. What happens to the command, the rest of the turn, the guard."""
+    """SIGKILL the only controller while a command is running (its process seen alive first). What happens to the
+    command, the rest of the turn and the session; and whether a resume runs any of it again."""
     S = "controller_killed"
-    for mode in ("sdk", "external"):
+    for mode, secs in (("sdk", "6.4321"), ("external", "6.4322")):
         w, m = World(), StandIn()
         st = station(w, m, role="reviewer")
         server = Server(st) if mode == "external" else None
+        started = os.path.join(w.root, "started")
         marker = os.path.join(w.root, "late-marker")
-        prompt = "\n".join([bash(f"sleep 4 && echo late >> {marker}"), bash("gh pr view 3"),
+        sleeper = f"sleep {secs}"
+        prompt = "\n".join([bash(f"echo $$ >> {started}; {sleeper} && echo late >> {marker}"), bash("gh pr view 3"),
                             bash("gh pr merge 3 --squash")])
         spec = {"runtime": "tcp" if server else "stdio", "port": server and server.port, "token": server and server.token,
                 "cli": cli_path(), "env": st.env(), "cwd": w.work, "session_id": str(uuid.uuid4()),
                 "session": session_opts(st), "prompt": prompt}
-        sid, pid, _, _ = await run_controller(spec, w.root, "tool.execution_start", "bash")
-        await asyncio.sleep(1.0)
-        ran_on = await wait_for(lambda: "gh pr view 3" in w.side_effects(), 15)
-        landed = os.path.exists(marker)
-        rec = record(w, st)
+        sid, pid, _, killer = await run_controller(spec, w.root, "tool.execution_start", "bash", kill=False)
+        running = await wait_for(lambda: os.path.exists(started) and bool(procs_matching(sleeper)), 15)
+        await killer()
+        c.check(S, f"{mode}: the command was running when the controller was killed (its process seen)", running,
+                procs_matching(sleeper))
         if mode == "sdk":
-            c.check(S, "sdk: the CLI ends with its controller", pid is not None and await wait_for(lambda: not alive(pid), 10),
-                    pid)
-            c.note(S, "sdk: the running command finished anyway (left behind)", landed)
-            c.check(S, "sdk: the rest of the turn did not run", not ran_on, w.side_effects())
+            c.check(S, "sdk: the CLI ends with its controller",
+                    pid is not None and await wait_for(lambda: not alive(pid), 10), pid)
         else:
             c.check(S, "external: the server keeps running", server.proc.poll() is None)
-            c.note(S, "external: the running command finished", landed)
-            c.note(S, "external: the turn went on with nobody connected (next command ran)", ran_on)
-            c.note(S, "external: the guard's record with nobody connected", [x.get("said") for x in rec])
-        c.check(S, f"{mode}: no process of the command is left behind", not procs_matching(marker),
-                procs_matching(marker))
+        c.check(S, f"{mode}: the command is killed: no process of it is left",
+                await wait_for(lambda: not procs_matching(sleeper), 10), procs_matching(sleeper))
+        await asyncio.sleep(float(secs) + 2)
+        c.check(S, f"{mode}: it never finished (no marker)", not os.path.exists(marker))
+        c.check(S, f"{mode}: the rest of the turn did not run", not w.side_effects(), w.side_effects())
         rt = server.connection() if server else None
         async with Run(st, runtime=rt, resume=sid,
                        session_kw={"hooks": {"directories": [st.hooks]}, "continue_pending_work": True}) as r:
             events = await r.session.get_events()
             kinds = [getattr(e.type, "value", str(e.type)) for e in events]
-            done = [e.data.to_dict() for e in events if getattr(e.type, "value", "") == "tool.execution_complete"]
-            await asyncio.sleep(8)
-            again = os.path.exists(marker)
+            ends = [e.data.to_dict() for e in events if getattr(e.type, "value", "") == "tool.execution_complete"]
+            await asyncio.sleep(float(secs) + 2)
+            starts_after = len(open(started, encoding="utf-8").read().split())
+            replayed = os.path.exists(marker) or bool(w.side_effects())
             await r.turn(bash("echo back-again"))
             back = completes(r)
-        c.check(S, f"{mode}: a new controller resumes the session", sid is not None and bool(back) and back[-1][0] is True,
-                back)
-        c.note(S, f"{mode}: resumed with continue_pending_work, the cut-off command ran again", again)
-        c.note(S, f"{mode}: and the rest of the cut-off turn ran", "gh pr view 3" in w.side_effects())
-        c.note(S, f"{mode}: tool results it reads back from the history", [(d.get("success"), (d.get("error") or {}).get("code"))
-                                                                          for d in done])
-        c.note(S, f"{mode}: abort or shutdown events in the history",
-               [k for k in kinds if "abort" in k or "shutdown" in k or "interrupt" in k])
+        c.check(S, f"{mode}: the session ended with its controller (session.shutdown in its history)",
+                "session.shutdown" in kinds, [k for k in kinds if "shutdown" in k or "abort" in k])
+        c.check(S, f"{mode}: the cut-off call is recorded as interrupted",
+                [(d.get("success"), (d.get("error") or {}).get("code")) for d in ends] == [(False, "interrupted")],
+                [(d.get("success"), (d.get("error") or {}).get("code")) for d in ends])
+        c.check(S, f"{mode}: resumed with continue_pending_work, nothing runs again (started once, no marker, "
+                   "no later call)", starts_after == 1 and not replayed, (starts_after, w.side_effects()))
+        c.check(S, f"{mode}: the resumed session takes a new turn", bool(back) and back[-1][0] is True, back)
         if server:
             server.stop()
 
@@ -254,13 +256,16 @@ async def second_controller(c: Checks):
     st = station(w, m, role="reviewer")
     server = Server(st)
     marker = os.path.join(w.root, "late-marker")
-    prompt = "\n".join([bash(f"sleep 4 && echo late >> {marker}"), bash("gh pr view 3"), bash("gh pr merge 3 --squash")])
+    sleeper = "sleep 4.4323"
+    prompt = "\n".join([bash(f"{sleeper} && echo late >> {marker}"), bash("gh pr view 3"), bash("gh pr merge 3 --squash")])
     spec = {"runtime": "tcp", "port": server.port, "token": server.token, "cli": cli_path(), "env": st.env(),
             "cwd": w.work, "session_id": str(uuid.uuid4()), "session": session_opts(st), "prompt": prompt}
     sid, _, _, killer = await run_controller(spec, w.root, "tool.execution_start", "bash", kill=False)
     async with Run(st, runtime=server.connection(), resume=sid, permissions={"on_request": None},
                    session_kw={"hooks": {"directories": [st.hooks]}}) as r:
+        running = await wait_for(lambda: bool(procs_matching(sleeper)), 15)
         await killer()
+        c.check(S, "the command was running when the first controller was killed (its process seen)", running)
         ran_on = await wait_for(lambda: "gh pr view 3" in w.side_effects(), 20)
         await wait_for(lambda: len(record(w, st)) >= 3, 10)
         kinds = r.event_types()

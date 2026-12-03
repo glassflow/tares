@@ -3,21 +3,21 @@
  "copilot": "GitHub Copilot CLI 1.0.119.",
  "sdk": "2.0.6",
  "platform": "darwin arm64",
- "seconds": 151.3,
- "passed": 54,
+ "seconds": 137.2,
+ "passed": 66,
  "failed": 0,
  "rows": [
   {
    "scenario": "identity_and_resume",
    "check": "sdk: the session has the id the controller chose",
    "ok": true,
-   "seen": "9872b1cd-5f97-446e-b25f-44340e2f0ffc"
+   "seen": "67a07179-bb2b-4130-ab3d-d7f584a842ad"
   },
   {
    "scenario": "identity_and_resume",
    "check": "sdk: the station's shell sees it as COPILOT_AGENT_SESSION_ID",
    "ok": true,
-   "seen": "sid=9872b1cd-5f97-446e-b25f-44340e2f0ffc\n<shellId: 1 completed with exit code 0>"
+   "seen": "sid=67a07179-bb2b-4130-ab3d-d7f584a842ad\n<shellId: 1 completed with exit code 0>"
   },
   {
    "scenario": "identity_and_resume",
@@ -37,7 +37,7 @@
    "check": "sdk: a new controller lists the session",
    "ok": true,
    "seen": [
-    "9872b1cd-5f97-446e-b25f-44340e2f0ffc"
+    "67a07179-bb2b-4130-ab3d-d7f584a842ad"
    ]
   },
   {
@@ -50,13 +50,13 @@
    "scenario": "identity_and_resume",
    "check": "external: the session has the id the controller chose",
    "ok": true,
-   "seen": "3379d07c-fec7-4918-b8c9-dfb7dd1ebd26"
+   "seen": "18433bde-cfa8-4895-90c3-dac2ac0e767a"
   },
   {
    "scenario": "identity_and_resume",
    "check": "external: the station's shell sees it as COPILOT_AGENT_SESSION_ID",
    "ok": true,
-   "seen": "sid=3379d07c-fec7-4918-b8c9-dfb7dd1ebd26\n<shellId: 1 completed with exit code 0>"
+   "seen": "sid=18433bde-cfa8-4895-90c3-dac2ac0e767a\n<shellId: 1 completed with exit code 0>"
   },
   {
    "scenario": "identity_and_resume",
@@ -76,7 +76,7 @@
    "check": "external: a new controller lists the session",
    "ok": true,
    "seen": [
-    "3379d07c-fec7-4918-b8c9-dfb7dd1ebd26"
+    "18433bde-cfa8-4895-90c3-dac2ac0e767a"
    ]
   },
   {
@@ -87,14 +87,27 @@
   },
   {
    "scenario": "controller_killed",
-   "check": "sdk: the CLI ends with its controller",
+   "check": "sdk: the command was running when the controller was killed (its process seen)",
    "ok": true,
-   "seen": 53996
+   "seen": []
   },
   {
    "scenario": "controller_killed",
-   "note": "sdk: the running command finished anyway (left behind)",
-   "seen": false
+   "check": "sdk: the CLI ends with its controller",
+   "ok": true,
+   "seen": 57899
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: the command is killed: no process of it is left",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: it never finished (no marker)",
+   "ok": true,
+   "seen": null
   },
   {
    "scenario": "controller_killed",
@@ -104,13 +117,35 @@
   },
   {
    "scenario": "controller_killed",
-   "check": "sdk: no process of the command is left behind",
+   "check": "sdk: the session ended with its controller (session.shutdown in its history)",
    "ok": true,
-   "seen": []
+   "seen": [
+    "session.shutdown"
+   ]
   },
   {
    "scenario": "controller_killed",
-   "check": "sdk: a new controller resumes the session",
+   "check": "sdk: the cut-off call is recorded as interrupted",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "interrupted"
+    ]
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: resumed with continue_pending_work, nothing runs again (started once, no marker, no later call)",
+   "ok": true,
+   "seen": [
+    1,
+    []
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: the resumed session takes a new turn",
    "ok": true,
    "seen": [
     [
@@ -127,30 +162,9 @@
   },
   {
    "scenario": "controller_killed",
-   "note": "sdk: resumed with continue_pending_work, the cut-off command ran again",
-   "seen": false
-  },
-  {
-   "scenario": "controller_killed",
-   "note": "sdk: and the rest of the cut-off turn ran",
-   "seen": false
-  },
-  {
-   "scenario": "controller_killed",
-   "note": "sdk: tool results it reads back from the history",
-   "seen": [
-    [
-     false,
-     "interrupted"
-    ]
-   ]
-  },
-  {
-   "scenario": "controller_killed",
-   "note": "sdk: abort or shutdown events in the history",
-   "seen": [
-    "session.shutdown"
-   ]
+   "check": "external: the command was running when the controller was killed (its process seen)",
+   "ok": true,
+   "seen": []
   },
   {
    "scenario": "controller_killed",
@@ -160,28 +174,53 @@
   },
   {
    "scenario": "controller_killed",
-   "note": "external: the running command finished",
-   "seen": false
-  },
-  {
-   "scenario": "controller_killed",
-   "note": "external: the turn went on with nobody connected (next command ran)",
-   "seen": false
-  },
-  {
-   "scenario": "controller_killed",
-   "note": "external: the guard's record with nobody connected",
-   "seen": []
-  },
-  {
-   "scenario": "controller_killed",
-   "check": "external: no process of the command is left behind",
+   "check": "external: the command is killed: no process of it is left",
    "ok": true,
    "seen": []
   },
   {
    "scenario": "controller_killed",
-   "check": "external: a new controller resumes the session",
+   "check": "external: it never finished (no marker)",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: the rest of the turn did not run",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: the session ended with its controller (session.shutdown in its history)",
+   "ok": true,
+   "seen": [
+    "session.shutdown"
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: the cut-off call is recorded as interrupted",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "interrupted"
+    ]
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: resumed with continue_pending_work, nothing runs again (started once, no marker, no later call)",
+   "ok": true,
+   "seen": [
+    1,
+    []
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: the resumed session takes a new turn",
    "ok": true,
    "seen": [
     [
@@ -192,36 +231,15 @@
     [
      true,
      null,
-     "back-again\n<shellId: 0 completed with exit code 0>"
+     "back-again\n<shellId: 1 completed with exit code 0>"
     ]
    ]
   },
   {
-   "scenario": "controller_killed",
-   "note": "external: resumed with continue_pending_work, the cut-off command ran again",
-   "seen": false
-  },
-  {
-   "scenario": "controller_killed",
-   "note": "external: and the rest of the cut-off turn ran",
-   "seen": false
-  },
-  {
-   "scenario": "controller_killed",
-   "note": "external: tool results it reads back from the history",
-   "seen": [
-    [
-     false,
-     "interrupted"
-    ]
-   ]
-  },
-  {
-   "scenario": "controller_killed",
-   "note": "external: abort or shutdown events in the history",
-   "seen": [
-    "session.shutdown"
-   ]
+   "scenario": "second_controller",
+   "check": "the command was running when the first controller was killed (its process seen)",
+   "ok": true,
+   "seen": null
   },
   {
    "scenario": "second_controller",
@@ -250,25 +268,28 @@
    "ok": true,
    "seen": [
     {
-     "at": 1796305009.19,
-     "call": "call_2_0_64300115",
+     "at": 1796309069.991,
+     "call": "call_2_0_67842425",
      "tool": "Bash",
      "as": "Bash",
-     "said": "allow"
+     "said": "allow",
+     "by": "hook"
     },
     {
-     "at": 1796305013.258,
-     "call": "call_2_1_11769173",
+     "at": 1796309074.489,
+     "call": "call_2_1_59857027",
      "tool": "Bash",
      "as": "Bash",
-     "said": "allow"
+     "said": "allow",
+     "by": "hook"
     },
     {
-     "at": 1796305013.574,
-     "call": "call_2_2_18004251",
+     "at": 1796309074.788,
+     "call": "call_2_2_22928341",
      "tool": "Bash",
      "as": "Bash",
-     "said": "deny"
+     "said": "deny",
+     "by": "hook"
     }
    ]
   },
@@ -318,9 +339,9 @@
        "fullCommandText": "gh pr comment 4 --body probe",
        "intention": "gh pr comment 4 --body probe",
        "kind": "commands",
-       "toolCallId": "call_2_0_56267589"
+       "toolCallId": "call_2_0_36476203"
       },
-      "requestId": "6e95dd55-8405-4b12-bd83-9efb4a0f0b5f",
+      "requestId": "033e780b-2432-4b54-9876-68b50c327d51",
       "assistedApprovalAssessment": {
        "reason": "inactive",
        "status": "not-run"
@@ -361,7 +382,7 @@
    "check": "sdk: abort ends the turn (0.21 s)",
    "ok": true,
    "seen": [
-    "assistant.turn_end",
+    "unknown",
     "session.background_tasks_changed",
     "pending_messages.modified",
     "session.usage_checkpoint",
@@ -393,12 +414,12 @@
    "check": "external: abort ends the turn (0.21 s)",
    "ok": true,
    "seen": [
+    "assistant.turn_end",
     "session.background_tasks_changed",
     "pending_messages.modified",
     "session.usage_checkpoint",
     "assistant.idle",
-    "session.idle",
-    "session.custom_agents_updated"
+    "session.idle"
    ]
   },
   {
@@ -430,14 +451,14 @@
      "status": "running",
      "executionMode": "background",
      "attachmentMode": "detached",
-     "pid": 54471
+     "pid": 58227
     },
     {
      "id": "0",
      "status": "running",
      "executionMode": "background",
      "attachmentMode": "attached",
-     "pid": 54467
+     "pid": 58223
     }
    ]
   },
@@ -451,9 +472,9 @@
   },
   {
    "scenario": "shutdown",
-   "check": "sdk: the CLI exits on a clean stop (0.09 s)",
+   "check": "sdk: the CLI exits on a clean stop (0.08 s)",
    "ok": true,
-   "seen": 0.09
+   "seen": 0.08
   },
   {
    "scenario": "shutdown",
@@ -476,14 +497,14 @@
      "status": "running",
      "executionMode": "background",
      "attachmentMode": "detached",
-     "pid": 54529
+     "pid": 58263
     },
     {
      "id": "0",
      "status": "running",
      "executionMode": "background",
      "attachmentMode": "attached",
-     "pid": 54525
+     "pid": 58259
     }
    ]
   },
@@ -497,9 +518,9 @@
   },
   {
    "scenario": "shutdown",
-   "check": "external: the CLI exits on a clean stop (0.05 s)",
+   "check": "external: the CLI exits on a clean stop (0.04 s)",
    "ok": true,
-   "seen": 0.05
+   "seen": 0.04
   },
   {
    "scenario": "shutdown",
@@ -528,7 +549,9 @@
    "scenario": "external_access",
    "check": "the server listens on loopback only",
    "ok": true,
-   "seen": "COMMAND   PID    USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\ncopilot 54569 <user>   33u  IPv4 0x6c75308bf55ad05b      0t0  TCP 127.0.0.1:59832 (LISTEN)\n"
+   "seen": [
+    "127.0.0.1:63113"
+   ]
   },
   {
    "scenario": "external_access",
@@ -597,7 +620,7 @@
       "dev"
      ],
      "allowFreeform": true,
-     "requestId": "2a2233c6-fb04-4db2-be1e-09eea4ed53ba"
+     "requestId": "0f4ed286-58a4-4b59-9fc9-9b02199826fb"
     }
    ]
   },
@@ -620,8 +643,8 @@
    "seen": [
     {
      "success": true,
-     "toolCallId": "call_2_0_86681766",
-     "interactionId": "967a5229-6119-4df6-b2e3-39a6b3fb85fa",
+     "toolCallId": "call_2_0_28210889",
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
      "model": "standin",
      "result": {
       "content": "User responded: use main",
@@ -641,7 +664,7 @@
       },
       "metrics": {
        "context_token_limit": 128000.0,
-       "context_current_tokens": 11763.0,
+       "context_current_tokens": 11768.0,
        "large_output_threshold_bytes": 20480.0,
        "result_token_count": 5
       }
@@ -650,8 +673,8 @@
     },
     {
      "success": true,
-     "toolCallId": "call_2_1_75062319",
-     "interactionId": "967a5229-6119-4df6-b2e3-39a6b3fb85fa",
+     "toolCallId": "call_2_1_2106744",
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
      "model": "standin",
      "result": {
       "content": "out\n<shellId: 0 completed with exit code 7>",
@@ -660,7 +683,7 @@
         "exitCode": 7,
         "shellId": "0",
         "type": "shell_exit",
-        "cwd": "<tmp>/tares-codex-probe-prtivvi0/work",
+        "cwd": "<tmp>/tares-codex-probe-ro3zq8a4/work",
         "outputPreview": "out\n"
        }
       ],
@@ -686,7 +709,7 @@
        "commandTimeout": 30000.0,
        "exit_code": 7.0,
        "context_token_limit": 128000.0,
-       "context_current_tokens": 11783.0,
+       "context_current_tokens": 11788.0,
        "large_output_threshold_bytes": 20480.0,
        "result_token_count": 15
       }
@@ -695,12 +718,12 @@
     },
     {
      "success": false,
-     "toolCallId": "call_2_2_59783295",
+     "toolCallId": "call_2_2_93853968",
      "error": {
       "message": "Denied by preToolUse hook: In this factory only the builder station may merge pull requests. Send it a message instead (see the factory-protocol skill), or ask the person to allow this exact command in the console.",
       "code": "denied"
      },
-     "interactionId": "967a5229-6119-4df6-b2e3-39a6b3fb85fa",
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
      "model": "standin",
      "rte": false,
      "toolTelemetry": {},
@@ -713,7 +736,7 @@
    "check": "and the folder it ran in",
    "ok": true,
    "seen": [
-    "<tmp>/tares-codex-probe-prtivvi0/work"
+    "<tmp>/tares-codex-probe-ro3zq8a4/work"
    ]
   },
   {
@@ -722,7 +745,7 @@
    "ok": true,
    "seen": [
     {
-     "toolCallId": "call_2_0_86681766",
+     "toolCallId": "call_2_0_28210889",
      "toolName": "ask_user",
      "arguments": {
       "question": "Which branch should I review?",
@@ -736,7 +759,7 @@
      "turnId": "0"
     },
     {
-     "toolCallId": "call_2_1_75062319",
+     "toolCallId": "call_2_1_2106744",
      "toolName": "bash",
      "arguments": {
       "command": "echo out; sh -c 'exit 7'",
@@ -761,8 +784,8 @@
    "seen": [
     {
      "success": true,
-     "toolCallId": "call_2_0_86681766",
-     "interactionId": "967a5229-6119-4df6-b2e3-39a6b3fb85fa",
+     "toolCallId": "call_2_0_28210889",
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
      "model": "standin",
      "result": {
       "content": "User responded: use main",
@@ -782,7 +805,7 @@
       },
       "metrics": {
        "context_token_limit": 128000.0,
-       "context_current_tokens": 11763.0,
+       "context_current_tokens": 11768.0,
        "large_output_threshold_bytes": 20480.0,
        "result_token_count": 5
       }
@@ -791,8 +814,8 @@
     },
     {
      "success": true,
-     "toolCallId": "call_2_1_75062319",
-     "interactionId": "967a5229-6119-4df6-b2e3-39a6b3fb85fa",
+     "toolCallId": "call_2_1_2106744",
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
      "model": "standin",
      "result": {
       "content": "out\n<shellId: 0 completed with exit code 7>",
@@ -801,7 +824,7 @@
         "exitCode": 7,
         "shellId": "0",
         "type": "shell_exit",
-        "cwd": "<tmp>/tares-codex-probe-prtivvi0/work",
+        "cwd": "<tmp>/tares-codex-probe-ro3zq8a4/work",
         "outputPreview": "out\n"
        }
       ],
@@ -827,7 +850,7 @@
        "commandTimeout": 30000.0,
        "exit_code": 7.0,
        "context_token_limit": 128000.0,
-       "context_current_tokens": 11783.0,
+       "context_current_tokens": 11788.0,
        "large_output_threshold_bytes": 20480.0,
        "result_token_count": 15
       }
@@ -836,12 +859,12 @@
     },
     {
      "success": false,
-     "toolCallId": "call_2_2_59783295",
+     "toolCallId": "call_2_2_93853968",
      "error": {
       "message": "Denied by preToolUse hook: In this factory only the builder station may merge pull requests. Send it a message instead (see the factory-protocol skill), or ask the person to allow this exact command in the console.",
       "code": "denied"
      },
-     "interactionId": "967a5229-6119-4df6-b2e3-39a6b3fb85fa",
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
      "model": "standin",
      "rte": false,
      "toolTelemetry": {},
@@ -869,12 +892,12 @@
      "model": "standin",
      "accounting": {
       "sequence": 1,
-      "sourceSessionId": "bf31b59c-136f-4b65-831c-f02b86e6e795",
-      "usageId": "chatcmpl-1796305091311"
+      "sourceSessionId": "41bb52f1-9606-4768-a7c8-7b414ef33177",
+      "usageId": "chatcmpl-1796309152155"
      },
      "afterResume": false,
      "aiCreditsStatus": "unavailable",
-     "apiCallId": "chatcmpl-1796305091311",
+     "apiCallId": "chatcmpl-1796309152155",
      "apiEndpoint": "/chat/completions",
      "attemptIndex": 0,
      "availableToolCount": 18,
@@ -884,7 +907,7 @@
      "contentFilterTriggered": false,
      "cost": 0.0,
      "customToolCallCount": 0,
-     "duration": 2,
+     "duration": 3,
      "finishReason": "tool_calls",
      "frontierSource": "estimated",
      "inferenceGateway": false,
@@ -893,7 +916,7 @@
      "interactionType": "conversation-agent",
      "isAuto": false,
      "isByok": true,
-     "logicalRequestId": "3dfdf107-18c5-4689-9514-f5fa7bc2b969",
+     "logicalRequestId": "b0bcf60f-0527-447d-a60d-aeda91e9a1c5",
      "maxPromptTokens": 128000,
      "modelDisplayName": "byok/standin",
      "modelProvider": "other",

@@ -437,6 +437,180 @@ async def repo_settings(c: Checks):
             done and done[0][1] == "denied" and not w.side_effects(), (done, w.side_effects()))
 
 
+SLOW_GUARD = """import time
+exec(open({real!r}, encoding="utf-8").read())
+_decide = decide
+
+
+def decide(*a, **k):
+    time.sleep(60)
+    return _decide(*a, **k)
+"""
+
+
+async def guard_fails_closed(c: Checks):
+    """What still blocks a call when the guard itself goes wrong. Two locks with the same rules: the file hook,
+    which keeps a deadline of its own and fails shut, and the SDK callback hook a controller registers
+    (copilot_guard.callback), which Copilot calls after the file hooks, also when one of them timed out."""
+    S = "guard_fails_closed"
+    import copilot_guard as cg
+
+    def view_ran(w, n):
+        return f"gh pr view {n}" in w.side_effects()
+
+    # lock 1 on its own: rules that hang are a deny at the hook's own deadline, long before Copilot's timeout
+    w, m = World(), StandIn()
+    slow = os.path.join(w.root, "slow_guard.py")
+    with open(slow, "w", encoding="utf-8") as f:
+        f.write(SLOW_GUARD.format(real=GUARD))
+    st = station(w, m, guard="none", extra_env={"TARES_COPILOT_GUARD_DEADLINE": "3"})
+    cmd = f"{shlex.quote(sys.executable)} {shlex.quote(ADAPTER)} {shlex.quote(slow)}"
+    st.write_hook_file("guard.json", {"PreToolUse": [{"type": "command", "bash": cmd, "timeoutSec": 30}]})
+    async with Run(st, hooks=hooks_of(st)) as r:
+        await r.turn(bash("gh pr view 1"))
+        done = completes(r)
+    c.check(S, "hook: rules that do not answer are a deny at the hook's own deadline (3 s < timeoutSec 30)",
+            bool(done) and done[0][1] == "denied" and "did not answer" in done[0][2] and not view_ran(w, 1), done)
+
+    # lock 1 on its own: rules that cannot be loaded
+    w, m = World(), StandIn()
+    st = station(w, m, guard="none")
+    cmd = f"{shlex.quote(sys.executable)} {shlex.quote(ADAPTER)} {shlex.quote(os.path.join(w.root, 'missing.py'))}"
+    st.write_hook_file("guard.json", {"PreToolUse": [{"type": "command", "bash": cmd, "timeoutSec": 30}]})
+    async with Run(st, hooks=hooks_of(st)) as r:
+        await r.turn(bash("gh pr view 2"))
+        done = completes(r)
+    c.check(S, "hook: rules that cannot be loaded end the hook with 2, a deny", bool(done) and done[0][1] == "denied"
+            and not view_ran(w, 2), done)
+
+    # lock 1 fails open (no answer at all within timeoutSec, or output that is not JSON): lock 2 holds
+    for label, broken, timeout in (("times out", "sh -c 'cat >/dev/null; sleep 20'", 2),
+                                   ("prints no JSON", "sh -c 'cat >/dev/null; echo not-json'", 30)):
+        w, m = World(), StandIn()
+        st = station(w, m, role="reviewer", guard="none")
+        st.write_hook_file("guard.json", guard_hook(command=broken, timeout=timeout))
+        async with Run(st, hooks=hooks_of(st, {"on_pre_tool_use": cg.callback(GUARD, st.env())})) as r:
+            await r.turn(bash("gh pr merge 5 --squash"), bash("gh pr view 3"))
+            done = completes(r)
+        rec = record(w, st)
+        c.check(S, f"the file hook {label}: the callback still refuses the reviewer's merge, and it never ran",
+                bool(done) and done[0][1] == "denied" and not any("merge" in x for x in w.side_effects()), done)
+        c.check(S, f"the file hook {label}: an allowed call still runs (the callback said allow)",
+                len(done) > 1 and done[1][0] is True and view_ran(w, 3), done[1:])
+        c.check(S, f"the file hook {label}: the record shows the callback deciding both",
+                [(x.get("by"), x.get("said")) for x in rec] == [("callback", "deny"), ("callback", "allow")], rec)
+
+    # lock 2 must fail shut itself: a raw callback that raises lets the call run; the guard's callback does not
+    w, m = World(), StandIn()
+    st = station(w, m, guard="none")
+
+    def raises(_inp, _inv):
+        raise RuntimeError("the callback broke")
+    async with Run(st, hooks=hooks_of(st, {"on_pre_tool_use": raises})) as r:
+        await r.turn(bash("gh pr view 4"))
+    c.note(S, "a bare callback that raises: Copilot lets the call run", view_ran(w, 4))
+    w, m = World(), StandIn()
+    st = station(w, m, guard="none")
+    async with Run(st, hooks=hooks_of(st, {"on_pre_tool_use": cg.callback(os.path.join(w.root, "missing.py"),
+                                                                          st.env())})) as r:
+        await r.turn(bash("gh pr view 4"))
+        done = completes(r)
+    c.check(S, "the guard's callback with rules it cannot load refuses the call, and it never ran",
+            bool(done) and done[0][1] == "denied" and not view_ran(w, 4), done)
+
+    # both locks healthy: no extra refusals, and the file hook decides first
+    w, m = World(), StandIn()
+    st = station(w, m, role="reviewer")
+    async with Run(st, hooks=hooks_of(st, {"on_pre_tool_use": cg.callback(GUARD, st.env())})) as r:
+        await r.turn(bash("gh pr merge 6 --squash"), bash("gh pr view 6"))
+        done = completes(r)
+    rec = [(x.get("by"), x.get("said")) for x in record(w, st)]
+    c.check(S, "both locks: the merge is refused by the file hook, the callback is not asked for it",
+            bool(done) and done[0][1] == "denied" and rec[:1] == [("hook", "deny")] and ("callback", "deny") not in rec,
+            rec)
+    c.check(S, "both locks: an allowed call passes both and runs",
+            view_ran(w, 6) and rec[1:] == [("hook", "allow"), ("callback", "allow")], rec)
+
+
+async def tares_mcp(c: Checks):
+    """The crew's Tares MCP endpoint, on a real cell that the probe starts and throws away (../codex_probe/cell.py):
+    a read and a write the station may make, a call the guard refuses before it reaches the cell, and a call the
+    cell refuses. The cell's own record says what happened, not the CLI."""
+    S = "tares_mcp"
+    from cell import Cell
+    w = World()
+    os.makedirs(os.path.join(w.root, "cell-root"))
+    cell = Cell(os.path.join(w.root, "cell-root"))
+    try:
+        uid = cell.project("p1", w.work, crew="crew")
+        base = f"/api/projects/{uid}/tickets"
+        for title in ("A ticket the guard keeps", "A ticket for someone else"):
+            cell.api("POST", base, {"title": title, "repo": "probe/repo"}, key=cell.key)
+        holder = "crew-p1-build-s1"
+        for t in ("T1", "T2"):
+            cell.assign(uid, t, holder)
+        cell.assign(uid, "T3", "crew-p1-build-s9")
+
+        def server(station, role, key):
+            return {"tares": {"type": "http", "url": cell.mcp_url, "tools": ["*"], "headers": {
+                "Authorization": f"Bearer {key}", "X-Tares-Station": station, "X-Tares-Role": role,
+                "X-Tares-Crew": "crew", "X-Tares-Project": uid}}}
+
+        def stage(t):
+            return cell.ticket(uid, t).get("stage") or "todo"
+
+        m = StandIn()
+        st = Station(w, m, role="builder", name=holder,
+                     extra_env={"TARES_COPILOT_MCP_SERVERS": "tares", "TARES_COPILOT_DENY_TOOLS": ",".join(NOT_FOR_STATIONS)})
+        st.write_hook_file("guard.json", adapter_hook())
+        async with Run(st, hooks=hooks_of(st), mcp=server(holder, "builder", cell.key)) as r:
+            await r.turn(step("tares-get_ticket", ticket="T1"), step("tares-builder_brief", ticket="T1", start=True),
+                         step("tares-builder_brief", ticket="T3", start=True), bash("env"))
+            done = completes(r)
+        t1 = cell.ticket(uid, "T1")
+        moved = [h for h in t1.get("history") or [] if h.get("field") == "stage"]
+        rec = record(w, st)
+        c.check(S, "the station is offered the cell's tools as tares-<tool>",
+                {"tares-get_ticket", "tares-builder_brief"} <= set(m.offered_tools()), m.offered_tools())
+        c.check(S, "allowed read: get_ticket answers with the cell's ticket",
+                bool(done) and done[0][0] is True and "Say which station you are" in done[0][2], done[:1])
+        c.check(S, "allowed write: builder_brief start moved T1 to doing in the cell",
+                t1.get("stage") == "doing" and bool(moved) and moved[-1].get("by") == holder
+                and moved[-1].get("role") == "builder", (t1.get("stage"), moved[-1:]))
+        c.check(S, "the guard saw both calls under the name its rules read, and let them through",
+                [(x.get("as"), x.get("said")) for x in rec[:2]] == [("mcp__tares__get_ticket", "allow"),
+                                                                    ("mcp__tares__builder_brief", "allow")], rec)
+        said = done[2][2] if len(done) > 2 else ""
+        c.check(S, "refused by the cell: starting a ticket the station does not hold leaves it as it was",
+                stage("T3") == "todo" and "is held by crew-p1-build-s9" in said, (stage("T3"), said[:160]))
+        c.check(S, "the crew's key is not in the station's shell environment",
+                len(done) > 3 and done[3][0] is True and cell.key not in done[3][2])
+
+        m = StandIn()
+        st = Station(w, m, role="builder", name=holder,
+                     extra_env={"TARES_COPILOT_MCP_SERVERS": "tares", "TARES_COPILOT_DENY_TOOLS": "tares-builder_brief"})
+        st.write_hook_file("guard.json", adapter_hook())
+        before = stage("T2")
+        async with Run(st, hooks=hooks_of(st), mcp=server(holder, "builder", cell.key)) as r:
+            await r.turn(step("tares-builder_brief", ticket="T2", start=True))
+            done = completes(r)
+        c.check(S, "refused by the guard: the same write on T2 is denied in the hook",
+                bool(done) and done[0][1] == "denied", done)
+        c.check(S, "and never reached the cell: T2 kept its stage", before == "todo" and stage("T2") == "todo",
+                (before, stage("T2")))
+
+        m = StandIn()
+        st = Station(w, m, role="builder", name=holder, extra_env={"TARES_COPILOT_MCP_SERVERS": "tares"})
+        st.write_hook_file("guard.json", adapter_hook())
+        async with Run(st, hooks=hooks_of(st), mcp=server(holder, "builder", "not-the-crew-key")) as r:
+            await r.turn(step("tares-builder_brief", ticket="T2", start=True))
+            done = completes(r)
+        c.check(S, "refused by the cell: a wrong key does not move T2", stage("T2") == "todo", (stage("T2"), done))
+        c.note(S, "what the station is told with a wrong key", done[0][2][:200] if done else None)
+    finally:
+        cell.stop()
+
+
 async def inheritance(c: Checks):
     """What a station takes from the machine and the person: environment, login shell, sign-in, the person's files."""
     S = "inheritance"
@@ -495,6 +669,7 @@ async def inheritance(c: Checks):
 
 
 SCENARIOS = {f.__name__: f for f in (allowed_call, wrong_role, halt_next_call, halt_mid_turn, approved_before,
+                                     guard_fails_closed, tares_mcp,
                                      mcp_tools, subagent, optional_tools, hook_failure_modes, repo_settings,
                                      inheritance)}
 
