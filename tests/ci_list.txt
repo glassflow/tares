@@ -160,9 +160,11 @@ test_factory_work_reads
 test_github_app
 test_github_credentials
 test_github_crew_hosts
+test_github_graphql_schema
 test_github_hosts
 test_github_links
 test_github_tickets
+test_github_tickets_hosts
 test_github_token_endpoint
 test_github_webhooks
 test_grants_single

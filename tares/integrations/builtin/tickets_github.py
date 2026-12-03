@@ -615,8 +615,8 @@ class TicketsGithub(tickets.TicketBackend):
             token = await get_token(self.store, name, repo)
             api = await asyncio.to_thread(resolve_api_url, self.store, name)
             return _Ctx(api or github_hosts.api_url(), token, repo, label)
-        for cred_name, token in await gt._candidates(self.store, link, repo):
-            return _Ctx(github_hosts.api_url(), token, repo, label)
+        for cred_name, token, api in await gt._candidates(self.store, link, repo):
+            return _Ctx(api, token, repo, label)
         raise gt.GitHubTicketsError(f"no stored GitHub credential can be used for {repo}; "
                                     "add one in the GitHub credentials")
 
