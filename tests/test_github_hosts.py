@@ -85,6 +85,8 @@ async def main():
     ck("a credential on the configured host is not github.com", not github_app.on_github_com({})
        and github_app.on_github_com({"api_url": "https://api.github.com"}))
 
+    ck("a credential's api_url is trimmed", github_app._api({"api_url": " https://x.test/api/v3/ "}) == "https://x.test/api/v3")
+    ck("a blank api_url falls back to the cell's host", github_app._api({"api_url": "  "}) == gh.api_url())
     # a github.com credential keeps its token on github.com while the cell's host is another one
     com = {"name": "c", "kind": "token", "token": "tok", "api_url": "https://api.github.com"}
     url, _ = await called(github_crew_token._follows, com, "o/r")

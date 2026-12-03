@@ -121,7 +121,7 @@ def register_routes(app, deps) -> None:
     syncer.attach(app)
     decisions = decisions_mod.Decisions(store, lambda: lore_client())   # shared projects' specs, plans and notes (TR-1211)
     decisions.attach(app)   # a repo connected or removed wakes it, so the docs follow at once (TR-1220)
-    repo_decisions = decisions_repo_mod.RepoDecisions(store, lambda: lore_client(), indexer.github_token)   # the files of the chosen decision folders (TR-1210)
+    repo_decisions = decisions_repo_mod.RepoDecisions(store, lambda: lore_client(), indexer.github_target)   # the files of the chosen decision folders (TR-1210)
     repo_decisions.attach(app)
     syncer.push_listeners.append(repo_decisions.on_push)   # a push to a chosen folder updates its documents (TR-1219)
     removals: dict[str, asyncio.Task] = {}   # repo -> its running removal (also keeps the task referenced)
