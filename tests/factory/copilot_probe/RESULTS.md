@@ -46,7 +46,8 @@ matter:
      Copilot calls it after the file hooks, also when one of them timed out. Shown: with the file hook timing out,
      and with it printing no JSON, the callback refused the reviewer's merge and it never ran, while an allowed call
      still ran. A bare callback that raises lets the call run, so the guard's callback catches every error of its own
-     and denies (shown: rules it cannot load, the call refused). A callback that does not answer holds the call.
+     and denies (shown: rules it cannot load, the call refused). A callback that does not answer held the call
+     until it did (seen once by hand, 40 s; not in the recorded run).
    What stays open is both at once: a file hook that cannot answer and no controller's callback. A session with no
    controller ends (section 2), so every controller that attaches must register the callback.
 6. **A station's own environment.** Its own HOME and COPILOT_HOME, `COPILOT_DISABLE_LOGIN_SHELL_ENV=1` (without it

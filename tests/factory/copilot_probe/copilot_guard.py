@@ -25,7 +25,7 @@ Two locks, the same rules (`check`):
   2. The SDK callback hook (`callback(...)`), registered by every controller on the session. Copilot calls it
      after the file hooks, also when one of them timed out (probe_guard.py, guard_fails_closed), and it survives a
      repository's `disableAllHooks`. A callback that raises lets the call run, so this one catches everything and
-     denies. A callback that does not answer holds the call: nothing runs until it does.
+     denies. A callback that does not answer held the call until it did (seen by hand, not in the probe).
 
 Every decision appends one line to `stations/<station>.copilot.guard` in the crew home: the call, the tool, what
 was said and which lock said it. Standard library only.
