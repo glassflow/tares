@@ -1,0 +1,2 @@
+Changed
+Report on a young cell: when the last finished week had no work, the weekly summary is one short line instead of a paragraph of zeros, and the template never says a figure is not known. A project whose every ticket is done but is still open reads on track with "Every ticket done. Close the project to mark it finished". The Project health rule folds under "How the state is worked out" (open when printed). The default range starts at the scope's first week instead of 8 weeks back, and the picker reads "Since the start".

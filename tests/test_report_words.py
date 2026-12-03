@@ -742,8 +742,10 @@ def paragraph_facts():
         ck(f"{label}: every number is one of the figures, and the check passes",
            not report_words.unbacked(text, facts) and not report_words.CHECKS["week"](text, facts),
            (text, report_words.unbacked(text, facts)))
-        ck(f"{label}: six sentences, no em dash, every digit inside a link to a figure",
-           len(re.split(r"(?<=\.) ", text)) == 6 and "\u2014" not in text and said(parts) == text
+        ck(f"{label}: one to six sentences, none saying a figure is not known, no em dash, every digit "
+           "inside a link to a figure",
+           1 <= len(re.split(r"(?<=\.) ", text)) <= 6 and "not known" not in text
+           and "no biggest change" not in text and "\u2014" not in text and said(parts) == text
            and not loose_digits(parts)
            and {p["figure"] for p in parts if "figure" in p} <= PAGE_FIGURES, (text, parts))
         ck(f"{label}: each link stands for the value written",

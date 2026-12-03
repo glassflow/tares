@@ -73,6 +73,8 @@ sys.path.insert(0, os.path.join(os.getcwd(), "tests"))
 from session_helpers import seed_station, seed_usage  # noqa: E402
 from tares import budget, factory, merge_ledger, report  # noqa: E402
 from tares.store import Store  # noqa: E402
+from tares.session_store.tables import projects as projects_table  # noqa: E402
+from sqlalchemy import update  # noqa: E402
 
 store = Store(home)
 today = datetime.now(timezone.utc).date()
@@ -85,6 +87,10 @@ def project(name, lead):
     uid = "uc_report_" + name[-1]
     store.create_project(uid, name, goal="g", lead_person_id=ids[lead])
     store.set_project_kind(uid, "software_factory")
+    # made a year ago, as on a cell that has run for a while: a young one cuts the default range
+    with store.sessions_db.begin() as conn:
+        conn.execute(update(projects_table).where(projects_table.c.id == uid)
+                     .values(created_at=datetime.now(timezone.utc) - timedelta(days=365)))
     ids[name] = uid
     return uid
 

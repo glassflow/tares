@@ -640,6 +640,36 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
       }
     }
 
+    // ---- a young cell: last week had no work and the default range starts at the first week
+    {
+      const { ctx, page } = await fresh(1440);
+      await page.route(/\/api\/factory\/report\?/, async (r) => {
+        const res = await r.fetch();
+        const body = await res.json();
+        body.sections.paragraph = { week: plus(ids.monday, -7), writing: false, source: "quiet", written_at: null,
+                                    can_rewrite: false, stale: false, segments: [] };
+        if (!new URL(r.request().url()).searchParams.get("from")) body.range.began = body.range.from;
+        await r.fulfill({ response: res, json: body });
+      });
+      await open(page, "/report");
+      await page.getByTestId("report-paragraph").waitFor();
+      ck("quiet: one line instead of a paragraph of zeros, nothing to write again",
+         (await text(page, "report-paragraph-text")) === "Tares writes a summary here once a finished week has work in it."
+         && (await count(page, "report-paragraph-state")) === 0 && (await count(page, "report-paragraph-why")) === 0
+         && (await count(page, "report-paragraph-again")) === 0, await text(page, "report-paragraph-text"));
+      ck("young: the summary says the range starts at the scope's first week",
+         (await text(page, "report-summary")).includes("The range starts at the first week this scope has a project in."),
+         await text(page, "report-summary"));
+      ck("young: the default range reads Since the start", (await text(page, "report-range")) === "Since the start",
+         await text(page, "report-range"));
+      await pick(page, "report-range", "Last 4 weeks");
+      await page.getByTestId("report-summary").filter({ hasNotText: "first week this scope" }).waitFor({ timeout: 8000 }).catch(() => {});
+      ck("young: a range with a first date is not cut, and says nothing of it",
+         !(await text(page, "report-summary")).includes("first week this scope"), await text(page, "report-summary"));
+      await checkWords(page, ck, "young @1440");
+      await ctx.close();
+    }
+
     // ---- Delivered: the four tiles and the two charts
     {
       const { ctx, page, asked } = await fresh(1440);
@@ -1917,6 +1947,22 @@ const plus = (day, days) => iso(Date.parse(`${day}T00:00:00Z`) + days * 86_400_0
          + "A team that moves tickets by hand may read stuck.", rule[4]);
       ck("health: the rule sits under the table", await page.evaluate(() => !!(document.querySelector('[data-testid="health-table"]')
          .compareDocumentPosition(document.querySelector('[data-testid="health-rule"]')) & Node.DOCUMENT_POSITION_FOLLOWING)));
+      ck("health: the rule is folded under one line on screen",
+         (await text(page, "health-rule-toggle")).endsWith("How the state is worked out")
+         && !(await page.getByTestId("health-rule").locator("p").first().isVisible()), await text(page, "health-rule-toggle"));
+      ck("health: the rule says a project with every ticket done asks to be closed",
+         rule[2].includes("every ticket is done") && rule[2].includes("closing it reads Finished"), rule[2]);
+      const opened = await page.evaluate(() => {
+        const rule = () => document.querySelector('[data-testid="health-rule"]').open;
+        window.dispatchEvent(new Event("beforeprint"));
+        const during = rule();
+        window.dispatchEvent(new Event("afterprint"));
+        return { during, after: rule() };
+      });
+      ck("health: printed, the rule is open; on screen again, folded", opened.during === true && opened.after === false,
+         JSON.stringify(opened));
+      await page.getByTestId("health-rule-toggle").click();
+      ck("health: a click opens it", await page.getByTestId("health-rule").locator("p").first().isVisible());
       ck("health: it is the first section", (await sections(page))[0] === "health:Project health", (await sections(page)).join("|"));
       ck("health: from the page's one read", asked.length === 1, `${asked.length} reads`);
       await checkWords(page, ck, "health @1440");

@@ -117,13 +117,14 @@ function PrintHead({ data, at }: { data: ReportData; at: number }) {
 
 /** What one read has to show, under the pickers; `top` comes first. */
 export function ReportView({ data, top }: { data: ReportData; top: React.ReactNode }) {
-  const { from, to, merged, running_week: running } = data.range;
+  const { from, to, merged, running_week: running, began } = data.range;
   const printedAt = usePrintedAt();
   const waiting = (data.sections.time as TimeData | undefined)?.waiting_percent;
   const summary = [
     merged > 0 && `${formatCount(merged)} ${merged === 1 ? "ticket" : "tickets"} merged.`,
     typeof waiting === "number" && `Waiting on a person: ${formatCount(waiting)}% of stage time.`,
     `${formatDayUTC(from)} to ${formatDayUTC(to)}, in weeks that start on Monday (UTC).`,
+    began && "The range starts at the first week this scope has a project in.",
     running && "This week is not over yet.",
   ].filter(Boolean).join(" ");
   return (
@@ -221,6 +222,10 @@ export default function FactoryReport() {
     patch({ range: value, from: shown?.from, to: shown && (shown.to < today ? shown.to : today) });
   };
 
+  // A young scope's default read starts at its first week, so its option says so rather than "8 weeks".
+  const ranges = RANGES.map((r) => r.value === DEFAULT_RANGE && range === DEFAULT_RANGE && last?.range.began
+    ? { ...r, label: "Since the start" } : r);
+
   const scopes = [
     { value: "mine", name: null },
     { value: "factory", name: null },
@@ -237,7 +242,7 @@ export default function FactoryReport() {
       </div>
       <div className="flex flex-wrap items-end gap-3" data-testid="report-pickers" data-print="hide">
         <div className="w-full sm:w-44">
-          <Select label="Range" options={RANGES} value={range} onValueChange={pickRange} data-testid="report-range" />
+          <Select label="Range" options={ranges} value={range} onValueChange={pickRange} data-testid="report-range" />
         </div>
         <div className="w-full min-w-0 sm:w-72">
           <Select label="Scope" options={scopes} value={scopes.some((s) => s.value === scope) ? scope : ""} placeholder="Pick a scope"

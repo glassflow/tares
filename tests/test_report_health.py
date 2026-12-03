@@ -70,6 +70,7 @@ DAY = timedelta(days=1)
 
 FINE = ("on_track", "Nothing stuck or slipping")
 NOT_STARTED = ("on_track", "Not started")
+COMPLETE = ("on_track", "Every ticket done. Close the project to mark it finished")
 PAST = ("slipping", "Next milestone is past its target")
 NO_MERGE = ("slipping", "No merge in the last 7 days")
 
@@ -198,6 +199,12 @@ def one_reason():
     says("a finished project is on track whatever else", ("on_track", "Finished"), at,
          resting="finished", **everything)
     says("so is one kept for later", ("on_track", "Kept for later"), at, resting="later", **everything)
+    says("every ticket done and not closed: on track, asking for the close", COMPLETE, at,
+         complete=True, merged=0, target=date(2026, 12, 2), before=(3, 3), week=(3, 0))
+    says("an old blocking question still holds a project whose tickets are done",
+         ("stuck", "Blocking question open 1 week"), at, complete=True, asked=at - 9 * DAY)
+    says("finished comes before done and not closed", ("on_track", "Finished"), at,
+         resting="finished", complete=True)
 
     rests = report_health.rests
     ck("a project marked done rests as finished", rests({"status": "done"}, None) == "finished")
@@ -405,6 +412,13 @@ async def records():
         s.set_handover("uc_handed", [{"path": "/w/juliet", "name": "acme/juliet"}], None, None, LONG_AGO)
         s.finish_handover("uc_handed", "Done", None, None, SOON)
 
+        # every ticket merged or canceled, nobody closed it; and one whose only ticket was canceled
+        project(s, "uc_complete", "Uniform", made=LONG_AGO)
+        staged(s, "uc_complete", ("doing", LONG_AGO), ("merged", LONG_AGO))
+        s.update_ticket(s.create_ticket("uc_complete", "tares", "t"), status="canceled")
+        project(s, "uc_dropped", "Victor", made=LONG_AGO)
+        s.update_ticket(s.create_ticket("uc_dropped", "tares", "t"), status="canceled")
+
         # not started: only tickets still to do and canceled ones; and none at all
         project(s, "uc_todo", "Kilo", made=LONG_AGO)
         s.create_ticket("uc_todo", "tares", "t")
@@ -494,6 +508,10 @@ async def records():
         ck("finished, by its status", line(rows, "uc_done") == ("on_track", "Finished"), rows.get("uc_done"))
         ck("kept for later", line(rows, "uc_later") == ("on_track", "Kept for later"), rows.get("uc_later"))
         ck("finished, by the crew", line(rows, "uc_handed") == ("on_track", "Finished"), rows.get("uc_handed"))
+        ck("every ticket done, not closed: on track, asking for the close",
+           line(rows, "uc_complete") == COMPLETE, rows.get("uc_complete"))
+        ck("only a canceled ticket is not done work: not started",
+           line(rows, "uc_dropped") == NOT_STARTED, rows.get("uc_dropped"))
         ck("tickets only to do or canceled: not started", line(rows, "uc_todo") == NOT_STARTED, rows.get("uc_todo"))
         ck("no ticket: not started, no milestone, nothing merged or spent",
            line(rows, "uc_empty") == NOT_STARTED

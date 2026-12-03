@@ -189,7 +189,7 @@ export interface ArchitectureData { repos: ArchitectureRepo[]; unplaced: Decisio
 
 /** Why the sentences are what they are: a model wrote them, or they are the cell's plain ones because no
  *  model key is set, the model's text held a number that is in no figure, or the model did not answer. */
-export type ParagraphSource = "model" | "template" | "template:no-key" | "template:rejected";
+export type ParagraphSource = "model" | "template" | "template:no-key" | "template:rejected" | "quiet";
 
 export type ParagraphFigure = "merged" | "start_to_merge" | "first_pass" | "rounds" | "cost" | "stuck_tickets" | "stuck_questions";
 
@@ -207,8 +207,9 @@ export interface ReportParagraph {
 
 export interface ReportData {
   /** The weeks the read covers: `from` is a Monday, `to` a Sunday, `weeks` the Mondays, oldest first.
-   *  `running_week` is the Monday of the week that is not over, when the range holds it. */
-  range: { from: string; to: string; weeks: string[]; running_week: string | null; merged: number };
+   *  `running_week` is the Monday of the week that is not over, when the range holds it. `began` is the
+   *  scope's first week when the default range was cut to start there (a young cell), else null. */
+  range: { from: string; to: string; weeks: string[]; running_week: string | null; merged: number; began: string | null };
   /** `value` is the scope asked for, `count` its projects; `teams` and `projects` are what the caller
    *  may pick. */
   scope: { value: string; name: string | null; count: number; teams: { id: string; name: string }[]; projects: { id: string; name: string }[] };

@@ -25,6 +25,7 @@ PACE = timedelta(days=7)               # the pace is what merged in this long
 BEFORE_WEEKS = 4        # this week's first-round pass rate is held against these weeks before it
 ENOUGH_REVIEWS = 3      # the first reviews each side needs before the rate is judged
 NO_FIGURES = "Figures come with the next pass"
+COMPLETE = "Every ticket done. Close the project to mark it finished"
 _DAY = timedelta(days=1)
 
 
@@ -33,6 +34,7 @@ class Facts:
     """What `judge` knows of one project."""
 
     resting: str | None = None       # "finished" or "later": nothing is expected of it
+    complete: bool = False           # every ticket finished, one delivered, and still open
     started: bool = True             # a ticket was merged or closed, or is in progress
     open: int = 0                    # tickets neither merged, closed nor canceled
     asked: datetime | None = None    # when its oldest open blocking question was asked
@@ -63,13 +65,16 @@ def _percent(passed: int, reviewed: int) -> str:
 def judge(facts: Facts, at: datetime) -> tuple[str, str]:
     """(state, reason) of a project at `at`, a UTC moment. One reason, the first that holds:
     stuck before slipping; an old question before no moves; a passed target before the pace,
-    and the pace before the pass rate. A project not started yet can only have an old question
-    or a passed target against it."""
+    and the pace before the pass rate. A project whose every ticket is done but that nobody
+    closed reads so, unless an old blocking question holds it. A project not started yet can only
+    have an old question or a passed target against it."""
     if facts.resting:
         return "on_track", "Finished" if facts.resting == "finished" else "Kept for later"
     if facts.asked and at - facts.asked > ASKED_TOO_LONG:
         waited = plain_wait((at - facts.asked) // timedelta(minutes=1))
         return "stuck", f"Blocking question open {waited}"
+    if facts.complete:      # its work is done; only a person's close is left
+        return "on_track", COMPLETE
     if facts.started and facts.open and facts.moved:
         still = working_time(facts.moved, at)
         if still > STILL_TOO_LONG:
@@ -162,7 +167,8 @@ def snapshot(read: dict, weekly: dict[tuple[str, date], dict], at: datetime) -> 
         before = [weekly[pid, w] for w in (monday - timedelta(weeks=n)
                                            for n in range(1, BEFORE_WEEKS + 1)) if (pid, w) in weekly]
         state, reason = judge(Facts(
-            resting=rests(project, handover), started=any(_started(t) for t in tickets),
+            resting=rests(project, handover), complete=factory_mod.ready_to_close(project, tickets),
+            started=any(_started(t) for t in tickets),
             open=len(left), asked=asked.get(pid), moved=last.get(pid, project["created_at"]),
             target=target, left=waiting[upcoming["id"]] if upcoming else 0, merged=merged[pid],
             week=_first_reviews([week] if week else []), before=_first_reviews(before)), at)

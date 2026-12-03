@@ -49,6 +49,7 @@ from tares import factory as factory_mod
 from session_helpers import seed_station, seed_usage
 from sqlalchemy import update
 from tares.session_store.tables import people
+from tares.session_store.tables import projects as projects_table
 
 # the key above is not real, and the weekly paragraph (TR-1675) must not try it against a model
 report_words.resolve_provider = lambda store: (None, "")
@@ -96,8 +97,14 @@ async def cell():
 
 
 # ── seeding ───────────────────────────────────────────────────────────────────
-def project(s, uid, name, lead=None, kind="software_factory", private=False, status="active"):
+def project(s, uid, name, lead=None, kind="software_factory", private=False, status="active",
+            made=None):
+    """A project made `made` (a datetime; default a year ago, before anything seeded here, as on
+    a cell that has run for a while: a young one cuts the default range, see `young_cell`)."""
     s.create_project(uid, name, status=status, goal="g", lead_person_id=lead)
+    with s.sessions_db.begin() as conn:
+        conn.execute(update(projects_table).where(projects_table.c.id == uid)
+                     .values(created_at=made or datetime.now(timezone.utc) - timedelta(days=365)))
     if kind:
         s.set_project_kind(uid, kind)
     if private:
@@ -197,7 +204,8 @@ async def scopes():
            body.get("range") == {"from": week(7).isoformat(),
                                  "to": (MONDAY + timedelta(days=6)).isoformat(),
                                  "weeks": [week(n).isoformat() for n in range(7, -1, -1)],
-                                 "running_week": MONDAY.isoformat(), "merged": 0}, body.get("range"))
+                                 "running_week": MONDAY.isoformat(), "merged": 0, "began": None},
+           body.get("range"))
         ck("the scope: the factory, no project, no team",
            body.get("scope") == {"value": "factory", "name": None, "count": 0, "teams": [],
                                  "projects": []}, body.get("scope"))
@@ -562,6 +570,37 @@ def figures(merged, milestones, projects, p50, p90, tickets, passed, first, roun
     return {"merged": merged, "milestones_accepted": milestones, "projects_merged": projects,
             "start_to_merge": {"p50": p50, "p90": p90, "tickets": tickets},
             "first_pass": {"passed": passed, "reviewed": first}, "rounds_per_ticket": rounds}
+
+
+async def young_cell():
+    async with cell() as (s, root, bare):
+        print("== a young cell: the default range starts at its first week ==")
+        ada = s.create_person("Ada", "ada@example.com")["id"]
+        project(s, "uc_new", "New", lead=ada, made=datetime.combine(week(1), datetime.min.time(),
+                                                                   tzinfo=timezone.utc))
+        for _ in range(3):
+            merge(s, "uc_new", datetime.combine(MONDAY, datetime.min.time(), tzinfo=timezone.utc)
+                  + timedelta(hours=1))
+        report.rebuild_all(s)
+        body = (await get(root)).json()
+        ck("a project made last week: two weeks, last week and this one, and the range says it was cut",
+           body.get("range", {}).get("weeks") == [week(1).isoformat(), MONDAY.isoformat()]
+           and body["range"]["from"] == week(1).isoformat()
+           and body["range"]["began"] == week(1).isoformat() and body["range"]["merged"] == 3,
+           body.get("range"))
+        paragraph = body.get("sections", {}).get("paragraph")
+        ck("last week had no work: the summary is the quiet line, no figures",
+           paragraph is None or (paragraph.get("source") == "quiet" and paragraph.get("segments") == []),
+           paragraph)
+        body = (await get(root, from_=week(7).isoformat())).json()
+        ck("a first date asked for is kept: 8 weeks, not cut",
+           len(body.get("range", {}).get("weeks") or []) == 8 and body["range"]["began"] is None,
+           body.get("range"))
+        project(s, "uc_older", "Older")                            # a year ago, open to all
+        body = (await get(root)).json()
+        ck("an older project in the scope keeps the 8 weeks",
+           len(body.get("range", {}).get("weeks") or []) == 8 and body["range"]["began"] is None,
+           body.get("range"))
 
 
 async def delivered():
@@ -1699,6 +1738,7 @@ async def large():
 def main():
     ranges()
     asyncio.run(scopes())
+    asyncio.run(young_cell())
     asyncio.run(delivered())
     asyncio.run(time_section())
     asyncio.run(stuck())
