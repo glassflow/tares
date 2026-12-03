@@ -112,9 +112,9 @@ async function waitFor(url, tries = 100) {
     ck("the Crew tab never reads the rules, the grants or the standup", !pageCalls.includes("/api/factory/crew/rules")
        && !pageCalls.includes("/api/factory/crew/grants") && !pageCalls.some((x) => x.startsWith("/api/factory/crew/standup")), pageCalls.join(", "));
     ck("the page has its heading", await page.getByRole("heading", { name: "Crew", exact: true }).isVisible());
-    ck("five tabs, Crew the current one, Autonomy second, Grants third, the Rules tab counting the open ones, Standup last",
+    ck("five tabs, Crew the current one, Autonomy second, Grants third, Proposed rules with no count, Standup last",
        (await tabOf(page, "Crew").getAttribute("aria-selected")) === "true"
-       && /^Crew\s+Autonomy\s+Grants\s+Proposed rules\s*2\s+Standup$/.test((await page.getByRole("tablist").innerText()).trim()),
+       && /^Crew\s+Autonomy\s+Grants\s+Proposed rules\s+Standup$/.test((await page.getByRole("tablist").innerText()).trim()),
        await page.getByTestId("crew-tabs").innerText());
     ck("the person dropdown sits beside the heading, above the tabs",
        await page.evaluate(() => !!(document.querySelector("[data-testid=crew-person-filter]").compareDocumentPosition(
@@ -208,8 +208,8 @@ async function waitFor(url, tries = 100) {
        (await page.getByTestId("crew-tabs").boundingBox()).y === tabsAt && (await page.getByTestId("crew-rules-where").boundingBox()).y === leadAt,
        `${tabsAt} ${leadAt} ${(await page.getByTestId("crew-tabs").boundingBox()).y} ${(await page.getByTestId("crew-rules-where").boundingBox()).y}`);
     const rules = page.getByTestId("crew-rule");
-    ck("two rules the reviewer proposes, counted on the tab", (await rules.count()) === 2
-       && /^Proposed rules\s*2$/.test((await tabOf(page, "Proposed rules").innerText()).trim()), `${await rules.count()}`);
+    ck("two rules the reviewer proposes; the tab carries no count", (await rules.count()) === 2
+       && /^Proposed rules$/.test((await tabOf(page, "Proposed rules").innerText()).trim()), `${await rules.count()}`);
     const where = page.getByTestId("crew-rules-where");
     ck("a line says where accepted rules go, and links the crew's rules in Docs and memory",
        /^Accepted rules go to the crew's rules in Docs and memory, or to the project's AGENTS\.md\.$/.test((await where.innerText()).trim())

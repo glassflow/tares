@@ -142,8 +142,6 @@ export interface CrewPeople {
   person: string;
   people: CrewPerson[];
   crews_total: number;
-  /** How many rule proposals are open, for the Rules tab's name on every tab. */
-  rules_open?: number;
   now: string;
 }
 

@@ -419,9 +419,6 @@ async def main():
             factory_home.clear_cache()   # written to the store directly, past the page's 5 s (TR-1630)
             a = await page(cx)
             ck("the Crew tab counts the open ones", a["rules_open"] == 2, a["rules_open"])
-            people = (await cx.get("/api/factory/crew/people")).json()
-            ck("the person dropdown's read counts them too, for the Rules tab's name on every tab",
-               people["rules_open"] == 2, people)
             rr = await rules(cx)
             props = rr["rule_proposals"]
             ck("the Rules tab links to the shared rules on Docs and memory",

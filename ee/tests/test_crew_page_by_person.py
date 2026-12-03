@@ -187,7 +187,7 @@ async def main():
         ck("the dropdown: your crews, then every other person with a crew; a person with none is not listed",
            [(x["id"], x["name"], x["crews"], x["you"]) for x in people["people"]]
            == [(pid["ashish"], None, 1, True), (pid["adam"], "Adam", 1, False)] and people["crews_total"] == 2
-           and people["person"] == pid["ashish"] and set(people) == {"person", "people", "crews_total", "rules_open", "now"},
+           and people["person"] == pid["ashish"] and set(people) == {"person", "people", "crews_total", "now"},
            people)
         chosen = [(await get("ashish", "/api/factory/crew/people", person=x))["person"]
                   for x in ("all", pid["adam"], pid["bo"], "nobody")]

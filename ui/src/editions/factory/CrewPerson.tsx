@@ -26,10 +26,8 @@ export function PersonFilter({ data, onPerson }: { data: CrewPeople; onPerson: (
 
 /** The dropdown with its read: `person` is the address's ?person=, empty for the reader, and `crew` its
  *  ?crew= (a link to one crew, whose person it then shows when no person is named). */
-export function CrewPersonPicker({ sample, person, crew = "", onPerson, onCount }: {
+export function CrewPersonPicker({ sample, person, crew = "", onPerson }: {
   sample: string | null; person: string; crew?: string; onPerson: (p: string) => void;
-  /** Given the open rule proposals' count, for the Rules tab's name on every tab. */
-  onCount?: (n: number) => void;
 }) {
   const { data, error, reload } = usePagePolling<CrewPeople>(
     () => (sample ? samplePeople(sample, person) : factoryCrewPeople(person || undefined, crew || undefined)), POLL_MS,
@@ -41,7 +39,6 @@ export function CrewPersonPicker({ sample, person, crew = "", onPerson, onCount 
     asked.current = `${person}/${crew}`;
     reload();
   }, [person, crew, reload]);
-  React.useEffect(() => { if (data && typeof data.rules_open === "number") onCount?.(data.rules_open); }, [data, onCount]);
   if (data) return <PersonFilter data={data} onPerson={onPerson} />;
   if (error) {
     return (

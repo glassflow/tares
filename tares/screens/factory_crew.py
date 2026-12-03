@@ -318,7 +318,7 @@ def register(app, h: Deps):
         """The person dropdown above the Crew page's tabs (TR-1859): whose crews, from `crews` and `people`."""
         w = whose(request, person, crew)
         return {"person": w["chosen"], "people": w["people"], "crews_total": len(w["crews"]),
-                "rules_open": rules_open(h.hidden_ids()), "now": now_utc().isoformat()}
+                "now": now_utc().isoformat()}
 
     def build_autonomy(request, person: str = "", crew: str = "") -> dict:
         """The Autonomy tab (TR-1859): the crew settings of the person the dropdown chose (by its own rule,
@@ -663,9 +663,8 @@ def register(app, h: Deps):
         false}); `local` is never listed as another person. `person` is the one chosen: the one asked
         (`?person=<id>` when listed, or `all`), else the caller, else `all` for a caller who is no person.
         `crew=<id>` (a link to one crew) chooses that crew's person when `person` names none, as GET
-        /api/factory/crew does. `crews_total` counts every crew on the cell. `rules_open` counts the open rule
-        proposals, as GET /api/factory/crew does, so the Rules tab's name has its count on every tab. Reads
-        `crews` and `people`, and the open rule proposals."""
+        /api/factory/crew does. `crews_total` counts every crew on the cell. Reads
+        `crews` and `people`."""
         return build_people(request, person, crew)
 
     @app.get("/api/factory/crew/autonomy")
