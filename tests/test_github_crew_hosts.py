@@ -110,6 +110,7 @@ def run_shape(name, api, web, host):
         ck("the helper is set for the cell's host", out.get("GIT_CONFIG_KEY_1") == key + ".helper"
            and out.get("GIT_CONFIG_KEY_2") == key + ".useHttpPath", out)
         ck("the launch carries the host", out.get("TARES_GITHUB_WEB_URL") == web)
+        ck("gh is told the cell's host off github.com only", out.get("GH_HOST") == (bare if api else None), out)
         ck("the shell's PATH is wanted", ga.shell_path(out) != "")
         ck("a repository on another host starts nothing", ga.launch_env(Client(web, tmp), "s", "/bin/tares",
                                                                         lambda: [elsewhere], False) == {})
@@ -123,6 +124,23 @@ def run_shape(name, api, web, host):
         ask = lambda h: ga._credential({"protocol": "https", "host": h, "path": "acme/widgets.git"}, env_web)
         ck("the helper answers for the host", "password=tok" in ask(host))
         ck("the helper is silent for another", ask("github.com" if api else "ghe.example.org") == "")
+        # what the shim hands gh, and what has_login asks of it
+        ran, asked = [], []
+        real = (ga.real_gh, ga.has_login, ga._cell_token, ga._run_gh)
+        ga.real_gh, ga.has_login, ga._cell_token = lambda *a: "/bin/gh", lambda gh, e: False, lambda e, r: "tok"
+        ga._run_gh = lambda cmd, e: ran.append(e) or 0
+        os.environ.pop("GH_HOST", None)
+        ga.cmd_gh(["gh", "pr", "list", "-R", "acme/widgets"], {})
+        got = ran[0] if ran else {}
+        ck("the shim gives gh its token, and the host's own variable off github.com",
+           got.get("GH_TOKEN") == "tok" and got.get("GH_HOST") == (bare if api else None)
+           and got.get("GH_ENTERPRISE_TOKEN") == ("tok" if api else None), str(sorted(got))[:200])
+        ga.real_gh, ga.has_login, ga._cell_token, ga._run_gh = real
+        run = subprocess.run
+        subprocess.run = lambda cmd, **kw: asked.append(cmd) or subprocess.CompletedProcess(cmd, 0)
+        ga.has_login("/bin/gh", env_web)
+        subprocess.run = run
+        ck("has_login asks about the cell's host", asked and asked[0][-1] == bare, str(asked))
         for label, args, env, want in (
                 ("GH_HOST of the host", ["pr", "list", "-R", "acme/widgets"], {"GH_HOST": bare}, "acme/widgets"),
                 ("a --hostname of another host", ["api", "repos/acme/widgets", "--hostname", "elsewhere.test"], {}, ""),

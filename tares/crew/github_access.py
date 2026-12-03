@@ -359,6 +359,8 @@ def cmd_gh(argv: list, env: dict) -> int:
         token = _cell_token(env, repo)
         if token:
             own["GH_TOKEN"] = token
+            if _host(own, False) != HOST:   # gh sends it to github.com unless told the host; Enterprise Server reads its own variable
+                own.update(GH_HOST=_host(own, False), GH_ENTERPRISE_TOKEN=token)
     return _run_gh([gh, *args], own)
 
 
@@ -406,6 +408,8 @@ def launch_env(client: TaresClient, station: str, tares_bin: str, folders, claud
     }
     if web:
         out["TARES_GITHUB_WEB_URL"] = web
+        if _host(env, False) != HOST:
+            out["GH_HOST"] = _host(env, False)   # gh acts on the cell's host, not github.com
     if all(isinstance(v, str) and v.strip() and "\0" not in v for v in (name, email)):
         out.update(zip(IDENTITY_VARS, (str(name), str(email)) * 2))
     out.update({"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"})
