@@ -86,7 +86,17 @@ def run_shape(name, api, web, host):
         said = ""
     except gct.Refused as e:
         said = f"{e.status} {e.body.get('code')} {e.body['detail']}"
+    except Exception:   # past the credentials: the stub holds no projects
+        said = "went on"
     ck("no token for a credential of another host", said.startswith("404 no_credential") and bare.split(":")[0] in said, said)
+    Store.list_github_credentials = lambda self: [mine]
+    try:
+        asyncio.run(gct.token_for_repo(Store(), Caller(), None, "acme/widgets"))
+    except gct.Refused as e:
+        said = f"{e.status} {e.body.get('code')}"
+    except Exception:   # past the credentials: the stub holds no projects
+        said = "went on"
+    ck("a credential on the cell's host is considered", said != "404 no_credential", said)
     mail = gct._noreply(7, "ann")
     ck("a commit address only where GitHub documents one",
        mail == ("7+ann@users.noreply.github.com" if api is None else None), mail)
