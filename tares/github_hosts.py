@@ -2,6 +2,8 @@
 cell at github.com (the default), a `<name>.ghe.com` tenant or a GitHub Enterprise Server. A
 credential that names its own `api_url` still wins over them."""
 import os
+import re
+from functools import lru_cache
 from urllib.parse import urlsplit
 
 API_GITHUB_COM = "https://api.github.com"
@@ -21,6 +23,18 @@ def web_url() -> str:
 
 def web_host() -> str:
     return urlsplit(web_url()).netloc
+
+
+@lru_cache(maxsize=None)
+def _compile(template: str, host: str) -> re.Pattern:
+    hosts = sorted({"github.com", host.lower()})
+    return re.compile(template.replace("{host}", "(?:" + "|".join(map(re.escape, hosts)) + ")"))
+
+
+def url_pattern(template: str) -> re.Pattern:
+    """`template` with `{host}` read as github.com or the configured web host, so a pasted link or
+    a git remote on either is recognised."""
+    return _compile(template, web_host())
 
 
 def graphql_url(api: str | None = None) -> str:

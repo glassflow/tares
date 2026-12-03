@@ -160,6 +160,7 @@ test_factory_work_reads
 test_github_app
 test_github_credentials
 test_github_hosts
+test_github_links
 test_github_tickets
 test_github_token_endpoint
 test_github_webhooks
