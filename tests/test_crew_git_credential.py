@@ -392,7 +392,7 @@ ck("no gh besides the crew's own: a line that says so and exit 127", r.returncod
    (r.returncode, r.stderr))
 
 ga.write_station_files(type("C", (), {"paths": CrewPaths.at(CREW), "env": {}})(), "p-build",
-                       {"GIT_CONFIG_KEY_0": ga.HELPER_KEY, "PATH": "x"})
+                       {"GIT_CONFIG_KEY_0": ga._helper_key({}), "PATH": "x"})
 SHIM = CREW / "bin" / ("gh" if POSIX else "gh.cmd")
 (SCRATCH / "shim-copy").mkdir()
 shutil.copy(SHIM, SCRATCH / "shim-copy" / SHIM.name)
@@ -492,6 +492,16 @@ ck("a station without a repository folder asks about the first github.com origin
 ck("composing the plan writes no file", not (crew.paths.home / "bin").exists()
    and not crew.paths.station_file("crew-reviewer", "env.sh").exists())
 ck("the same inputs give the same plan", crew.plan()[0] == plan)
+GHE = repo("ghe", "https://ghe.example.com/acme/widgets.git")
+ghe_crew = Crew()
+ghe_crew.tares.world["github_web_url"] = "https://ghe.example.com"   # what /health says of a cell set to Enterprise Server
+ghe_plan, ghe_requests = ghe_crew.plan(station="alpha-build", role="builder", project="alpha", folder=GHE)
+ck("a cell that names its GitHub gets the helper for that host, and the host goes on to git and gh",
+   ghe_plan["env"].get("GIT_CONFIG_KEY_1") == "credential.https://ghe.example.com.helper"
+   and ghe_plan["env"].get("TARES_GITHUB_WEB_URL") == "https://ghe.example.com"
+   and ghe_crew.token_asks(ghe_requests) == [f"{ROUTE}?repo=acme/widgets"], ghe_plan["env"])
+ck("and a github.com folder gets nothing there", ghe_crew.token_asks(ghe_crew.plan(station="alpha-build", role="builder",
+   project="alpha", folder=ORIGIN)[1]) == [])
 _, requests = crew.plan(station="alpha-build", role="builder", project="alpha", folder=ORIGIN)
 ck("a station with a repository folder asks about that folder's origin",
    crew.token_asks(requests) == [f"{ROUTE}?repo=acme/origin"], requests)

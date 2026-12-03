@@ -75,6 +75,13 @@ def _api(cred: dict) -> str:
     return (cred.get("api_url") or "").strip().rstrip("/") or github_hosts.api_url()
 
 
+def on_cell_host(cred: dict) -> bool:
+    """Whether a credential is for the GitHub this cell is set to: another host's token must never travel to
+    the crew's host. Tares Cloud's broker serves github.com only."""
+    api = _api(cred).lower()
+    return api == github_hosts.api_url().lower() and (cred.get("kind") != "app_broker" or api == github_hosts.API_GITHUB_COM)
+
+
 def on_github_com(cred: dict) -> bool:
     """Whether a credential is for github.com: another host's token must never travel there."""
     return _api(cred).lower() == github_hosts.API_GITHUB_COM

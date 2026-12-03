@@ -3,7 +3,7 @@
 Who may ask: a key that belongs to a person (the stations of their crew included), the system
 credential, or, with auth off, a program that is not a browser and calls the cell by `localhost`
 or an IP address. The repository must be one that a project the caller can see names, on its
-hand-over or on a ticket. The credential is a github.com one that follows the repository, App
+hand-over or on a ticket. The credential is one for the cell's GitHub host that follows the repository, App
 credentials before personal tokens. For a key that is not an admin (the system credential and auth
 off count as one), a personal token is never considered, and a broker credential only when the
 caller's projects name every repository on its list.
@@ -27,7 +27,7 @@ from typing import NamedTuple
 
 import httpx
 
-from . import commit_as, factory, github_app, github_credentials
+from . import commit_as, factory, github_app, github_credentials, github_hosts
 from .factory_api import NO_PERSON
 
 PERMISSIONS = {"contents": "write", "pull_requests": "write", "checks": "write",
@@ -60,11 +60,11 @@ async def token_for_repo(store, h, request, repo_param: str) -> dict:
     """The answer for `?repo=`: {token, expires_at, kind, login, name, email}. Refused otherwise."""
     _check_caller(h, request)
     repo = _parse_repo(repo_param)
-    # a credential for another GitHub host is never used: its token must not travel to github.com
+    # a credential for another GitHub host is never used: its token must not travel to this one
     creds = [c for c in await asyncio.to_thread(store.list_github_credentials)
-             if github_app.on_github_com(c)]
+             if github_app.on_cell_host(c)]
     if not creds:
-        raise Refused(404, "no github.com credential is stored (Settings > GitHub)",
+        raise Refused(404, f"no {github_hosts.web_host()} credential is stored (Settings > GitHub)",
                       "no_credential")
     named = _named_by_projects(store, h)
     if repo.lower() not in named:
@@ -265,12 +265,20 @@ async def _token(store, cred: dict, follow: Follow):
 
 # ── who to commit as ────────────────────────────────────────────────────────────
 
+def _noreply(account_id: int | None, handle: str) -> str | None:
+    """The commit address of an account that keeps its email private. GitHub documents this form for
+    github.com only; another host gets none, as a wrong one would credit the commit to another person."""
+    if account_id and github_hosts.web_url() == github_hosts.WEB_GITHUB_COM:
+        return f"{account_id}+{handle}@users.noreply.github.com"
+    return None
+
+
 def _bot(slug: str | None, bot_id: int | None) -> dict:
     if not slug:
         return dict(_NOBODY)
     handle = f"{slug}[bot]"
     return {"login": handle, "name": handle,
-            "email": f"{bot_id}+{handle}@users.noreply.github.com" if bot_id else None}
+            "email": _noreply(bot_id, handle)}
 
 
 async def _lookup(cred: dict, path: str, token: str) -> dict:
@@ -331,7 +339,7 @@ async def _identity(store, cred: dict, token: str, grant) -> dict:
     user_id = github_app.positive_int(user.get("id"))
     identity = {"login": login, "name": user.get("name") or login,
                 "email": user.get("email")
-                or (f"{user_id}+{login}@users.noreply.github.com" if user_id else None)}
+                or _noreply(user_id, login)}
     if identity["email"]:
         _save(store, cred["name"], key, identity)
     return identity

@@ -9,7 +9,7 @@ import time
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
-from .. import metrics as _metrics
+from .. import github_hosts, metrics as _metrics
 from ..deps import Deps
 
 
@@ -67,6 +67,7 @@ def router(deps: Deps) -> APIRouter:
         body = {"status": status, "auth_required": bool(deps.auth_token), "sources": [],
                 "pct_used": pct, "version": deps.version(),
                 "capabilities": list(deps.capabilities),
+                "github_web_url": github_hosts.web_url(),
                 "uptime_seconds": int(time.monotonic() - deps.started_mono)}
         if detail:
             body["detail"] = detail
