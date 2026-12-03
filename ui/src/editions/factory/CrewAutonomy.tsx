@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { usePagePolling } from "../usePagePolling";
 import { changeAutonomy, factoryCrewAutonomy, type Autonomy, type AutonomyChange, type CrewAutonomy } from "./FactoryCrew.api";
 import { sampleAutonomy } from "./crewSamples";
+import { TabLead } from "./CrewTabLead";
 
 // The Autonomy tab of the Crew page (TR-1859), moved from Settings, How it works: who merges, releases,
 // builders at once, the second check and pacing, for the person the dropdown above the tabs chose. The
@@ -76,11 +77,11 @@ export function AutonomyTabView({ data, error, reload, onChange, problem }: {
   const lockedCheck = data.challenger ? (data.locked?.second_check_off ?? null) : null;
   return (
     <section className="grid min-w-0 max-w-[900px] gap-4" data-testid="crew-autonomy" data-whose={data.whose}>
-      <div className="min-w-0">
-        <h2 className="m-0 text-xl" data-testid="crew-autonomy-title" data-user-text={data.whose === "person" || undefined}>{data.title}</h2>
-        <p className="m-0 mt-1 text-[15px]" data-testid="crew-autonomy-lead" data-user-text={data.whose === "person" || undefined}>{data.lead}</p>
-        {data.team_line && <p className="m-0 mt-1 text-[13px] text-muted-foreground" data-testid="crew-autonomy-team">{data.team_line}</p>}
-      </div>
+      <TabLead className="mb-[-4px]" data-testid="crew-autonomy-head">
+        <b className="font-semibold text-foreground" data-testid="crew-autonomy-title" data-user-text={data.whose === "person" || undefined}>{data.title}</b>.
+        {" "}<span data-testid="crew-autonomy-lead" data-user-text={data.whose === "person" || undefined}>{data.lead}</span>
+        {data.team_line && <>{" "}<span data-testid="crew-autonomy-team">{data.team_line}</span></>}
+      </TabLead>
       <Collapse>{data.read_only && <Banner tone="warn" data-testid="crew-autonomy-read-only"><span data-user-text={data.whose === "person" || undefined}>{data.read_only}</span></Banner>}</Collapse>
       <Collapse>{problem && <Banner tone="error" data-testid="crew-autonomy-problem">{problem}</Banner>}</Collapse>
       <Card dim={dim}>

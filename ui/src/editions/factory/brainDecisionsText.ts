@@ -1,6 +1,7 @@
 // The words and small rules of the Decisions page (TR-1444), kept apart from the page so a script can
 // run them without a browser. No JSX and no imports beyond lib/time and lib/number.
 
+import { githubUrl } from "../../githubUrl";
 import { formatCount } from "../../lib/number";
 import { ageWords } from "../../lib/time";
 import type { DecisionCounts, DecisionRow, DecisionTab } from "./BrainDecisions.api";
@@ -90,7 +91,7 @@ export interface Origin { label: string; name?: string; href?: string }
 export function repoHref(repo: string | null | undefined): string {
   const r = (repo ?? "").trim();
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r)) return "";
-  return `https://github.com/${r.split("/").map(encodeURIComponent).join("/")}`;
+  return githubUrl(r.split("/").map(encodeURIComponent).join("/"));
 }
 
 /** The project's page on this cell, from its id; "" without one. */

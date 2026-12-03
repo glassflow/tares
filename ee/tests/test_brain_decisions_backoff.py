@@ -386,7 +386,7 @@ async def repo_loop():
     lore.mode = {"put"}
 
     async def token(repo):
-        return "gh-token-" + "for-the-backoff-test"   # gitleaks:allow
+        return "gh-token-" + "for-the-backoff-test", "https://api.github.com"   # gitleaks:allow
 
     rd = dr.RepoDecisions(RepoStore(), lore, token, transport=httpx.MockTransport(Gh().handle))
     rd.active = lambda: True
@@ -406,6 +406,28 @@ async def repo_loop():
     ck("and once lore answers, the documents go in", len(lore.docs) == 3, str(sorted(lore.docs)))
 
 
+async def credential_host():
+    print("== the chosen credential's host is the one that gets its token ==")
+    hosts, gh = set(), Gh()
+
+    async def seen(request):
+        hosts.add(request.url.host)
+        return await gh.handle(request)
+
+    async def token(repo):
+        return "gh-token-" + "for-the-host-test", "https://api.github.com"   # gitleaks:allow
+
+    os.environ["TARES_GITHUB_API_URL"] = "https://ghe.example.com/api/v3"
+    try:
+        rd = dr.RepoDecisions(RepoStore(), Lore(), token, transport=httpx.MockTransport(seen))
+        rd.active = lambda: True
+        rd.request("acme/web", ["docs/adr"])
+        await asyncio.wait_for(rd.wait(), 10)
+    finally:
+        del os.environ["TARES_GITHUB_API_URL"]
+    ck("a github.com credential reads on github.com while the cell's host is another", hosts == {"api.github.com"}, str(hosts))
+
+
 async def main():
     saved = dec_mod.INTERVAL_SECONDS
     try:
@@ -414,6 +436,7 @@ async def main():
         await doubling_and_cap()
         await wakes()
         await repo_loop()
+        await credential_host()
     finally:
         dec_mod.INTERVAL_SECONDS = saved
     print(f"\n{P} passed, {F} failed")

@@ -56,6 +56,7 @@ jobs:
           npm run test:paper
           node tests/words.selftest.cjs
           node tests/time.selftest.cjs
+          node tests/github-url.selftest.cjs
           node tests/words.check.cjs
           npm run design-contract
           npm run motion-contract
@@ -114,7 +115,8 @@ jobs:
         run: |
           # pyyaml: test-only (the workflow and changelog tests read YAML); tares itself reads none.
           # uv: tests/test_migrate_to_2_script.py runs the 2.0 migration script's test through it (TR-1821)
-          pip install -e ".[postgres-state,archive-s3]" pyyaml uv
+          # graphql-core: tests/test_github_graphql_schema.py validates the cell's GitHub queries against a schema
+          pip install -e ".[postgres-state,archive-s3]" pyyaml graphql-core uv
           if [ "${{ matrix.suite }}" = mit ]; then
             python -c "import importlib.util as u; assert u.find_spec('tares_ee') is None, 'tares_ee is importable in the mit run'"
           fi

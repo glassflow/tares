@@ -1,6 +1,7 @@
 // The words and small rules of the Ask page (TR-1206), kept apart from the page so a script can run them
 // without a browser. No JSX and no imports beyond lib/time.
 
+import { githubUrl } from "../../githubUrl";
 import { elapsedWords } from "../../lib/time";
 import type { AskRepoRow, BrainCitation } from "./BrainAsk.api";
 
@@ -90,7 +91,7 @@ export function sourceHref(c: BrainCitation, repos: string[]): string {
   const lines = lineRange(c);
   const [from, to] = lines.split("-");
   const frag = !from ? "" : to ? `#L${from}-L${to}` : `#L${from}`;
-  return `https://github.com/${repos[0]}/blob/HEAD/${c.path.split("/").map(encodeURIComponent).join("/")}${frag}`;
+  return githubUrl(`${repos[0]}/blob/HEAD/${c.path.split("/").map(encodeURIComponent).join("/")}${frag}`);
 }
 
 /** What the source says, in mono: "repo/path/to/file.py:12-20". A note or a doc with no file says its title. */

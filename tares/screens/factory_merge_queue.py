@@ -43,7 +43,7 @@ import re
 from fastapi import HTTPException, Request
 
 from .. import factory as factory_mod
-from .. import factory_github
+from .. import factory_github, github_hosts
 from .. import merge_queue
 from .. import status_words
 from ..envelope import now_utc
@@ -404,8 +404,7 @@ def register(app, h: Deps):
             return {
                 "id": row["id"], "position": pos, "state": state, "chip": chip,
                 "ticket": {"ref": factory_mod.label(t) if t else "", "title": t.get("title") or pr.get("title") or ""},
-                "pr": {"number": pr_n, "url": pr.get("url") or
-                       f"https://github.com/{row['repo']}/pull/{pr_n}"},
+                "pr": {"number": pr_n, "url": pr.get("url") or github_hosts.pr_url(row["repo"], pr_n)},
                 "branch": pr.get("branch") or "",
                 "builder": builder_of(t) if t else None,
                 "review": review_text(t, reviews, gate) if t else "Not reviewed yet",

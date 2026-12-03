@@ -31,7 +31,8 @@ async def _wait(url):
 async def main():
     remove_db(DB)
     env = {**clean_env(), "TARES_HOME": DB, "TARES_PORT": PORT,
-           "TARES_OTLP_GRPC_PORT": "off", "TARES_AUTH_TOKEN": TOKEN, "TARES_LOGIN_URL": LOGIN}
+           "TARES_OTLP_GRPC_PORT": "off", "TARES_AUTH_TOKEN": TOKEN, "TARES_LOGIN_URL": LOGIN,
+           "TARES_GITHUB_WEB_URL": "https://ghe.example.com"}
     proc = subprocess.Popen([sys.executable, "-c", "from tares.cli import run_daemon; run_daemon()"],
                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     B = f"http://127.0.0.1:{PORT}"
@@ -44,6 +45,7 @@ async def main():
             ck("/health public + advertises auth_required", h.get("auth_required") is True, str(h))
             ck("/health does not leak source names", h.get("sources") == [], str(h.get("sources")))
             ck("/health advertises login_url when TARES_LOGIN_URL set", h.get("login_url") == LOGIN, str(h))
+            ck("/health tells the console which GitHub to link to", h.get("github_web_url") == "https://ghe.example.com", str(h))
             ck("console SPA shell public (GET /)", (await cx.get(f"{B}/")).status_code != 401)
             ck("static assets public (GET /assets/x)", (await cx.get(f"{B}/assets/whatever.js")).status_code != 401)
 

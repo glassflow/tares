@@ -893,7 +893,7 @@ const until = async (fn, tries = 40) => {
         await n.page.getByTestId("morning-status").waitFor();
         ck("/settings?tab=morning opens the Crew page's Standup tab", new URL(n.page.url()).pathname === "/crew"
            && new URL(n.page.url()).searchParams.get("tab") === "standup"
-           && (await n.page.getByRole("tab", { name: "Standup" }).getAttribute("aria-selected")) === "true", n.page.url());
+           && (await n.page.getByTestId("crew-tab-standup").getAttribute("aria-current")) === "page", n.page.url());
         await n.ctx.close();
       }
       const CHANNELS = { channels: [{ id: "C1", name: "factory-status", is_private: false }], reason: null };
@@ -992,11 +992,11 @@ const until = async (fn, tries = 40) => {
         const asked = [];
         n.page.on("request", (q) => { if (new URL(q.url()).pathname.startsWith("/api/factory/crew/standup")) asked.push(new URL(q.url()).pathname); });
         await n.page.goto(`${BASE}/crew?tab=standup`, { waitUntil: "load" });
-        await n.page.getByRole("tab", { name: /^Crew$/ }).waitFor();
+        await n.page.getByTestId("crew-tab-crew").waitFor();
         await settle(n.page);
         ck("a read key: no Standup tab, and its address opens the Crew tab",
-           (await n.page.getByRole("tab", { name: "Standup" }).count()) === 0
-           && (await n.page.getByRole("tab", { name: /^Crew$/ }).getAttribute("aria-selected")) === "true"
+           (await n.page.getByTestId("crew-tab-standup").count()) === 0
+           && (await n.page.getByTestId("crew-tab-crew").getAttribute("aria-current")) === "page"
            && (await n.page.getByTestId("morning-status").count()) === 0, await n.page.getByTestId("crew-tabs").innerText());
         ck("a read key: nothing of the standup is read", asked.length === 0, asked.join(", "));
         await n.ctx.close();

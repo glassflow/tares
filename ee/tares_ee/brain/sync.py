@@ -47,7 +47,7 @@ import time
 
 import httpx
 
-from tares import github_credentials
+from tares import github_credentials, github_hosts
 from tares import licence
 from tares.envelope import now_utc
 from tares.factory import norm_repo
@@ -82,7 +82,7 @@ async def github_head(api_url, token: str, repo: str, known=None) -> tuple[str, 
     """`(sha, etag)`: the head commit of the repo's default branch. `known` is the `(sha, etag)` of
     the last answer: GitHub answers 304 when nothing moved and `known` comes back. Raises ValueError
     in plain words (never with the token in it)."""
-    api = (api_url or github_credentials.API_DEFAULT).rstrip("/")
+    api = (api_url or github_hosts.api_url()).rstrip("/")
     headers = {"Accept": "application/vnd.github.sha", "X-GitHub-Api-Version": "2022-11-28",
                "Authorization": f"Bearer {token}"}
     if known and known[1]:

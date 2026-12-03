@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 
+from .. import github_hosts
 from . import claude, launch, locks, pace, proc, state
 from .client import TaresClient
 from .errors import CrewError
@@ -45,12 +45,12 @@ def _real(path: str) -> str:
     return os.path.realpath(path)
 
 
-_GITHUB_REMOTE = re.compile(r"^(?:(?:https?|ssh)://(?:[^@/]+@)?(?:www\.)?github\.com[:/]|git@github\.com:)([^/]+)/([^/?#]+)/?$")
+_GITHUB_REMOTE = r"^(?:(?:https?|ssh)://(?:[^@/]+@)?(?:www\.)?{host}[:/]|git@{host}:)([^/]+)/([^/?#]+)/?$"
 
 
 def remote_repo(repo: str) -> str:
     """The checkout's GitHub repo as owner/name, lowercase, from its origin remote; "" when it has none."""
-    m = _GITHUB_REMOTE.match(_git("-C", repo, "remote", "get-url", "origin").lower())
+    m = github_hosts.url_pattern(_GITHUB_REMOTE).match(_git("-C", repo, "remote", "get-url", "origin").lower())
     if not m:
         return ""
     name = m.group(2)

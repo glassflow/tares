@@ -61,7 +61,7 @@ function loadTs(file, requires = {}) {
 }
 const timeMod = loadTs(path.join("lib", "time.ts"));
 const numberMod = loadTs(path.join("lib", "number.ts"));
-const F = loadTs(path.join("editions", "factory", "brainFoldersText.ts"), { "../../lib/time": timeMod, "../../lib/number": numberMod });
+const F = loadTs(path.join("editions", "factory", "brainFoldersText.ts"), { "../../lib/time": timeMod, "../../lib/number": numberMod, "../../githubUrl": loadTs("githubUrl.ts") });
 
 const NOW = Date.now();
 const MIN = 60_000;

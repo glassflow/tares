@@ -5,7 +5,7 @@ import { usePagePolling } from "../usePagePolling";
 import { factoryCrewPeople, type CrewPeople } from "./FactoryCrew.api";
 import { samplePeople } from "./crewSamples";
 
-// The person dropdown above the Crew page's tabs (TR-1859): whose crews the Crew, Autonomy and Grants tabs
+// The person dropdown beside the Crew page's heading (TR-1859): whose crews the Crew, Autonomy and Grants tabs
 // show. One small read of its own (GET /api/factory/crew/people, the crews and people tables), made on
 // whichever of those tabs is open. It opens on the reader; the choice is in the address as ?person=.
 
@@ -13,21 +13,13 @@ const POLL_MS = 30_000;
 
 /** The dropdown, drawn from its read. */
 export function PersonFilter({ data, onPerson }: { data: CrewPeople; onPerson: (p: string) => void }) {
-  const you = data.people.find((p) => p.you);
-  const other = data.people.find((p) => !p.you && p.id === data.person);
-  const lead = data.person === "all" ? "Every crew on the cell."
-    : you && data.person === you.id ? "It shows only your crews."
-    : <>It shows only <span data-user-text>{other?.name ?? "this person"}</span>'s crews.</>;
   const options = [
     ...data.people.map((p) => ({ value: p.id, label: p.you ? `Your crews (${p.crews})` : `${p.name ?? "A person with no name"} (${p.crews})` })),
     { value: "all", label: `All crews (${data.crews_total})` },
   ];
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3" data-testid="crew-person-filter">
-      <p className="m-0 text-[15px]" data-testid="crew-person-line">{lead}</p>
-      <div className="w-full sm:w-64">
-        <Select label="Whose crews" options={options} value={data.person} onValueChange={onPerson} data-testid="crew-person" />
-      </div>
+    <div data-testid="crew-person-filter">
+      <Select label="Whose crews" options={options} value={data.person} onValueChange={onPerson} data-testid="crew-person" />
     </div>
   );
 }
@@ -55,5 +47,6 @@ export function CrewPersonPicker({ sample, person, crew = "", onPerson }: {
       </Banner>
     );
   }
-  return <Skeleton data-testid="crew-person-loading" width="40%" />;
+  // as tall as the dropdown with its label, so nothing moves when it comes
+  return <Skeleton data-testid="crew-person-loading" className="h-[58px]" width="100%" />;
 }

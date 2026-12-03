@@ -39,6 +39,7 @@
     "design-contract": "eslint --quiet --config eslint-design-contract.config.mjs \"src/**/*.{ts,tsx}\"",
     "time-baseline": "node scripts/time-baseline.mjs",
     "test:time": "node tests/time.selftest.cjs",
+    "test:github-url": "node tests/github-url.selftest.cjs",
     "test:visual": "sh tests/visual/run.sh",
     "test:visual:update": "sh tests/visual/run.sh --update-snapshots",
     "kit-baseline": "node scripts/kit-baseline.mjs"

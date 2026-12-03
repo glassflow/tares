@@ -1,6 +1,7 @@
 // Sample data for the Reviews page, shown at /reviews?sample=<name> when the browser has the sample
 // flag (see sample.ts). It is invented: project-x, project-y, example-org/service-a, Alex, Kim.
 
+import { githubUrl } from "../../githubUrl";
 import type { CiState, FactoryReviewsData, ReviewRow } from "./FactoryReviews.api";
 import type { TicketTurnFields } from "./FactoryProject.api";
 
@@ -30,7 +31,7 @@ const row = (s: Spec): ReviewRow => {
   return {
     project: { id, name: s.project },
     ticket: { ref: s.ref, title: s.title, href: `/projects/${id}/tickets/${s.ref}` },
-    pr: { number: s.number, url: `https://github.com/${s.repo ?? A}/pull/${s.number}`, title: s.title, repo: s.repo ?? A },
+    pr: { number: s.number, url: githubUrl(`${s.repo ?? A}/pull/${s.number}`), title: s.title, repo: s.repo ?? A },
     waited: s.waited, since: NOW, review: s.review ?? "Passed, round 1", ci: CI_WORDS[ci], ci_state: ci,
     holds_up: s.holds ?? null, codex_open: false, why: s.why ?? null, ...turnOf(s, ci),
   };

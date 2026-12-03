@@ -15,14 +15,13 @@ from urllib.parse import quote
 
 import httpx
 
-from . import status_words
+from . import github_hosts, status_words
 from .envelope import now_utc
 
 READ_EVERY = 60
 REVIEW_CONTEXT = "factory/review"
-API = "https://api.github.com"
 
-_PR_URL = re.compile(r"github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)")
+_PR_URL = r"{host}/([^/\s]+/[^/\s]+)/pull/(\d+)"
 
 # swappable in tests: (method, url, token) -> (status, json)
 _transport: httpx.AsyncBaseTransport | None = None
@@ -52,7 +51,7 @@ def rate_low() -> dict[str, int]:
 def parse_pr(ref: str) -> tuple[str, int] | None:
     """(owner/repo, number) of a PR URL or `owner/repo#12`; None otherwise."""
     ref = str(ref or "").strip()
-    m = _PR_URL.search(ref)
+    m = github_hosts.url_pattern(_PR_URL).search(ref)
     if m:
         return m.group(1), int(m.group(2))
     m = re.match(r"^([\w.-]+/[\w.-]+)#(\d+)$", ref)
@@ -350,7 +349,7 @@ async def _tokens(store, repo: str) -> list[tuple[str, str]]:
     for c in await asyncio.to_thread(store.list_github_credentials):   # never on the event loop
         try:
             out.append((await get_token(store, c["name"], repo),
-                        (c.get("api_url") or API).rstrip("/")))
+                        (c.get("api_url") or github_hosts.api_url()).rstrip("/")))
         except Exception:
             continue
     return out
@@ -360,7 +359,7 @@ async def read_pr(store, repo: str, number: int, prev: dict | None = None) -> di
     """The PR as GitHub has it now, merged into what was known (`prev`). Never raises: a read
     that fails says so in `error` and keeps the last known state."""
     out = {**(prev or {}), "repo": repo, "number": number,
-           "url": (prev or {}).get("url") or f"https://github.com/{repo}/pull/{number}",
+           "url": (prev or {}).get("url") or github_hosts.pr_url(repo, number),
            "checked_at": now_utc().isoformat()}
     tokens = await _tokens(store, repo)
     if not tokens:
@@ -592,7 +591,7 @@ async def post_review(store, repo: str, number: int, head: str, verdict: str, co
         except Exception as e:
             refused = f"the App {c['name']!r} has no token for {repo}: {e}"
             continue
-        api = (c.get("api_url") or API).rstrip("/")
+        api = (c.get("api_url") or github_hosts.api_url()).rstrip("/")
         try:
             async with httpx.AsyncClient(timeout=15, transport=_transport,
                                          headers=_headers(tok)) as cx:

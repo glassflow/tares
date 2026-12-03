@@ -30,7 +30,7 @@ import contextlib
 import logging
 from datetime import datetime, timedelta, timezone
 
-from tares import github_credentials
+from tares import github_app, github_credentials, github_hosts
 from tares import licence
 from tares.envelope import now_utc
 
@@ -62,12 +62,12 @@ def cp_client() -> CpClient:
 
 
 def web_url_template(repo: str) -> str:
-    """How lore links a hit of this repo's code on GitHub."""
-    return f"https://github.com/{repo}/blob/{{commit}}/{{path}}#L{{start}}-L{{end}}"
+    """How lore links a hit of this repo's code on the cell's GitHub."""
+    return f"{github_hosts.repo_url(repo)}/blob/{{commit}}/{{path}}#L{{start}}-L{{end}}"
 
 
 def remote_url(repo: str) -> str:
-    return f"https://github.com/{repo}.git"
+    return f"{github_hosts.repo_url(repo)}.git"
 
 
 def _count(v) -> int:
@@ -221,19 +221,28 @@ class Indexer:
                                      only_in=("queued",))
 
     async def github_token(self, repo: str) -> str:
-        """A fresh token from the first GitHub connection that can read `repo`. Raises ValueError
-        in plain words when there is none."""
+        """The token the clone and the sync send to the cell's GitHub: only from a connection on that host,
+        since another host's token must never be sent there."""
+        return (await self.github_target(repo, clone=True))[0]
+
+    async def github_target(self, repo: str, clone: bool = False) -> tuple[str, str]:
+        """`(token, api base)` from the first GitHub connection that can read `repo` (with `clone`, one on
+        the cell's host). Raises ValueError in plain words when there is none."""
         creds = await asyncio.to_thread(self.store.list_github_credentials)
         if not creds:
             raise ValueError(f"This cell has no GitHub connection, so the brain cannot read {repo}. "
                              "Add one under Settings, GitHub, then retry.")
         reasons = []
         for cred in creds:
+            api = github_app._api(cred).lower()
+            if clone and (api != github_hosts.api_url().lower() or (cred.get("kind") == "app_broker" and api != github_hosts.API_GITHUB_COM)):
+                continue   # a Tares Cloud broker serves github.com only
             try:
                 found = await asyncio.wait_for(github_credentials.list_repos_for(cred), GITHUB_TIMEOUT)
                 if not any(str(g.get("full_name") or "").strip().lower() == repo for g in found):
                     continue
-                return await github_credentials.get_token(self.store, cred["name"], repo)
+                return (await github_credentials.get_token(self.store, cred["name"], repo),
+                        github_app._api(cred))
             except asyncio.TimeoutError:
                 reasons.append("GitHub took too long to answer")
             except ValueError as e:
