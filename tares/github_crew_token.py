@@ -27,7 +27,7 @@ from typing import NamedTuple
 
 import httpx
 
-from . import commit_as, factory, github_app, github_credentials, github_hosts
+from . import commit_as, factory, github_app, github_credentials
 from .factory_api import NO_PERSON
 
 PERMISSIONS = {"contents": "write", "pull_requests": "write", "checks": "write",
@@ -205,7 +205,7 @@ async def _follows(cred: dict, repo: str) -> Follow | None:
     if kind != "token" or not cred.get("token"):
         return None
     async with httpx.AsyncClient(timeout=15) as cx:
-        r = await cx.get(f"{github_hosts.api_url()}/repos/{repo}",
+        r = await cx.get(f"{github_app._api(cred)}/repos/{repo}",
                          headers=github_credentials._headers(cred["token"]))
     if r.status_code == 404:
         return None
@@ -277,7 +277,7 @@ async def _lookup(cred: dict, path: str, token: str) -> dict:
     """A GitHub user object, {} when it could not be read."""
     try:
         async with httpx.AsyncClient(timeout=15) as cx:
-            r = await cx.get(f"{github_hosts.api_url()}{path}",
+            r = await cx.get(f"{github_app._api(cred)}{path}",
                              headers=github_credentials._headers(token))
         if r.status_code == 200 and isinstance(r.json(), dict):
             return r.json()

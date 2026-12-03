@@ -72,7 +72,7 @@ _repos: dict[tuple[str, int], tuple[float, list[dict]]] = {}
 
 
 def _api(cred: dict) -> str:
-    return (cred.get("api_url") or github_hosts.api_url()).rstrip("/")
+    return (cred.get("api_url") or "").strip().rstrip("/") or github_hosts.api_url()
 
 
 def on_github_com(cred: dict) -> bool:

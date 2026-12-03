@@ -15,7 +15,7 @@ for k in ("TARES_GITHUB_API_URL", "TARES_GITHUB_WEB_URL"):
 
 import httpx
 
-from tares import github_app, github_credentials, github_hosts as gh
+from tares import github_app, github_credentials, github_crew_token, github_hosts as gh
 
 P = F = 0
 
@@ -84,6 +84,13 @@ async def main():
     ck("a credential's own api wins", url == "https://api.github.com/user", url)
     ck("a credential on the configured host is not github.com", not github_app.on_github_com({})
        and github_app.on_github_com({"api_url": "https://api.github.com"}))
+
+    # a github.com credential keeps its token on github.com while the cell's host is another one
+    com = {"name": "c", "kind": "token", "token": "tok", "api_url": "https://api.github.com"}
+    url, _ = await called(github_crew_token._follows, com, "o/r")
+    ck("a github.com token is checked on github.com", url == "https://api.github.com/repos/o/r", url)
+    url, _ = await called(github_crew_token._lookup, com, "/user", "tok")
+    ck("a github.com token is looked up on github.com", url == "https://api.github.com/user", url)
 
     # the minimum Enterprise Server version is stated
     ck("GHES_MINIMUM is a version", re.fullmatch(r"3\.\d+", gh.GHES_MINIMUM) is not None, gh.GHES_MINIMUM)
