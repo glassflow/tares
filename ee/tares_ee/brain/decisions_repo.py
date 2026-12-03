@@ -66,7 +66,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
-from tares import github_credentials, licence
+from tares import github_credentials, github_hosts, licence
 
 from . import folders as folders_mod
 from .lore import LoreClient, LoreError, scrub
@@ -127,7 +127,7 @@ def external_id(repo: str, path: str) -> str:
 
 def file_uri(repo: str, path: str) -> str:
     """The file on GitHub at the repo's default branch (the tree is read at HEAD)."""
-    return f"https://github.com/{repo}/blob/HEAD/" + "/".join(quote(p, safe="") for p in path.split("/"))
+    return f"{github_hosts.repo_url(repo)}/blob/HEAD/" + "/".join(quote(p, safe="") for p in path.split("/"))
 
 
 def title_of(path: str, text: str) -> str:

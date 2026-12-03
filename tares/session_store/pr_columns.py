@@ -79,10 +79,11 @@ def fill_pr_columns(conn: Connection) -> int:
 # One place for what a `pr` snapshot gives a `pull_requests` row, so the store's writers and the
 # 1.61.0 to 2.0 move (scripts/migrate_to_2.py) cannot disagree.
 
-import re as _re
 from datetime import datetime as _dt, timezone as _tz
 
-_PR_URL = _re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
+from .. import github_hosts
+
+_PR_URL = r"{host}/([\w.-]+/[\w.-]+)/pull/(\d+)"
 
 # what a card shows of a pull request, as GitHub gave it (factory_github.read_pr's keys)
 CARD_TEXT = ("title", "author", "merged_by")
@@ -98,7 +99,7 @@ def pr_key(pr) -> tuple[str | None, int | None, str | None]:
     repo, number = pr_columns(pr)
     if repo is not None and number is not None:
         return repo, number, str(pr.get("repo"))
-    m = _PR_URL.search(str((pr or {}).get("url") or "")) if isinstance(pr, dict) else None
+    m = github_hosts.url_pattern(_PR_URL).search(str((pr or {}).get("url") or "")) if isinstance(pr, dict) else None
     if m is None:
         return None, None, None
     got = pr_columns({"repo": m.group(1), "number": int(m.group(2))})

@@ -26,6 +26,7 @@ import logging
 from ..ci import CISource
 from ..types import CIState, Field, PRRef
 from ... import factory_github as fg
+from ... import github_hosts
 
 log = logging.getLogger("tares.integrations.ci_github")
 
@@ -58,7 +59,7 @@ class GithubCI(CISource):
         if got.get("error"):
             raise RuntimeError(str(got["error"]))
         head = str(got.get("head") or "")
-        url = f"{got.get('url') or f'https://github.com/{repo}/pull/{number}'}/checks"
+        url = f"{got.get('url') or github_hosts.pr_url(repo, number)}/checks"
         checks = [c for c in got.get("ci_checks") or [] if isinstance(c, dict)]
         # a status or check-run read that failed, or more checks than were read: what is here may
         # be all green while the rest is red, so nothing here may say success or none

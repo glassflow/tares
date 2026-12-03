@@ -342,7 +342,7 @@ class TicketsGithub(tickets.TicketBackend):
         await asyncio.to_thread(
             self.store.set_project_github, uid,
             {**(cur or {}), "repo": repo, "issue_label": issue_label,
-             "url": f"https://github.com/{repo}", "credential": info["credential"]})
+             "url": github_hosts.repo_url(repo), "credential": info["credential"]})
         return await asyncio.to_thread(self.store.get_project_github, uid)
 
     def _link_refusals(self, uid: str, repo: str, issue_label: str) -> dict | None:
