@@ -18,10 +18,10 @@ or the MCP server, no ref on the remote.
 
 ```bash
 uv venv && uv pip install -e . "microsoft-copilot-sdk==2.0.6"
-npm install --prefix /tmp/copilot-1.0.119 @github/copilot@1.0.119     # the CLI under test, in a folder of its own
+npm install --ignore-scripts --prefix /tmp/copilot-1.0.119 @github/copilot@1.0.119   # the CLI under test
 export TARES_PROBE_COPILOT=/tmp/copilot-1.0.119/node_modules/@github/copilot-darwin-arm64/copilot
 export PATH="$PWD/.venv/bin:$PATH"                                    # so `tares hook guard` is this checkout's
-python tests/factory/copilot_probe/probe_guard.py                    # about 4 minutes
+python tests/factory/copilot_probe/probe_guard.py                    # about 2 minutes
 python tests/factory/copilot_probe/probe_lifecycle.py                # about 3 minutes
 ```
 

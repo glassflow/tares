@@ -79,7 +79,7 @@ def run(guard_py: str, env, raw: str, out) -> int:
         if raw_tool in denied_tools:
             raise rules.Deny(f"The tool {raw_tool} is not open to crew stations.")
         inp = data.get("tool_input") if isinstance(data.get("tool_input"), dict) else {}
-        if tool == "Bash" and inp.get("detach") is True:
+        if tool == "Bash" and inp.get("detach") not in (None, False, "false"):   # a string the CLI might coerce too
             raise rules.Deny("Crew stations run no detached commands: one would outlive the station. "
                              "Run it in the foreground, or in the background without detach.")
         rules.decide(env, tool, cmd, rules.payload_cwd(raw))
