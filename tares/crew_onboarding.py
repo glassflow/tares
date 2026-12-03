@@ -146,10 +146,17 @@ def payload(store, stations: list[dict], settings: dict,
     kept (machine_key) and `person_id` is whose crew may name the machine when no report came (a
     crew that ran before the report existed). Another person's crew never does."""
     report = machine_report(store, key) or {}
-    crews = [c for c in store.list_crews() if c.get("machine") and person_id and c.get("person_id") == person_id]
+    every = store.list_crews()
+    crews = [c for c in every if c.get("machine") and person_id and c.get("person_id") == person_id]
     machine = report.get("machine") or (crews[0]["machine"] if crews else "")
     c = choices(settings)
     crew = crew_view(stations, settings, machine)
+    # `ran`: this person's crew has run before, so setup stays done after `crew down`. Both always-on
+    # members reported once, running or not now; a first start with only the orchestrator so far is
+    # still coming up. When their sessions are gone (archived), the caller's own crew record says it ran.
+    o_row, r_row = _role(stations, "orchestrator"), _role(stations, "reviewer")
+    recorded = bool(person_id) and any(r.get("person_id") == person_id for r in every)
+    crew["ran"] = bool(crew["up"] or (o_row and r_row) or (recorded and not o_row and not r_row))
     return {"choices": c,
             "github": {"connected": bool(store.list_github_credentials()), "text": github_text(store)},
             "machine": {"name": machine, "version": report.get("version") or "",

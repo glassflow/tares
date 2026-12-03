@@ -167,6 +167,8 @@ export interface HomeOnboarding {
     reviewer: OnboardingMember;
     builders: { live: number; max: number };
     up: boolean;
+    /** The crew has run before, running or not now: setup stays done after `crew down`. */
+    ran?: boolean;
   };
 }
 

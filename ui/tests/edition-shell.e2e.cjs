@@ -123,7 +123,7 @@ async function waitFor(url, tries = 150) {
     };
 
     const expect = {
-      factory: { name: "Software Factory", menu: ["Home", "Integrations", "Projects", "Tickets", "Reviews", "Report", "Crew", "People", "Docs and memory", "Settings"], page: "/crew", call: "/api/crew" },
+      factory: { name: "Software Factory", menu: ["Home", "Integrations", "Projects", "Tickets", "Reviews", "Report", "Crew", "Commands", "People", "Docs and memory", "Settings"], page: "/crew", call: "/api/crew" },
     };
     // True when the menu is the exact list.
     const menuIs = (e, items) => items.join(",") === expect[e].menu.join(",");
@@ -162,7 +162,7 @@ async function waitFor(url, tries = 150) {
     // 1b. the factory menu: Home and Integrations, then the groups Work, Team and Knowledge (the Second Brain's
     // pages join Knowledge). A cell with no licence answers 404 on /api/brain: no brain. Entries below the group
     // names, in order; a name is a button that folds its group, not a link.
-    const FACTORY_ROWS = ["Home", "Integrations", "Projects", "Tickets", "Reviews", "Report", "Crew", "People", "Docs and memory"];
+    const FACTORY_ROWS = ["Home", "Integrations", "Projects", "Tickets", "Reviews", "Report", "Crew", "Commands", "People", "Docs and memory"];
     const GROUPS = "Work|Team|Knowledge";
     const BRAIN_ROWS = ["Repos", "Decisions", "Ask"];
     const ASK = "Ask the Second Brain";

@@ -74,9 +74,10 @@ def iso(t) -> str | None:
 
 # ── the expected answers ──────────────────────────────────────────────────────────────────────
 def onboarding(chosen=None, github="", machine=("", "", None), orch=("none", None),
-               rev=("none", None), live=0, up=False) -> dict:
+               rev=("none", None), live=0, up=False, ran=None) -> dict:
     """`chosen` is (autonomy, releaser, builders_max) or None; `github` the line of a connected
-    GitHub; `machine` (name, version, at); `orch` and `rev` (state, last heard from)."""
+    GitHub; `machine` (name, version, at); `orch` and `rev` (state, last heard from); `ran` (the crew
+    has run before, running or not now) is `up` unless given."""
     a, r, b = chosen or (None, None, None)
     d = co.defaults()
     return {"choices": {"chosen": bool(chosen), "autonomy": a, "releaser": r, "builders_max": b,
@@ -86,7 +87,8 @@ def onboarding(chosen=None, github="", machine=("", "", None), orch=("none", Non
             "crew": {"machine": machine[0],
                      "orchestrator": {"state": orch[0], "last_at": iso(orch[1])},
                      "reviewer": {"state": rev[0], "last_at": iso(rev[1])},
-                     "builders": {"live": live, "max": b or d["builders_max"]}, "up": up}}
+                     "builders": {"live": live, "max": b or d["builders_max"]}, "up": up,
+                     "ran": up if ran is None else ran}}
 
 
 def _step(key, title, gets, done, action, detail, where, command=None) -> dict:
@@ -103,8 +105,8 @@ def steps(o: dict, setup_text="") -> list[dict]:
     """The four Start steps for the onboarding block `o`; `setup_text` is step 1's line, written
     out by the caller."""
     m, crew, c = o["machine"], o["crew"], o["choices"]
-    install = bool(m["version"] or m["name"] or crew["up"])
-    login = bool(m["name"] or crew["up"])
+    install = bool(m["version"] or m["name"] or crew["ran"])
+    login = bool(m["name"] or crew["ran"])
     running = (f"Running on {m['name']}" if m["name"] else "Running") if crew["up"] else None
 
     def cmd(key, title, gets, done, command, detail):
@@ -121,7 +123,7 @@ def steps(o: dict, setup_text="") -> list[dict]:
             "tares login", f"Signed in from {m['name']}." if m["name"] else None),
         cmd("crew", "Start the crew",
             "It reads your choices from this workspace and asks only what belongs to your machine.",
-            crew["up"], "tares factory crew up", running),
+            crew["ran"], "tares factory crew up", running),
     ]
 
 
@@ -265,7 +267,7 @@ async def one_person():
         station(store, "b-3", "three-build-m1", "builder", crew, ago(hours=3))      # quiet: not live
         station(store, "b-4", "four-build-m1", "builder", crew, b1, said="idle")
         station(store, "b-5", "five-build-m1", "builder", crew, b1, said=None)      # no state: working
-        up = dict(**set_up, machine=m, orch=("running", o1), rev=("quiet", r1), live=3, up=True)
+        up = dict(**set_up, machine=m, orch=("running", o1), rev=("quiet", r1), live=3, up=True, ran=True)
         await state("terminal done, a quiet reviewer", cx, onboarding(**up), LINE_BOTH)
 
         print("== the newest session of a station is the one that counts ==")

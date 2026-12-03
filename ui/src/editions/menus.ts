@@ -1,7 +1,7 @@
 export type MenuEntry = { key: string; label: string; to: string; group?: string };
 
 /** The factory menu: Home and Integrations, then what the crew builds (Work), who builds it (Team: the
- *  crew and the people) and what it knows (Knowledge, with the Second Brain's pages once it is set
+ *  crew, the terminal commands that run it, and the people) and what it knows (Knowledge, with the Second Brain's pages once it is set
  *  up). The names sit small and muted above their entries; Settings is pinned at the bottom, and a
  *  Setup card sits on top until the factory is set up. */
 export const WORK_GROUP = "Work";
@@ -20,6 +20,7 @@ export const MENU: MenuEntry[] = [
   { key: "reviews", label: "Reviews", to: "/reviews", group: WORK_GROUP },
   { key: "report", label: "Report", to: "/report", group: WORK_GROUP },
   { key: "crew", label: "Crew", to: "/crew", group: TEAM_GROUP },
+  { key: "commands", label: "Commands", to: "/commands", group: TEAM_GROUP },
   { key: "people", label: "People", to: "/people", group: TEAM_GROUP },
   { key: "docs", label: "Docs and memory", to: "/docs", group: KNOWLEDGE_GROUP },
 ];
