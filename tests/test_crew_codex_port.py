@@ -303,6 +303,8 @@ PUSHES = [
     'cmd /c "git push origin main"',
     "pwsh -c 'git push'",
     "powershell -NoProfile -EncodedCommand " + encoded_ps("git push origin main"),
+    "git <# a word of comment #> push origin main",   # a delimited comment is whitespace to PowerShell
+    "git --% push origin main",                        # the stop-parsing token: the rest goes to the program
 ]
 ck("halted: a push by its Windows spellings is refused (PowerShell, cmd and Git Bash readings)",
    all_refused(PUSHES, role="builder", halted=True) == [], all_refused(PUSHES, role="builder", halted=True))
@@ -317,6 +319,8 @@ NOT_A_REVIEWERS = [
     "git.exe tag v1.2.3",
     "kubectl.exe apply -f deploy.yaml",
     '& "C:\\Users\\me\\bin\\tares.exe" factory spawn crew-x "a task"',
+    "gh <##> pr merge 12",
+    "git --% tag v1.2.3",
 ]
 ck("a reviewer's merge, tag, deploy and start of a station by Windows spellings are refused",
    all_refused(NOT_A_REVIEWERS) == [], all_refused(NOT_A_REVIEWERS))
@@ -445,6 +449,29 @@ sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]
 other = sleeper.pid   # a process that listens on no port, with nothing under it
 ck("whose port it is: this process listens on the one it opened, another process does not",
    cx.listens(os.getpid(), taken) and not cx.listens(other, taken) and not cx.listens(other, 1))
+# the far end of a connection, held by a process under the app-server's that is not Codex (a command a station
+# runs): not the app-server's. Held by the recorded process itself: the app-server's.
+holder = subprocess.Popen([sys.executable, "-c",
+                           "import socket, sys, time\n"
+                           "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(4)\n"
+                           "print(s.getsockname()[1], flush=True); c, _ = s.accept(); print('held', flush=True)\n"
+                           "sys.stdin.readline(); c.close()\n"],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+held_port = int(holder.stdout.readline())
+near_sock = socket.create_connection(("127.0.0.1", held_port))
+holder.stdout.readline()
+near = near_sock.getsockname()[:2]
+ck("the far end held by a process under this one that is not Codex is not the app-server's; held by the recorded "
+   "process itself it is", not cx.holds(os.getpid(), held_port, near) and cx.holds(holder.pid, held_port, near)
+   and not cx.is_codex(psutil.Process(holder.pid)), (near, held_port))
+holder.stdin.write("\n")
+holder.stdin.flush()
+near_sock.close()
+holder.kill()
+not_a_file = SCRATCH / "token-dir"
+not_a_file.mkdir()
+ck("a token file that cannot be replaced (a folder stands there) stops the start with a crew error, no traceback",
+   "could not make" in refused(cx.write_token, not_a_file), refused(cx.write_token, not_a_file))
 home_dir = SCRATCH / "verify-home"
 home_dir.mkdir()
 began = time.monotonic()

@@ -13,7 +13,8 @@ a program by more names than one: `git.exe`, `GIT`, `C:\\Program Files\\Git\\cmd
     a string, so no rule can find a string that starts or ends anywhere else;
   * a backslash is a `/`: PowerShell and cmd do not escape with it, so bash's `\\"` must not hide a quote's end;
   * a PowerShell escape (`` `x ``) or a cmd escape (`^x`) is the character it stands for, a line that goes on
-    (an escaped line break) is a space, and a comment is text with no quote in it;
+    (an escaped line break) is a space, a comment to the end of the line is text with no quote in it, and a
+    delimited comment (`<# #>`) or the stop-parsing token (`--%`) is a space, as PowerShell reads them;
   * a PowerShell subexpression in a string (`"$(git push)"`) is code, outside the string;
   * a program the rules name is its plain name, whatever its case, folder or extension, also when it is a quoted
     string of its own (`& "C:\\...\\git.exe" push` reads `git push`);
@@ -86,9 +87,11 @@ def powershell(text: str) -> str:
                 i += 2
                 continue
             if text.startswith("--%", i) and (i == 0 or text[i - 1].isspace()):
+                # the stop-parsing token: PowerShell drops it and hands the rest of the line to the program as it
+                # is, so the reading has a space for the token and the rest as text (no string in it)
                 end = text.find("\n", i)
                 end = n if end < 0 else end
-                out.append("".join(_clean(ch) for ch in text[i:end]))   # passed on as it is: no string in it
+                out.append(" " + "".join(_clean(ch) for ch in text[i + 3:end]))
                 i = end
                 continue
             if c == "#" and _comment_start(text, i):
@@ -98,9 +101,11 @@ def powershell(text: str) -> str:
                 i = end
                 continue
             if text.startswith("<#", i) and _comment_start(text, i):
+                # a delimited comment is whitespace to PowerShell wherever it stands, also between two words of
+                # one command: a space in the reading, so the words around it stay one command
                 end = text.find("#>", i + 2)
                 end = n if end < 0 else end + 2
-                out.append("".join(_clean(ch) for ch in text[i:end]))
+                out.append(" ")
                 i = end
                 continue
             if c == "@" and i + 1 < n and (text[i + 1] in SQ or text[i + 1] in DQ):

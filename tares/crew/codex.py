@@ -239,8 +239,8 @@ def write_token(path: Path) -> None:
     (perms.create_owner_only): mode 0600, or on Windows an access list made with the file that takes nothing from
     the folder, which FACTORY_CREW_HOME may put in a shared one. Dies when such a file cannot be made: the start
     stops before the token exists."""
-    path.unlink(missing_ok=True)
     try:
+        path.unlink(missing_ok=True)   # on Windows a file another process still has open cannot be unlinked
         fd = perms.create_owner_only(path)
     except OSError as e:
         raise CrewError(f"could not make {path} readable by you only, for the app-server's token: "
@@ -256,6 +256,8 @@ def free_port() -> int:
     try:
         s.bind((LOOPBACK, 0))
         return s.getsockname()[1]
+    except OSError as e:
+        raise CrewError(f"could not take a port of {LOOPBACK} for the app-server: {e.strerror or e}") from None
     finally:
         s.close()
 
@@ -803,7 +805,7 @@ def _spawn(station: str, argv: list, log: Path, cwd: str, env: dict, platform: s
 
 
 def _tcp(pid: int) -> list:
-    """The TCP sockets the process `pid` and those under it hold; [] when that cannot be read."""
+    """(process, TCP socket) for the process `pid` and those under it; [] when that cannot be read."""
     try:
         top = psutil.Process(pid)
         procs = [top, *top.children(recursive=True)]
@@ -812,25 +814,36 @@ def _tcp(pid: int) -> list:
     found = []
     for p in procs:
         try:
-            found += (getattr(p, "net_connections", None) or p.connections)(kind="tcp")   # psutil 6 renamed it
-        except (psutil.Error, OSError):
+            found += [(p, c) for c in (getattr(p, "net_connections", None) or p.connections)(kind="tcp")]
+        except (psutil.Error, OSError):   # psutil 6 renamed connections to net_connections
             continue
     return found
+
+
+def is_codex(p) -> bool:
+    """Is the process `p` Codex, by its program name (codex, codex.exe)?"""
+    try:
+        return os.path.splitext(str(p.name()))[0].lower() == "codex"
+    except (psutil.Error, OSError):
+        return False
 
 
 def listens(pid: int, port: int) -> bool:
     """Does the process `pid`, or one under it, listen on `port` of 127.0.0.1? It tells when an app-server is
     ready. It does not tell who answers a connection made after it (owned_by does)."""
     return any(c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == port and c.laddr.ip == LOOPBACK
-               for c in _tcp(pid))
+               for _, c in _tcp(pid))
 
 
 def holds(pid: int, port: int, near) -> bool:
-    """Does the process `pid`, or one under it, hold the far end of the connection this process made from `near`
-    ((ip, port), its own end) to `port` of 127.0.0.1? While the near end is open no other connection has these two
-    ends, so the process that holds the far one is the one this connection talks to."""
+    """Does the app-server hold the far end of the connection this process made from `near` ((ip, port), its own
+    end) to `port` of 127.0.0.1? While the near end is open no other connection has these two ends, so the process
+    that holds the far one is the one this connection talks to. That process must be `pid` itself, or a Codex
+    process under it (the app-server under npm's codex.cmd and node): the commands a station runs are under `pid`
+    too, and none of them is the app-server."""
     return any(c.laddr and c.raddr and c.laddr.ip == LOOPBACK and c.laddr.port == port
-               and c.raddr.ip == near[0] and c.raddr.port == near[1] for c in _tcp(pid))
+               and c.raddr.ip == near[0] and c.raddr.port == near[1] and (p.pid == pid or is_codex(p))
+               for p, c in _tcp(pid))
 
 
 def owned_by(pid: int, port: int, wait: float = PEER_WAIT, sleep=time.sleep):
