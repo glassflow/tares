@@ -453,14 +453,15 @@ ck("whose port it is: this process listens on the one it opened, another process
 # app-server is under npm's codex.cmd and node, or python.exe under a launcher codex.exe). At the start nothing else
 # runs under it, so that process is the app-server's own, and the check keeps which it is. With it recorded, the
 # check passes for that process alone: not for the one the start began, nor for one born at another time (an id
-# used again), nor when nothing under the pid holds the far end.
+# used again), nor when nothing under the pid holds the far end. The child says its own id: on Windows a venv's
+# python.exe starts the interpreter as a child of its own, so the id Popen gives is not the holder's there.
 holder = subprocess.Popen([sys.executable, "-c",
-                           "import socket, sys, time\n"
+                           "import os, socket, sys, time\n"
                            "s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(4)\n"
-                           "print(s.getsockname()[1], flush=True); c, _ = s.accept(); print('held', flush=True)\n"
-                           "sys.stdin.readline(); c.close()\n"],
+                           "print(s.getsockname()[1], os.getpid(), flush=True); c, _ = s.accept()\n"
+                           "print('held', flush=True); sys.stdin.readline(); c.close()\n"],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-held_port = int(holder.stdout.readline())
+held_port, holds_it = (int(x) for x in holder.stdout.readline().split())
 near_sock = socket.create_connection(("127.0.0.1", held_port))
 holder.stdout.readline()
 near = near_sock.getsockname()[:2]
@@ -475,16 +476,20 @@ def peer_said(check, sock) -> str:
 
 
 at_start = cx.owned_by(os.getpid(), held_port, 0.5)
+first_said = peer_said(at_start, near_sock)
 found = cx.holder(os.getpid(), held_port, near)
 ck("at the start, the process under the one the start began that holds the far end is the app-server's own, and "
-   "the check keeps which process it is", peer_said(at_start, near_sock) == "passed" and found is not None
-   and found.pid == holder.pid and at_start.server == (holder.pid, cx._born(holder.pid))
-   and cx.holder(other, held_port, near) is None, (near, held_port, at_start.server))
+   "the check keeps which process it is", first_said == "passed" and found is not None and found.pid == holds_it
+   and holds_it in {holder.pid, *(p.pid for p in cx.under(holder.pid))}
+   and at_start.server == (holds_it, cx._born(holds_it)) and cx.holder(other, held_port, near) is None,
+   dict(near=near, port=held_port, said=first_said, found=found and found.pid, popen=holder.pid, holds_it=holds_it,
+        under=[p.pid for p in cx.under(holder.pid)], server=at_start.server, born=cx._born(holds_it),
+        other=cx.holder(other, held_port, near)))
 ck("with its own process recorded, the check passes for that process alone",
    peer_said(cx.owned_by(os.getpid(), held_port, 0.3, server=at_start.server), near_sock) == "passed"
    and "is not the app-server's" in peer_said(cx.owned_by(os.getpid(), held_port, 0.3,
                                                           server=(os.getpid(), cx._born(os.getpid()))), near_sock)
-   and "token was not sent" in peer_said(cx.owned_by(os.getpid(), held_port, 0.3, server=(holder.pid, 1.0)), near_sock)
+   and "token was not sent" in peer_said(cx.owned_by(os.getpid(), held_port, 0.3, server=(holds_it, 1.0)), near_sock)
    and "is not the app-server's" in peer_said(cx.owned_by(other, held_port, 0.3, server=at_start.server), near_sock))
 holder.stdin.write("\n")
 holder.stdin.flush()
