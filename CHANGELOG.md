@@ -5,6 +5,13 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.5] - 2026-12-04
+
+A fresh install works again: Tares holds opentelemetry-api and opentelemetry-sdk below 1.46, whose release on 2026-12-04 made every request answer 500.
+
+### Fixed
+- A fresh install answered 500 on every request, `/health` and the console included, because it picked up opentelemetry-api 1.46.0, released on 2026-12-04, which FastAPI 0.165 calls in a way it no longer accepts. Tares now holds opentelemetry-api and opentelemetry-sdk below 1.46 until that is fixed upstream.
+
 ## [2.1.4] - 2026-12-04
 
 The orchestrator hears about a merge question at the next watch round, a finished milestone waits on Home with an Accept button, and once every milestone is accepted the orchestrator asks whether the project is done.
