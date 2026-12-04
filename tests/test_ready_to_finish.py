@@ -133,9 +133,11 @@ async def run(app):
     statements.clear()
     got = await ready()
     seen = [" ".join(s.split()) for s in statements]
-    fin = [s for s in seen if re.search(r"\bFROM milestones\b", s)]
+    # only my_work's read is counted: the accepts above queue milestone summaries, whose own read of
+    # a milestone can land in this window (the round-trip test holds my_work to one milestones read)
+    fin = [s for s in seen if "AS loose_open" in s]
     ck("still ready with many finished tickets", got["Shop"] is True, str(got))
-    ck("the milestones are read once, ready_to_finish with them", len(fin) == 1, str(fin))
+    ck("ready_to_finish is one statement, with the milestones", len(fin) == 1 and "FROM milestones" in fin[0], str(fin))
     ck("...whose tickets are only in an EXISTS", fin and "AS loose_open" in fin[0]
        and "EXISTS (SELECT tickets.id FROM tickets" in fin[0]
        and fin[0].count("FROM tickets") == 1, str(fin))
