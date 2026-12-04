@@ -3,8 +3,8 @@
 `/api/crew/my-work` marks each of the person's led projects `ready_to_finish`: at least one
 milestone, every milestone accepted, and no open ticket outside a milestone (Ashish, 2026-12-04).
 The orchestrator's idle wake turns it into a `fin:` key and asks "Is the project done?". It is one
-statement over the milestone and acceptance rows, whatever the number of tickets: the tickets are
-asked about only in a NOT EXISTS, and none comes back.
+statement, the same one that lists the milestones to check, whatever the number of tickets: the
+tickets are asked about only in an EXISTS, and none comes back.
 
 Run: .venv/bin/python tests/test_ready_to_finish.py
 """
@@ -133,10 +133,11 @@ async def run(app):
     statements.clear()
     got = await ready()
     seen = [" ".join(s.split()) for s in statements]
-    fin = [s for s in seen if s.startswith("SELECT milestones.project FROM milestones")]
+    fin = [s for s in seen if re.search(r"\bFROM milestones\b", s)]
     ck("still ready with many finished tickets", got["Shop"] is True, str(got))
-    ck("ready_to_finish is one statement", len(fin) == 1, str(fin))
-    ck("...whose tickets are only in a NOT EXISTS", fin and "NOT (EXISTS (SELECT tickets.id FROM tickets" in fin[0]
+    ck("the milestones are read once, ready_to_finish with them", len(fin) == 1, str(fin))
+    ck("...whose tickets are only in an EXISTS", fin and "AS loose_open" in fin[0]
+       and "EXISTS (SELECT tickets.id FROM tickets" in fin[0]
        and fin[0].count("FROM tickets") == 1, str(fin))
 
 

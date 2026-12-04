@@ -244,19 +244,24 @@ async def main():
         seen = [" ".join(s.split()) for s in statements]
         # the ready-to-finish read (TR-1949) asks whether a led project has an open ticket outside a
         # milestone, in a NOT EXISTS: no ticket row comes back from it
-        loose = [s for s in seen if s.startswith("SELECT milestones.project FROM milestones")]
+        loose = [s for s in seen if "AS loose_open" in s]
         tk = [s for s in seen if re.search(r"\bFROM tickets\b", s) and s not in loose]
         ck("the tickets are read in at most two statements: the person's open ones, then what they depend on",
            1 <= len(tk) <= 2 and "assignee_person_id" in tk[0], tk)
-        ck("ready_to_finish is one statement, its tickets only in a NOT EXISTS",
-           len(loose) == 1 and "NOT (EXISTS (SELECT tickets.id FROM tickets" in loose[0], loose)
+        ck("the led milestones and ready_to_finish are one statement, its tickets only in an EXISTS",
+           len(loose) == 1 and "EXISTS (SELECT tickets.id FROM tickets" in loose[0]
+           and not [s for s in seen if re.search(r"\bFROM milestones\b", s) and s not in loose], loose)
         ck("no ticket history, review, every desk item or every spec question is read",
            not [s for s in seen if re.search(r"\b(FROM|JOIN) \"?(ticket_history|reviews|review_findings)\b", s)]
            and all("desk_items.state =" in s for s in seen if re.search(r"\bFROM desk_items\b", s))
            and all("spec_questions.state =" in s for s in seen if re.search(r"\bFROM spec_questions\b", s)),
            [s[:160] for s in seen if "desk_items" in s or "spec_questions" in s or "history" in s])
-        ck("and no milestone's tickets are walked: milestones are read done and not accepted",
-           any("milestones.done_at IS NOT NULL" in s for s in seen), [s[:160] for s in seen if "milestones" in s])
+        # TR-1949: the led projects' milestones come with their acceptance in one statement, the done
+        # ones to check and ready_to_finish worked out from them; a ticket is only asked about in an EXISTS
+        ms_reads = [s for s in seen if re.search(r"\bFROM milestones\b", s)]
+        ck("and no milestone's tickets are walked: the milestones are read once, with their acceptance",
+           len(ms_reads) == 1 and "LEFT OUTER JOIN milestone_acceptances" in ms_reads[0]
+           and not re.search(r"JOIN tickets\b", ms_reads[0]), [x[:160] for x in ms_reads])
 
         print("== /api/crew/projects reads no ticket unless asked for progress (TR-1846) ==")
         statements.clear()

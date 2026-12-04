@@ -846,25 +846,38 @@ class FactoryStore:
                 out.setdefault(r.project, []).append(self._ms_row(r))
         return out
 
-    def projects_ready_to_finish(self, projects: list[str]) -> set[str]:
-        """The projects of `projects` whose work is all accepted (TR-1949): at least one
-        milestone, every milestone accepted, and no open ticket outside a milestone (open: not
-        done or canceled, and not merged or shipped, as factory.finished says). One statement:
-        the milestone and acceptance rows of those projects, and a NOT EXISTS over their tickets
-        with no milestone, in the same form as the open-ticket read of `my_work`, on the
-        `tickets_project_status_stage` index; no ticket row comes back."""
+    def led_milestones(self, projects: list[str]) -> tuple[dict[str, list[dict]], set[str]]:
+        """(to check, ready to finish) for the crew's led projects, in one statement (TR-1949):
+        to check is {project: its milestones done (`done_at`) and not accepted, in order}, as
+        milestones_to_check gives it; ready to finish is the projects with at least one milestone,
+        every one accepted, and no open ticket outside a milestone (open: not done or canceled,
+        and not merged or shipped, as factory.finished says). The milestone rows come with their
+        acceptance and a NOT EXISTS over the project's tickets with no milestone, in the same form
+        as the open-ticket read of `my_work`; no ticket row comes back."""
         from .factory import DONE_STATUSES
         m, a, t = milestones_table, acceptances_table, tickets_table
-        open_loose = (select(t.c.id).where(
+        loose = (select(t.c.id).where(
             t.c.project == m.c.project, t.c.milestone.is_(None),
             or_(t.c.status.is_(None), t.c.status.notin_(DONE_STATUSES)),
             or_(t.c.stage.is_(None), t.c.stage.notin_(("merged", "shipped")))).exists())
-        q = (select(m.c.project).select_from(m.outerjoin(a, a.c.milestone == m.c.id))
+        q = (select(m, a.c.milestone.label("accepted_ms"), loose.label("loose_open"))
+             .select_from(m.outerjoin(a, a.c.milestone == m.c.id))
              .where(m.c.project.in_(sorted(set(projects)) or [""]))
-             .group_by(m.c.project)
-             .having(and_(func.count(a.c.milestone) == func.count(m.c.id), ~open_loose)))
+             .order_by(m.c.project, *self._ms_order()))
+        rows: dict[str, list] = {}
         with self.sessions_db.read() as conn:
-            return {r.project for r in conn.execute(q)}
+            for r in conn.execute(q):
+                rows.setdefault(r.project, []).append(r)
+        to_check: dict[str, list[dict]] = {}
+        ready: set[str] = set()
+        for project, rs in rows.items():
+            for r in rs:
+                if r.done_at is not None and r.accepted_ms is None:
+                    to_check.setdefault(project, []).append(
+                        self._ms_row({k: v for k, v in r._mapping.items() if k not in ("accepted_ms", "loose_open")}))
+            if all(r.accepted_ms is not None for r in rs) and not any(r.loose_open for r in rs):
+                ready.add(project)
+        return to_check, ready
 
     def milestones_by_project(self, projects: list[str]) -> dict[str, list[dict]]:
         """{project: its milestones in order} in one query (the home page)."""

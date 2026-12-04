@@ -1754,8 +1754,8 @@ def register(app, h: Deps) -> SimpleNamespace:
                     "project": name, "ticket": factory_mod.label(t), "title": t["title"],
                     "holder": t["holder"] or "", "stage": t["stage"] or "",
                     "count": b["count"], "ladder": b["step"], "reason": merge_queue._first_line(b["reason"])})
-        to_check = store.milestones_to_check(led)
-        finished = store.projects_ready_to_finish(led)   # every milestone accepted (TR-1949)
+        # the milestones done and not accepted, and the projects with every one accepted (TR-1949)
+        to_check, finished = store.led_milestones(led)
         led_out = []
         for uid in led:
             ms = to_check.get(uid) or []
