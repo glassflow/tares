@@ -5,6 +5,13 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.3] - 2026-12-04
+
+The Report reads sensibly on a young cell.
+
+### Changed
+- Report on a young cell: when the last finished week and the week before had no work, the weekly summary is one short line instead of a paragraph of zeros, and the template never says a figure is not known. A project whose every ticket is done but is still open reads on track with "Every ticket done. Close the project to mark it finished". The Project health rule folds under "How the state is worked out" (open when printed). The default range starts at the scope's first week instead of 8 weeks back, and the picker reads "Since the start".
+
 ## [2.1.2] - 2026-12-03
 
 A Commands page in the console, and Set up your factory stays done after the crew stops.
