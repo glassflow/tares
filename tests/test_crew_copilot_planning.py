@@ -6,8 +6,9 @@ prompt is not handed to Claude Code in Copilot's place. A fake `claude` and a fa
 
  a. a crew recorded on Copilot (crew.json, or its stations' rows): spec and session are refused by name, with the
     preview on or off, and neither claude nor codex is started; Tares is not asked for the runtime;
- b. a crew that has recorded nothing: with the preview on the factory's runtime decides, and Copilot is refused;
-    with the preview off Tares is not asked and planning is as before;
+ b. a crew that has recorded nothing starts on the factory's runtime, so that one decides, with the preview on
+    or off (`crew up` refuses a Copilot factory with the preview off: planning does not open Claude Code for
+    it either); a Tares that cannot say leaves planning as before;
  c. the same commands on a Claude Code crew open claude, so a fall-through would have been seen here.
 
 Unix only: on Windows the test says so and passes.
@@ -148,22 +149,37 @@ for how, kw in (("crew.json", {"cfg": {"runtime": COPILOT}}),
 
 # ---------------------------------------------------------------------------------------------
 print("b. a crew that has recorded nothing")
-tares, paths, env = crew(COPILOT)
-for name, fn, argv in COMMANDS:
-    code, out, err = run(fn, argv, env, REPO)
-    ck(f"{name}, the factory on Copilot and the preview on: refused, and nothing is started",
-       code == 1 and REFUSAL in err and not calls(), (code, err[-300:], calls()))
-tares.__exit__(None, None, None)
-tares, paths, env = crew("claude_code")
-with TaresClient(paths, env, say=lambda _m: None) as c:
-    ck("the factory on Claude Code, the preview on: not Copilot", not person.on_copilot(c, env))
-tares.__exit__(None, None, None)
+for preview in (True, False):
+    tares, paths, env = crew(COPILOT, preview=preview)
+    for name, fn, argv in COMMANDS:
+        code, out, err = run(fn, argv, env, REPO)
+        ck(f"{name}, the factory on Copilot and the preview {'on' if preview else 'off'}: refused as the "
+           "factory's runtime, and nothing is started",
+           code == 1 and REFUSAL in err and "it is the factory's runtime" in err and "Nothing was started" in err
+           and not calls() and "opening" not in err, (code, err[-300:], calls()))
+    with TaresClient(paths, env, say=lambda _m: None) as c:
+        n = len(tares.log)
+        said = dies(person.person_claude, c, env, str(REPO), "x-spec", "spec", "/tares:spec")
+        ck("  the call that opens the person's session refuses too, and asks Tares once",
+           REFUSAL in said and not calls() and len(asked_runtime(tares, n)) == 1
+           and person.on_copilot(c, env) and len(asked_runtime(tares, n)) == 1, (said, calls(), asked_runtime(tares, n)))
+    tares.__exit__(None, None, None)
 tares, paths, env = crew(COPILOT, preview=False)
-with TaresClient(paths, env, say=lambda _m: None) as c:
-    n = len(tares.log)
-    ck("with the preview off no crew starts on Copilot here: it is not asked of Tares, and planning is as before",
-       not person.on_copilot(c, env) and not asked_runtime(tares, n), asked_runtime(tares, n))
+(SCRATCH / "emptybin").mkdir()
+code, out, err = run(person.cmd_spec, COMMANDS[0][2], {**env, "PATH": str(SCRATCH / "emptybin")}, REPO)
+ck("on a machine with no claude it is still refused as Copilot's: nobody is told to install Claude Code for it",
+   code == 1 and REFUSAL in err and "claude not found" not in err, (code, err[-300:]))
 tares.__exit__(None, None, None)
+for preview in (True, False):
+    tares, paths, env = crew("claude_code", preview=preview)
+    with TaresClient(paths, env, say=lambda _m: None) as c:
+        ck(f"the factory on Claude Code, the preview {'on' if preview else 'off'}: not Copilot",
+           not person.on_copilot(c, env))
+    tares.__exit__(None, None, None)
+tares, paths, env = crew(COPILOT, preview=False)
+tares.__exit__(None, None, None)   # Tares is gone: nobody can say what the factory's runtime is
+with TaresClient(paths, env, say=lambda _m: None) as c:
+    ck("a Tares that cannot say: not Copilot, and planning is as before", not person.on_copilot(c, env))
 
 # ---------------------------------------------------------------------------------------------
 print("c. the same commands on a Claude Code crew")
