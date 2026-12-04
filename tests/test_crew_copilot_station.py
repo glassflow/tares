@@ -393,6 +393,32 @@ ck("a controller holds the station while the lease names it", lock is not None a
 state.write_json(cs.folder(probe_paths, "x-builder") / "lease.json", {"epoch": epoch + 1, "pid": 1})
 ck("and no longer once another has it: it delivers nothing more", not cc.holds(probe_paths, "x-builder", epoch))
 os.close(lock)
+# what an earlier controller left, settled by the next one (probe_paths has no session: the histories are given)
+sent, claimed, waiting = (cs.hand(probe_paths, "x-builder", t) for t in ("sent work", "claimed work", "waiting work"))
+for _ in range(2):
+    cs.take(probe_paths, "x-builder", cs.pending(probe_paths, "x-builder")[0])
+cs.journal_note(probe_paths, "x-builder", sent, "taken")
+cs.journal_note(probe_paths, "x-builder", sent, "sent")   # `claimed` was taken by a controller that ended before it wrote so
+found = cc.settle(probe_paths, "x-builder", [], joined=False)
+ck("in a new conversation a delivery that was sent is never put back in line: the empty history proves nothing",
+   found["interrupted"] == [sent] and cs.last_states(cs.journal(probe_paths, "x-builder"))[sent] == "interrupted"
+   and sent not in "".join(p.name for p in cs.pending(probe_paths, "x-builder")), found)
+line = [p.name.split("-")[1].split(".")[0] for p in cs.pending(probe_paths, "x-builder")]
+ck("a delivery that was claimed and never written down is not lost: it is back in line, in the place it had "
+   "(`one`, taken above without a word, and `claimed`, both ahead of what was handed over later)",
+   found["requeued"] == [one, claimed] and line == [one, claimed, waiting], (found, line))
+ck("settled once: a second look changes nothing", cc.settle(probe_paths, "x-builder", [], joined=False)["requeued"] == []
+   and len(cs.pending(probe_paths, "x-builder")) == 3)
+again = cs.hand(probe_paths, "x-builder", "sent, joined")
+cs.take(probe_paths, "x-builder", [p for p in cs.pending(probe_paths, "x-builder") if again in p.name][0])
+cs.journal_note(probe_paths, "x-builder", again, "sent")
+ck("in the same conversation, a sent delivery its history does not hold never arrived: it is put back",
+   cc.settle(probe_paths, "x-builder", [{"type": "user.message", "data": {"clientTurnId": "another"}}])["requeued"] == [again])
+ck("a tool that types into a running shell is refused whatever the settings name",
+   "not open to crew stations" in (copilot_guard.check(None, {}, "write_bash", {"input": "gh pr merge 3"}, "")[1] or ""))
+ck("the controller's heartbeat is read on the machine's clock of running time: a clock set forward does not make it stale",
+   cs.controller_attached(paths, REV) and isinstance(cs.controller(paths, REV).get("mono"), float)
+   and not cs.controller_attached(paths, REV, now=time.time() + 3600))
 ck("what a controller reads from a history: a delivery that was received, one whose turn was cut off",
    cc.received([{"type": "user.message", "data": {"clientTurnId": "a"}}, {"type": "session.idle", "data": {}},
                 {"type": "user.message", "data": {"clientTurnId": "b"}}, {"type": "session.shutdown", "data": {}}])
@@ -430,8 +456,16 @@ os.kill(server, signal.SIGKILL)
 ck("its controller notices and ends, saying why", until(lambda: not alive(ctl), 30)
    and "gone" in str(cs.controller(paths, REV).get("why")), cs.controller(paths, REV))
 ck("the station is down", cs.health(paths, REV) == {"server": False, "controller": False} and not proc.is_alive(REV, paths=paths))
-said = watch_round(paths)
+os.environ["FACTORY_STATION"] = ORCH   # as when the orchestrator's own command revives it
+try:
+    said = watch_round(paths)
+finally:
+    del os.environ["FACTORY_STATION"]
 new_server, new_ctl = pids(paths)
+ck("the controller is the crew's own process: it does not carry the name of the station whose command started it, "
+   "so a stop of that station does not end it as a leftover",
+   "FACTORY_STATION" not in psutil.Process(new_ctl).environ() and new_ctl not in [p.pid for p in cs.leftovers(paths, ORCH)]
+   and psutil.Process(new_server).environ().get("FACTORY_STATION") == REV, [p.pid for p in cs.leftovers(paths, ORCH)])
 ck("the watch starts a new server and a controller", "is not running; reviving it" in said and new_server != server
    and new_ctl != ctl and cs.health(paths, REV) == {"server": True, "controller": True}, said)
 ck("the conversation is the same one: the same session id, its history kept and carried on",

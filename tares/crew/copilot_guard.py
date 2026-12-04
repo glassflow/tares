@@ -95,12 +95,17 @@ def repeats(env, command: str):
     return None
 
 
+# Refused whatever the station's settings name: text typed into a shell that already runs is a command the rules
+# never read. Copilot CLI 1.0.119 has no such tool (TR-1880); a later one that adds it does not open it by that.
+NEVER = ("write_bash",)
+
+
 def check(rules, env, raw_tool: str, tool_input, cwd: str) -> tuple:
     """(the name the rules read, the reason to refuse or None). `raw_tool` is the name Copilot gives the call:
     `Bash` in the file hook, `bash` in the callback, `<server>-<tool>` for an MCP tool."""
     tool = "Bash" if raw_tool == "bash" else mcp_name(raw_tool, _names(env, SERVERS_ENV))
     inp = tool_input if isinstance(tool_input, dict) else {}
-    if raw_tool in _names(env, DENY_ENV):
+    if raw_tool in _names(env, DENY_ENV) or raw_tool in NEVER:
         return tool, f"The tool {raw_tool} is not open to crew stations."
     if tool == "Bash" and inp.get("detach") not in (None, False, "false"):   # a string the CLI might coerce too
         return tool, ("Crew stations run no detached commands: one would outlive the station. "

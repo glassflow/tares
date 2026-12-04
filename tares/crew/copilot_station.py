@@ -152,7 +152,11 @@ def controller_attached(paths: CrewPaths, station: str, now: float | None = None
         return False
     if doc.get("server") != info(paths, station).get("pid"):
         return False   # attached to a server that is gone
-    beat = doc.get("beat")
+    beat, mono = doc.get("beat"), doc.get("mono")
+    if now is None and isinstance(mono, (int, float)):
+        # the machine's own clock of running time, the same for every process: a laptop that slept, or a clock
+        # that was set, does not make a healthy controller look gone
+        return 0 <= time.monotonic() - mono <= STALE
     now = time.time() if now is None else now
     return isinstance(beat, (int, float)) and now - beat <= STALE
 
@@ -240,9 +244,10 @@ def hand(paths: CrewPaths, station: str, text: str, kind: str = "") -> str:
     inbox = base / "inbox"
     inbox.mkdir(exist_ok=True)
     delivery = uuid.uuid4().hex[:16]
-    name = f"{time.time_ns():020d}-{delivery}.json"
+    seq = time.time_ns()
+    name = f"{seq:020d}-{delivery}.json"
     tmp = base / f".{name}.tmp"
-    state.write_json(tmp, {"id": delivery, "text": text, "kind": kind, "at": state.utc_stamp()}, mode=0o600)
+    state.write_json(tmp, {"id": delivery, "text": text, "kind": kind, "at": state.utc_stamp(), "seq": seq}, mode=0o600)
     journal_note(paths, station, delivery, "queued", kind=kind)
     os.replace(tmp, inbox / name)
     return delivery
@@ -268,12 +273,15 @@ def take(paths: CrewPaths, station: str, path: Path):
 
 
 def requeue(paths: CrewPaths, station: str, delivery: str) -> bool:
-    """Put a taken delivery back in line, ahead of what waits: it never reached the session."""
+    """Put a taken delivery back in line, in the place it had (ahead of what was handed over after it): it
+    never reached the session."""
     src = _file(paths, station, "taken") / f"{delivery}.json"
     inbox = _file(paths, station, "inbox")
     inbox.mkdir(exist_ok=True)
+    doc = state.read_json(src, None)
+    seq = doc.get("seq") if isinstance(doc, dict) and isinstance(doc.get("seq"), int) else 0
     try:
-        os.rename(src, inbox / f"{0:020d}-{delivery}.json")
+        os.rename(src, inbox / f"{seq:020d}-{delivery}.json")
     except OSError:
         return False
     return True
@@ -384,6 +392,10 @@ def start_controller(paths: CrewPaths, station: str, env: dict | None = None, *,
     base.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ if env is None else env)
     env["FACTORY_CREW_HOME"] = str(paths.raw)
+    # the crew's own process, not one of the station whose command asked for this start (an orchestrator that
+    # spawns or revives): with that station's name on it, a stop of that station would end it as a leftover
+    for name in ("FACTORY_STATION", "FACTORY_ROLE", "FACTORY_PARENT"):
+        env.pop(name, None)
     log = base / "controller.log"
     before = controller(paths, station).get("epoch")
     with open(log, "ab") as out:
@@ -455,12 +467,25 @@ def note_children(paths: CrewPaths, station: str) -> None:
         seen = psutil.Process(rec["pid"]).children(recursive=True)
     except (psutil.Error, OSError):
         return
-    rows = []
+    # one written down before stays written down while it runs, with what runs under it: a command that
+    # outlives its shell is handed to the system's first process, and the next look under the server misses it
+    earlier = state.read_json(_children_file(paths, station), None)
+    for row in earlier if isinstance(earlier, list) else []:
+        try:
+            pid, born = row
+            p = psutil.Process(pid)
+            if p.status() != psutil.STATUS_ZOMBIE and abs(p.create_time() - born) <= codex_station.BORN_SLACK:
+                seen.append(p)
+                seen.extend(p.children(recursive=True))
+        except (psutil.Error, OSError, TypeError, ValueError):
+            continue
+    rows = {}
     for p in seen:
         try:
-            rows.append([p.pid, p.create_time()])
+            rows[p.pid] = p.create_time()
         except (psutil.Error, OSError):
             continue
+    rows = [[pid, born] for pid, born in rows.items()]
     try:
         state.write_json(_children_file(paths, station), sorted(rows), compact=True)
     except (OSError, ValueError, CrewError):

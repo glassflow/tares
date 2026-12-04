@@ -23,7 +23,8 @@ The binary is the native `copilot` of the npm package @github/copilot-<platform>
  e. the SDK guard is active after reconnecting to the external server: with the file hook made silent, the
     callback of the controller that reconnected refuses the reviewer's merge;
  f. two controllers cannot deliver the same work twice;
- g. crew down interrupts the running turn and leaves no child process.
+ g. the server is lost: the watch starts a new server and a controller, the conversation is the same one;
+ h. crew down interrupts the running turn and leaves no child process.
 """
 import io
 import json
@@ -384,7 +385,32 @@ ck("each exactly once: one user message a delivery, each command run once",
    and [r.returncode for r in rivals] == [cc.HELD] * 3, (turns(paths)[n_turns:], [r.returncode for r in rivals]))
 
 # ---------------------------------------------------------------------------------------------
-print("g. crew down")
+print("g. the server is lost")
+until(lambda: cs.at_rest(paths, REV))
+n_history, n_turns = len(history(paths)), len(turns(paths))
+kept = turns(paths)
+os.kill(server, signal.SIGKILL)
+ck("its controller notices and ends", until(lambda: not alive(ctl), 40), cs.controller(paths, REV))
+ck("the station is down: neither half is there", cs.health(paths, REV) == {"server": False, "controller": False}
+   and not proc.is_alive(REV, paths=paths), cs.health(paths, REV))
+said = watch_round(paths)
+new_server, new_ctl = pids(paths)
+ck("the watch starts a new server and a controller", "is not running; reviving it" in said and new_server != server
+   and new_ctl != ctl and cs.health(paths, REV) == {"server": True, "controller": True}, said[-400:])
+ck("the new real server carries on the same conversation from what the old one kept on disk",
+   cs.session_id(paths, REV) == session and until(lambda: len(turns(paths)) == n_turns + 1 and cs.at_rest(paths, REV))
+   and turns(paths)[:n_turns] == kept and len(history(paths)) > n_history, (cs.session_id(paths, REV), turns(paths)[n_turns:]))
+ck("the new server has a token of its own", cs.token_file(paths, REV).read_text().strip() != token)
+d = cs.hand(paths, REV, MERGE + "\n" + bash(f"echo again >> {ran}"))
+done(paths, d)
+ends = tool_ends(paths)[-2:]
+ck("and the guard holds on it: the merge is refused, the allowed command runs",
+   (ends[0].get("error") or {}).get("code") == "denied" and ends[1].get("success") is True
+   and ran.read_text().split()[-1] == "again", ends)
+server, ctl = new_server, new_ctl
+
+# ---------------------------------------------------------------------------------------------
+print("h. crew down")
 until(lambda: cs.at_rest(paths, REV))
 sleeper = ["sleep", "43.25"]
 going = cs.hand(paths, REV, bash("(sleep 43.25 &) ; sleep 43.25"))

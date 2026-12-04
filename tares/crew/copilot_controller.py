@@ -54,7 +54,9 @@ SESSION_ENV = "TARES_FAKE_COPILOT_SESSION"
 NO_DESK = ("Nobody can approve this for a crew station yet: approvals from a station on GitHub Copilot CLI do not "
            "reach the desk in this version of Tares. Do the work without it, or say on your ticket what you need.")
 ABORT_WAIT = 15.0
+LEAVE_WAIT = 2.5      # seconds each step of leaving may take: together less than a stop's grace (cs.STOP_GRACE)
 POLL = 0.25
+LEASE_TRIES = 5
 
 
 def _say(text: str) -> None:
@@ -70,11 +72,16 @@ def take_lease(paths: CrewPaths, station: str):
     base = cs.folder(paths, station)
     base.mkdir(parents=True, exist_ok=True)
     fd = os.open(base / "controller.lock", os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        os.close(fd)
-        return None, 0
+    for attempt in range(LEASE_TRIES):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            # a controller holds it for as long as it lives; a look at the lock (cs.lease_held) for an instant
+            if attempt == LEASE_TRIES - 1:
+                os.close(fd)
+                return None, 0
+            time.sleep(0.2)
     lease = state.read_json(base / "lease.json", None)
     epoch = (lease.get("epoch") if isinstance(lease, dict) and isinstance(lease.get("epoch"), int) else 0) + 1
     state.write_json(base / "lease.json", {"epoch": epoch, "pid": os.getpid(), "at": state.utc_stamp()}, mode=0o600)
@@ -172,13 +179,26 @@ def received(events: list) -> dict:
     return out
 
 
-def settle(paths: CrewPaths, station: str, events: list) -> dict:
+def settle(paths: CrewPaths, station: str, events: list, joined: bool = True) -> dict:
     """Settle what an earlier controller left: {"interrupted": [ids], "requeued": [ids], "unknown": [rows]}.
-    See the module's note, step 3."""
+    See the module's note, step 3. `joined` is False when the session is a new one: its history is empty and
+    says nothing of what the conversation before it received, so a delivery that was sent is never put back
+    in line there."""
     got = received(events)
     out = {"interrupted": [], "requeued": [], "unknown": cs.note_unknown(paths, station, cs.unknown_from(events))}
     for delivery, last in cs.last_states(cs.journal(paths, station)).items():
+        if last in ("queued", "requeued"):
+            # claimed by a controller that ended before it wrote so: it was never sent ("sent" is written first)
+            if cs.requeue(paths, station, delivery):
+                cs.journal_note(paths, station, delivery, "requeued", by="claim")
+                out["requeued"].append(delivery)
+            continue
         if last not in ("taken", "sent"):
+            continue
+        if last == "sent" and not joined and delivery not in got:
+            cs.journal_note(paths, station, delivery, "interrupted", by="new-conversation")
+            out["interrupted"].append(delivery)
+            state.event("turn-interrupted", station, delivery, paths=paths)
             continue
         if delivery in got:
             if got[delivery]:
@@ -234,7 +254,8 @@ class Controller:
         state.write_json(cs.folder(self.paths, self.station) / "controller.json", {
             "pid": os.getpid(), "born": self.born, "epoch": self.epoch, "attached": self.attached,
             "session": self.session.id if self.session else "", "server": self.server_pid, "turn": self.turn,
-            "delivery": self.delivery, "beat": round(time.time(), 3), "why": self.why}, mode=0o600)
+            "delivery": self.delivery, "beat": round(time.time(), 3), "mono": time.monotonic(), "why": self.why},
+            mode=0o600)
 
     def _on_event(self, loop):
         def on(event: dict) -> None:
@@ -275,7 +296,7 @@ class Controller:
             state.stations_put(station, {"copilot": {**rec, "session": sid}, "sessionId": sid}, paths)
             self.session = await self.link.create(sid, opts, hs)
         self.session.on(self._on_event(asyncio.get_running_loop()))
-        found = settle(paths, station, await self.session.events())   # before any work is sent
+        found = settle(paths, station, await self.session.events(), joined=bool(known))   # before any work is sent
         self.cut_off = bool(found["interrupted"])
         self.attached = True
         self.write()
@@ -291,7 +312,10 @@ class Controller:
                     cs.info(self.paths, self.station).get("pid") != self.server_pid:
                 self.lost.set()
                 return
-            self.write()
+            try:
+                self.write()
+            except (OSError, ValueError, CrewError):   # one heartbeat that could not be written is not the last
+                pass
 
     async def _either(self, *events) -> None:
         tasks = [asyncio.ensure_future(e.wait()) for e in events]
@@ -319,9 +343,9 @@ class Controller:
             if doc is None:
                 continue
             delivery = doc["id"]
+            cs.journal_note(paths, station, delivery, "taken", epoch=self.epoch)   # right after the claim
             head = preface(paths, station, self.cut_off)
             text = f"{head}\n\n{doc.get('text') or ''}" if head else str(doc.get("text") or "")
-            cs.journal_note(paths, station, delivery, "taken", epoch=self.epoch)
             self.turn, self.delivery = "running", delivery
             self.idle.clear()
             self.write()
@@ -343,8 +367,8 @@ class Controller:
         self.stopping.set()
         if self.session is not None and code == OK and self.turn == "running":
             try:
-                await asyncio.wait_for(self.session.abort(), ABORT_WAIT)
-                await asyncio.wait_for(self.idle.wait(), ABORT_WAIT)
+                await asyncio.wait_for(self.session.abort(), LEAVE_WAIT)
+                await asyncio.wait_for(self.idle.wait(), LEAVE_WAIT)
             except Exception:  # noqa: BLE001 - leaving the session ends the turn as well
                 pass
             cs.journal_note(self.paths, self.station, self.delivery, "interrupted", by="stop", epoch=self.epoch)
@@ -352,7 +376,7 @@ class Controller:
         for close in ((self.session.disconnect if self.session else None), (self.link.close if self.link else None)):
             if close is not None:
                 try:
-                    await asyncio.wait_for(close(), ABORT_WAIT)
+                    await asyncio.wait_for(close(), LEAVE_WAIT)
                 except Exception:  # noqa: BLE001
                     pass
         self.attached, self.turn = False, "idle"
