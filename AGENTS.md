@@ -225,6 +225,7 @@ One push to a crew PR is hours of runner time, and main gets many merges, so the
 - A push to a `factory-modular/*` branch starts no run; its PR runs cover it.
 - The release (`release.yml`, `docker-publish.yml`) does not wait for the tag's heavy suites: they run beside it. A red one on a tag means a fix release, never a re-pushed tag.
 - Run the heavy suites by hand on any branch: `gh workflow run parity-macos.yml --ref <branch>` and `gh workflow run windows-crew.yml --ref <branch>`.
+- `fresh-install.yml` installs the latest release from PyPI the way a user does (`uv tool install tares`) every six hours, on Linux and macOS, and checks that `tares up` answers. A library release can break a fresh install of a Tares version that was fine when it shipped (2.1.5); a failing scheduled run opens an issue, and the fix is a cap on that library in `pyproject.toml` and a patch release. Run it by hand with `gh workflow run fresh-install.yml`.
 
 ## Release
 
