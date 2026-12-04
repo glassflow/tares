@@ -1,0 +1,576 @@
+"""A station on GitHub Copilot CLI, as the crew's commands and the watch see it (TR-1882).
+
+A Copilot station is two processes of the crew's (TR-1880 picked this ownership):
+
+  * its server, `copilot --headless` on a loopback port of its own, started detached by `tares.crew.copilot`;
+  * its controller (`tares.crew.copilot_controller`), a long-lived process that stays connected to the server
+    and holds the station's one session. A Copilot session ends when its last controller disconnects: the
+    running command is killed and the turn stops, even though the server lives on. So a station is up only
+    while both run and the controller is attached (`is_alive`, `health`), and the watch brings back whichever
+    is missing.
+
+Nothing here talks to the server. The crew's commands leave work for the controller and read what it wrote:
+
+  stations/<station>.copilot/         the station's own folder (`copilot.station_dir`)
+      home/, copilot-home/, hooks/    its HOME, its Copilot folder (the sessions are kept there), its hook file
+      token                           the server's connection token (0600); in no argument list, no settings file
+      server.log, controller.log
+      controller.lock                 held (flock) by the one controller that may deliver to the station
+      lease.json                      {epoch, pid}: which controller holds the station now
+      controller.json                 what that controller last said: attached, the session, the turn, a heartbeat
+      inbox/<n>-<id>.json             work handed to the station and not yet taken (`hand`)
+      taken/<id>.json                 a delivery a controller took (one rename: only one controller can)
+      journal.jsonl                   every step of every delivery: queued, taken, sent, done, interrupted
+  stations/<station>.copilot.guard    the guard's record (`copilot_guard`)
+  stations/<station>.copilot.unknown.json   calls that were started and never reported an end (`unknown`)
+
+Work is never delivered twice. A delivery is one file; the controller that renames it into taken/ owns it, and
+writes `sent` in the journal before it hands the text to the session. A controller that starts later reads the
+journal and the session's history first: a delivery that was sent and is in the history was received, whatever
+became of its turn, and is not sent again; one that never reached the session goes back in line.
+
+An interrupted action keeps its doubt. A tool call the history shows as started and never ended, or ended as
+interrupted, may have done all of its work, part of it, or none (a `gh pr create` may have opened the pull
+request). Such calls are written down (`note_unknown`), the station is told of them before any other work
+(`unknown_note`), and the guard refuses the same command again until the station has looked and said what it
+found (`tares factory outcome`).
+
+Standard library, psutil and the crew modules.
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+import psutil
+
+from . import codex_station, copilot_guard, state
+from . import copilot as cp
+from .errors import CrewError
+from .paths import CrewPaths
+
+BEAT = 2.0            # seconds between two heartbeats of a controller
+STALE = 20.0          # seconds without a heartbeat after which a controller no longer counts as attached
+ATTACH_WAIT = 45.0    # seconds a new controller may take to attach (connect, create or join the session, read its history)
+STOP_GRACE = 10.0     # seconds between asking a process to end and ending it
+PORT_WAIT = 0.5       # seconds a look at the server's port may take
+STATES = ("queued", "taken", "sent", "done", "interrupted", "requeued")
+
+# Tools whose interrupted call changed nothing, so its outcome needs no look: they only read.
+READ_ONLY = ("view", "grep", "glob", "read_bash", "list_bash", "list_agents", "read_agent", "skill")
+
+_same_process = codex_station._same_process
+
+
+# ---------- where things are ----------
+
+
+def folder(paths: CrewPaths, station: str) -> Path:
+    return cp.station_dir(paths, station)
+
+
+def _file(paths: CrewPaths, station: str, name: str) -> Path:
+    return folder(paths, station) / name
+
+
+def token_file(paths: CrewPaths, station: str) -> Path:
+    return _file(paths, station, "token")
+
+
+def info(paths: CrewPaths, station: str) -> dict:
+    """What the station's row records of its server: {pid, born, port, version, session, home, log, launched}."""
+    row = state.stations_load(paths).get(station)
+    rec = row.get("copilot") if isinstance(row, dict) else None
+    return rec if isinstance(rec, dict) else {}
+
+
+def session_id(paths: CrewPaths, station: str) -> str:
+    return str(info(paths, station).get("session") or "")
+
+
+# ---------- is it up ----------
+
+
+def listening(port, wait: float = PORT_WAIT) -> bool:
+    if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+        return False
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=wait):
+            return True
+    except OSError:
+        return False
+
+
+def server_alive(paths: CrewPaths, station: str) -> bool:
+    """Does the station's server run: the recorded process, still that process, listening on its port?"""
+    rec = info(paths, station)
+    return _same_process(rec) and listening(rec.get("port"))
+
+
+def lease_held(paths: CrewPaths, station: str) -> bool:
+    """Does a live process hold the station's controller lock? The lock is the system's (flock): it goes with
+    the process that held it, however that ended, so no dead controller is ever taken for a live one."""
+    path = _file(paths, station, "controller.lock")
+    try:
+        import fcntl
+    except ImportError:   # Windows: no Copilot station starts there
+        return _same_process(controller(paths, station))
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
+
+
+def controller(paths: CrewPaths, station: str) -> dict:
+    """What the station's controller last wrote of itself: {pid, born, epoch, attached, session, server, turn,
+    delivery, beat, why}; {} when none ever did."""
+    doc = state.read_json(_file(paths, station, "controller.json"), None)
+    return doc if isinstance(doc, dict) else {}
+
+
+def controller_attached(paths: CrewPaths, station: str, now: float | None = None) -> bool:
+    """Is a controller connected to the station's session right now? It holds the lock, says it is attached to
+    the server that runs now, and said so within STALE seconds."""
+    doc = controller(paths, station)
+    if not doc.get("attached") or not lease_held(paths, station):
+        return False
+    if doc.get("server") != info(paths, station).get("pid"):
+        return False   # attached to a server that is gone
+    beat, mono = doc.get("beat"), doc.get("mono")
+    if now is None and isinstance(mono, (int, float)):
+        # the machine's own clock of running time, the same for every process: a laptop that slept, or a clock
+        # that was set, does not make a healthy controller look gone
+        return 0 <= time.monotonic() - mono <= STALE
+    now = time.time() if now is None else now
+    return isinstance(beat, (int, float)) and now - beat <= STALE
+
+
+def health(paths: CrewPaths, station: str) -> dict:
+    """Both halves of a station, for the watch and the doctor: {server, controller}."""
+    return {"server": server_alive(paths, station), "controller": controller_attached(paths, station)}
+
+
+def is_alive(paths: CrewPaths, station: str) -> bool:
+    """A station is up while its server runs and a controller is attached to its session. With the server up
+    and no controller the session has ended, and no work reaches the station: that is down."""
+    return server_alive(paths, station) and controller_attached(paths, station)
+
+
+def turn_state(paths: CrewPaths, station: str) -> str:
+    """"working" while a turn runs or work waits to be taken, "done" between turns, "down" when the station is
+    not up."""
+    if not is_alive(paths, station):
+        return "down"
+    if controller(paths, station).get("turn") == "running" or pending(paths, station):
+        return "working"
+    return "done"
+
+
+def at_rest(paths: CrewPaths, station: str) -> bool:
+    return turn_state(paths, station) == "done"
+
+
+def updated(paths: CrewPaths, station: str):
+    """When the station last did anything (a delivery's step in its journal), as an epoch time; None when it
+    never did."""
+    try:
+        return _file(paths, station, "journal.jsonl").stat().st_mtime
+    except OSError:
+        return None
+
+
+# ---------- work for the station ----------
+
+
+def journal(paths: CrewPaths, station: str) -> list:
+    """Every line of the station's delivery journal, oldest first."""
+    return copilot_guard.read_record(_file(paths, station, "journal.jsonl"))
+
+
+def journal_note(paths: CrewPaths, station: str, delivery: str, what: str, **more) -> None:
+    line = json.dumps({"at": round(time.time(), 3), "id": delivery, "state": what, **more}, separators=(",", ":")) + "\n"
+    path = _file(paths, station, "journal.jsonl")
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, line.encode("utf-8"))
+        os.fsync(fd)   # the journal is what a later controller trusts: `sent` must be on disk before the send
+    finally:
+        os.close(fd)
+
+
+def last_states(lines: list) -> dict:
+    """{delivery id: its last state} from a journal's lines, in the order the deliveries were first seen."""
+    out: dict = {}
+    for line in lines:
+        if isinstance(line.get("id"), str) and line.get("state") in STATES:
+            out[line["id"]] = line["state"]
+    return out
+
+
+def pending(paths: CrewPaths, station: str) -> list:
+    """The files of the deliveries that wait to be taken, in the order they were handed over."""
+    try:
+        names = sorted(n for n in os.listdir(_file(paths, station, "inbox")) if n.endswith(".json"))
+    except OSError:
+        return []
+    return [_file(paths, station, "inbox") / n for n in names]
+
+
+def hand(paths: CrewPaths, station: str, text: str, kind: str = "") -> str:
+    """Leave `text` for the station as its next turn, after whatever waits already; returns the delivery's id.
+    The file appears whole (written beside the inbox, then renamed in), so a controller never takes half of
+    one. Dies when the station has no folder yet (it was never started on Copilot)."""
+    if not str(text or "").strip():
+        raise CrewError(f"nothing to hand to {station}")
+    base = folder(paths, station)
+    if not base.is_dir():
+        raise CrewError(f"{station} was never started on {cp.TITLE}: there is nowhere to leave its work")
+    inbox = base / "inbox"
+    inbox.mkdir(exist_ok=True)
+    delivery = uuid.uuid4().hex[:16]
+    seq = time.time_ns()
+    name = f"{seq:020d}-{delivery}.json"
+    tmp = base / f".{name}.tmp"
+    state.write_json(tmp, {"id": delivery, "text": text, "kind": kind, "at": state.utc_stamp(), "seq": seq}, mode=0o600)
+    journal_note(paths, station, delivery, "queued", kind=kind)
+    os.replace(tmp, inbox / name)
+    return delivery
+
+
+def take(paths: CrewPaths, station: str, path: Path):
+    """Take one waiting delivery for the calling controller: its document, or None when another controller took
+    it first. One rename, so of two controllers that try, one gets it."""
+    taken = _file(paths, station, "taken")
+    taken.mkdir(exist_ok=True)
+    doc = state.read_json(path, None)
+    if not isinstance(doc, dict) or not isinstance(doc.get("id"), str):
+        try:
+            os.replace(path, taken / f"unreadable-{path.name}")   # out of the way: it would stop the line for good
+        except OSError:
+            pass
+        return None
+    try:
+        os.rename(path, taken / f"{doc['id']}.json")
+    except OSError:
+        return None
+    return doc
+
+
+def requeue(paths: CrewPaths, station: str, delivery: str) -> bool:
+    """Put a taken delivery back in line, in the place it had (ahead of what was handed over after it): it
+    never reached the session."""
+    src = _file(paths, station, "taken") / f"{delivery}.json"
+    inbox = _file(paths, station, "inbox")
+    inbox.mkdir(exist_ok=True)
+    doc = state.read_json(src, None)
+    seq = doc.get("seq") if isinstance(doc, dict) and isinstance(doc.get("seq"), int) else 0
+    try:
+        os.rename(src, inbox / f"{seq:020d}-{delivery}.json")
+    except OSError:
+        return False
+    return True
+
+
+# ---------- calls whose outcome is not known ----------
+
+
+def unknown(paths: CrewPaths, station: str) -> list:
+    return copilot_guard.read_unknown(paths.station_file(station, copilot_guard.UNKNOWN))
+
+
+def _shell_exit(data: dict):
+    shell = data.get("shellExecution")
+    return shell.get("exitCode") if isinstance(shell, dict) else None
+
+
+def unknown_from(events: list) -> list:
+    """The tool calls a session's history shows as started and never ended, or ended as interrupted: what may
+    have run in part. `events` is the history as `copilot_sdk` gives it. Calls that only read are left out, and
+    so is a call the guard refused (it never ran). Pure."""
+    started: dict = {}
+    ended: dict = {}
+    for e in events:
+        data = e.get("data") if isinstance(e, dict) else None
+        if not isinstance(data, dict):
+            continue
+        call = data.get("toolCallId")
+        if not isinstance(call, str) or not call:
+            continue
+        if e.get("type") == "tool.execution_start":
+            started[call] = data
+        elif e.get("type") == "tool.execution_complete":
+            ended[call] = data
+    rows = []
+    for call, data in started.items():
+        tool = str(data.get("toolName") or "")
+        if tool in READ_ONLY:
+            continue
+        end = ended.get(call)
+        if end is not None:
+            code = (end.get("error") or {}).get("code") if isinstance(end.get("error"), dict) else None
+            if end.get("success") is True or code != "interrupted":
+                continue   # it ended, or was refused: its outcome is known
+        args = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
+        command = args.get("command") if isinstance(args.get("command"), str) else ""
+        rows.append({"call": call, "tool": tool, "command": command[:4096],
+                     "cwd": str(args.get("cwd") or data.get("workingDirectory") or "")})
+    return rows
+
+
+def note_unknown(paths: CrewPaths, station: str, found: list) -> list:
+    """Add `found` to the station's unknown calls (one row a call); the rows that are new. A call that was
+    settled before (`reconcile`) is not added again: the history shows it as interrupted for ever."""
+    rows = unknown(paths, station)
+    settled = state.read_json(paths.station_file(station, "copilot.settled.json"), None)
+    seen = {x.get("call") for x in rows} | set(settled if isinstance(settled, list) else [])
+    new = [r for r in found if r["call"] not in seen]
+    if new:
+        state.write_json(paths.station_file(station, copilot_guard.UNKNOWN), rows + new, mode=0o600)
+        for r in new:
+            state.event("outcome-unknown", station, (r["command"] or r["tool"] or r["call"])[:300], paths=paths)
+    return new
+
+
+def reconcile(paths: CrewPaths, station: str, ref: str, verdict: str, words: str) -> dict:
+    """Take one call off the station's unknown calls, by its call id: what `tares factory outcome` does. Dies
+    when there is no such call, the verdict is not one, or the account is empty."""
+    rows = unknown(paths, station)
+    at = next((i for i, r in enumerate(rows) if r.get("call") and r.get("call") == str(ref)), -1)
+    if at < 0:
+        named = ", ".join(str(r.get("call")) for r in rows) or "none"
+        raise CrewError(f"{station} has no call {ref} with an unknown outcome; name it by its call id ({named})")
+    if verdict not in ("done", "not-done"):
+        raise CrewError("say what you found: done (it had done its work) or not-done (it had not)")
+    if not str(words or "").strip():
+        raise CrewError("say what you looked at and what you found, in a sentence")
+    row = rows.pop(at)
+    state.write_json(paths.station_file(station, copilot_guard.UNKNOWN), rows, mode=0o600)
+    settled = state.read_json(paths.station_file(station, "copilot.settled.json"), None)
+    settled = (settled if isinstance(settled, list) else []) + [row["call"]]
+    state.write_json(paths.station_file(station, "copilot.settled.json"), settled[-500:], mode=0o600)
+    state.event("outcome-reconciled", station,
+                f"{verdict}: {row.get('command') or row.get('tool') or row.get('call')} | {' '.join(str(words).split())}"[:500],
+                paths=paths)
+    return row
+
+
+unknown_note = codex_station.unknown_note
+
+
+# ---------- the controller, as a process ----------
+
+
+def controller_command(station: str) -> list:
+    return [sys.executable, "-m", "tares.crew", "_copilot-controller", station]
+
+
+def start_controller(paths: CrewPaths, station: str, env: dict | None = None, *, wait: float = ATTACH_WAIT,
+                     sleep=time.sleep) -> int:
+    """Start the station's controller, detached, and wait until it is attached to the station's session.
+    Returns its pid. Dies (CrewError) when it ends first or does not attach in `wait` seconds, with what it
+    said; a controller that did not attach is ended. A station that has one attached already is left alone."""
+    if controller_attached(paths, station):
+        return int(controller(paths, station).get("pid") or 0)
+    stop_controller(paths, station, sleep=sleep)   # one that hangs, or is attached to a server that is gone
+    base = folder(paths, station)
+    base.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ if env is None else env)
+    env["FACTORY_CREW_HOME"] = str(paths.raw)
+    # the crew's own process, not one of the station whose command asked for this start (an orchestrator that
+    # spawns or revives): with that station's name on it, a stop of that station would end it as a leftover
+    for name in ("FACTORY_STATION", "FACTORY_ROLE", "FACTORY_PARENT"):
+        env.pop(name, None)
+    log = base / "controller.log"
+    before = controller(paths, station).get("epoch")
+    with open(log, "ab") as out:
+        try:
+            proc = subprocess.Popen(controller_command(station), stdin=subprocess.DEVNULL, stdout=out,
+                                    stderr=subprocess.STDOUT, env=env, start_new_session=True, cwd=str(base))
+        except OSError as e:
+            raise CrewError(f"could not start the controller of {station}: {e}") from None
+    deadline = time.monotonic() + wait
+    while True:
+        doc = controller(paths, station)
+        if doc.get("pid") == proc.pid and doc.get("epoch") != before and doc.get("attached"):
+            return proc.pid
+        code = proc.poll()
+        if code is not None:
+            why = str(controller(paths, station).get("why") or "") or _tail(log)
+            raise CrewError(f"the controller of {station} ended as it started (exit {code}): {why}")
+        if time.monotonic() > deadline:
+            _end(proc.pid, STOP_GRACE, sleep)
+            raise CrewError(f"the controller of {station} did not attach to its session in {wait:g} s; see {log}")
+        sleep(0.1)
+
+
+def _tail(path: Path, lines: int = 6) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return " | ".join(text.strip().split("\n")[-lines:])
+
+
+def _end(pid: int, grace: float, sleep) -> bool:
+    """SIGTERM, then SIGKILL after `grace` seconds. True when it ended on being asked."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5.0)):
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            return sig == signal.SIGTERM
+        if codex_station._gone(pid, wait, sleep):
+            return sig == signal.SIGTERM
+    return False
+
+
+def stop_controller(paths: CrewPaths, station: str, *, grace: float = STOP_GRACE, sleep=time.sleep) -> bool:
+    """End the station's controller. Asked first (SIGTERM): it ends the running turn, leaves the session and
+    says so. True when one ran."""
+    doc = controller(paths, station)
+    if not _same_process(doc) or not lease_held(paths, station):
+        return False
+    _end(doc["pid"], grace, sleep)
+    return True
+
+
+# ---------- what a station leaves running ----------
+
+
+def _children_file(paths: CrewPaths, station: str) -> Path:
+    return paths.station_file(station, "copilot.children")
+
+
+def note_children(paths: CrewPaths, station: str) -> None:
+    """Write down what runs under the station's server now (each process's id and start time), so that what
+    outlives the server can be told from any other process afterwards. The watch does this every round, and a
+    stop right before it ends the server. Never fails."""
+    rec = info(paths, station)
+    if not _same_process(rec):
+        return
+    try:
+        seen = psutil.Process(rec["pid"]).children(recursive=True)
+    except (psutil.Error, OSError):
+        return
+    # one written down before stays written down while it runs, with what runs under it: a command that
+    # outlives its shell is handed to the system's first process, and the next look under the server misses it
+    earlier = state.read_json(_children_file(paths, station), None)
+    for row in earlier if isinstance(earlier, list) else []:
+        try:
+            pid, born = row
+            p = psutil.Process(pid)
+            if p.status() != psutil.STATUS_ZOMBIE and abs(p.create_time() - born) <= codex_station.BORN_SLACK:
+                seen.append(p)
+                seen.extend(p.children(recursive=True))
+        except (psutil.Error, OSError, TypeError, ValueError):
+            continue
+    rows = {}
+    for p in seen:
+        try:
+            rows[p.pid] = p.create_time()
+        except (psutil.Error, OSError):
+            continue
+    rows = [[pid, born] for pid, born in rows.items()]
+    try:
+        state.write_json(_children_file(paths, station), sorted(rows), compact=True)
+    except (OSError, ValueError, CrewError):
+        pass
+
+
+def leftovers(paths: CrewPaths, station: str) -> list:
+    """The processes the station started that still run, apart from its server and its controller: what
+    `note_children` wrote down and what runs under those, and every process whose environment says it is this
+    station's (the server hands its environment to each command). Never this process or the ones above it."""
+    mine = {os.getpid()}
+    try:
+        mine.update(p.pid for p in psutil.Process().parents())
+    except (psutil.Error, OSError):
+        pass
+    for rec in (info(paths, station), controller(paths, station)):
+        if _same_process(rec):
+            mine.add(rec["pid"])
+    found = {}
+    rows = state.read_json(_children_file(paths, station), None)
+    for row in rows if isinstance(rows, list) else []:
+        try:
+            pid, born = row
+            p = psutil.Process(pid)
+            if p.status() != psutil.STATUS_ZOMBIE and abs(p.create_time() - born) <= codex_station.BORN_SLACK:
+                found[p.pid] = p
+                found.update({c.pid: c for c in p.children(recursive=True)})
+        except (psutil.Error, OSError, TypeError, ValueError):
+            continue
+    for p in psutil.process_iter():
+        if p.pid in mine or p.pid in found:
+            continue
+        try:
+            if p.status() != psutil.STATUS_ZOMBIE and codex_station._marked(p.environ(), paths, station):
+                found[p.pid] = p
+        except (psutil.Error, OSError):   # not ours to read, or gone meanwhile
+            continue
+    return [p for pid, p in sorted(found.items()) if pid not in mine]
+
+
+def end_leftovers(paths: CrewPaths, station: str, *, grace: float = STOP_GRACE) -> list:
+    """End what `leftovers` finds: SIGTERM, then SIGKILL for what is still there after `grace` seconds. Call it
+    only when the station's server is not running. Returns the programs' names, and records an event when
+    there were any."""
+    found = leftovers(paths, station)
+    if not found:
+        return []
+    names = sorted({codex_station._name(p) for p in found})
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for p in found:
+            try:
+                p.send_signal(sig)
+            except (psutil.Error, OSError):
+                pass
+        _, found = psutil.wait_procs(found, timeout=grace)
+        if not found:
+            break
+    _children_file(paths, station).unlink(missing_ok=True)
+    state.event("left-behind", station, f"{len(names)} program(s) ended: {', '.join(names)}"[:200], paths=paths)
+    return names
+
+
+# ---------- stopping ----------
+
+
+def stop_server(paths: CrewPaths, station: str, *, grace: float = STOP_GRACE, sleep=time.sleep) -> bool:
+    """End the station's server and remove its token. True when one ran."""
+    rec = info(paths, station)
+    ran = _same_process(rec)
+    if ran:
+        _end(rec["pid"], grace, sleep)
+    token_file(paths, station).unlink(missing_ok=True)
+    return ran
+
+
+def stop(paths: CrewPaths, station: str, *, grace: float = STOP_GRACE, sleep=time.sleep) -> str:
+    """Stop the station: the running turn is ended (the controller is asked to, and leaves the session), then
+    the server is ended, then whatever the station had started and left running. The conversation stays in
+    the station's Copilot folder, for a start to carry on. Returns what was stopped, for the record."""
+    note_children(paths, station)
+    rec = info(paths, station)
+    had_controller = stop_controller(paths, station, grace=grace, sleep=sleep)
+    had_server = stop_server(paths, station, grace=grace, sleep=sleep)
+    left = end_leftovers(paths, station, grace=grace)
+    if not had_controller and not had_server:
+        return "not running"
+    what = f"pid {rec.get('pid')}" if had_server else "its controller"
+    return what + (f", {len(left)} program(s) it left ended" if left else "")

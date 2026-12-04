@@ -1,0 +1,447 @@
+"""The controller of a GitHub Copilot CLI station (TR-1882): the long-lived process that holds its session.
+
+    python -m tares.crew _copilot-controller <station>       (started by `copilot_station.start_controller`)
+
+A Copilot session ends when its last controller disconnects, so every station has one controller that stays.
+It is a process of its own, apart from the watch: stopping or restarting the watch leaves it connected, and
+the conversation goes on. What it does, in order:
+
+  1. Takes the station's controller lock (flock on controller.lock) and holds it for life. A second
+     controller for the same station does not get it and ends at once (exit 4), before it connects to
+     anything. It then writes a new epoch in lease.json: the number of the controller that holds the station.
+  2. Connects to the station's server with the connection token, and creates the station's session under the
+     id the station recorded, or joins it again under the same id. The guard's callback is registered with the
+     session every time, on a create and on every join: a controller that has not registered it is not
+     attached. A permission request is refused while approvals have no route to the desk (TR-1884).
+  3. Reads the session's history before it sends anything. From it: the tool calls that were started and never
+     reported an end are written down as calls whose outcome is not known, and every delivery the journal has
+     as taken or sent is settled: in the history, it was received (done, or interrupted when its turn did not
+     end) and is never sent again; not in the history, it never arrived and goes back in line.
+  4. Says it is attached (controller.json), with a heartbeat every few seconds. Before each heartbeat it
+     looks at both ends: that its server still runs, and that its own connection to it is still open (a
+     probe the server answers). A connection that closed has ended the session on the server, and nothing is
+     told to this side: only the probe finds it. It then stops saying it is attached and ends (exit 3).
+  5. Delivers what waits in the inbox, one turn at a time: takes the file (one rename), checks it still holds
+     the station (the epoch), writes `sent` in the journal, sends, waits for the turn to end, writes `done`.
+     A station with calls of unknown outcome is told of them at the head of its next turn.
+  6. Ends when asked (SIGTERM: the running turn is ended first, then it leaves the session), when its server
+     or its connection to it is gone (exit 3), or when another controller holds the station (exit 5). The
+     watch starts a new one.
+
+It never repeats work on its own: nothing in here sends a delivery twice or runs a call again.
+
+Exit codes: 0 asked to stop, 1 could not attach (controller.json's `why` says), 3 the server, the session or
+the connection to it is gone, 4 another controller holds the station, 5 it lost the station to another controller.
+
+Test hook: TARES_FAKE_COPILOT_SESSION is JSON merged into the session's options (the by-hand probe points a
+station at a stand-in model with it).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import signal
+import sys
+import time
+import uuid
+
+import psutil
+
+from . import copilot_guard, copilot_sdk, state
+from . import copilot_station as cs
+from .errors import CrewError
+from .paths import CrewPaths
+
+OK, FAILED, SERVER_GONE, HELD, FENCED = 0, 1, 3, 4, 5
+SESSION_ENV = "TARES_FAKE_COPILOT_SESSION"
+NO_DESK = ("Nobody can approve this for a crew station yet: approvals from a station on GitHub Copilot CLI do not "
+           "reach the desk in this version of Tares. Do the work without it, or say on your ticket what you need.")
+ABORT_WAIT = 15.0
+LEAVE_WAIT = 2.5      # seconds each step of leaving may take: together less than a stop's grace (cs.STOP_GRACE)
+POLL = 0.25
+LEASE_TRIES = 5
+PROBE_MISSES = 3      # probes in a row the server may leave unanswered before the connection counts as lost
+
+
+def _say(text: str) -> None:
+    print(f"{state.utc_stamp()} {text}", flush=True)
+
+
+# ---------- the lease ----------
+
+
+def take_lease(paths: CrewPaths, station: str):
+    """(the lock's descriptor, the new epoch), or (None, 0) when a live controller holds the station."""
+    import fcntl
+    base = cs.folder(paths, station)
+    base.mkdir(parents=True, exist_ok=True)
+    fd = os.open(base / "controller.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    for attempt in range(LEASE_TRIES):
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            # a controller holds it for as long as it lives; a look at the lock (cs.lease_held) for an instant
+            if attempt == LEASE_TRIES - 1:
+                os.close(fd)
+                return None, 0
+            time.sleep(0.2)
+    lease = state.read_json(base / "lease.json", None)
+    epoch = (lease.get("epoch") if isinstance(lease, dict) and isinstance(lease.get("epoch"), int) else 0) + 1
+    state.write_json(base / "lease.json", {"epoch": epoch, "pid": os.getpid(), "at": state.utc_stamp()}, mode=0o600)
+    return fd, epoch
+
+
+def holds(paths: CrewPaths, station: str, epoch: int) -> bool:
+    """Is `epoch` still the controller that holds the station? Asked before every delivery: a controller that
+    was replaced delivers nothing more."""
+    lease = state.read_json(cs.folder(paths, station) / "lease.json", None)
+    return isinstance(lease, dict) and lease.get("epoch") == epoch and lease.get("pid") == os.getpid()
+
+
+# ---------- what a session is created with ----------
+
+
+def session_options(settings: dict, row: dict, station: str, env) -> dict:
+    """The session's options: the station's settings (`session`), the folder it works in, the crew's key on the
+    calls to the crew's MCP server (read from its file here, so it is in no settings file), and how permission
+    requests are asked."""
+    opts = json.loads(json.dumps(settings.get("session") or {}))
+    opts["name"] = station
+    if row.get("cwd"):
+        opts["working_directory"] = str(row["cwd"])
+    auth = settings.get("mcp_auth") if isinstance(settings.get("mcp_auth"), dict) else None
+    if auth and auth.get("file"):
+        try:
+            with open(auth["file"], encoding="utf-8") as f:
+                key = f.read().strip()
+        except OSError as e:
+            raise CrewError(f"the crew's key cannot be read ({e}): {station} would reach Tares with none") from None
+        server = ((opts.get("mcp") or {}).get("servers") or {}).get(auth.get("server"))
+        if key and isinstance(server, dict):
+            server["headers"] = {**(server.get("headers") or {}), "Authorization": f"Bearer {key}"}
+    mode = (settings.get("permissions") or {}).get("mode") or "manual"
+    opts["permissions"] = {"mode": mode}
+    extra = str(env.get(SESSION_ENV) or "")
+    if extra:
+        opts.update(json.loads(extra))
+    return opts
+
+
+def handlers(settings: dict) -> dict:
+    """What every create and every join registers: the guard's callback, with the station's environment, and
+    the answer to a permission request."""
+    guard = settings.get("guard") if isinstance(settings.get("guard"), dict) else {}
+    env = {k: str(v) for k, v in (settings.get("env") or {}).items()}
+    return {"pre_tool_use": copilot_guard.callback(str(guard.get("rules") or ""), env),
+            "permission": lambda _request: ("reject", NO_DESK)}
+
+
+# ---------- reading the history ----------
+
+
+def received(events: list) -> dict:
+    """{delivery id: did its turn end} for every delivery the session's history holds. A delivery is a user
+    message that carries the id it was sent with. Its turn ended when the session went idle after it; the real
+    server keeps no `session.idle` in a history, so there the end is read from what it does keep: the model's
+    last step of the delivery asked for no tool, and no call of the delivery is left open. An abort ends
+    nothing."""
+    out: dict = {}
+    current = None
+    asked = False      # did the model's step at hand ask for a tool?
+    open_calls: set = set()
+    for e in events:
+        data = e.get("data") if isinstance(e.get("data"), dict) else {}
+        kind = e.get("type")
+        if kind == "user.message":
+            current = data.get("clientTurnId") or data.get("client_turn_id")
+            asked, open_calls = False, set()
+            if isinstance(current, str) and current:
+                out[current] = False
+            else:
+                current = None
+        elif not current:
+            continue
+        elif kind == "assistant.turn_start":
+            asked = False
+        elif kind == "tool.execution_start":
+            asked = True
+            open_calls.add(data.get("toolCallId"))
+        elif kind == "tool.execution_complete":
+            open_calls.discard(data.get("toolCallId"))
+        elif kind == "assistant.turn_end":
+            if not asked and not open_calls:
+                out[current] = True
+        elif kind == "session.idle":
+            out[current] = not data.get("aborted")
+            current = None
+        elif kind == "abort":
+            out[current] = False
+            current = None
+        elif kind == "session.shutdown":
+            current = None
+    return out
+
+
+def settle(paths: CrewPaths, station: str, events: list, joined: bool = True) -> dict:
+    """Settle what an earlier controller left: {"interrupted": [ids], "requeued": [ids], "unknown": [rows]}.
+    See the module's note, step 3. `joined` is False when the session is a new one: its history is empty and
+    says nothing of what the conversation before it received, so a delivery that was sent is never put back
+    in line there."""
+    got = received(events)
+    out = {"interrupted": [], "requeued": [], "unknown": cs.note_unknown(paths, station, cs.unknown_from(events))}
+    for delivery, last in cs.last_states(cs.journal(paths, station)).items():
+        if last in ("queued", "requeued"):
+            # claimed by a controller that ended before it wrote so: it was never sent ("sent" is written first)
+            if cs.requeue(paths, station, delivery):
+                cs.journal_note(paths, station, delivery, "requeued", by="claim")
+                out["requeued"].append(delivery)
+            continue
+        if last not in ("taken", "sent"):
+            continue
+        if last == "sent" and not joined and delivery not in got:
+            cs.journal_note(paths, station, delivery, "interrupted", by="new-conversation")
+            out["interrupted"].append(delivery)
+            state.event("turn-interrupted", station, delivery, paths=paths)
+            continue
+        if delivery in got:
+            if got[delivery]:
+                cs.journal_note(paths, station, delivery, "done", by="history")
+            else:
+                cs.journal_note(paths, station, delivery, "interrupted", by="history")
+                out["interrupted"].append(delivery)
+                state.event("turn-interrupted", station, delivery, paths=paths)
+        elif cs.requeue(paths, station, delivery):
+            cs.journal_note(paths, station, delivery, "requeued", by="history")
+            out["requeued"].append(delivery)
+        else:   # neither in the history nor on disk: nothing to send, and nothing says it was received
+            cs.journal_note(paths, station, delivery, "interrupted", by="lost")
+            out["interrupted"].append(delivery)
+    return out
+
+
+CUT_OFF = ("Before anything else: your last turn was cut off before it ended (the factory lost its connection to "
+           "you, or you were stopped). Nothing of it is run again for you. Look at what it left (git status and git "
+           "log, the remote, your pull request, your ticket on Tares) before you repeat any of it.")
+
+
+def preface(paths: CrewPaths, station: str, cut_off: bool) -> str:
+    """What goes ahead of a delivery's text: that the last turn was cut off, and the calls whose outcome is not
+    known."""
+    note = cs.unknown_note(cs.unknown(paths, station)).strip()
+    parts = [p for p in (CUT_OFF if cut_off and not note else "", note) if p]
+    return "\n\n".join(parts)
+
+
+# ---------- the process ----------
+
+
+class Controller:
+    def __init__(self, paths: CrewPaths, station: str, env: dict):
+        self.paths, self.station, self.env = paths, station, env
+        self.epoch = 0
+        self.lock = None
+        self.session = None
+        self.link = None
+        self.server_pid = None
+        self.turn = "idle"
+        self.delivery = ""
+        self.attached = False
+        self.why = ""
+        self.cut_off = False
+        self.idle = asyncio.Event()
+        self.lost = asyncio.Event()
+        self.stopping = asyncio.Event()
+        self.born = psutil.Process().create_time()
+
+    def write(self) -> None:
+        state.write_json(cs.folder(self.paths, self.station) / "controller.json", {
+            "pid": os.getpid(), "born": self.born, "epoch": self.epoch, "attached": self.attached,
+            "session": self.session.id if self.session else "", "server": self.server_pid, "turn": self.turn,
+            "delivery": self.delivery, "beat": round(time.time(), 3), "mono": time.monotonic(), "why": self.why},
+            mode=0o600)
+
+    def _on_event(self, loop):
+        def on(event: dict) -> None:
+            kind = event.get("type")
+            if kind == "session.idle":
+                loop.call_soon_threadsafe(self.idle.set)
+            elif kind == "session.shutdown":
+                loop.call_soon_threadsafe(self.lost.set)
+        return on
+
+    async def attach(self) -> None:
+        paths, station = self.paths, self.station
+        rec = cs.info(paths, station)
+        if not cs.server_alive(paths, station):
+            raise CrewError(f"the server of {station} does not run")
+        self.server_pid = rec.get("pid")
+        try:
+            token = cs.token_file(paths, station).read_text(encoding="utf-8").strip()
+        except OSError as e:
+            raise CrewError(f"the connection token of {station} cannot be read ({e})") from None
+        settings = state.read_json(paths.station_file(station, "settings.json"), None)
+        if not isinstance(settings, dict) or not isinstance(settings.get("session"), dict):
+            raise CrewError(f"{station} has no settings to create its session with")
+        row = state.stations_load(paths).get(station) or {}
+        sdk = copilot_sdk.load(self.env)
+        self.link = await sdk.connect("127.0.0.1", rec["port"], token)
+        opts, hs = session_options(settings, row, station, self.env), handlers(settings)
+        sid = str(rec.get("session") or "")
+        known = sid and sid in await self.link.sessions()
+        if known:
+            self.session = await self.link.resume(sid, opts, hs)
+        else:
+            if sid:   # the conversation it recorded is not in its Copilot folder any more
+                state.event("conversation-replaced", station, sid, paths=paths)
+            sid = str(uuid.uuid4())
+            # recorded before the session is made: a controller that dies in between leaves an id nobody
+            # knows, which the next one replaces, never a session nobody recorded
+            state.stations_put(station, {"copilot": {**rec, "session": sid}, "sessionId": sid}, paths)
+            self.session = await self.link.create(sid, opts, hs)
+        self.session.on(self._on_event(asyncio.get_running_loop()))
+        found = settle(paths, station, await self.session.events(), joined=bool(known))   # before any work is sent
+        self.cut_off = bool(found["interrupted"])
+        self.attached = True
+        self.write()
+        _say(f"attached to {station}: session {sid} ({'joined again' if known else 'new'}), epoch {self.epoch}, "
+             f"guard callback registered; {len(found['unknown'])} call(s) of unknown outcome, "
+             f"{len(found['interrupted'])} turn(s) cut off, {len(found['requeued'])} delivery(ies) back in line")
+        state.event("controller-attached", station, f"epoch {self.epoch}, session {sid}", paths=paths)
+
+    def _lose(self, why: str) -> None:
+        """The session cannot be reached from here any more: say why, and let whatever waits on it go."""
+        self.why = self.why or why
+        _say(f"lost {self.station}: {why}")
+        state.event("controller-lost", self.station, why, paths=self.paths)
+        self.lost.set()
+
+    async def beat(self) -> None:
+        silent = 0
+        while not self.stopping.is_set():
+            await asyncio.sleep(cs.BEAT)
+            if not cs.server_alive(self.paths, self.station) or \
+                    cs.info(self.paths, self.station).get("pid") != self.server_pid:
+                return self._lose("its server is gone")
+            # the server's process and port say nothing of this controller's own connection: when that closes
+            # the session ends on the server, no event reaches this side, and a turn would be waited for
+            # forever under a heartbeat that says attached
+            try:
+                said = await self.link.probe()
+            except Exception:  # noqa: BLE001 - a probe that cannot be made is a connection that is not there
+                said = "closed"
+            if self.stopping.is_set():
+                return
+            silent = silent + 1 if said == "silent" else 0
+            if said == "closed":
+                return self._lose("its connection to the server closed")
+            if silent >= PROBE_MISSES:
+                return self._lose(f"its server answered none of {PROBE_MISSES} probes in a row")
+            try:
+                self.write()
+            except (OSError, ValueError, CrewError):   # one heartbeat that could not be written is not the last
+                pass
+
+    async def _either(self, *events) -> None:
+        tasks = [asyncio.ensure_future(e.wait()) for e in events]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for t in tasks:
+                t.cancel()
+
+    async def deliver(self) -> int:
+        """The loop of step 5. Returns the exit code."""
+        paths, station = self.paths, self.station
+        while True:
+            if self.stopping.is_set():
+                return OK
+            if self.lost.is_set():
+                return SERVER_GONE
+            waiting = cs.pending(paths, station)
+            if not waiting:
+                await asyncio.sleep(POLL)
+                continue
+            if not holds(paths, station, self.epoch):
+                return FENCED
+            doc = cs.take(paths, station, waiting[0])
+            if doc is None:
+                continue
+            delivery = doc["id"]
+            cs.journal_note(paths, station, delivery, "taken", epoch=self.epoch)   # right after the claim
+            head = preface(paths, station, self.cut_off)
+            text = f"{head}\n\n{doc.get('text') or ''}" if head else str(doc.get("text") or "")
+            self.turn, self.delivery = "running", delivery
+            self.idle.clear()
+            self.write()
+            cs.journal_note(paths, station, delivery, "sent", epoch=self.epoch)   # on disk before the send
+            try:
+                await self.session.send(text, delivery)
+            except Exception as e:  # noqa: BLE001 - whether it arrived is not known here: the history says, next time
+                _say(f"the send of {delivery} failed ({type(e).__name__}: {e})")
+                return SERVER_GONE
+            self.cut_off = False
+            await self._either(self.idle, self.lost, self.stopping)
+            if self.idle.is_set():
+                cs.journal_note(paths, station, delivery, "done", epoch=self.epoch)
+                self.turn, self.delivery = "idle", ""
+                self.write()
+
+    async def leave(self, code: int) -> None:
+        """End the running turn when asked to stop, leave the session, and say so."""
+        self.stopping.set()
+        if self.session is not None and code == OK and self.turn == "running":
+            try:
+                await asyncio.wait_for(self.session.abort(), LEAVE_WAIT)
+                await asyncio.wait_for(self.idle.wait(), LEAVE_WAIT)
+            except Exception:  # noqa: BLE001 - leaving the session ends the turn as well
+                pass
+            cs.journal_note(self.paths, self.station, self.delivery, "interrupted", by="stop", epoch=self.epoch)
+            state.event("turn-interrupted", self.station, self.delivery, paths=self.paths)
+        for close in ((self.session.disconnect if self.session else None), (self.link.close if self.link else None)):
+            if close is not None:
+                try:
+                    await asyncio.wait_for(close(), LEAVE_WAIT)
+                except Exception:  # noqa: BLE001
+                    pass
+        self.attached, self.turn = False, "idle"
+        self.why = self.why or {OK: "stopped", SERVER_GONE: "its server, its session or its connection is gone",
+                                FENCED: "another controller holds the station"}.get(code, "")
+        self.write()
+        _say(f"left {self.station}: {self.why}")
+
+    async def run(self) -> int:
+        self.lock, self.epoch = take_lease(self.paths, self.station)
+        if self.lock is None:
+            _say(f"another controller holds {self.station}; this one ends")
+            return HELD
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, self.stopping.set)
+        self.write()
+        try:
+            await self.attach()
+        except Exception as e:  # noqa: BLE001 - why it could not attach is for whoever started it
+            self.why = str(e.line if isinstance(e, CrewError) else f"{type(e).__name__}: {e}")[:500]
+            _say(f"could not attach to {self.station}: {self.why}")
+            await self.leave(FAILED)
+            return FAILED
+        beat = asyncio.ensure_future(self.beat())
+        try:
+            code = await self.deliver()
+        finally:
+            beat.cancel()
+        await self.leave(code)
+        return code
+
+
+def main(argv: list, env: dict) -> int:
+    """`_copilot-controller <station>`: run the station's controller until it is asked to stop."""
+    args = [a for a in argv if a != "_copilot-controller"]
+    if len(args) != 1:
+        print("usage: python -m tares.crew _copilot-controller <station>", file=sys.stderr)
+        return 2
+    home = env.get("FACTORY_CREW_HOME") or env.get("FACTORY_HOME")
+    paths = CrewPaths.at(home) if home else CrewPaths.from_env()
+    return asyncio.run(Controller(paths, args[0], env).run())

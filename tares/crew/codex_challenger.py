@@ -42,26 +42,28 @@ def held(client: TaresClient, raw: dict) -> str:
     return TEAM if team_settings(home).get("challenger") is True else MINE
 
 
-def refusal(lead: str) -> str:
+def refusal(lead: str, title: str = "Codex") -> str:
     """Why a Codex crew does not start when its team requires the challenger, and what the team can do.
-    `lead` ends the first sentence: what was not started."""
-    return (f"your team requires {WHAT}, and no challenger runs on a Codex crew, so {lead}. The team can use Claude "
+    `lead` ends the first sentence: what was not started. `title` names the crew's runtime when it is another
+    one that runs no challenger (GitHub Copilot CLI, TR-1881)."""
+    return (f"your team requires {WHAT}, and no challenger runs on a {title} crew, so {lead}. The team can use Claude "
             f"Code to meet the requirement: a crew on Claude Code runs the challenger ({ME} runtime says what a new "
             "crew starts on). Or whoever sets the team's crew settings turns the challenger off.")
 
 
-def warning() -> str:
+def warning(title: str = "Codex") -> str:
     """What `crew up` and `doctor` say for a person's own setting that turns the challenger on."""
-    return (f"your crew settings turn on {WHAT}, but no challenger runs on a Codex crew: the crew reviewer is the "
+    return (f"your crew settings turn on {WHAT}, but no challenger runs on a {title} crew: the crew reviewer is the "
             "only check before the merge gate")
 
 
-def check(client: TaresClient, raw: dict) -> str:
+def check(client: TaresClient, raw: dict, title: str = "Codex") -> str:
     """For `crew up` of a crew on Codex, before any station starts: raises TeamRequiresChallengerError when the
-    team requires the challenger. Returns the warning to say once (a person's own setting turns it on), else ""."""
+    team requires the challenger. Returns the warning to say once (a person's own setting turns it on), else "".
+    `title` names another runtime that runs no challenger."""
     why = held(client, raw)
     if why == TEAM:
-        raise TeamRequiresChallengerError(refusal("no station of this crew was started"))
+        raise TeamRequiresChallengerError(refusal("no station of this crew was started", title))
     if why == MINE:
-        return f"warning: {warning()}. To stop this warning, {OFF_HERE}, or keep it for a crew on Claude Code."
+        return f"warning: {warning(title)}. To stop this warning, {OFF_HERE}, or keep it for a crew on Claude Code."
     return ""

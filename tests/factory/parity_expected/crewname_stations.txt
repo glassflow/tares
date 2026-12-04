@@ -2709,7 +2709,7 @@ GET /api/crew/pace key=no
 GET /api/crew/projects?crew=crew key=no 
 GET /api/grants?project=shop key=no 
 GET /health key=no 
-GET /api/factory/stations/shop-build-m1/launch?role=builder&parent=crew-orchestrator&project=shop&repo=<TMP>/shop&crew=crew&orchestrator=crew-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=sonnet&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp key=no 
+GET /api/factory/stations/shop-build-m1/launch?role=builder&parent=crew-orchestrator&project=shop&repo=<TMP>/shop&crew=crew&orchestrator=crew-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=sonnet&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp&runtime=claude_code key=no 
 GET /health key=no 
 GET /api/crew/settings key=no 
 POST /mcp key=no {
@@ -2727,7 +2727,7 @@ POST /mcp key=no {
 }
 GET /api/grants key=no 
 GET /health key=no 
-GET /api/factory/stations/crew-reviewer-probe/launch?role=helper&parent=crew-reviewer&parent_role=reviewer&crew=crew&orchestrator=crew-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=opus&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp key=no 
+GET /api/factory/stations/crew-reviewer-probe/launch?role=helper&parent=crew-reviewer&parent_role=reviewer&crew=crew&orchestrator=crew-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=opus&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp&runtime=claude_code key=no 
 GET /api/crew/projects?crew=crew key=no 
 GET /health key=no 
 GET /api/crew/projects?crew=a key=no 
@@ -2736,7 +2736,7 @@ GET /api/crew/projects?crew=b key=no
 GET /health key=no 
 GET /api/crew/settings key=no 
 GET /health key=no 
-GET /api/factory/stations/a-reviewer/launch?role=reviewer&crew=a&orchestrator=a-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=opus&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp key=no 
+GET /api/factory/stations/a-reviewer/launch?role=reviewer&crew=a&orchestrator=a-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=opus&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp&runtime=claude_code key=no 
 GET /api/crew/projects?crew=a key=no 
 GET /health key=no 
 GET /api/crew/settings key=no 
@@ -2774,7 +2774,7 @@ GET /api/crew/pace key=no
 GET /api/crew/projects?crew=a key=no 
 GET /api/grants?project=shop key=no 
 GET /health key=no 
-GET /api/factory/stations/a-shop-build-m1/launch?role=builder&parent=a-orchestrator&project=shop&repo=<TMP>/shop&crew=a&orchestrator=a-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=sonnet&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp key=no 
+GET /api/factory/stations/a-shop-build-m1/launch?role=builder&parent=a-orchestrator&project=shop&repo=<TMP>/shop&crew=a&orchestrator=a-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=sonnet&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp&runtime=claude_code key=no 
 GET /health key=no 
 GET /api/crew/settings key=no 
 POST /mcp key=no {
@@ -2794,7 +2794,7 @@ GET /api/crew/pace key=no
 GET /api/crew/projects?crew=b key=no 
 GET /api/grants?project=shop key=no 
 GET /health key=no 
-GET /api/factory/stations/b-shop-build-m1/launch?role=builder&parent=b-orchestrator&project=shop&repo=<TMP>/shop&crew=b&orchestrator=b-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=sonnet&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp key=no 
+GET /api/factory/stations/b-shop-build-m1/launch?role=builder&parent=b-orchestrator&project=shop&repo=<TMP>/shop&crew=b&orchestrator=b-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=sonnet&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp&runtime=claude_code key=no 
 GET /health key=no 
 GET /api/crew/projects?crew=a key=no 
 GET /health key=no 
@@ -2814,7 +2814,7 @@ POST /mcp key=no {
 }
 GET /api/grants key=no 
 GET /health key=no 
-GET /api/factory/stations/a-reviewer-probe/launch?role=helper&parent=a-reviewer&parent_role=reviewer&crew=a&orchestrator=a-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=opus&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp key=no 
+GET /api/factory/stations/a-reviewer-probe/launch?role=helper&parent=a-reviewer&parent_role=reviewer&crew=a&orchestrator=a-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&model=opus&effort=high&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp&runtime=claude_code key=no 
 GET /api/crew/projects?crew=a key=no 
 GET /health key=no 
 GET /api/crew/settings key=no 
@@ -2850,7 +2850,7 @@ POST /mcp key=no {
 }
 GET /api/grants key=no 
 GET /health key=no 
-GET /api/factory/stations/a-releaser-probe/launch?role=helper&parent=a-releaser&parent_role=releaser&crew=a&orchestrator=a-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp key=no 
+GET /api/factory/stations/a-releaser-probe/launch?role=helper&parent=a-releaser&parent_role=releaser&crew=a&orchestrator=a-orchestrator&human=Test Crew&authorized_at=<DATE>&cluster=factory&autocompact=200000&tares_url=http://127.0.0.1:<PORT>&mcp_url=http://127.0.0.1:<PORT>/mcp&runtime=claude_code key=no 
 GET /api/crew/projects?crew=a key=no 
 GET /health key=no 
 GET /api/crew/projects?crew=a key=no 

@@ -19,6 +19,8 @@ sys.path.insert(0, ROOT)
 from tares import factory_setup as fs
 from tares.factory_setup import DOWN, ENTER, ESC, LEFT, RIGHT, TAB, UP, BACKSPACE, Form
 
+PREVIEW = "TARES_COPILOT_PREVIEW"
+
 P = F = 0
 
 
@@ -250,6 +252,41 @@ try:
            and not [s for s in seen if s[0] != "GET"], seen)
         ck("no Tares to ask: setup leaves it to the factory CLI to say so",
            fs.setup("http://127.0.0.1:9", "", home, "claude") is True)
+
+        print("== a crew on GitHub Copilot CLI that cannot start here is asked nothing (TR-1881) ==")
+        shown = []
+
+        def never(form):
+            shown.append(form)
+            return scripted(ESC)(form)
+
+        (home / "crew.json").write_text(json.dumps({"runtime": "github_copilot"}))
+        fs.run_form = never
+        for label, env_, platform in (("the preview off", {}, "darwin"), ("on Windows, the preview on", {PREVIEW: "1"}, "win32"),
+                                      ("on Windows, the preview off", {}, "win32")):
+            seen.clear()
+            shown.clear()
+            ck(f"{label}: setup goes on to crew up, which refuses it, without opening the box or saving anything",
+               fs.setup(url, "tok", home, "claude", env_, platform) is True and not shown
+               and not [s for s in seen if s[0] != "GET"], (len(shown), seen))
+        saved = os.environ.pop(PREVIEW, None)
+        try:
+            ck("with no environment passed it reads this process's: the preview off, no box",
+               fs.setup(url, "tok", home, "claude") is True and not shown, len(shown))
+        finally:
+            if saved is not None:
+                os.environ[PREVIEW] = saved
+        seen.clear()
+        ck("with the preview on, off Windows, the box is shown (and cancelled here: nothing saved)",
+           fs.setup(url, "tok", home, "claude", {PREVIEW: "1"}, "darwin") is False and len(shown) == 1
+           and not [s for s in seen if s[0] != "GET"], (len(shown), seen))
+        ck("copilot_unready says the same", fs.copilot_unready({}, "darwin") and fs.copilot_unready({PREVIEW: "1"}, "win32")
+           and not fs.copilot_unready({PREVIEW: "1"}, "darwin"))
+        (home / "crew.json").write_text(json.dumps({"runtime": "codex"}))
+        shown.clear()
+        ck("a crew on Codex is asked as before, the preview on or off",
+           fs.setup(url, "tok", home, "claude", {}, "darwin") is False and len(shown) == 1, len(shown))
+        (home / "crew.json").unlink()
     finally:
         fs.run_form = real
         srv.shutdown()
