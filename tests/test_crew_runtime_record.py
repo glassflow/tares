@@ -3,7 +3,8 @@
  a. choosing it: `tares factory runtime github_copilot` is refused while the preview is off and sets nothing; with
     TARES_COPILOT_PREVIEW it sets the cell's slot; the refusal of a word that is no runtime lists Copilot only then;
  b. `crew up` of a new crew on Copilot: with the preview off, or on Windows, nothing is written; with it on, the
-    crew records its runtime in crew.json and stops at its first station, which this version does not start;
+    crew records its runtime in crew.json and stops at its first station for the `copilot` this machine lacks,
+    before any file of the station is written (a start that goes through is tests/test_crew_copilot_station.py);
  c. the record holds: with the factory set to another runtime afterwards the crew still plans Copilot, asks the
     cell for Copilot's launch by name, and says so; a cell from before TR-1881 gives another runtime's launch,
     which is refused, with how to undo a choice no station was started on;
@@ -11,8 +12,8 @@
     the station's own, nothing of Claude Code's or Codex's, and the model and effort of this start;
  e. records from before: a station whose row names no runtime is Claude Code's and a crew.json without `runtime`
     names none; a Claude Code crew is never given the key; a Codex crew gets it once; the stations' rows win;
- f. the dispatch by runtime: a station on Claude Code or Codex is answered by its layer, one on Copilot or on a
-    runtime this version does not know is refused and left as it is, by restart and retire too.
+ f. the dispatch by runtime: a station on Claude Code, Codex or Copilot is answered by its own layer (TR-1882), one
+    on a runtime this version does not know is refused and left as it is, by restart and retire too.
 
 Run: python tests/test_crew_runtime_record.py
 """
@@ -42,7 +43,10 @@ HOME.mkdir()
 os.environ.update(HOME=str(HOME), USERPROFILE=str(HOME), TARES_HOME=str(SCRATCH / "tares-home"),
                   PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring", FACTORY_PAUSE="0", FACTORY_NO_WATCH="1",
                   FACTORY_DOCKER=str(SCRATCH / "no-docker"), TARES_FAKE_STRAYS_DIR=str(SCRATCH),
-                  PATH=str(BIN))   # nothing on it: no claude, no codex, no copilot
+                  PATH=str(BIN),   # nothing on it: no claude, no codex, no copilot
+                  # the SDK a controller talks through is the stand-in, so what stops a start is the same wherever
+                  # this runs: the missing `copilot`
+                  TARES_FAKE_COPILOT_SDK=str(HERE / "factory" / "fake_copilot_sdk.py"))
 _crew_guard.install()   # an exec or spawn that would reach the real ~/factory fails the run (TR-1164)
 
 sys.path.insert(0, str(ROOT))
@@ -180,8 +184,8 @@ ck("on Windows it is refused before anything is written, the preview on or not",
 code, out, err = run(up.cmd_crew_up, ["crew", "up", "--yes", "--no-watch"])
 ck("with the preview on the crew records its runtime on itself: crew.json's `runtime`",
    crew_cfg(paths).get("runtime") == COPILOT and L.recorded_crew_runtime(paths) == COPILOT, crew_cfg(paths).get("runtime"))
-ck("and it stops at its first station, saying this version starts none, with nothing about claude or a trust",
-   code == 1 and "does not start on GitHub Copilot CLI yet" in err and f"{ORCH} was not started" in err
+ck("and it stops at its first station for the copilot this machine lacks, with nothing about claude or a trust",
+   code == 1 and "copilot not found on PATH" in err and "COPILOT_BIN" in err
    and "claude not found" not in err and "trust" not in err.lower(), err[-500:])
 ck("no station is recorded and none has a settings file, a lock left or a folder of Copilot's",
    not state.stations_load(paths) and not [f for f in station_files(paths) if not f.startswith("launch/")],
@@ -216,7 +220,7 @@ ck("`runtime` says the crew is on Copilot as it was set up, and stays there",
    and "it stays on GitHub Copilot CLI" in out, out)
 code, out, err = run(up.cmd_crew_up, ["crew", "up", "--yes", "--no-watch"])
 ck("crew up goes on as a Copilot crew: no look for claude, the same answer as before",
-   code == 1 and "claude not found" not in err and f"{ORCH} was not started" in err, err[-400:])
+   code == 1 and "claude not found" not in err and "copilot not found on PATH" in err, err[-400:])
 os.environ.pop(PREVIEW)
 err = refusal(L.launch_plan, client(paths, dict(os.environ)), REV, "reviewer", "", "", "", "", "")
 ck("with the preview switched off again, the crew's launch is refused by the switch",
@@ -340,33 +344,45 @@ rows = {ORCH: {"role": "orchestrator", "status": "active"},
         "crew-builder-1": {"role": "builder", "status": "active", "runtime": COPILOT},
         "crew-builder-2": {"role": "builder", "status": "active", "runtime": "somebody_elses"}}
 tares, paths, env = crew("claude_code", stations=rows)
-ck("a station on Claude Code and one on Codex are answered by their own layer",
-   proc.layer(ORCH, paths) == "claude_code" and proc.layer(REV, paths) == "codex" and proc.LAYERS == ("claude_code", "codex"))
+ck("a station on Claude Code, one on Codex and one on Copilot are answered by their own layer",
+   proc.layer(ORCH, paths) == "claude_code" and proc.layer(REV, paths) == "codex"
+   and proc.layer("crew-builder-1", paths) == COPILOT and proc.LAYERS == ("claude_code", "codex", COPILOT))
 ck("a Codex station that has no server is down, by Codex's layer", proc.is_alive(REV, paths=paths) is False
    and proc.attached(REV, paths) is False)
-err = refusal(proc.layer, "crew-builder-1", paths)
-ck("a station recorded on Copilot is refused by name and left as it is",
-   err and "recorded on GitHub Copilot CLI" in err and "left as it is" in err, err)
+ck("a Copilot station that has no server and no controller is down, by Copilot's layer",
+   proc.is_alive("crew-builder-1", paths=paths) is False and proc.attached("crew-builder-1", paths) is False)
 err = refusal(proc.layer, "crew-builder-2", paths)
-ck("so is one on a runtime this version does not know, with what to do", err and "'somebody_elses'" in err
-   and "update Tares" in err, err)
+ck("one on a runtime this version does not know is refused by name and left as it is, with what to do",
+   err and "'somebody_elses'" in err and "left as it is" in err and "update Tares" in err, err)
 for name, fn in (("is_alive", lambda s: proc.is_alive(s, paths=paths)), ("attached", lambda s: proc.attached(s, paths)),
                  ("at_rest", lambda s: proc.at_rest(s, paths=paths)), ("between_turns", lambda s: proc.between_turns(s, paths=paths)),
                  ("quiet", lambda s: proc.quiet(s, paths=paths)), ("station_updated", lambda s: proc.station_updated(s, paths))):
-    ck(f"{name} is never answered by Claude Code's layer for either",
-       refusal(fn, "crew-builder-1") is not None and refusal(fn, "crew-builder-2") is not None)
+    ck(f"{name} is never answered by Claude Code's layer for it, and Copilot's layer answers for its own",
+       refusal(fn, "crew-builder-2") is not None and refusal(fn, "crew-builder-1") is None)
 ck("on_copilot says which station is Copilot's", proc.on_copilot("crew-builder-1", paths) and not proc.on_copilot(REV, paths)
    and not proc.on_copilot(ORCH, paths))
 tares.__exit__(None, None, None)
-for st, name in (("crew-builder-1", COPILOT), ("crew-builder-2", "somebody_elses")):
-    tares, paths, env = crew("claude_code", stations={st: {"role": "builder", "status": "active", "runtime": name}})
-    before = paths.stations.read_bytes()
-    for cmd, fn in (("restart", lifecycle.cmd_restart), ("retire", lifecycle.cmd_retire)):
-        code, out, err = run(fn, [cmd, st])
-        ck(f"{cmd} of a station on {name} is refused, with no claude asked for, and its row stays",
-           code == 1 and "left as it is" in err and "claude not found" not in err
-           and paths.stations.read_bytes() == before, (code, err[-300:]))
-    tares.__exit__(None, None, None)
+st = "crew-builder-2"
+tares, paths, env = crew("claude_code", stations={st: {"role": "builder", "status": "active", "runtime": "somebody_elses"}})
+before = paths.stations.read_bytes()
+for cmd, fn in (("restart", lifecycle.cmd_restart), ("retire", lifecycle.cmd_retire)):
+    code, out, err = run(fn, [cmd, st])
+    ck(f"{cmd} of a station on somebody_elses is refused, with no claude asked for, and its row stays",
+       code == 1 and "left as it is" in err and "claude not found" not in err
+       and paths.stations.read_bytes() == before, (code, err[-300:]))
+tares.__exit__(None, None, None)
+st = "crew-builder-1"
+tares, paths, env = crew("claude_code", stations={st: {"role": "builder", "status": "active", "runtime": COPILOT}})
+before = paths.stations.read_bytes()
+code, out, err = run(lifecycle.cmd_restart, ["restart", st])
+ck("restart of a Copilot station goes to Copilot's start, which stops for the copilot this machine lacks: no "
+   "claude asked for, and its row stays", code == 1 and "copilot not found on PATH" in err
+   and "claude not found" not in err and paths.stations.read_bytes() == before, (code, err[-300:]))
+code, out, err = run(lifecycle.cmd_retire, ["retire", st])
+ck("retire of a Copilot station that is not running retires it, with no claude asked for",
+   code == 0 and "claude not found" not in err and state.stations_get(st, "status", paths=paths) == "retired",
+   (code, err[-300:]))
+tares.__exit__(None, None, None)
 
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)

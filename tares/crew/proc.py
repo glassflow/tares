@@ -13,16 +13,15 @@ is not recorded yet, such as a helper about to be started, has its crew's.
 The dispatch is by name (TR-1881): each question goes to the layer of the runtime the station recorded, and
 a runtime this version has no layer for is refused (`layer`), never answered by Claude Code's. A station
 recorded on a runtime a newer Tares knows is then left alone instead of being taken for a Claude Code session
-that is down. GitHub Copilot CLI has a name and no layer yet: its stations are refused the same way until
-their controller lands (TR-1882).
+that is down. A station on GitHub Copilot CLI is answered by `copilot_station` (TR-1882): it is up while its
+server runs and a controller is attached to its session.
 
 Standard library and the crew modules.
 """
 from __future__ import annotations
 
-from . import claude, codex_station, launch, state
+from . import claude, codex_station, copilot_station, launch, state
 from .codex import RUNTIME as CODEX
-from .copilot import NOT_YET as COPILOT_NOT_YET
 from .copilot import RUNTIME as COPILOT
 from .errors import ClaudeNotFoundError, CrewError
 from .paths import CrewPaths
@@ -36,7 +35,7 @@ def runtime(station: str, paths: CrewPaths | None = None) -> str:
 
 
 CLAUDE_CODE = "claude_code"     # launch.RUNTIME_DEFAULT, written out: launch is still loading when this module is
-LAYERS = (CLAUDE_CODE, CODEX)   # the runtimes whose stations this version can ask and stop
+LAYERS = (CLAUDE_CODE, CODEX, COPILOT)   # the runtimes whose stations this version can ask and stop
 
 
 def layer(station: str, paths: CrewPaths | None = None) -> str:
@@ -46,9 +45,6 @@ def layer(station: str, paths: CrewPaths | None = None) -> str:
     name = runtime(station, paths)
     if name in LAYERS:
         return name
-    if name == COPILOT:
-        raise CrewError(f"{station} is recorded on {launch.RUNTIME_TITLES[COPILOT]}, and {COPILOT_NOT_YET}. "
-                        "It is left as it is.")
     raise CrewError(f"{station} is recorded on the runtime {name!r}, which this version of Tares does not know. "
                     "It is left as it is: update Tares on this machine.")
 
@@ -119,7 +115,10 @@ def is_alive(station: str, cwd: str = "", claude_bin=None, paths=None) -> bool:
         # not recorded, in a crew on a runtime with no layer here: it was never started, so nothing of it runs
         # (`crew up` asks this of each station before its first start, TR-1881)
         return False
-    if layer(station, paths) == CODEX:
+    which = layer(station, paths)
+    if which == COPILOT:
+        return copilot_station.is_alive(paths, station)
+    if which == CODEX:
         return codex_station.is_alive(paths, station)
     try:
         return claude.is_alive(station, cwd, claude_bin, paths)
@@ -132,17 +131,25 @@ def is_alive(station: str, cwd: str = "", claude_bin=None, paths=None) -> bool:
 
 
 def attached(station: str, paths=None) -> bool:
-    """Is a person in the station's session? Nobody attaches to a Codex station's app-server."""
+    """Is a person in the station's session? Nobody attaches to a Codex station's app-server, or to a Copilot
+    station's server (its controller is the crew's own)."""
     paths = paths or CrewPaths.from_env()
-    if layer(station, paths) == CODEX:
+    if layer(station, paths) in (CODEX, COPILOT):
         return False
     return claude.attached(station, paths)
 
 
+def _other(station: str, paths):
+    """The layer module of a station that is not on Claude Code, None for one that is."""
+    which = layer(station, paths)
+    return copilot_station if which == COPILOT else codex_station if which == CODEX else None
+
+
 def at_rest(station: str, claude_bin=None, paths=None, now=None) -> bool:
     paths = paths or CrewPaths.from_env()
-    if layer(station, paths) == CODEX:
-        return codex_station.at_rest(paths, station)
+    other = _other(station, paths)
+    if other is not None:
+        return other.at_rest(paths, station)
     return claude.at_rest(station, claude_bin, paths, now)
 
 
@@ -150,20 +157,23 @@ def between_turns(station: str, claude_bin=None, paths=None, now=None, wait=0) -
     """On Codex a station that waits on an approval is not between turns, whatever `wait` says (see
     codex_station)."""
     paths = paths or CrewPaths.from_env()
-    if layer(station, paths) == CODEX:
-        return codex_station.at_rest(paths, station)
+    other = _other(station, paths)
+    if other is not None:
+        return other.at_rest(paths, station)
     return claude.between_turns(station, claude_bin, paths, now, wait)
 
 
 def quiet(station: str, wait=None, claude_bin=None, paths=None, now=None) -> bool:
     paths = paths or CrewPaths.from_env()
-    if layer(station, paths) == CODEX:
-        return codex_station.at_rest(paths, station)
+    other = _other(station, paths)
+    if other is not None:
+        return other.at_rest(paths, station)
     return claude.quiet(station, wait, claude_bin, paths, now)
 
 
 def station_updated(station: str, paths=None):
     paths = paths or CrewPaths.from_env()
-    if layer(station, paths) == CODEX:
-        return codex_station.updated(paths, station)
+    other = _other(station, paths)
+    if other is not None:
+        return other.updated(paths, station)
     return claude.station_updated(station, paths)

@@ -20,8 +20,8 @@ the `{PLACEHOLDER}`s only its machine knows and starts the process (`tares.crew.
                            file hook, no hook or setting of the repository's and no config discovery, and
                            the MCP servers;
               guard        the guard as two locks with the same rules: the file hook's command, and what
-                           the controller's own callback needs to decide the same (the MCP servers whose
-                           tool names are mapped, the tools refused outright);
+                           the controller's own callback needs to decide the same (the rules' file, the
+                           MCP servers whose tool names are mapped, the tools refused outright);
               permissions  how a permission request is answered. `manual` with no route to the desk yet:
                            every request is refused until approvals reach the desk (TR-1884);
               mcp_auth     the server whose calls carry the crew's key, and the file that holds it: the
@@ -69,6 +69,7 @@ COMMAND = ("--headless", "--no-auto-update", "--port", "{STATION_PORT}", "--disa
 NOT_FOR_STATIONS = ("run_dynamic_workflow", "dynamic_workflows_manage")
 
 GUARD_HOOK = "tares hook copilot-guard --plugin-root {PLUGIN_DIR_SHELL}"
+GUARD_RULES = "{PLUGIN_DIR}/hooks/guard.py"   # the rules both locks ask: the kit's own guard
 GUARD_TIMEOUT = 30    # seconds Copilot gives the file hook; a hook that times out lets the call run
 GUARD_DEADLINE = 10   # seconds the hook gives its own rules before it refuses, inside that timeout
 
@@ -134,6 +135,10 @@ class RuntimeGithubCopilot(Runtime):
             "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1",
             "COPILOT_AUTO_UPDATE": "false",
             "FACTORY_RUNTIME": NAME,   # the station's runtime, sent with each MCP call (X-Tares-Runtime)
+            # what the guard's two locks read (tares.crew.copilot_guard): the file hook from the server's
+            # environment, the controller's callback from the settings file's copy of it
+            "FACTORY_COPILOT_MCP_SERVERS": MCP_SERVER, "FACTORY_COPILOT_DENY_TOOLS": ",".join(NOT_FOR_STATIONS),
+            "FACTORY_COPILOT_GUARD_DEADLINE": str(GUARD_DEADLINE),
         })
 
         headers = {"X-Tares-Station": station, "X-Tares-Role": role, "X-Tares-Crew": _text(ctx, "crew"),
@@ -157,7 +162,7 @@ class RuntimeGithubCopilot(Runtime):
             session["model"] = _text(ctx, "model")
         settings = {
             "session": session,
-            "guard": {"hook": GUARD_HOOK, "timeout": GUARD_TIMEOUT, "deadline": GUARD_DEADLINE,
+            "guard": {"hook": GUARD_HOOK, "rules": GUARD_RULES, "timeout": GUARD_TIMEOUT, "deadline": GUARD_DEADLINE,
                       "mcp_servers": [MCP_SERVER], "deny_tools": list(NOT_FOR_STATIONS)},
             # no route to the desk yet (TR-1884): a request is refused, never left to run
             "permissions": {"mode": PERMISSION_MODE},

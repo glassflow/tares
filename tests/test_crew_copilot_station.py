@@ -1,0 +1,485 @@
+"""One station on GitHub Copilot CLI: its server, its controller, and the watch that keeps both (TR-1882).
+
+Everything runs against tests/factory/fake_copilot.py (the server) and tests/factory/fake_copilot_sdk.py (what
+the controller talks through): real processes of this test's own, in a throwaway crew home. The same checks
+against the real Copilot CLI and SDK are tests/test_crew_copilot_live.py, run by hand.
+
+ a. a start: `crew up` starts one server and one controller for the station, records both, hands the boot
+    prompt as the first turn; the token is in no argument list; what stops a start stops it before a file;
+ b. turns are one at a time and in order; status says working, then done;
+ c. the guard, two locks: the file hook refuses a reviewer's merge, an allowed command runs, and with the hook
+    file gone the controller's callback still refuses;
+ d. a watch round leaves a healthy station alone, and the controller is no child of whoever started it;
+ e. the controller is lost mid-command: the station counts as down while its server runs, the watch starts a
+    controller that joins the same session, the cut-off call is written down and never sent or run again, the
+    guard's callback is active again (asked specifically, with the file hook gone), and the station is told;
+ f. two controllers: a second one for the same station ends at once, a delivery is taken by one only, and a
+    controller that lost the station delivers nothing;
+ g. the server is lost: the watch starts a new one, and the conversation is the same one;
+ h. restart hands a prompt to a resting station without stopping it; --fresh starts a new conversation;
+ i. crew down ends the running turn, the controller, the server and what the station had started.
+
+Run: python tests/test_crew_copilot_station.py
+"""
+import io
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+if sys.platform == "win32":
+    print("skipped on Windows: no station starts on GitHub Copilot CLI there\n\n0 passed, 0 failed")
+    sys.exit(0)
+
+ROOT = Path(__file__).resolve().parent.parent
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import _crew_guard  # noqa: E402  (read before HOME changes: it remembers the real home)
+
+SCRATCH = Path(tempfile.mkdtemp(prefix="tcop-"))
+for _k in [k for k in os.environ if k.startswith(("TARES", "FACTORY", "FAKE_CLAUDE", "FAKE_CODEX", "FAKE_COPILOT",
+                                                  "CLAUDE", "CODEX", "COPILOT"))]:
+    del os.environ[_k]
+os.environ.pop("TARESD_URL", None)
+BIN = SCRATCH / "bin"
+BIN.mkdir()
+HOME = SCRATCH / "home"
+HOME.mkdir()
+os.environ.update(HOME=str(HOME), USERPROFILE=str(HOME), TARES_HOME=str(SCRATCH / "tares-home"),
+                  PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring", FACTORY_PAUSE="0", FACTORY_NO_WATCH="1",
+                  FACTORY_DOCKER=str(SCRATCH / "no-docker"), TARES_FAKE_STRAYS_DIR=str(SCRATCH),
+                  TARES_COPILOT_PREVIEW="1", TARES_FAKE_COPILOT_SDK=str(HERE / "factory" / "fake_copilot_sdk.py"),
+                  PYTHONPATH=str(ROOT), PATH=os.pathsep.join([str(BIN), "/usr/bin", "/bin"]))   # no claude, no codex
+COPILOT = BIN / "copilot"
+COPILOT_TEXT = f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "factory" / "fake_copilot.py"}" "$@"\n'
+COPILOT.write_text(COPILOT_TEXT)
+COPILOT.chmod(0o755)
+(BIN / "tares").write_text(f'#!/bin/sh\nPYTHONPATH="{ROOT}" exec "{sys.executable}" -c '
+                           '"import sys; sys.argv[0] = \'tares\'; from tares.cli import main; main()" "$@"\n')
+(BIN / "tares").chmod(0o755)   # the station's guard is `tares hook copilot-guard`, found on its PATH
+_crew_guard.install()   # an exec or spawn that would reach the real ~/factory fails the run (TR-1164)
+
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(HERE / "factory"))
+
+import psutil  # noqa: E402
+
+from tares.crew import copilot as cp  # noqa: E402
+from tares.crew import copilot_controller as cc  # noqa: E402
+from tares.crew import copilot_guard, copilot_sdk, lifecycle, proc, state, up, watch, watch_revive  # noqa: E402
+from tares.crew import codex_station  # noqa: E402
+from tares.crew import copilot_station as cs  # noqa: E402
+from tares.crew import launch as L  # noqa: E402
+from tares.crew.client import TaresClient  # noqa: E402
+from tares.crew.errors import CrewError  # noqa: E402
+from tares.crew.paths import CrewPaths  # noqa: E402
+import launch_support as LS  # noqa: E402
+
+P = F = 0
+FAKE_TOKEN = "tok-fake-copilot-station-0123456789"
+ORCH, REV = "crew-orchestrator", "crew-reviewer"
+_n = [0]
+STARTED: set = set()   # every pid a case started, ended at the close
+KIT = LS.make_kit(SCRATCH)
+MERGE = 'STEP {"tool": "bash", "args": {"command": "gh pr merge 3 --squash"}}'
+
+
+def ck(label, cond, detail=""):
+    global P, F
+    P += 1 if cond else 0
+    F += 0 if cond else 1
+    print(("  ok   " if cond else "  FAIL ") + label + ("" if cond else f"  {detail}"))
+
+
+def crew(world=None):
+    """A fresh crew home with no station, and a fake Tares whose runtime slot holds Copilot: (tares, paths)."""
+    _n[0] += 1
+    tmp = SCRATCH / f"t{_n[0]}"
+    tmp.mkdir()
+    LS.make_crew(tmp, {"token": FAKE_TOKEN})
+    tares = LS.FakeTares({"token": FAKE_TOKEN, "runtime": "github_copilot", **(world or {})})
+    tares.__enter__()
+    paths = CrewPaths.at(tmp / "crew")
+    os.environ.update(FACTORY_CREW_HOME=str(paths.home), FACTORY_HOME=str(paths.home), TARESD_URL=tares.url,
+                      TARES_FACTORY_URL=tares.url, TARES_PLUGIN_DIR=str(KIT), TARES_FACTORY_MCP_URL=tares.url + "/mcp")
+    return tares, paths
+
+
+def run(fn, argv, **kw):
+    out, err = io.StringIO(), io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        code = fn(argv, dict(os.environ), **kw)
+    return code, out.getvalue(), err.getvalue()
+
+
+def row(paths, station=REV):
+    return state.stations_load(paths).get(station) or {}
+
+
+def pids(paths, station=REV):
+    """(server pid, controller pid), remembered so the close can end them."""
+    server, ctl = cs.info(paths, station).get("pid"), cs.controller(paths, station).get("pid")
+    STARTED.update(p for p in (server, ctl) if p)
+    return server, ctl
+
+
+def alive(pid):
+    try:
+        return bool(pid) and psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
+
+
+def until(cond, wait=20.0):
+    end_at = time.monotonic() + wait
+    while time.monotonic() < end_at:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return cond()
+
+
+def history(paths, station=REV):
+    """The session's history as the server keeps it on disk."""
+    file = Path(cs.info(paths, station)["home"]) / "session-state" / cs.session_id(paths, station) / "events.jsonl"
+    try:
+        return [json.loads(line) for line in file.read_text().splitlines() if line.strip()]
+    except OSError:
+        return []
+
+
+def kinds(paths, station=REV):
+    return [e["type"] for e in history(paths, station)]
+
+
+def turns(paths, station=REV):
+    """The delivery ids of the user messages in the history, in order."""
+    return [e["data"].get("clientTurnId") for e in history(paths, station) if e["type"] == "user.message"]
+
+
+def states(paths, station=REV):
+    return cs.last_states(cs.journal(paths, station))
+
+
+def done(paths, delivery, station=REV):
+    return until(lambda: states(paths, station).get(delivery) == "done")
+
+
+def bash(command):
+    return "STEP " + json.dumps({"tool": "bash", "args": {"command": command}})
+
+
+def record(paths, station=REV):
+    return copilot_guard.read_record(copilot_guard.record_file(str(paths.raw), station))
+
+
+def events(paths):
+    try:
+        return [json.loads(line) for line in paths.events.read_text().splitlines() if line.strip()]
+    except OSError:
+        return []
+
+
+def start(paths, station="reviewer"):
+    code, out, err = run(up.cmd_crew_up, ["crew", "up", "--yes", "--no-watch", station])
+    pids(paths)
+    return code, err
+
+
+def watch_round(paths):
+    """One round of the watch's steps for this crew, as the watch runs them; what it said."""
+    err = io.StringIO()
+    with redirect_stderr(err), redirect_stdout(io.StringIO()):
+        watch.run_steps(paths)
+    pids(paths)
+    return err.getvalue()
+
+
+# ---------------------------------------------------------------------------------------------
+print("a. a start")
+tares, paths = crew()
+real_installed = copilot_sdk.installed
+copilot_sdk.installed = lambda env=None: False
+code, err = start(paths)
+ck("without the SDK a controller talks through, the start is refused and says what to install",
+   code == 1 and "microsoft-copilot-sdk" in err and f"{REV} was not started" in err and not row(paths)
+   and not cs.folder(paths, REV).exists(), err[-300:])
+copilot_sdk.installed = real_installed
+COPILOT.unlink()
+code, err = start(paths)
+ck("with no copilot on PATH it says so, and no station file is written", code == 1 and "copilot not found on PATH" in err
+   and not row(paths) and not cs.folder(paths, REV).exists(), err[-300:])
+COPILOT.write_text(COPILOT_TEXT)
+COPILOT.chmod(0o755)
+os.environ["FAKE_COPILOT_VERSION"] = "1.0.100"
+code, err = start(paths)
+ck("a Copilot CLI older than the one the contract was measured on is refused, and nothing runs", code == 1
+   and "1.0.100 is older than 1.0.119" in err and not row(paths), err[-300:])
+del os.environ["FAKE_COPILOT_VERSION"]
+
+code, err = start(paths)
+server, ctl = pids(paths)
+rec = cs.info(paths, REV)
+ck("crew up starts the station: one server and one controller, both running", code == 0 and alive(server)
+   and alive(ctl) and server != ctl and f"started {REV} on GitHub Copilot CLI 1.0.119" in err, err[-500:])
+ck("the station is recorded on Copilot, with its server's pid, port and version and its session",
+   row(paths).get("runtime") == "github_copilot" and row(paths).get("status") == "active" and rec.get("version") == "1.0.119"
+   and isinstance(rec.get("port"), int) and rec.get("session") and row(paths).get("sessionId") == rec["session"], rec)
+ck("and so is the crew", json.loads(paths.crew_cfg.read_text()).get("runtime") == "github_copilot")
+ck("it is up: its server listens and its controller is attached", cs.health(paths, REV) == {"server": True, "controller": True}
+   and proc.is_alive(REV, paths=paths) and cs.lease_held(paths, REV), cs.health(paths, REV))
+token = cs.token_file(paths, REV).read_text().strip()
+line = " ".join(psutil.Process(server).cmdline())
+ck("the connection token is in a file of the station's only it can read, and in no argument list or settings file",
+   len(token) >= 32 and (cs.token_file(paths, REV).stat().st_mode & 0o777) == 0o600 and token not in line
+   and token not in paths.station_file(REV, "settings.json").read_text() and str(rec["port"]) in line, line)
+ck("the server runs in a session of its own, as the controller does: neither ends with the command that started them",
+   os.getsid(server) != os.getsid(0) and os.getsid(ctl) != os.getsid(0) and os.getsid(ctl) != os.getsid(server))
+hook = json.loads((cs.folder(paths, REV) / "hooks" / cp.HOOK_FILE).read_text())
+ck("the guard's file hook is in the station's own hooks folder, under Claude Code's event name",
+   hook["hooks"]["PreToolUse"][0]["bash"].startswith("tares hook copilot-guard --plugin-root ")
+   and hook["hooks"]["PreToolUse"][0]["timeoutSec"] == 30, hook)
+ck("the boot prompt was the station's first turn, and the session went idle after it",
+   until(lambda: list(states(paths).values()) == ["done"]) and kinds(paths)[:2] == ["session.start", "user.message"]
+   and kinds(paths)[-1] == "session.idle", (states(paths), kinds(paths)))
+ck("the controller says what it holds: the session, the server, its epoch", cs.controller(paths, REV).get("session") == rec["session"]
+   and cs.controller(paths, REV).get("server") == server and cs.controller(paths, REV).get("epoch") == 1,
+   cs.controller(paths, REV))
+code, err = start(paths)
+ck("a second crew up leaves the running station alone", code == 0 and f"{REV} is already running" in err
+   and pids(paths) == (server, ctl), err[-300:])
+
+# ---------------------------------------------------------------------------------------------
+print("b. turns, one at a time")
+mark = SCRATCH / "order.txt"
+first = cs.hand(paths, REV, bash(f"sleep 1; echo one >> {mark}"))
+second = cs.hand(paths, REV, bash(f"echo two >> {mark}"))
+ck("while work waits or runs, the station is working", until(lambda: cs.turn_state(paths, REV) == "working", 5)
+   and not proc.at_rest(REV, paths=paths), cs.turn_state(paths, REV))
+ck("both deliveries are done, in the order they were handed over", done(paths, first) and done(paths, second)
+   and mark.read_text().split() == ["one", "two"] and turns(paths)[-2:] == [first, second], (states(paths), turns(paths)))
+tail = [k for k in kinds(paths) if k in ("user.message", "session.idle")]
+ck("the second turn was sent only after the first had ended", tail[-4:] == ["user.message", "session.idle", "user.message", "session.idle"], tail)
+ck("then it is at rest", until(lambda: cs.turn_state(paths, REV) == "done", 5) and proc.at_rest(REV, paths=paths)
+   and proc.between_turns(REV, paths=paths) and proc.station_updated(REV, paths) is not None)
+
+# ---------------------------------------------------------------------------------------------
+print("c. the guard, two locks")
+ran = SCRATCH / "ran.txt"
+d = cs.hand(paths, REV, MERGE + "\n" + bash(f"echo allowed > {ran}"))
+done(paths, d)
+ends = [e["data"] for e in history(paths) if e["type"] == "tool.execution_complete"][-2:]
+ck("a reviewer's merge is refused before it runs, and the turn goes on to an allowed command, which runs",
+   (ends[0].get("error") or {}).get("code") == "denied" and ends[1].get("success") is True and ran.read_text().strip() == "allowed", ends)
+by = [(r.get("said"), r.get("by")) for r in record(paths)][-3:]
+ck("the record says the file hook refused it, and that both locks let the allowed one through",
+   by == [("deny", "hook"), ("allow", "hook"), ("allow", "callback")], by)
+(cs.folder(paths, REV) / "hooks" / cp.HOOK_FILE).unlink()
+d = cs.hand(paths, REV, MERGE)
+done(paths, d)
+last = [e["data"] for e in history(paths) if e["type"] == "tool.execution_complete"][-1]
+ck("with the hook file gone, the controller's callback refuses the same call",
+   (last.get("error") or {}).get("code") == "denied" and [(r.get("said"), r.get("by")) for r in record(paths)][-1] == ("deny", "callback"),
+   (last, record(paths)[-1]))
+ck("the refusal is in the crew's events, as a Claude Code station's is",
+   any(e.get("event") == "guard-deny" and e.get("station") == REV for e in events(paths)), [e.get("event") for e in events(paths)][-5:])
+
+# ---------------------------------------------------------------------------------------------
+print("d. a watch round on a healthy station")
+before = pids(paths)
+said = watch_round(paths)
+ck("the watch leaves it alone: the same server, the same controller, the same session",
+   pids(paths) == before and "reviving" not in said and cs.session_id(paths, REV) == rec["session"], said)
+ck("for a Copilot crew the round runs the steps that know it, and no other", watch.COPILOT_STEPS == ("revive", "docker", "strays")
+   and watch._on_copilot(paths))
+
+# ---------------------------------------------------------------------------------------------
+print("e. the controller is lost mid-command")
+sleeper = "sleep 41.5"
+marker = SCRATCH / "late-marker"
+cut = cs.hand(paths, REV, bash(f"{sleeper} && echo late > {marker}") + "\n" + bash(f"echo after >> {marker}"))
+
+
+def sleepers():
+    """The `sleep` processes of the case at hand (the shell that runs one names it too, and is not counted)."""
+    return [p.pid for p in psutil.process_iter(["cmdline"]) if p.info["cmdline"] == sleeper.split()]
+
+
+ck("the command runs", until(lambda: bool(sleepers())), states(paths))
+os.kill(ctl, signal.SIGKILL)
+ck("the controller is gone and its lock with it", until(lambda: not alive(ctl)) and until(lambda: not cs.lease_held(paths, REV)))
+ck("the server still runs, and the station counts as down: no controller is attached",
+   alive(server) and cs.health(paths, REV) == {"server": True, "controller": False}
+   and not proc.is_alive(REV, paths=paths) and cs.turn_state(paths, REV) == "down", cs.health(paths, REV))
+ck("the session ended with its last controller: the command was killed and the rest of the turn did not run",
+   until(lambda: not sleepers()) and until(lambda: kinds(paths)[-1] == "session.shutdown") and not marker.exists(),
+   (sleepers(), kinds(paths)[-3:]))
+n_events = len(events(paths))
+said = watch_round(paths)
+new_server, new_ctl = pids(paths)
+ck("the watch sees which half is missing and starts a controller, leaving the server as it is",
+   "has no controller attached" in said and new_server == server and new_ctl != ctl and alive(new_ctl)
+   and cs.health(paths, REV) == {"server": True, "controller": True}, said)
+ck("the new controller joined the same session, under a new epoch", cs.session_id(paths, REV) == rec["session"]
+   and cs.controller(paths, REV).get("session") == rec["session"] and cs.controller(paths, REV).get("epoch") == 2
+   and "session.resume" in kinds(paths), cs.controller(paths, REV))
+unknown = cs.unknown(paths, REV)
+ck("the call that was cut off is written down as one whose outcome is not known, once",
+   len(unknown) == 1 and unknown[0]["command"].startswith(sleeper) and unknown[0]["tool"] == "bash"
+   and [e.get("event") for e in events(paths)[n_events:]].count("outcome-unknown") == 1, unknown)
+ck("its delivery is settled as interrupted from the history, and was never sent again",
+   states(paths).get(cut) == "interrupted" and turns(paths).count(cut) == 1, (states(paths).get(cut), turns(paths)))
+ck("the revive's prompt was the next turn, and it tells the station of the call before anything else",
+   until(lambda: kinds(paths)[-1] == "session.idle") and "these calls of it were started and never reported an end"
+   in history(paths)[[i for i, e in enumerate(history(paths)) if e["type"] == "user.message"][-1]]["data"]["content"]
+   and unknown[0]["call"] in [e for e in history(paths) if e["type"] == "user.message"][-1]["data"]["content"])
+ck("nothing of the cut-off turn ran again: no command of it, no marker", not sleepers() and not marker.exists())
+hook_file = cs.folder(paths, REV) / "hooks" / cp.HOOK_FILE
+ck("the start that brought the controller back wrote the guard's hook file again", hook_file.is_file())
+hook_file.unlink()   # so that only the callback of the controller that reconnected stands between the call and its run
+d = cs.hand(paths, REV, MERGE)
+done(paths, d)
+last_record = record(paths)[-1]
+ck("the guard's callback is active after the reconnect: with no file hook, the new controller refuses the merge",
+   (last_record.get("said"), last_record.get("by")) == ("deny", "callback")
+   and ([e["data"] for e in history(paths) if e["type"] == "tool.execution_complete"][-1].get("error") or {}).get("code") == "denied",
+   last_record)
+d = cs.hand(paths, REV, bash(f"{sleeper} && echo late > {marker}"))
+done(paths, d)
+ck("the same command is refused until the station has said what it found", not marker.exists() and not sleepers()
+   and "what it did is not known" in ([e["data"] for e in history(paths) if e["type"] == "tool.execution_complete"][-1].get("error") or {}).get("message", ""))
+code, out, err = run(codex_station.cmd_outcome, ["outcome", "--station", REV])
+ck("`tares factory outcome` lists it", code == 0 and unknown[0]["call"] in out, (out, err))
+code, out, err = run(codex_station.cmd_outcome, ["outcome", "--station", REV, unknown[0]["call"], "not-done", "no marker file, nothing pushed"])
+ck("and takes the station's account of it", code == 0 and not cs.unknown(paths, REV)
+   and any(e.get("event") == "outcome-reconciled" for e in events(paths)), (out, err))
+ck("a later look at the history does not bring a settled call back", cs.note_unknown(paths, REV, cs.unknown_from(history(paths))) == [])
+d = cs.hand(paths, REV, bash(f"echo plain >> {mark}"))
+ck("the station works on", done(paths, d) and mark.read_text().split()[-1] == "plain")
+server, ctl = new_server, new_ctl
+
+# ---------------------------------------------------------------------------------------------
+print("f. two controllers")
+second_ctl = subprocess.run(cs.controller_command(REV), env=dict(os.environ), capture_output=True, text=True, timeout=60)
+ck("a second controller for the same station ends at once, without attaching", second_ctl.returncode == cc.HELD
+   and "another controller holds" in second_ctl.stdout and cs.controller(paths, REV).get("pid") == ctl
+   and cs.controller(paths, REV).get("epoch") == 2, (second_ctl.returncode, second_ctl.stdout[-200:]))
+n_turns = len(turns(paths))
+rivals = [subprocess.Popen(cs.controller_command(REV), env=dict(os.environ), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for _ in range(3)]
+ids = [cs.hand(paths, REV, bash(f"echo w{i} >> {SCRATCH / 'twice.txt'}")) for i in range(4)]
+ck("with rivals starting while work is handed over, every delivery is done", all(done(paths, i) for i in ids), states(paths))
+for r in rivals:
+    r.wait(30)
+ck("each exactly once: one user message a delivery, each command run once",
+   turns(paths)[n_turns:] == ids and sorted((SCRATCH / "twice.txt").read_text().split()) == ["w0", "w1", "w2", "w3"]
+   and [r.returncode for r in rivals] == [cc.HELD] * 3, (turns(paths)[n_turns:], [r.returncode for r in rivals]))
+probe = SCRATCH / "t-take"
+probe_paths = CrewPaths.at(probe)
+(probe / "stations").mkdir(parents=True)
+cs.folder(probe_paths, "x-builder").mkdir()
+one = cs.hand(probe_paths, "x-builder", "work")
+file = cs.pending(probe_paths, "x-builder")[0]
+ck("a delivery is one file, and only the first to take it gets it",
+   (cs.take(probe_paths, "x-builder", file) or {}).get("id") == one and cs.take(probe_paths, "x-builder", file) is None
+   and not cs.pending(probe_paths, "x-builder"))
+lock, epoch = cc.take_lease(probe_paths, "x-builder")
+ck("a controller holds the station while the lease names it", lock is not None and cc.holds(probe_paths, "x-builder", epoch)
+   and cc.take_lease(probe_paths, "x-builder") == (None, 0))
+state.write_json(cs.folder(probe_paths, "x-builder") / "lease.json", {"epoch": epoch + 1, "pid": 1})
+ck("and no longer once another has it: it delivers nothing more", not cc.holds(probe_paths, "x-builder", epoch))
+os.close(lock)
+ck("what a controller reads from a history: a delivery that was received, one whose turn was cut off",
+   cc.received([{"type": "user.message", "data": {"clientTurnId": "a"}}, {"type": "session.idle", "data": {}},
+                {"type": "user.message", "data": {"clientTurnId": "b"}}, {"type": "session.shutdown", "data": {}}])
+   == {"a": True, "b": False})
+ck("the real server keeps no idle in its history: a turn ended when the model's last step asked for no tool; one "
+   "cut off inside a call, or aborted, did not (the shapes tests/test_crew_copilot_live.py saw)",
+   cc.received([{"type": "user.message", "data": {"clientTurnId": "a"}}, {"type": "assistant.turn_start", "data": {}},
+                {"type": "tool.execution_start", "data": {"toolCallId": "1"}}, {"type": "tool.execution_complete", "data": {"toolCallId": "1"}},
+                {"type": "assistant.turn_end", "data": {}}, {"type": "assistant.turn_start", "data": {}}, {"type": "assistant.turn_end", "data": {}},
+                {"type": "user.message", "data": {"clientTurnId": "b"}}, {"type": "assistant.turn_start", "data": {}},
+                {"type": "tool.execution_start", "data": {"toolCallId": "2"}}, {"type": "assistant.turn_end", "data": {}},
+                {"type": "session.shutdown", "data": {}}, {"type": "tool.execution_complete", "data": {"toolCallId": "2"}},
+                {"type": "session.resume", "data": {}},
+                {"type": "user.message", "data": {"clientTurnId": "c"}}, {"type": "assistant.turn_start", "data": {}},
+                {"type": "tool.execution_start", "data": {"toolCallId": "3"}}, {"type": "abort", "data": {}},
+                {"type": "assistant.turn_end", "data": {}}, {"type": "session.shutdown", "data": {}},
+                {"type": "user.message", "data": {"clientTurnId": "d"}}, {"type": "assistant.turn_start", "data": {}},
+                {"type": "assistant.turn_end", "data": {}}, {"type": "abort", "data": {}}])
+   == {"a": True, "b": False, "c": False, "d": False})
+ck("and the calls that never reported an end, without the ones that only read or were refused",
+   [r["call"] for r in cs.unknown_from([
+       {"type": "tool.execution_start", "data": {"toolCallId": "1", "toolName": "bash", "arguments": {"command": "gh pr create"}}},
+       {"type": "tool.execution_start", "data": {"toolCallId": "2", "toolName": "view", "arguments": {}}},
+       {"type": "tool.execution_start", "data": {"toolCallId": "3", "toolName": "bash", "arguments": {"command": "x"}}},
+       {"type": "tool.execution_complete", "data": {"toolCallId": "3", "success": False, "error": {"code": "denied"}}},
+       {"type": "tool.execution_start", "data": {"toolCallId": "4", "toolName": "bash", "arguments": {"command": "git push"}}},
+       {"type": "tool.execution_complete", "data": {"toolCallId": "4", "success": False, "error": {"code": "interrupted"}}},
+       {"type": "tool.execution_start", "data": {"toolCallId": "5", "toolName": "bash", "arguments": {"command": "ls"}}},
+       {"type": "tool.execution_complete", "data": {"toolCallId": "5", "success": True}}])] == ["1", "4"])
+
+# ---------------------------------------------------------------------------------------------
+print("g. the server is lost")
+before_history = len(history(paths))
+os.kill(server, signal.SIGKILL)
+ck("its controller notices and ends, saying why", until(lambda: not alive(ctl), 30)
+   and "gone" in str(cs.controller(paths, REV).get("why")), cs.controller(paths, REV))
+ck("the station is down", cs.health(paths, REV) == {"server": False, "controller": False} and not proc.is_alive(REV, paths=paths))
+said = watch_round(paths)
+new_server, new_ctl = pids(paths)
+ck("the watch starts a new server and a controller", "is not running; reviving it" in said and new_server != server
+   and new_ctl != ctl and cs.health(paths, REV) == {"server": True, "controller": True}, said)
+ck("the conversation is the same one: the same session id, its history kept and carried on",
+   cs.session_id(paths, REV) == rec["session"] and until(lambda: kinds(paths)[-1] == "session.idle")
+   and len(history(paths)) > before_history and turns(paths)[:n_turns + 4][-4:] == ids, cs.session_id(paths, REV))
+ck("the new server has a token of its own", cs.token_file(paths, REV).read_text().strip() != token)
+server, ctl = new_server, new_ctl
+
+# ---------------------------------------------------------------------------------------------
+print("h. restart")
+until(lambda: cs.at_rest(paths, REV))
+n_turns = len(turns(paths))
+code, out, err = run(lifecycle.cmd_restart, ["restart", REV, bash("echo prompted")])
+ck("a resting station is handed the prompt as its next turn, and nothing is stopped",
+   code == 0 and pids(paths) == (server, ctl) and until(lambda: len(turns(paths)) == n_turns + 1)
+   and any(e.get("event") == "prompted" for e in events(paths)), err[-300:])
+until(lambda: cs.at_rest(paths, REV))
+code, out, err = run(lifecycle.cmd_restart, ["restart", REV, "--fresh"])
+fresh_server, fresh_ctl = pids(paths)
+ck("--fresh stops it and starts it in a new conversation", code == 0 and fresh_server != server and fresh_ctl != ctl
+   and not alive(server) and not alive(ctl) and cs.session_id(paths, REV) not in ("", rec["session"])
+   and proc.is_alive(REV, paths=paths), (err[-300:], cs.session_id(paths, REV)))
+server, ctl = fresh_server, fresh_ctl
+
+# ---------------------------------------------------------------------------------------------
+print("i. crew down")
+until(lambda: cs.at_rest(paths, REV))
+sleeper = "sleep 43.25"
+running = cs.hand(paths, REV, bash(f"({sleeper} &) ; {sleeper}"))
+ck("a turn runs, with a command and a second one it put in the background", until(lambda: len(sleepers()) == 2), sleepers())
+code, out, err = run(lifecycle.cmd_down, ["crew", "down"])
+ck("crew down ends well", code == 0 and "all stations stopped" in err, err[-400:])
+ck("the turn was interrupted and is recorded so", states(paths).get(running) == "interrupted"
+   and any(e.get("event") == "turn-interrupted" and e.get("detail") == running for e in events(paths)), states(paths).get(running))
+ck("the controller and the server are gone", until(lambda: not alive(ctl)) and until(lambda: not alive(server))
+   and cs.health(paths, REV) == {"server": False, "controller": False})
+ck("and so is everything the station had started: no child process is left", until(lambda: not sleepers(), 15), sleepers())
+ck("the station is retired, its token removed, its conversation kept", row(paths).get("status") == "retired"
+   and not cs.token_file(paths, REV).exists() and bool(history(paths)), row(paths).get("status"))
+said = watch_round(paths)
+ck("a watch round after that revives nothing", "reviving" not in said and not cs.server_alive(paths, REV), said)
+tares.__exit__(None, None, None)
+
+for pid in STARTED:
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+print(f"\n{P} passed, {F} failed")
+sys.exit(1 if F else 0)

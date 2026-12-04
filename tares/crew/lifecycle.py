@@ -30,7 +30,7 @@ import subprocess
 import sys
 import time
 
-from . import claude, codex_pace, codex_station, jsonrun, launch, locks, pace, proc, report, stations, state, watch
+from . import claude, codex_pace, codex_station, copilot_station, jsonrun, launch, locks, pace, proc, report, stations, state, watch
 from .client import TaresClient, TaresHTTPError, uri
 from .errors import ClaudeNotFoundError, CrewError, GuardOffError, LimitHeldError, NotBetweenTurnsError, SessionListUnreadableError
 from .paths import ME, CrewPaths
@@ -64,7 +64,7 @@ def reload_text(paths: CrewPaths, station: str, skill: str, *, may_change: bool 
     """The first step a restart names: reload the skills, or, on Codex, which has none to load, that its rules
     are in its instructions (a start gives them again; TR-1598)."""
     tail = " (they may have changed)" if may_change else ""
-    if proc.on_codex(station, paths):
+    if proc.on_codex(station, paths) or proc.on_copilot(station, paths):   # neither loads a skill
         return f"Your rules are in your instructions{tail}"
     return f"Reload the skills factory-protocol and station-{skill}{tail}"
 
@@ -73,7 +73,7 @@ def revive_prompt(client: TaresClient, paths: CrewPaths, station: str, skill: st
     """What a revive tells the station when it is given no prompt of its own."""
     again = (f"{reload_text(paths, station, skill)}, {REPORT_READ} and your work on Tares, "
              f"{rearm_text(client, station)}, then carry on where your report left off.")
-    if fresh and proc.on_codex(station, paths):
+    if fresh and (proc.on_codex(station, paths) or proc.on_copilot(station, paths)):
         return ("You were started again under the same name, in a new conversation. Nothing from the last one "
                 f"carries over except your report and what is on Tares. {again}")
     if fresh:
@@ -90,8 +90,8 @@ def rearm_text(client: TaresClient, station: str = "") -> str:
     has not read it yet (a watch round has its own reading in pace.step). Bash reads it in a command substitution,
     so a reading taken here is not remembered: a restart that read nothing before writes no pace file. A station
     on Codex (`station` names it) has no schedule tool and is told so."""
-    if station and proc.on_codex(station, client.paths):
-        return codex_pace.schedule_text(client)
+    if station and (proc.on_codex(station, client.paths) or proc.on_copilot(station, client.paths)):
+        return codex_pace.schedule_text(client)   # no Cron tools on either: the factory hands it its work
     had = pace.has_read(client.paths)
     reading = pace.last(client.paths) if had else pace.read(client)
     if not had:
@@ -148,6 +148,8 @@ def revive(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str
         raise CrewError(f"{station} is not a recorded station")
     if _codex_station(paths, station):
         launch.cx.refuse_windows(platform)   # before its lock, its marks, its launch or its settings
+    if proc.on_copilot(station, paths):
+        launch.cp.ready(client.env, platform)   # the preview and the platform, as early (TR-1881)
     parent, project, repo = get("parent"), get("project"), get("repo")
     cwd = get("cwd") or paths.raw
     model, effort, session = get("model"), get("effort"), get("sessionId")
@@ -168,6 +170,11 @@ def revive(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str
             codex_station.give_up_unverified(paths, station, "revive --fresh")
         # what it had started and left running when it died: ended, so nothing runs twice, and said
         prompt = _with_cut_off(prompt, codex_station.end_leftovers(paths, station))
+    if proc.on_copilot(station, paths) and not copilot_station.server_alive(paths, station):
+        # the same for a Copilot station whose server is gone. One whose server runs lost only its
+        # controller: its session ended with it and its command was killed (TR-1880), and the start joins
+        # the session again, reads its history and writes down the calls that never reported an end.
+        prompt = _with_cut_off(prompt, copilot_station.end_leftovers(paths, station))
     launch.launch(client, station, role, parent, project, repo, cwd, model, effort, prompt,
                   "" if fresh else session, claude=claude_bin)
     # Resuming starts a copy under a new id; drop the stopped original so the agent view shows one row,
@@ -227,6 +234,8 @@ def restart(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: st
     if _codex_station(paths, station):
         return _restart_codex(client, paths, station, list(args[1:]), claude_bin, only_between_turns, past_limit,
                               platform)
+    if _copilot_station(paths, station):
+        return _restart_copilot(client, paths, station, list(args[1:]), claude_bin, only_between_turns, platform)
     job_id = state.stations_get(station, "id", paths=paths)
     if not job_id:
         raise CrewError(f"{station} is not a recorded station")
@@ -251,6 +260,37 @@ def restart(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: st
 def _codex_station(paths: CrewPaths, station: str) -> bool:
     """A recorded station whose runtime is Codex."""
     return bool(state.stations_get(station, "role", paths=paths)) and proc.on_codex(station, paths)
+
+
+def _copilot_station(paths: CrewPaths, station: str) -> bool:
+    """A recorded station whose runtime is GitHub Copilot CLI."""
+    return bool(state.stations_get(station, "role", paths=paths)) and proc.on_copilot(station, paths)
+
+
+def _restart_copilot(client: TaresClient, paths: CrewPaths, station: str, rest: list, claude_bin,
+                     only_between_turns: bool, platform: str | None = None) -> None:
+    """restart for a station on GitHub Copilot CLI (TR-1882). A station that is up and between turns is handed
+    the prompt as its next turn and nothing is stopped: on Copilot a prompt needs no restart. Anything else is
+    a real restart: the running turn is ended, the controller leaves the session, the server is stopped, and
+    the station is revived in its own conversation or, with --fresh, a new one. `only_between_turns` (a wake)
+    leaves a station in a turn alone (NotBetweenTurnsError)."""
+    launch.cp.ready(client.env, platform)
+    locks.station_lock(station, paths)
+    fresh = bool(rest) and rest[0] == "--fresh"
+    prompt = (rest[1:] if fresh else rest)[:1]
+    prompt = prompt[0] if prompt else ""
+    alive = copilot_station.is_alive(paths, station)
+    resting = alive and copilot_station.at_rest(paths, station)
+    if only_between_turns and alive and not resting:
+        raise NotBetweenTurnsError(f"{station} is in a turn; not stopping it")
+    if resting and prompt and not fresh:
+        copilot_station.hand(paths, station, prompt, kind="prompt")
+        state.event("prompted", station, paths=paths)
+        return
+    copilot_station.stop(paths, station)
+    if copilot_station.server_alive(paths, station) or copilot_station.lease_held(paths, station):
+        raise CrewError(f"{station} did not stop; try again")
+    revive(client, paths, [station, *rest], claude_bin=claude_bin, platform=platform)
 
 
 def _restart_codex(client: TaresClient, paths: CrewPaths, station: str, rest: list, claude_bin,
@@ -351,11 +391,18 @@ def retire(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str
     station = stations.station_name(args[0], paths)
     proc.layer(station, paths)   # never retired as a Claude Code session it is not (TR-1881)
     on_codex = _codex_station(paths, station)
+    on_copilot = _copilot_station(paths, station)
     job_id = state.stations_get(station, "id", paths=paths)
-    if not job_id and not on_codex:
+    if not job_id and not on_codex and not on_copilot:
         raise CrewError(f"{station} is not a recorded station")
     locks.station_lock(station, paths)
-    if on_codex:   # its own app-server: a running turn is interrupted, then the process is ended
+    if on_copilot:
+        # the running turn is ended, the controller leaves the session, the server and what the station
+        # left running are ended; its conversation stays in its folder
+        job_id = f"copilot server {copilot_station.stop(paths, station)}"
+        if copilot_station.server_alive(paths, station) or copilot_station.lease_held(paths, station):
+            raise CrewError(f"{station} did not stop; try again")
+    elif on_codex:   # its own app-server: a running turn is interrupted, then the process is ended
         # its last messages are taken once its turn is interrupted, or the retire is refused (TR-1599)
         mail = "drop" if "--drop-mail" in args[1:] else "require"
         job_id = f"codex app-server {codex_station.stop(paths, station, mail=mail)}"

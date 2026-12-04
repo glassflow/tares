@@ -1,9 +1,8 @@
-"""GitHub Copilot CLI as a crew's runtime (TR-1881): its name, the preview switch, and what a station is
-planned with.
+"""GitHub Copilot CLI as a crew's runtime (TR-1881, TR-1882): its name, the preview switch, what a station is
+planned with, and how one is started.
 
 `launch.launch` comes here when the cell's launch spec is the Copilot runtime's
-(`tares.integrations.builtin.runtime_github_copilot`). This module holds what a crew needs before a station
-exists:
+(`tares.integrations.builtin.runtime_github_copilot`). This module holds:
 
   * the runtime's name and title, as the crew records them (crew.json's `runtime`, and `runtime` on each
     station's row in stations.json);
@@ -13,10 +12,22 @@ exists:
   * the folders of a station's own (`machine_values`): a home, a Copilot folder and a hooks folder under
     <crew home>/stations/<station>.copilot, so nothing of the person's own setup is read (TR-1880);
   * the plan (`plan`): the cell's spec with every placeholder of this machine filled. The port stays a
-    placeholder: it is chosen when the server is started.
+    placeholder: it is chosen when the server is started;
+  * the start (`start`, TR-1882). A station is one `copilot --headless` server of its own and one controller
+    that holds its session (see `copilot_station` for the two and `copilot_controller` for the second):
 
-Starting the server and holding its session (TR-1882) is not here yet: `check` says so before any file of
-the station is written.
+      1. what stops a start is asked first (`check`): the preview, the platform, the SDK the controller
+         talks through, a `copilot` on PATH that is not older than the one the contract was measured on;
+      2. the station's folders are made and the guard's hook file is written in its hooks folder;
+      3. a server that already runs on what this start would give it is kept: the station lost its
+         controller, not its server, and only a controller is started. Otherwise the old one is stopped and
+         a new one started, detached, on a free loopback port, with a new connection token that is handed
+         over in its environment and kept in a file of the station's (0600);
+      4. the station is recorded (`runtime`, and `copilot`: pid, start time, port, version, session);
+      5. the controller is started and must attach: it creates the session, or joins the recorded one again
+         under the same id, registers the guard's callback and reads the history. A station whose controller
+         does not attach is stopped and its record put back;
+      6. the prompt is left for the controller as the station's next turn.
 
 Not on Windows: TR-1880 ran on macOS only, and a hook there runs through PowerShell. A Copilot station is
 refused on Windows before anything of it is written (`refuse_windows`), as a Codex station is.
@@ -26,7 +37,13 @@ Standard library and the crew modules.
 from __future__ import annotations
 
 import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 from .errors import CrewError
@@ -48,8 +65,12 @@ WINDOWS_FIX = (f"run the crew on macOS; on Windows a crew runs on Claude Code ({
                "before its first crew up)")
 WINDOWS_TEXT = f"{WINDOWS_WHY}. {WINDOWS_FIX[:1].upper()}{WINDOWS_FIX[1:]}."
 
-NOT_YET = (f"a station does not start on {TITLE} yet: this version of Tares records the runtime and plans the "
-           "launch, and has no controller for a Copilot session")
+TOKEN_ENV = "COPILOT_CONNECTION_TOKEN"   # how the server is handed its connection token: never an argument
+READY_TIMEOUT = 30    # seconds the server may take to listen on its port; it takes about two
+VERSION_TIMEOUT = 30
+HOOK_FILE = "tares-guard.json"
+
+_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 
 
 def _dotted(version: tuple) -> str:
@@ -123,14 +144,190 @@ def plan(spec: dict, values: dict, tares_bin: str = "") -> dict:
             "settings": fill_placeholders(spec["settings"], values), "otel": {}, "otel_file": {}, "mcp": {}}
 
 
-def check(client, station: str, platform: str | None = None) -> None:
+# ---------- the program ----------
+
+
+def copilot_bin(env=None) -> str:
+    """The `copilot` program: COPILOT_BIN as typed, else the one on PATH."""
+    env = os.environ if env is None else env
+    if env.get("COPILOT_BIN"):
+        return env["COPILOT_BIN"]
+    found = shutil.which("copilot", path=env.get("PATH"))
+    if not found:
+        raise CrewError("copilot not found on PATH (set COPILOT_BIN to its path)")
+    return found
+
+
+def copilot_version(binary: str, scratch: str = "") -> str:
+    """What `copilot --version` prints, its first line. The CLI writes a cache even for this, so it is run with
+    a home of `scratch` when one is given, never the person's."""
+    env = dict(os.environ)
+    if scratch:
+        env.update(HOME=scratch, COPILOT_HOME=os.path.join(scratch, ".copilot"))
+    env["COPILOT_AUTO_UPDATE"] = "false"
+    try:
+        done = subprocess.run([binary, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=VERSION_TIMEOUT, env=env)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise CrewError(f"cannot run {binary} --version: {e}") from None
+    text = (done.stdout or done.stderr or "").strip()
+    return text.splitlines()[0] if text else ""
+
+
+def check_version(text: str, say=None) -> str:
+    """The version in `text` as a.b.c. Dies when there is none, or it is older than TESTED_CLI. A newer one is
+    said (`say`) and let through: the station contract was measured on TESTED_CLI, and the SDK names the CLI
+    it speaks to."""
+    m = _VERSION.search(text or "")
+    if not m:
+        raise CrewError(f"cannot read a version from `copilot --version` ({(text or 'nothing printed')[:80]})")
+    found = tuple(int(x) for x in m.groups())
+    if found < TESTED_CLI:
+        raise CrewError(f"Copilot CLI {_dotted(found)} is older than {_dotted(TESTED_CLI)}, the version a station's "
+                        "guard and lifecycle were measured on. Update it (npm install -g @github/copilot), then start "
+                        "the station again")
+    if found > TESTED_CLI and say is not None:
+        say(f"Copilot CLI {_dotted(found)} is newer than {_dotted(TESTED_CLI)}, the version a station's guard and "
+            "lifecycle were measured on")
+    return _dotted(found)
+
+
+def check(client, station: str, platform: str | None = None) -> str:
     """What stops a start on Copilot, asked before any file of the station is written: the preview and the
-    platform (`ready`), and, in this version, that there is no controller to hold the station's session."""
+    platform (`ready`), the SDK a controller talks through, and a `copilot` that is there and not too old.
+    Returns the `copilot` found."""
+    from . import copilot_sdk
     ready(client.env, platform)
-    raise CrewError(f"{NOT_YET}. {station} was not started.")
+    if not copilot_sdk.installed(client.env):
+        raise CrewError(f"{copilot_sdk.MISSING}. {station} was not started.")
+    return copilot_bin(client.env)
+
+
+# ---------- the start ----------
+
+
+def free_port() -> int:
+    """A loopback port nothing listens on now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def fingerprint(plan: dict, kit: str = "") -> str:
+    """One number for what a station is started with (see `codex.fingerprint`, which this is)."""
+    from . import codex
+    return codex.fingerprint(plan, kit)
+
+
+def write_hook_file(hooks: Path, guard: dict) -> Path:
+    """The guard's file hook, in the station's own hooks folder: Claude Code's event name, so the hook is handed
+    Claude Code's payload (TR-1880)."""
+    from . import state
+    hooks.mkdir(parents=True, exist_ok=True)
+    for old in hooks.glob("*.json"):   # the folder holds the guard's hook and nothing else
+        if old.name != HOOK_FILE:
+            old.unlink(missing_ok=True)
+    doc = {"version": 1, "hooks": {"PreToolUse": [{"type": "command", "bash": str(guard.get("hook") or ""),
+                                                   "timeoutSec": int(guard.get("timeout") or 30)}]}}
+    state.write_json(hooks / HOOK_FILE, doc, mode=0o600)
+    return hooks / HOOK_FILE
+
+
+def _tail(path: Path, lines: int = 8) -> str:
+    try:
+        return "\n".join(path.read_text(encoding="utf-8", errors="replace").strip().split("\n")[-lines:])
+    except OSError:
+        return ""
+
+
+def _start_server(binary: str, plan: dict, cwd: str, base: Path, drop_env, sleep) -> tuple:
+    """Start the server detached and wait until it listens: (pid, start time, port). The connection token is
+    written to the station's token file first, and handed over in the environment."""
+    import psutil
+    from . import copilot_station as cs
+    from . import state
+    port = free_port()
+    token = secrets.token_hex(32)
+    (base / "token").unlink(missing_ok=True)   # written anew with its own mode, never over a file left open to others
+    state.atomic_write_text(base / "token", token + "\n", mode=0o600)
+    env = {k: v for k, v in os.environ.items() if k not in drop_env}
+    env.update({k: str(v) for k, v in plan["env"].items()})
+    env[TOKEN_ENV] = token
+    args = [str(a).replace("{STATION_PORT}", str(port)) for a in plan["args"]]
+    log = base / "server.log"
+    fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        proc = subprocess.Popen([binary, *args], stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, cwd=cwd or None,
+                                env=env, start_new_session=True)
+    except OSError as e:
+        raise CrewError(f"could not start the Copilot server: {e}") from None
+    finally:
+        os.close(fd)
+    deadline = time.monotonic() + READY_TIMEOUT
+    while not cs.listening(port):
+        code = proc.poll()
+        if code is not None:
+            print(_tail(log), file=sys.stderr)
+            raise CrewError(f"the Copilot server ended at once (exit {code}); see {log}")
+        if time.monotonic() > deadline:
+            cs._end(proc.pid, cs.STOP_GRACE, sleep)
+            raise CrewError(f"the Copilot server did not listen on its port in {READY_TIMEOUT} s; see {log}")
+        sleep(0.1)
+    try:
+        born = psutil.Process(proc.pid).create_time()
+    except (psutil.Error, OSError):
+        born = None
+    return proc.pid, born, port
 
 
 def start(client, station: str, plan: dict, cwd: str, prompt: str, row: dict, *, drop_env=(),
-          platform: str | None = None) -> None:
-    """Start the station. Not in this version (`check` stops a start before it gets here)."""
-    check(client, station, platform)
+          platform: str | None = None, sleep=time.sleep) -> None:
+    """Start the station (see the module's note for the steps). `plan` is `launch.launch_plan`'s answer for the
+    Copilot runtime. `row` is what the caller records of a station whatever its runtime; its `sessionId` is the
+    conversation to carry on, "" for a new one. `prompt` may be "" for a station that is to get no turn yet.
+    Dies (CrewError) for anything that stops a start; a station whose controller does not attach is stopped
+    and its record put back."""
+    from . import copilot_station as cs
+    from . import state
+    binary = check(client, station, platform)
+    paths = client.paths
+    base = station_dir(paths, station)
+    for d in (base, base / "home", base / "copilot-home"):
+        d.mkdir(parents=True, exist_ok=True)
+        os.chmod(d, 0o700)
+    version = check_version(copilot_version(binary, str(base / "home")),
+                            lambda text: print(f"  note: {text}", file=sys.stderr))
+    settings = plan["settings"]
+    write_hook_file(base / "hooks", settings.get("guard") or {})
+    launched = fingerprint(plan, str(row.get("kit") or ""))
+    before = state.stations_load(paths).get(station)
+    rec = cs.info(paths, station)
+    carry_on = str(row.get("sessionId") or "")
+    kept = cs.server_alive(paths, station) and rec.get("launched") == launched and bool(carry_on) \
+        and carry_on == rec.get("session")
+    if kept:
+        # its server runs on exactly this: the station lost its controller. Its session is joined again.
+        pid, born, port = rec["pid"], rec.get("born"), rec["port"]
+    else:
+        cs.stop(paths, station, sleep=sleep)   # an old server, its controller and what it left running
+        try:
+            pid, born, port = _start_server(binary, plan, cwd, base, drop_env, sleep)
+        except CrewError as e:
+            raise CrewError(f"could not start {station}: {e}") from None
+    state.stations_put(station, {
+        **row, "runtime": RUNTIME, "id": "", "status": "active", "startedAt": state.utc_stamp(),
+        "copilot": {"pid": pid, "born": born, "port": port, "version": version, "session": carry_on,
+                    "home": str(base / "copilot-home"), "log": str(base / "server.log"), "launched": launched}}, paths)
+    try:
+        cs.start_controller(paths, station, {k: v for k, v in client.env.items() if k not in drop_env}, sleep=sleep)
+        if prompt:
+            cs.hand(paths, station, prompt, kind="start")
+    except CrewError:
+        cs.stop(paths, station, sleep=sleep)
+        from .codex import _put_back
+        _put_back(paths, station, before)
+        raise
+    how = "joined its session again" if kept else f"pid {pid}"
+    state.event("started", station, f"copilot {version}, {how}", paths=paths)
+    print(f"  \u2713 started {station} on {TITLE} {version} ({row.get('model') or 'its default model'}, "
+          f"{row.get('effort') or 'its default effort'})" + (", its server kept" if kept else ""), file=sys.stderr)
