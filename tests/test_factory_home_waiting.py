@@ -2,8 +2,8 @@
 
 Five kinds (and the rule proposals of TR-1275), built from what the cell stores, oldest first: pull
 requests the merge queue asks you to merge, projects ready to start (TR-1832: active, no hand-over),
-questions and permission requests on the desk (a batch of the crew's answers among them). A
-milestone whose tickets all merged is the orchestrator's to bring to the person, not an item (TR-1835). Each ends when the person
+questions and permission requests on the desk (a batch of the crew's answers among them), and
+milestones whose tickets all merged, to accept (TR-1948: from the milestone's own `done_at`, no ticket read). Each ends when the person
 answers it (or the work moves on), and nothing is kept for them. The same texts, action shapes
 and ids are checked as the page reads them, and the whole body against the words list.
 
@@ -134,7 +134,7 @@ async def main():
         h = await get_home()
         ck("nothing waits", h["waiting_for_you"] == [] and h["waiting_total"] == 0, h["waiting_for_you"])
         ck("the builders are registered once", [f.__name__ for f in fh.WAITING_BUILDERS] == [
-            "prs_to_review", "ready_to_start", "desk_items",
+            "prs_to_review", "ready_to_start", "desk_items", "milestones_to_accept",
             "rules_to_decide", "stations_waiting"],
            [f.__name__ for f in fh.WAITING_BUILDERS])
 
@@ -237,22 +237,23 @@ async def main():
         got = [(i["kind"], (i["project"] or {}).get("name")) for i in w]
         # TR-1021: what holds the crew up first (the refused commands, the PRs waiting for your
         # merge), then the rest, oldest first in each
-        ck("eight items, what holds the crew up first, four kinds", got == [
+        ck("nine items, what holds the crew up first, five kinds", got == [
             ("permission", "project-x"), ("prs_to_review", "project-x"), ("prs_to_review", "project-x"),
             ("permission", None),
             ("ready_to_start", "project-y"), ("question", "project-w"),
-            ("question", "project-z"), ("question", None)], got)
-        ck("waiting_total counts them", h["waiting_total"] == 8, h["waiting_total"])
+            ("question", "project-z"), ("question", None), ("milestone_to_accept", "project-w")], got)
+        ck("waiting_total counts them", h["waiting_total"] == 9, h["waiting_total"])
         ck("every item has the shape of the frame", all(set(i) == {
             "id", "kind", "label", "title", "detail", "meta", "project", "repo", "from", "since",
             "waited", "actions", "tickets", "blocking", "older", "question", "lines", "ask", "holds_up",
             "checks", "for_people", "for_admin", "no_lead", "desk_labels"} for i in w))
-        ck("their ids are all different", len({i["id"] for i in w}) == 8, [i["id"] for i in w])
+        ck("their ids are all different", len({i["id"] for i in w}) == 9, [i["id"] for i in w])
+        # the milestone waits from its done_at, which the ticket writes set at the time they ran
         ck("waited is in words, oldest first within each group", [i["waited"] for i in w] == [
-            "4 days", "3 days", "5 hours", "40 minutes", "2 days", "10 hours", "1 hour", "20 minutes"],
+            "4 days", "3 days", "5 hours", "40 minutes", "2 days", "10 hours", "1 hour", "20 minutes", "just now"],
            [i["waited"] for i in w])
         ck("the headline says how many and for how long",
-           h["headline"].endswith("8 things wait for you, the oldest for 4 days."), h["headline"])
+           h["headline"].endswith("9 things wait for you, the oldest for 4 days."), h["headline"])
         k = by_kind(h)
 
         print("== pull requests to review ==")
@@ -343,9 +344,23 @@ async def main():
            cp["actions"][-1].get("may_limit") is False and px_perm["actions"][-1]["may_limit"] is True)
         ck("the answered question is not there", all("Which font?" not in i["detail"] for i in w))
 
-        print("== no milestone to check (TR-1835) ==")
-        ck("a milestone whose tickets all merged is no item: the orchestrator brings it to the person",
-           "milestone_to_check" not in k, sorted(k))
+        print("== a milestone to accept (TR-1948) ==")
+        ms_items = k.get("milestone_to_accept") or []
+        ck("one item, for the milestone whose tickets all merged; one with a ticket to do is not",
+           [i["id"] for i in ms_items] == [f"milestone_to_accept:{pw}:{mws['M1']}"], [i["id"] for i in ms_items])
+        mi = ms_items[0] if ms_items else {}
+        ck("it says what it is", mi.get("label") == "Milestone to accept"
+           and mi.get("title") == "project-w, M1: styles"
+           and mi.get("detail") == "Every ticket of this milestone is merged."
+           and (mi.get("meta") or "").startswith("Done "), mi)
+        ck("Accept accepts it in one tap; Milestones opens its row",
+           mi.get("actions") == [{"label": "Accept", "primary": True, "do": "accept_milestone",
+                                  "project": pw, "milestone": mws["M1"]},
+                                 {"label": "Milestones", "href": f"/projects/{pw}/milestones#milestone-{mws['M1']}",
+                                  "primary": False}],
+           mi.get("actions"))
+        ck("its ask names the milestone and the project", mi.get("ask") == "Accept M1: styles of project-w", mi.get("ask"))
+        ck("it waits for the project's lead (the person local here)", mi.get("for_people") == ["local"], mi.get("for_people"))
 
         print("== the ask: the decision, verb first (TR-1447) ==")
         asks = {i["id"]: i["ask"] for i in w}
@@ -383,8 +398,8 @@ async def main():
         print("== the words ==")
         ck("no forbidden word or dash in any item", words.offenders_in(w) == [], words.offenders_in(w))
         ck("the whole body is clean", words.offenders_in(h) == [], words.offenders_in(h))
-        ck("no scheduled kind: only the four", {i["kind"] for i in w} == {
-            "prs_to_review", "ready_to_start", "question", "permission"})
+        ck("no scheduled kind: only the five", {i["kind"] for i in w} == {
+            "prs_to_review", "ready_to_start", "question", "permission", "milestone_to_accept"})
 
         print("== a long batch of calls ==")
         refs = ["A1", "A2"]
@@ -431,6 +446,9 @@ async def main():
                and prs[0]["meta"].startswith("Waiting 5 hours"), prs)
             mq.approve(store, next(r for r in store.merge_queue_open() if r["id"] == q2["id"]), None)
             ck("approved too, it is gone", "prs_to_review" not in by_kind(await get_home()))
+            r = await cx.post(f"/api/projects/{pw}/milestones/{mws['M1']}/accept", json={})
+            ck("accepting the milestone", r.status_code == 200, r.text)
+            ck("accepted, it is gone at once", "milestone_to_accept" not in by_kind(await get_home()))
             for tw in store.tickets_by_project([pw])[pw]:
                 if tw["status"] == "todo":
                     store.update_ticket(tw["id"], status="canceled")

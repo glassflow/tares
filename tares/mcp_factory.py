@@ -934,7 +934,8 @@ async def my_work(crew: str = "", project: str = "", since: str = "") -> str:
     (their tickets a station holds, with the holder and stage), `bouncing` (those of them that
     came back from review three or more times since their last pass: `count`, `ladder` 3 or 5 and
     the last `reason`; a pass takes a ticket off at once), `led_projects` (projects they
-    lead, with the milestones that are done and not accepted yet: `milestones_ready_to_check`),
+    lead, with the milestones that are done and not accepted yet: `milestones_ready_to_check`, and
+    `ready_to_finish`: every milestone accepted and no open ticket outside one),
     `desk` (the open desk items addressed to them) and `spec_questions` (the open questions a
     spec asked them as the owner of a repo, always empty without an enterprise licence: answer each
     with answer_question). `crew`

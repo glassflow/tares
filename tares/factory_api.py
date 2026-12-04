@@ -1754,11 +1754,13 @@ def register(app, h: Deps) -> SimpleNamespace:
                     "project": name, "ticket": factory_mod.label(t), "title": t["title"],
                     "holder": t["holder"] or "", "stage": t["stage"] or "",
                     "count": b["count"], "ladder": b["step"], "reason": merge_queue._first_line(b["reason"])})
-        to_check = store.milestones_to_check(led)
+        # the milestones done and not accepted, and the projects with every one accepted (TR-1949)
+        to_check, finished = store.led_milestones(led)
         led_out = []
         for uid in led:
             ms = to_check.get(uid) or []
             led_out.append({"project": projects[uid]["name"], "milestones_ready_to_check": [m["name"] for m in ms],
+                            "ready_to_finish": uid in finished,
                             **({"project_id": uid, "milestones": [
                                 {"id": m["id"], "name": m["name"], "checks": len(m["checks"]),
                                  "since": m["done_at"]} for m in ms]} if detail else {})})
@@ -1789,7 +1791,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         lead's, or `local`'s when the project has no lead), `bouncing` (those of them that came
         back from review three or more times since their last pass, each with `count`, `ladder` (3
         or 5) and the last `reason`, as the ticket keeps them; TR-1092, TR-1847), and `led_projects`
-        with the milestones that are done and not accepted yet (TR-1847). Only the projects handed
+        with the milestones that are done and not accepted yet (TR-1847) and `ready_to_finish`
+        (every milestone accepted, no open ticket outside one: TR-1949). Only the projects handed
         to a crew count, not one a person builds in their own session. `desk` is the open desk items addressed to them (TR-634);
         `spec_questions` is the open questions a spec asked of them (TR-636), in any project they
         can see, finished or not; `project` (an id or a name) keeps only that project's, and one
