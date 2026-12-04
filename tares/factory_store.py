@@ -846,6 +846,26 @@ class FactoryStore:
                 out.setdefault(r.project, []).append(self._ms_row(r))
         return out
 
+    def projects_ready_to_finish(self, projects: list[str]) -> set[str]:
+        """The projects of `projects` whose work is all accepted (TR-1949): at least one
+        milestone, every milestone accepted, and no open ticket outside a milestone (open: not
+        done or canceled, and not merged or shipped, as factory.finished says). One statement:
+        the milestone and acceptance rows of those projects, and a NOT EXISTS over their tickets
+        with no milestone, in the same form as the open-ticket read of `my_work`, on the
+        `tickets_project_status_stage` index; no ticket row comes back."""
+        from .factory import DONE_STATUSES
+        m, a, t = milestones_table, acceptances_table, tickets_table
+        open_loose = (select(t.c.id).where(
+            t.c.project == m.c.project, t.c.milestone.is_(None),
+            or_(t.c.status.is_(None), t.c.status.notin_(DONE_STATUSES)),
+            or_(t.c.stage.is_(None), t.c.stage.notin_(("merged", "shipped")))).exists())
+        q = (select(m.c.project).select_from(m.outerjoin(a, a.c.milestone == m.c.id))
+             .where(m.c.project.in_(sorted(set(projects)) or [""]))
+             .group_by(m.c.project)
+             .having(and_(func.count(a.c.milestone) == func.count(m.c.id), ~open_loose)))
+        with self.sessions_db.read() as conn:
+            return {r.project for r in conn.execute(q)}
+
     def milestones_by_project(self, projects: list[str]) -> dict[str, list[dict]]:
         """{project: its milestones in order} in one query (the home page)."""
         if not projects:

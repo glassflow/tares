@@ -240,6 +240,7 @@ test_projects_activity
 test_pull_request_cards
 test_pull_requests
 test_reads
+test_ready_to_finish
 test_recording_person
 test_recurring_reads
 test_release_block

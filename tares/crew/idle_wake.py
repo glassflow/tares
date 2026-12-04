@@ -213,8 +213,8 @@ def _my_work(client: TaresClient):
 
 def _work_items(doc) -> list:
     """The orchestrator's tickets and milestones that want it, as [{key, text}]: tickets that can start, tickets
-    that came back from review enough times to reach a new ladder step, and milestones whose tickets are all
-    delivered."""
+    that came back from review enough times to reach a new ladder step, milestones whose tickets are all
+    delivered, and led projects with every milestone accepted (`fin:`, TR-1949), ready to ask if they are done."""
     items = []
     for t in _list(_get(doc, "ready")):
         project, ticket = _text(_get(t, "project")), _text(_get(t, "ticket"))
@@ -227,6 +227,9 @@ def _work_items(doc) -> list:
         project = _text(_get(lp, "project"))
         for m in _list(_get(lp, "milestones_ready_to_check")):
             items.append({"key": f"ms:{project}/{_text(m)}", "text": f"milestone {_text(m)} of {project} is ready to check"})
+        if _get(lp, "ready_to_finish") is True:   # every milestone accepted (TR-1949)
+            items.append({"key": f"fin:{project}",
+                          "text": f"project {project} has every milestone accepted, ask if it is done"})
     return items
 
 
@@ -292,9 +295,10 @@ def _takeover_items(projs) -> list:
 
 
 def _keep_seen(seen: list, current: list) -> list:
-    """The work keys already told, without the desk and takeover keys that no longer show: an item answered, or a
-    project released, is forgotten, so the same project taken over again wakes it again."""
-    return [k for k in seen if not (isinstance(k, str) and k.startswith(("dk:", "rl:"))) or k in current]
+    """The work keys already told, without the desk, takeover and finish keys that no longer show: an item
+    answered, a project released, or one that got new work after it was ready to finish (TR-1949), is forgotten,
+    so the same project taken over again, or ready to finish again, wakes it again."""
+    return [k for k in seen if not (isinstance(k, str) and k.startswith(("dk:", "rl:", "fin:"))) or k in current]
 
 
 def scan_orchestrator(client: TaresClient, paths: CrewPaths, s: str) -> dict:
