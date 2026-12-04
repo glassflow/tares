@@ -1114,6 +1114,34 @@ def on_codex(client: TaresClient, env: dict | None = None) -> bool:
     return answer
 
 
+def on_copilot(client: TaresClient, env: dict | None = None) -> bool:
+    """Does this crew run on GitHub Copilot CLI? Its recorded runtime says (its stations, else crew.json), and
+    Tares is not asked. For a crew that has recorded none the cell's runtime slot says, asked only on a machine
+    where the preview is on: nowhere else does a crew start on it. A Tares that cannot say leaves it not."""
+    from . import copilot as cp
+    from . import launch, proc
+    env = os.environ if env is None else env
+    have = launch.crew_runtime(client.paths)
+    if have:
+        return have == proc.COPILOT
+    if not cp.preview_on(env):
+        return False
+    try:
+        return proc.planned_runtime(client) == proc.COPILOT
+    except Exception:  # noqa: BLE001 - a client that cannot ask Tares: not Copilot, as before
+        return False
+
+
+def refuse_on_copilot(client: TaresClient, env: dict | None = None) -> None:
+    """Dies for a crew on GitHub Copilot CLI: planning has no Copilot session yet, and the person's prompt is
+    never handed to another runtime in its place (TR-1881). Asked before `claude` is looked for or opened."""
+    from . import copilot as cp
+    if on_copilot(client, env):
+        raise CrewError(f"planning is not available for a crew on {cp.TITLE} yet ({ME} spec, {ME} session): "
+                        "this crew runs on it, and its planning is not opened in another runtime in its place. "
+                        "Nothing was started.")
+
+
 def app_name(client: TaresClient, env: dict | None = None) -> str:
     return "Codex" if on_codex(client, env) else "Claude"
 
@@ -1218,7 +1246,9 @@ def person_claude(client: TaresClient, env: dict, cwd: str, sname: str, sfile: s
     """The person's own Claude Code session, in the foreground in `cwd`, with this plugin turned on (its own
     --settings, as for stations), told the crew's Tares and MCP endpoint, and the key as a file. Returns
     Claude's exit code. `extra` is more variables for Claude's environment. On a crew that runs on Codex it
-    is the person's own Codex session instead (person_codex)."""
+    is the person's own Codex session instead (person_codex); on one that runs on GitHub Copilot CLI it is
+    refused (refuse_on_copilot), which `spec` and `session` ask first."""
+    refuse_on_copilot(client, env)
     if on_codex(client, env):
         return person_codex(client, env, cwd, sname, sfile, prompt, extra)
     paths = client.paths
@@ -1303,6 +1333,7 @@ def cmd_spec(argv: list, env: dict) -> int:
 def _spec(args: list, env: dict) -> int:
     client = prelude(["spec", *args], env)
     with client:
+        refuse_on_copilot(client, env)
         if not on_codex(client, env):
             claude_bin(env)  # a crew on Claude Code looks for it first, as bash did
         idea = name = ""
@@ -1474,6 +1505,7 @@ def _session(args: list, env: dict) -> int:
     client = prelude(["session", *args], env)
     client.want_progress = True     # a project with the crew is named with its progress (TR-1846)
     with client:
+        refuse_on_copilot(client, env)
         if not on_codex(client, env):
             claude_bin(env)  # a crew on Claude Code looks for it first, as bash did
         if env.get("FACTORY_STATION"):
