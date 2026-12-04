@@ -128,8 +128,8 @@ DESCRIPTIONS = {
     ("runtime", "codex"): ("Crew members start as Codex app-servers (Codex 0.171.0 or newer, signed in). A crew "
                            "that already runs keeps the runtime it started on; a new crew starts on this one."),
     ("runtime", "github_copilot"): ("Crew members start as GitHub Copilot CLI servers. A preview: a crew starts on "
-                                    "it only on a machine with TARES_COPILOT_PREVIEW=1. A crew that already runs "
-                                    "keeps the runtime it started on."),
+                                    "it only on a machine where the preview is switched on. A crew that already "
+                                    "runs keeps the runtime it started on."),
 }
 
 # The words the schema does not carry: a label, help, placeholder and the line shown for a blank

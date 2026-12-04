@@ -737,7 +737,8 @@ async def main():
                r.status_code == 200 and {k: v for k, v in r.json().items() if k != "projects"} == b["progress"]
                and r.json()["projects"] == sum(1 for p in store.list_projects() if p.get("kind") == "software_factory"),
                r.text)
-            fs.HIDE_WITHOUT_CHOICE, fs.NOT_OFFERED = ("runtime",), {("runtime", "codex")}   # runtime with nothing else to offer
+            # runtime with nothing else to offer: neither Codex nor the Copilot preview (TR-1881)
+            fs.HIDE_WITHOUT_CHOICE, fs.NOT_OFFERED = ("runtime",), {("runtime", "codex"), ("runtime", "github_copilot")}
             ck("a step with one connection and nothing to connect is left out",
                "runtime" not in [x["slot"] for x in (await get()).json()["steps"]])
             fs.HIDDEN_STEPS, fs.HIDE_WITHOUT_CHOICE, fs.NOT_OFFERED = (), (), set()
