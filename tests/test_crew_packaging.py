@@ -54,7 +54,8 @@ deps = pp["project"]["dependencies"]
 ck("psutil and keyring are runtime dependencies with lower bounds",
    any(d.startswith("psutil>=") for d in deps) and any(d.startswith("keyring>=") for d in deps), short(deps))
 # One keyring entry only (TR-949 added it first; a second line here would be a duplicate dependency).
-ck("keyring is listed once, as `\"keyring>=24\"`", sum(d.replace(" ", "") == "keyring>=24" for d in deps) == 1 and sum(d.startswith("keyring") for d in deps) == 1, short(deps))
+# with its ceiling (tests/test_dependency_ceilings.py)
+ck("keyring is listed once, with a floor", sum(d.replace(" ", "").startswith("keyring>=") for d in deps) == 1 and sum(d.startswith("keyring") for d in deps) == 1, short(deps))
 ck("jsonschema is in the dev group only, not a runtime dependency",
    any(d.startswith("jsonschema") for d in pp.get("dependency-groups", {}).get("dev", []))
    and not any(d.startswith("jsonschema") for d in deps), short(pp.get("dependency-groups")))

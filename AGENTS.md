@@ -226,6 +226,19 @@ One push to a crew PR is hours of runner time, and main gets many merges, so the
 - The release (`release.yml`, `docker-publish.yml`) does not wait for the tag's heavy suites: they run beside it. A red one on a tag means a fix release, never a re-pushed tag.
 - Run the heavy suites by hand on any branch: `gh workflow run parity-macos.yml --ref <branch>` and `gh workflow run windows-crew.yml --ref <branch>`.
 
+## Dependencies
+
+Every dependency in `pyproject.toml` (base and extras) has a floor and a ceiling; `tests/test_dependency_ceilings.py`
+fails without them. The ceiling sits just above the version CI tests, so a release published after a Tares version
+cannot change what that version installs (2.1.5: opentelemetry-api 1.46.0 made a fresh install answer 500). The floor
+is the oldest version Tares runs on, so a machine with no wheel of the newest release still finds an older one; never
+pin an exact version for that reason. A library Tares does not import is listed only when it sits under every request
+and has broken an install (ceiling only). `dependencies.yml` tests both ends: `oldest` installs the floors on Python
+3.11 (on a PR that changes the range, on a release tag, by hand), `newest` lifts every ceiling every day and opens an
+issue when that fails. To move the ceilings up, install with them lifted (`python scripts/raise_ceilings.py lift`,
+then `uv pip install --upgrade -e .`), run the suites, then `python scripts/raise_ceilings.py raise` and send the
+`pyproject.toml` change in a PR.
+
 ## Release
 
 Final releases are held while the file `RELEASE_BLOCK` exists; `scripts/check_release_block.sh`

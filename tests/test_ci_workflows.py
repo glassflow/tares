@@ -1,5 +1,5 @@
 """The heavy CI checks run on a release tag, by hand, or on a PR that asks by label; a push to main runs a light Linux
-set only (TR-1233, TR-1235): the shape of ci.yml, parity-macos.yml and windows-crew.yml, and the two shell scripts in
+set only (TR-1233, TR-1235): the shape of ci.yml, parity-macos.yml, windows-crew.yml and dependencies.yml, and the two shell scripts in
 windows-crew.yml run for real (the label check that decides whether a PR gets the Windows shards, and the aggregate check
 that must stay green when they are skipped on purpose)."""
 import os
@@ -137,6 +137,30 @@ for event, labels, want in [
 ]:
     got, r = decide(event, labels)
     ck(f"windows-crew changes: {event} labels={labels or '-'} -> {want}", got == want and r.returncode == 0, f"{got!r} {r.stderr}")
+
+# ---- dependencies.yml: the dependency range from both ends (tests/test_dependency_ceilings.py)
+dep = load("dependencies.yml")
+dj = dep["jobs"]
+ck("dependencies.yml: a PR starts it only when it changes the range",
+   set(dep["on"]["pull_request"]["paths"]) == {"pyproject.toml", "scripts/raise_ceilings.py", ".github/workflows/dependencies.yml"},
+   str(dep["on"]["pull_request"]))
+ck("dependencies.yml: also on a release tag, every day and by hand, never on a branch push",
+   dep["on"]["push"] == {"tags": ["v*"]} and dep["on"]["schedule"] and "workflow_dispatch" in dep["on"], str(dep["on"]))
+ck("dependencies.yml: oldest installs the floors on Python 3.11, never on the schedule",
+   "lowest-direct" in str(dj["oldest"]["steps"])
+   and any(st.get("with", {}).get("python-version") == "3.11" for st in dj["oldest"]["steps"])
+   and "!= 'schedule'" in dj["oldest"]["if"], str(dj["oldest"].get("if")))
+ck("dependencies.yml: newest lifts the ceilings and upgrades, on the schedule and by hand only",
+   "raise_ceilings.py lift" in str(dj["newest"]["steps"]) and "--upgrade" in str(dj["newest"]["steps"])
+   and "== 'schedule'" in dj["newest"]["if"] and "pull_request" not in dj["newest"]["if"], str(dj["newest"].get("if")))
+for name in ("oldest", "newest"):
+    m = dj[name]["strategy"]["matrix"]
+    ck(f"dependencies.yml: {name} runs the sqlite suite in five shards and the ee suite",
+       m["shard"] == [1, 2, 3, 4, 5] and m["include"] == [{"suite": "ee", "shard": 1}], str(m))
+ck("dependencies.yml: only a failing scheduled newest run files the issue, and only that job may write issues",
+   dep["permissions"] == {"contents": "read"} and dj["newest-report"]["permissions"] == {"issues": "write"}
+   and "== 'schedule'" in dj["newest-report"]["if"] and "needs.newest.result == 'failure'" in dj["newest-report"]["if"],
+   str(dj["newest-report"].get("if")))
 
 print(f"\n{P} passed, {F} failed")
 raise SystemExit(1 if F else 0)

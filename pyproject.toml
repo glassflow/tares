@@ -17,29 +17,39 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
 dependencies = [
-    "httpx>=0.27",
-    "fastapi>=0.115",
-    # FastAPI 0.165 turns on its own request telemetry when an OpenTelemetry provider is set, and calls
-    # opentelemetry's get_logger with positional arguments that opentelemetry-api 1.46.0 (2026-12-04)
-    # refuses: every request answers 500. The SDK is held at the same line so the two stay a pair.
-    # Lift both caps once FastAPI or OpenTelemetry fixes the call.
-    "opentelemetry-api<1.46",
-    "opentelemetry-sdk<1.46",
-    "uvicorn>=0.30",
-    "pydantic>=2",
-    "mcp>=1.2,<2",   # 2.0 renamed FastMCP->MCPServer and dropped mcp.server.fastmcp (see mcp_server.py)
-    "anthropic>=0.40",  # the model provider layer (models.py): the summaries
+    # Every dependency has a floor and a ceiling (tests/test_dependency_ceilings.py). The floor is the oldest
+    # version Tares runs on (about a year back), so a machine whose Python or OS has no wheel of the newest release still
+    # finds an older one; CI installs the floors on Python 3.11 (the `oldest` job). The ceiling sits just
+    # above the version CI tests, so a release published after a Tares version cannot change it: today's
+    # FastAPI and OpenTelemetry break (2.1.5) came that way. The `newest` workflow installs with the
+    # ceilings lifted every day; when it is green, a PR raises them (scripts/raise_ceilings.py).
+    "httpx>=0.28,<0.30",
+    "fastapi>=0.123,<0.166",
+    "uvicorn>=0.38,<0.56",
+    "pydantic>=2.12,<2.15",
+    "mcp>=1.23,<1.31",   # 2.0 renamed FastMCP->MCPServer and dropped mcp.server.fastmcp (see mcp_server.py)
+    "anthropic>=0.75,<2.18",  # the model provider layer (models.py): the summaries
     # /metrics (metrics.py): Prometheus text format for the daemon's own counters. Pure Python and
     # small, so base: a fleet scrapes every cell without an extra to remember.
-    "prometheus-client>=0.20",
-    "cryptography>=42",  # Ed25519 licence check, tares/licence.py
+    "prometheus-client>=0.23,<0.27",
+    "cryptography>=46,<52",  # Ed25519 licence check, tares/licence.py
     # The crew engine (tares.crew) reads process state and stops stale station processes with psutil.
-    "psutil>=5.9",
-    "keyring>=24",  # tares login keeps the key in the OS keychain (tares/login.py); a file is the fallback
+    "psutil>=7.1,<7.3",
+    "keyring>=25,<25.8",  # tares login keeps the key in the OS keychain (tares/login.py); a file is the fallback
     # The session store (tares/session_store): SQLAlchemy Core (no ORM) over SQLite locally or the
     # state Postgres, with Alembic migrations that ship inside the package.
-    "sqlalchemy>=2.0",
-    "alembic>=1.13",
+    "sqlalchemy>=2.0,<2.2",
+    "alembic>=1.17,<1.21",
+    # Not used by Tares directly, held because they sit under every request and a release of one can
+    # break a fresh install the same way. FastAPI 0.165 turns on its own request telemetry when an
+    # OpenTelemetry provider is set and calls opentelemetry's get_logger with positional arguments that
+    # opentelemetry-api 1.46.0 (2026-12-04) refuses: every request answered 500 (2.1.5).
+    "starlette<1.11",
+    "anyio<4.17",
+    "httpcore<1.1",
+    "sse-starlette<3.8",
+    "opentelemetry-api<1.46",
+    "opentelemetry-sdk<1.46",
 ]
 
 # Tests only: tares.crew's JSON schemas are checked with jsonschema, the workflow and changelog tests
@@ -55,12 +65,12 @@ Repository = "https://github.com/glassflow/tares"
 [project.optional-dependencies]
 # A cell's state in Postgres (TARES_STATE_DSN, state_db.py): the cloud image installs it; a
 # local install keeps its state in DuckDB and needs none of this.
-postgres-state = ["psycopg[binary]>=3.1"]
+postgres-state = ["psycopg[binary]>=3.3,<3.4"]
 # The session archive on an S3 bucket (TARES_ARCHIVE_URL=s3://..., session_archive.py); a folder archive needs none of this.
-archive-s3 = ["boto3>=1.34"]
+archive-s3 = ["boto3>=1.42,<1.45"]
 # The enterprise code's optional deps (ee/tares_ee): pypdf reads an uploaded PDF decision in the brain
 # (brain/decisions_hand.py). Without it a PDF upload answers 501 and pasting text still works.
-ee = ["pypdf>=4"]
+ee = ["pypdf>=6.4,<7.3"]
 
 # The enterprise code is loaded through the `tares.ee` entry point group (tares/team.py). Core
 # never imports it; with no valid licence the cell uses SingleTeam instead.

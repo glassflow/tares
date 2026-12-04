@@ -110,6 +110,7 @@ test_decision_answers
 test_default_rules_in_sync
 test_degraded
 test_deleted_private_cost
+test_dependency_ceilings
 test_deps
 test_desk_filed_by
 test_docs

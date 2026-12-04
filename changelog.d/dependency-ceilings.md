@@ -1,0 +1,2 @@
+Changed
+A new install gets the versions this Tares release was tested with: every library Tares depends on now has a highest allowed version, set just above what CI tested, so a library release published later cannot break an install the way opentelemetry-api 1.46.0 did (2.1.5). The lowest allowed versions are now the ones from about a year back, tested on Python 3.11, so an older machine that cannot take the newest release still installs; they were older before, and some of them (mcp 1.2, pydantic 2.0) no longer ran Tares.
