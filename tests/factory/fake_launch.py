@@ -24,21 +24,26 @@ if str(ROOT) not in sys.path:
 from tares.crew.state import STATION_NAME_RULE, station_name_ok  # noqa: E402
 from tares.integrations.builtin.runtime_claude_code import RuntimeClaudeCode  # noqa: E402
 from tares.integrations.builtin.runtime_codex import RuntimeCodex  # noqa: E402
+from tares.integrations.builtin.runtime_github_copilot import RuntimeGithubCopilot  # noqa: E402
 
 CAPABILITY = "launch_spec"
 _ROUTE = re.compile(r"^/api/factory/stations/([^/]+)/launch$")
 WORK_ROLES = ("orchestrator", "reviewer", "releaser", "builder")
+RUNTIMES = {"claude_code": RuntimeClaudeCode, "codex": RuntimeCodex, "github_copilot": RuntimeGithubCopilot}
 
 
 def launch_answer(raw_path: str, headers: dict, projects: list, rules, crew_autonomy: str, base: str,
-                  monitoring=None, runtime: str = "claude_code"):
+                  monitoring=None, runtime: str = "claude_code", honour_asked: bool = True):
     """The launch route's answer for `raw_path` (path and query), or None when it is another route.
 
     headers: the request's headers (X-Tares-Station says who asks; without it the call is refused, as a key
     alone is). projects: the project rows ({id, name, ...}). rules(project_name, work_role): the rendered
     {allow, soft_deny} of the station's work role. crew_autonomy: the crew's level. base: the cell's own
     address. monitoring: an instance for the spec's monitoring env and settings, or None. runtime: the
-    factory's runtime, `claude_code` or `codex`; the spec is that runtime's, and the answer names it."""
+    factory's runtime (`claude_code`, `codex` or `github_copilot`). The spec is that runtime's unless the crew
+    names the one it recorded (`runtime=` in the query, TR-1881), as the real route does; the answer names the
+    runtime the spec is for. honour_asked False is a cell from before TR-1881: it does not know the parameter
+    and answers with the factory's runtime whatever the crew names."""
     u = urlparse(raw_path)
     m = _ROUTE.match(u.path)
     if not m:
@@ -77,8 +82,12 @@ def launch_answer(raw_path: str, headers: dict, projects: list, rules, crew_auto
         "token_file": q.get("token_file", "") == "true",
         "rules": rules(p["name"] if p else "", work_role), "monitoring": monitoring,
     }
+    if honour_asked and q.get("runtime", "").strip():
+        runtime = q["runtime"].strip()
+    if runtime not in RUNTIMES:
+        return 422, {"detail": f"the runtime {runtime!r} is not installed"}
     try:
-        spec = (RuntimeCodex() if runtime == "codex" else RuntimeClaudeCode()).launch_spec(role, station, ctx)
+        spec = RUNTIMES[runtime]().launch_spec(role, station, ctx)
     except ValueError as e:
         return 422, {"detail": str(e)}
     return 200, {"runtime": runtime, "station": station, "role": role, "command": spec.command,

@@ -18,8 +18,10 @@ tests/factory/codex_probe/probe_launch.py.
     one, and a crew home too long is refused;
  e. what stops a start before anything runs: an older Codex, no `codex`, no login, a login file where the link
     belongs; and an app-server that ends at once or never opens its socket;
- f. a crew stays on its runtime: a Claude Code crew refuses a Codex launch and a Codex crew a Claude Code one,
-    with Tares up and from the kept copy, and the kept copy is not replaced by the refused launch;
+ f. a crew stays on its runtime: it names the runtime it recorded and is given that runtime's launch, whatever
+    the factory's runtime is now (TR-1881). From a cell that does not know the name (older than TR-1881), a
+    Claude Code crew refuses a Codex launch and a Codex crew a Claude Code one, with Tares up and from the kept
+    copy, and the kept copy is not replaced by the refused launch;
  g. Tares down: a Codex station starts again from the kept launch, with the model asked for, in the
     conversation it had; one that cannot be loaded is replaced by a new one, and said;
  h. the plan holds nothing of Claude Code's, and an unreadable ~/.claude/settings.json does not stop it; a
@@ -531,24 +533,35 @@ ck("a folder that does not exist stops the start", refused(err, "could not start
 print("f. a crew stays on its runtime")
 claude_row = {"crew-orchestrator": {"role": "orchestrator", "id": "abcd1234", "sessionId": "s-1", "status": "active"}}
 tares, paths, said, mk = crew(stations=claude_row)
+plan = L.launch_plan(mk(), "crew-reviewer", "reviewer", "", "", "", "sonnet", "high")
+asked = [x for x in tares.log if "/launch" in x.get("path", "")][-1]["path"]
+ck("a crew recorded on Claude Code names it, and is given Claude Code's launch while the factory is on Codex (TR-1881)",
+   "runtime=claude_code" in asked and plan.get("runtime") is None and "--bg" in plan["args"]
+   and json.loads(paths.launch_file("crew-reviewer").read_text())["runtime"] == "claude_code", (asked, plan.get("args")))
+tares, paths, said, mk = crew(world={"runtime_param": False}, stations=claude_row)   # a cell older than TR-1881
 paths.launch_dir.mkdir(exist_ok=True)
 claude_copy = {"runtime": "claude_code", "command": ["--bg"], "env": {}, "settings": {}}
 state.write_json(paths.launch_file("crew-reviewer"), claude_copy)
 fake()
 err, _ = start(mk())
-ck("a crew recorded on Claude Code refuses a Codex launch, by name",
+ck("from a cell that does not know the name, a crew recorded on Claude Code refuses a Codex launch, by name",
    refused(err, "this crew runs on Claude Code", "a launch for Codex", "never moved to another runtime") and not row(paths), err)
 ck("the launch kept from before is not replaced by the refused one",
    json.loads(paths.launch_file("crew-reviewer").read_text()) == claude_copy)
 ck("a crew with no station recorded yet has no runtime", L.crew_runtime(CrewPaths.at(SCRATCH / "nowhere")) == "")
 codex_row = {"crew-orchestrator": {"role": "orchestrator", "runtime": "codex", "status": "active"}}
 tares, paths, said, mk = crew(world={"runtime": "claude_code"}, stations=codex_row)
+plan = L.launch_plan(mk(), "crew-reviewer", "reviewer", "", "", "", "sonnet", "high")
+ck("a crew recorded on Codex is given Codex's launch while the factory is on Claude Code (TR-1881)",
+   plan.get("runtime") == "codex" and plan["args"][0] == "app-server"
+   and json.loads(paths.launch_file("crew-reviewer").read_text())["runtime"] == "codex", plan.get("args"))
+tares, paths, said, mk = crew(world={"runtime": "claude_code", "runtime_param": False}, stations=codex_row)
 try:
     L.launch_plan(mk(), "crew-reviewer", "reviewer", "", "", "", "sonnet", "high")
     err = None
 except CrewError as e:
     err = str(e)
-ck("a crew recorded on Codex refuses a Claude Code launch",
+ck("from a cell that does not know the name, a crew recorded on Codex refuses a Claude Code launch",
    refused(err, "this crew runs on Codex", "a launch for Claude Code") and not paths.launch_file("crew-reviewer").exists(), err)
 tares, paths, said, mk = crew(world={"health": False}, stations=codex_row)
 paths.launch_dir.mkdir(exist_ok=True)

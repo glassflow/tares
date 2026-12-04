@@ -249,8 +249,11 @@ try:
             fake.requests.clear()
             r = run(bare, cmd, fake=fake, PATH=str(T / "emptybin"), HOME=str(T / "nohome"), USERPROFILE=str(T / "nohome"))
             asked = [q["route"] for q in fake.requests if q["route"] not in ("GET /health", "GET /api/crew/settings")]
-            ck(f"{cmd}: no Claude Code is said before Tares is asked anything", r.returncode == 1
-               and "claude not found on PATH" in r.stderr and not asked, (r.stderr, asked))
+            # a crew that has recorded no runtime reads the cell's runtime slot, once: on a factory set to GitHub
+            # Copilot CLI planning is refused by that name, with or without a claude on this machine (TR-1881)
+            slot = "GET /api/factory/integrations/effective"
+            ck(f"{cmd}: no Claude Code is said before Tares is asked anything but the factory's runtime",
+               r.returncode == 1 and "claude not found on PATH" in r.stderr and asked in ([], [slot]), (r.stderr, asked))
     finally:
         fake.stop()
 

@@ -223,6 +223,7 @@ def restart(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: st
     if not args or not args[0]:
         _usage(RESTART_USAGE)
     station = stations.station_name(args[0], paths)
+    proc.layer(station, paths)   # a station on a runtime this version has no layer for is left as it is (TR-1881)
     if _codex_station(paths, station):
         return _restart_codex(client, paths, station, list(args[1:]), claude_bin, only_between_turns, past_limit,
                               platform)
@@ -348,6 +349,7 @@ def retire(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str
     if not args or not args[0]:
         _usage(RETIRE_USAGE)
     station = stations.station_name(args[0], paths)
+    proc.layer(station, paths)   # never retired as a Claude Code session it is not (TR-1881)
     on_codex = _codex_station(paths, station)
     job_id = state.stations_get(station, "id", paths=paths)
     if not job_id and not on_codex:
@@ -507,7 +509,7 @@ def _command(fn, *, local_only: bool, name: str = "", offline_ok: bool = False):
         state.crew_name(paths)
         client = TaresClient(paths, env)
         try:
-            if no_claude is not None and proc.planned_runtime(client) != proc.CODEX:
+            if no_claude is not None and proc.planned_runtime(client) in ("", proc.CLAUDE_CODE):
                 raise no_claude
             if local_only:   # these work while Tares is down: stopping the crew never waits for it
                 state.merge_crew_defaults(paths)
