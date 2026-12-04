@@ -17,17 +17,21 @@ the conversation goes on. What it does, in order:
      reported an end are written down as calls whose outcome is not known, and every delivery the journal has
      as taken or sent is settled: in the history, it was received (done, or interrupted when its turn did not
      end) and is never sent again; not in the history, it never arrived and goes back in line.
-  4. Says it is attached (controller.json), with a heartbeat every few seconds.
+  4. Says it is attached (controller.json), with a heartbeat every few seconds. Before each heartbeat it
+     looks at both ends: that its server still runs, and that its own connection to it is still open (a
+     probe the server answers). A connection that closed has ended the session on the server, and nothing is
+     told to this side: only the probe finds it. It then stops saying it is attached and ends (exit 3).
   5. Delivers what waits in the inbox, one turn at a time: takes the file (one rename), checks it still holds
      the station (the epoch), writes `sent` in the journal, sends, waits for the turn to end, writes `done`.
      A station with calls of unknown outcome is told of them at the head of its next turn.
   6. Ends when asked (SIGTERM: the running turn is ended first, then it leaves the session), when its server
-     is gone (exit 3), or when another controller holds the station (exit 5). The watch starts a new one.
+     or its connection to it is gone (exit 3), or when another controller holds the station (exit 5). The
+     watch starts a new one.
 
 It never repeats work on its own: nothing in here sends a delivery twice or runs a call again.
 
-Exit codes: 0 asked to stop, 1 could not attach (controller.json's `why` says), 3 the server or the session
-is gone, 4 another controller holds the station, 5 it lost the station to another controller.
+Exit codes: 0 asked to stop, 1 could not attach (controller.json's `why` says), 3 the server, the session or
+the connection to it is gone, 4 another controller holds the station, 5 it lost the station to another controller.
 
 Test hook: TARES_FAKE_COPILOT_SESSION is JSON merged into the session's options (the by-hand probe points a
 station at a stand-in model with it).
@@ -57,6 +61,7 @@ ABORT_WAIT = 15.0
 LEAVE_WAIT = 2.5      # seconds each step of leaving may take: together less than a stop's grace (cs.STOP_GRACE)
 POLL = 0.25
 LEASE_TRIES = 5
+PROBE_MISSES = 3      # probes in a row the server may leave unanswered before the connection counts as lost
 
 
 def _say(text: str) -> None:
@@ -305,13 +310,34 @@ class Controller:
              f"{len(found['interrupted'])} turn(s) cut off, {len(found['requeued'])} delivery(ies) back in line")
         state.event("controller-attached", station, f"epoch {self.epoch}, session {sid}", paths=paths)
 
+    def _lose(self, why: str) -> None:
+        """The session cannot be reached from here any more: say why, and let whatever waits on it go."""
+        self.why = self.why or why
+        _say(f"lost {self.station}: {why}")
+        state.event("controller-lost", self.station, why, paths=self.paths)
+        self.lost.set()
+
     async def beat(self) -> None:
+        silent = 0
         while not self.stopping.is_set():
             await asyncio.sleep(cs.BEAT)
             if not cs.server_alive(self.paths, self.station) or \
                     cs.info(self.paths, self.station).get("pid") != self.server_pid:
-                self.lost.set()
+                return self._lose("its server is gone")
+            # the server's process and port say nothing of this controller's own connection: when that closes
+            # the session ends on the server, no event reaches this side, and a turn would be waited for
+            # forever under a heartbeat that says attached
+            try:
+                said = await self.link.probe()
+            except Exception:  # noqa: BLE001 - a probe that cannot be made is a connection that is not there
+                said = "closed"
+            if self.stopping.is_set():
                 return
+            silent = silent + 1 if said == "silent" else 0
+            if said == "closed":
+                return self._lose("its connection to the server closed")
+            if silent >= PROBE_MISSES:
+                return self._lose(f"its server answered none of {PROBE_MISSES} probes in a row")
             try:
                 self.write()
             except (OSError, ValueError, CrewError):   # one heartbeat that could not be written is not the last
@@ -380,7 +406,7 @@ class Controller:
                 except Exception:  # noqa: BLE001
                     pass
         self.attached, self.turn = False, "idle"
-        self.why = self.why or {OK: "stopped", SERVER_GONE: "its server or its session is gone",
+        self.why = self.why or {OK: "stopped", SERVER_GONE: "its server, its session or its connection is gone",
                                 FENCED: "another controller holds the station"}.get(code, "")
         self.write()
         _say(f"left {self.station}: {self.why}")

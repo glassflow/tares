@@ -15,6 +15,7 @@ tests use.
     await session.abort()                                end the running turn
     await session.events()                               the session's history, oldest first, as `on` gives it
     await session.disconnect()
+    await link.probe()                                   "open", "closed" or "silent": is the connection there?
     await link.close()
 
 `opts` is the `session` part of the station's settings (plain data: the model, the system message, the hook
@@ -24,6 +25,10 @@ folders, the tools left out, the MCP servers). `handlers` is what cannot be data
         the guard's callback (`copilot_guard.callback`), asked before every tool call;
     permission(request) -> ("reject", why) | ("abstain", "")
         how a permission request is answered. "abstain" leaves it for another controller of the session.
+
+The SDK tells a session nothing when its connection to the server closes: it drops the session's listeners and
+callbacks, and no event follows. So a controller asks (`probe`), every heartbeat: a connection that closed under
+a controller whose process and whose server both still run is found by nothing else.
 
 The SDK is not a dependency of Tares: only a machine that runs a crew on Copilot needs it
 (`pip install "tares[copilot]"`). It is imported when a controller starts, never when this module loads. The SDK
@@ -42,6 +47,7 @@ from .errors import CrewError
 PACKAGE = "microsoft-copilot-sdk"
 TESTED = "2.0.6"
 FAKE_ENV = "TARES_FAKE_COPILOT_SDK"
+PROBE_WAIT = 5.0      # seconds the server has to answer a probe
 MISSING = (f"the Copilot SDK is not installed for this Tares ({PACKAGE} {TESTED}): a station on GitHub Copilot CLI "
            f"is held through it. Install it next to Tares (pip install \"{PACKAGE}=={TESTED}\"), then start the "
            "station again")
@@ -150,6 +156,22 @@ class Link:
         # continue_pending_work: a permission request that waited is handed to this controller again; a call
         # that was cut off is not run again (TR-1880, controller_killed)
         return Session(await self._client.resume_session(session_id, **kw, continue_pending_work=True))
+
+    async def probe(self) -> str:
+        """Is the connection to the server there? "open": the server answered; "closed": the connection is
+        gone, and with it the session's listeners and callbacks (the SDK says so by failing the request, at
+        once); "silent": the server did not answer in PROBE_WAIT seconds."""
+        import asyncio
+        from copilot import JsonRpcError
+        try:
+            await asyncio.wait_for(self._client.ping(), PROBE_WAIT)
+        except asyncio.TimeoutError:
+            return "silent"
+        except JsonRpcError:
+            return "open"   # the server answered, with an error: the connection carried both
+        except Exception:  # noqa: BLE001 - whatever the SDK raises for a connection it no longer has
+            return "closed"
+        return "open"
 
     async def close(self) -> None:
         import asyncio

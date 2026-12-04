@@ -23,17 +23,23 @@ The binary is the native `copilot` of the npm package @github/copilot-<platform>
  e. the SDK guard is active after reconnecting to the external server: with the file hook made silent, the
     callback of the controller that reconnected refuses the reviewer's merge;
  f. two controllers cannot deliver the same work twice;
- g. the server is lost: the watch starts a new server and a controller, the conversation is the same one;
- h. crew down interrupts the running turn and leaves no child process.
+ g. only the connection is lost, mid-command, while the real server and the controller's process both run (the
+    controller talks through a relay of this test's, which closes its connection): the real SDK tells the
+    controller nothing, its probe finds it, the controller ends, the watch starts one that joins the same
+    session, the cut-off call is written down and not run again, and the guard's callback holds again;
+ h. the server is lost: the watch starts a new server and a controller, the conversation is the same one;
+ i. crew down interrupts the running turn and leaves no child process.
 """
 import io
 import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -223,7 +229,67 @@ def running(argv):
     return [p.pid for p in psutil.process_iter(["cmdline"]) if p.info["cmdline"] == argv]
 
 
+class Relay:
+    """A TCP relay on 127.0.0.1 in front of the station's server: the one place this test can close a
+    controller's connection while the server and the controller both run on."""
+    def __init__(self, to: int):
+        self.to, self.pairs = to, []
+        self.sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self):
+        while True:
+            try:
+                near, _ = self.sock.accept()
+            except OSError:
+                return
+            try:
+                far = socket.create_connection(("127.0.0.1", self.to), timeout=5)
+                far.settimeout(None)
+            except OSError:
+                near.close()
+                continue
+            self.pairs.append((near, far))
+            for a, b in ((near, far), (far, near)):
+                threading.Thread(target=self._pump, args=(a, b), daemon=True).start()
+
+    @staticmethod
+    def _shut(*socks):
+        for sock in socks:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _pump(self, a, b):
+        try:
+            while True:
+                data = a.recv(65536)
+                if not data:
+                    break
+                b.sendall(data)
+        except OSError:
+            pass
+        self._shut(a, b)
+
+    def cut(self):
+        """Close every connection it carries, and go on listening."""
+        pairs, self.pairs = self.pairs, []
+        for near, far in pairs:
+            self._shut(near, far)
+
+    def close(self):
+        self.cut()
+        self.sock.close()
+
+
+RELAYS: list = []
+
+
 def close():
+    for relay in RELAYS:
+        relay.close()
     for pid in STARTED:
         try:
             os.kill(pid, signal.SIGKILL)
@@ -385,7 +451,63 @@ ck("each exactly once: one user message a delivery, each command run once",
    and [r.returncode for r in rivals] == [cc.HELD] * 3, (turns(paths)[n_turns:], [r.returncode for r in rivals]))
 
 # ---------------------------------------------------------------------------------------------
-print("g. the server is lost")
+print("g. only the connection is lost")
+until(lambda: cs.at_rest(paths, REV))
+relay = Relay(cs.info(paths, REV)["port"])
+RELAYS.append(relay)
+direct = cs.info(paths, REV)["port"]
+state.stations_put(REV, {"copilot": {**cs.info(paths, REV), "port": relay.port}}, paths)   # the next controller goes through it
+cs.stop_controller(paths, REV)
+said = watch_round(paths)
+relayed_server, relayed_ctl = pids(paths)
+ck("a controller is attached through the relay, to the same server and the same session",
+   relayed_server == server and relayed_ctl != ctl and len(relay.pairs) >= 1
+   and cs.health(paths, REV) == {"server": True, "controller": True} and cs.session_id(paths, REV) == session, said[-400:])
+ctl = relayed_ctl
+until(lambda: cs.at_rest(paths, REV))
+sleeper = ["sleep", "42.75"]
+late = SCRATCH / "late-connection"
+n_unknown, n_resume, epoch = len(cs.unknown(paths, REV)), kinds(paths).count("session.resume"), cs.controller(paths, REV).get("epoch")
+cut = cs.hand(paths, REV, bash(f"sleep 42.75 && echo late > {late}"))
+ck("a command runs, under a controller that says it is attached", until(lambda: bool(running(sleeper)))
+   and cs.health(paths, REV) == {"server": True, "controller": True}, states(paths))
+n_events = len(events(paths))
+relay.cut()   # the connection closes; the real server and the controller's process both run on
+ck("the real server ended the turn with its last connection: the command was killed before its second half ran",
+   until(lambda: not running(sleeper), 40) and not late.exists() and alive(server), (running(sleeper), kinds(paths)[-4:]))
+ck("the controller finds its connection closed (the real SDK told it nothing), and ends saying why",
+   until(lambda: not alive(ctl), 20) and "its connection to the server closed" in str(cs.controller(paths, REV).get("why"))
+   and any(e.get("event") == "controller-lost" for e in events(paths)[n_events:]), cs.controller(paths, REV))
+ck("the station counts as down while its server runs: no controller says it is attached",
+   alive(server) and cs.server_alive(paths, REV) and cs.controller(paths, REV).get("attached") is False
+   and cs.health(paths, REV) == {"server": True, "controller": False}, cs.health(paths, REV))
+said = watch_round(paths)
+new_server, new_ctl = pids(paths)
+ck("the watch starts a controller, leaving the server as it is", "has no controller attached" in said
+   and new_server == server and new_ctl != ctl and alive(new_ctl)
+   and cs.health(paths, REV) == {"server": True, "controller": True}, said[-400:])
+ck("it joined the same session, under the next epoch", cs.session_id(paths, REV) == session
+   and cs.controller(paths, REV).get("session") == session and cs.controller(paths, REV).get("epoch") == epoch + 1
+   and until(lambda: kinds(paths).count("session.resume") == n_resume + 1, 10), (cs.controller(paths, REV), kinds(paths)[-4:]))
+unknown = cs.unknown(paths, REV)
+ck("the cut-off call is written down as one whose outcome is not known, once",
+   len(unknown) == n_unknown + 1 and [u["command"].startswith("sleep 42.75") for u in unknown].count(True) == 1, unknown)
+ck("its delivery is settled as interrupted from the history, and was never sent again",
+   states(paths).get(cut) == "interrupted" and turns(paths).count(cut) == 1, (states(paths).get(cut), turns(paths)[-3:]))
+until(lambda: turns(paths)[-1] != cut and cs.at_rest(paths, REV))
+ck("nothing of the cut-off turn ran again", not running(sleeper) and not late.exists())
+HOOK_OFF.write_text("")
+n_rec = len(record(paths))
+d = cs.hand(paths, REV, MERGE)
+done(paths, d)
+new = [(r.get("said"), r.get("by")) for r in record(paths)[n_rec:]]
+ck("the guard's callback is active on the new connection: with the file hook silent, the merge is refused",
+   new[:1] == [("deny", "callback")] and (tool_ends(paths)[-1].get("error") or {}).get("code") == "denied", (new, tool_ends(paths)[-1]))
+HOOK_OFF.unlink()
+server, ctl = new_server, new_ctl
+
+# ---------------------------------------------------------------------------------------------
+print("h. the server is lost")
 until(lambda: cs.at_rest(paths, REV))
 n_history, n_turns = len(history(paths)), len(turns(paths))
 kept = turns(paths)
@@ -410,7 +532,7 @@ ck("and the guard holds on it: the merge is refused, the allowed command runs",
 server, ctl = new_server, new_ctl
 
 # ---------------------------------------------------------------------------------------------
-print("h. crew down")
+print("i. crew down")
 until(lambda: cs.at_rest(paths, REV))
 sleeper = ["sleep", "43.25"]
 going = cs.hand(paths, REV, bash("(sleep 43.25 &) ; sleep 43.25"))

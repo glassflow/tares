@@ -16,11 +16,16 @@ against the real Copilot CLI and SDK are tests/test_crew_copilot_live.py, run by
  f. two controllers: a second one for the same station ends at once, a delivery is taken by one only, and a
     controller that lost the station delivers nothing;
  g. the server is lost: the watch starts a new one, and the conversation is the same one;
- h. restart hands a prompt to a resting station without stopping it; --fresh starts a new conversation;
- i. crew down ends the running turn, the controller, the server and what the station had started.
+ h. only the connection is lost, mid-command, while the server and the controller's process both run: the
+    controller finds it (nothing tells it: the SDK drops a closed connection's session without an event), stops
+    saying it is attached and ends; the watch starts one that joins the same session, and the cut-off call is
+    written down and not run again. A server that leaves a probe or two unanswered is not taken for lost;
+ i. restart hands a prompt to a resting station without stopping it; --fresh starts a new conversation;
+ j. crew down ends the running turn, the controller, the server and what the station had started.
 
 Run: python tests/test_crew_copilot_station.py
 """
+import asyncio
 import io
 import json
 import os
@@ -475,7 +480,109 @@ ck("the new server has a token of its own", cs.token_file(paths, REV).read_text(
 server, ctl = new_server, new_ctl
 
 # ---------------------------------------------------------------------------------------------
-print("h. restart")
+print("h. only the connection is lost")
+until(lambda: cs.at_rest(paths, REV))
+sleeper = "sleep 42.75"
+marker = SCRATCH / "late-connection"
+cut = cs.hand(paths, REV, bash(f"{sleeper} && echo late > {marker}") + "\n" + bash(f"echo after >> {marker}"))
+ck("a command runs, under a controller that says it is attached", until(lambda: bool(sleepers()))
+   and cs.health(paths, REV) == {"server": True, "controller": True}, states(paths))
+n_events, epoch = len(events(paths)), cs.controller(paths, REV).get("epoch")
+os.kill(server, signal.SIGUSR1)   # the server closes its connections and runs on; nobody's process ends
+ck("the session ended on the server with its last connection: the command was killed, the rest did not run",
+   until(lambda: not sleepers()) and until(lambda: kinds(paths)[-1] == "session.shutdown") and not marker.exists(),
+   (sleepers(), kinds(paths)[-3:]))
+ck("the controller finds its connection closed, and ends saying why", until(lambda: not alive(ctl), 15)
+   and "its connection to the server closed" in str(cs.controller(paths, REV).get("why"))
+   and any(e.get("event") == "controller-lost" for e in events(paths)[n_events:]), cs.controller(paths, REV))
+ck("the station counts as down while its server runs: no controller says it is attached",
+   alive(server) and cs.server_alive(paths, REV) and cs.controller(paths, REV).get("attached") is False
+   and cs.health(paths, REV) == {"server": True, "controller": False} and cs.turn_state(paths, REV) == "down",
+   cs.health(paths, REV))
+n_events = len(events(paths))
+said = watch_round(paths)
+new_server, new_ctl = pids(paths)
+ck("the watch starts a controller, leaving the server as it is", "has no controller attached" in said
+   and new_server == server and new_ctl != ctl and alive(new_ctl)
+   and cs.health(paths, REV) == {"server": True, "controller": True}, said)
+ck("it joined the same session, under the next epoch", cs.session_id(paths, REV) == rec["session"]
+   and cs.controller(paths, REV).get("session") == rec["session"] and cs.controller(paths, REV).get("epoch") == epoch + 1,
+   cs.controller(paths, REV))
+unknown = cs.unknown(paths, REV)
+ck("the call that was cut off is written down as one whose outcome is not known, once",
+   len(unknown) == 1 and unknown[0]["command"].startswith(sleeper)
+   and [e.get("event") for e in events(paths)[n_events:]].count("outcome-unknown") == 1, unknown)
+ck("its delivery is settled as interrupted from the history, and was never sent again",
+   states(paths).get(cut) == "interrupted" and turns(paths).count(cut) == 1, (states(paths).get(cut), turns(paths)))
+ck("the station is told of the call at the head of its next turn, and nothing of the cut-off turn ran again",
+   until(lambda: kinds(paths)[-1] == "session.idle")
+   and unknown[0]["call"] in [e for e in history(paths) if e["type"] == "user.message"][-1]["data"]["content"]
+   and not sleepers() and not marker.exists())
+(cs.folder(paths, REV) / "hooks" / cp.HOOK_FILE).unlink()
+d = cs.hand(paths, REV, MERGE)
+done(paths, d)
+ck("the guard's callback is active on the new connection: with no file hook, the merge is refused",
+   (record(paths)[-1].get("said"), record(paths)[-1].get("by")) == ("deny", "callback"), record(paths)[-1])
+code, out, err = run(codex_station.cmd_outcome, ["outcome", "--station", REV, unknown[0]["call"], "not-done", "no marker file"])
+ck("the station's account of the call is taken", code == 0 and not cs.unknown(paths, REV), (out, err))
+server, ctl = new_server, new_ctl
+
+
+class Probed:
+    """A connection that answers its probes as told, then "open"."""
+    def __init__(self, says):
+        self.says, self.asked = list(says), 0
+
+    async def probe(self):
+        self.asked += 1
+        said = self.says.pop(0) if self.says else "open"
+        if said == "raise":
+            raise RuntimeError("no probe can be made")
+        return said
+
+
+def heartbeat(says, rounds=8):
+    """A controller's heartbeat over a connection that answers `says`, next to the station's live server:
+    (lost?, why, heartbeats written, probes asked). It writes nothing of the live controller's."""
+    async def go():
+        c = cc.Controller(paths, REV, dict(os.environ))
+        wrote = []
+        c.link, c.server_pid, c.write = Probed(says), cs.info(paths, REV).get("pid"), lambda: wrote.append(1)
+        task = asyncio.ensure_future(c.beat())
+        for _ in range(400):
+            if c.lost.is_set() or c.link.asked >= rounds:
+                break
+            await asyncio.sleep(0.01)
+        c.stopping.set()
+        task.cancel()
+        return c.lost.is_set(), c.why, len(wrote), c.link.asked
+    was = cs.BEAT
+    cs.BEAT = 0.01
+    try:
+        with redirect_stdout(io.StringIO()):
+            return asyncio.run(go())
+    finally:
+        cs.BEAT = was
+
+
+lost, why, wrote, asked = heartbeat(["open", "silent", "silent", "open", "silent", "silent"])
+ck("a server that leaves two probes in a row unanswered, twice, is not taken for lost: the heartbeat goes on",
+   not lost and wrote >= 6, (lost, why, wrote, asked))
+lost, why, wrote, asked = heartbeat(["open", "silent", "silent", "silent"])
+ck("three in a row is: the controller stops saying it is attached, and says why",
+   lost and "answered none of 3 probes" in why and (wrote, asked) == (3, 4), (lost, why, wrote, asked))
+lost, why, wrote, asked = heartbeat(["closed"])
+ck("a closed connection is at the first probe that finds it, with no heartbeat after it",
+   lost and "its connection to the server closed" in why and (wrote, asked) == (0, 1), (lost, why, wrote, asked))
+lost, why, wrote, asked = heartbeat(["raise"])
+ck("a probe that cannot be made is a connection that is not there", lost and (wrote, asked) == (0, 1), (lost, why))
+ck("none of that touched the live controller", cs.health(paths, REV) == {"server": True, "controller": True}
+   and cs.controller(paths, REV).get("pid") == ctl, cs.controller(paths, REV))
+d = cs.hand(paths, REV, bash(f"echo plain >> {mark}"))
+ck("the station works on", done(paths, d) and mark.read_text().split()[-1] == "plain")
+
+# ---------------------------------------------------------------------------------------------
+print("i. restart")
 until(lambda: cs.at_rest(paths, REV))
 n_turns = len(turns(paths))
 code, out, err = run(lifecycle.cmd_restart, ["restart", REV, bash("echo prompted")])
@@ -491,7 +598,7 @@ ck("--fresh stops it and starts it in a new conversation", code == 0 and fresh_s
 server, ctl = fresh_server, fresh_ctl
 
 # ---------------------------------------------------------------------------------------------
-print("i. crew down")
+print("j. crew down")
 until(lambda: cs.at_rest(paths, REV))
 sleeper = "sleep 43.25"
 running = cs.hand(paths, REV, bash(f"({sleeper} &) ; {sleeper}"))

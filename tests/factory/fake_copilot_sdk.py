@@ -1,12 +1,18 @@
 """The stand-in for GitHub's Copilot SDK that the crew's tests of a Copilot station use (TR-1882): the calls of
 tares/crew/copilot_sdk.py, spoken to tests/factory/fake_copilot.py over its own JSON-lines wire.
 
+As the SDK does (2.0.6), it tells a session nothing when its connection closes: the listeners and the callbacks
+are dropped, the requests that waited fail, and no event follows. `probe` is how a controller finds out.
+
 A controller loads this file when TARES_FAKE_COPILOT_SDK names it. Standard library only.
 """
 from __future__ import annotations
 
 import asyncio
 import json
+
+
+PROBE_WAIT = 5.0
 
 
 def version() -> str:
@@ -42,6 +48,7 @@ class Link:
         self.handlers: dict = {}
         self.pending: dict = {}
         self.n = 0
+        self.closed = False
         self.pump = asyncio.ensure_future(self._pump())
 
     def _write(self, doc: dict) -> None:
@@ -69,19 +76,22 @@ class Link:
                 elif doc.get("id") in self.pending:
                     self.pending.pop(doc["id"]).set_result(doc)
         finally:
+            self.closed = True
             for fut in self.pending.values():
                 if not fut.done():
                     fut.set_exception(ConnectionError("the server closed the connection"))
-            for fn in list(self.listeners):   # the session is gone with its server
-                fn({"type": "session.shutdown", "data": {"shutdownType": "connection"}})
+            self.listeners.clear()   # no event says the connection closed: the session just hears nothing more
+            self.handlers.clear()
 
-    async def call(self, op: str, **kw):
+    async def call(self, op: str, wait: float = 30, **kw):
+        if self.closed:
+            raise ConnectionError("the connection is closed")
         self.n += 1
         fut = asyncio.get_running_loop().create_future()
         self.pending[self.n] = fut
         self._write({"id": self.n, "op": op, **kw})
         await self.writer.drain()
-        doc = await asyncio.wait_for(fut, 30)
+        doc = await asyncio.wait_for(fut, wait)
         if not doc.get("ok"):
             raise RuntimeError(doc.get("error") or f"{op} failed")
         return doc.get("result")
@@ -99,6 +109,17 @@ class Link:
 
     async def resume(self, session_id: str, opts: dict, handlers: dict) -> Session:
         return await self._open("resume", session_id, opts, handlers)
+
+    async def probe(self) -> str:
+        try:
+            await self.call("ping", wait=PROBE_WAIT)
+        except asyncio.TimeoutError:
+            return "silent"
+        except (ConnectionError, OSError):
+            return "closed"
+        except RuntimeError:
+            return "open"   # the server answered, with an error
+        return "open"
 
     async def close(self) -> None:
         self.pump.cancel()

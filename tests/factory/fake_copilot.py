@@ -23,6 +23,9 @@ measured on Copilot CLI 1.0.119 and the crew relies on:
 The "model" does what the prompt says: every line `STEP {"tool": "bash", "args": {"command": "..."}}` is one tool
 call, in order (the form of the TR-1880 probe's stand-in model). A prompt with no such line is a turn with no call.
 
+For the tests: SIGUSR1 closes every connection and leaves the server running (a controller's connection that
+is lost while both processes live).
+
 Environment: FAKE_COPILOT_VERSION is the version `--version` prints (1.0.119 when unset). Standard library only.
 """
 from __future__ import annotations
@@ -30,6 +33,7 @@ from __future__ import annotations
 import json
 import os
 import signal
+import socket
 import socketserver
 import subprocess
 import sys
@@ -39,6 +43,7 @@ import uuid
 
 LOCK = threading.RLock()
 SESSIONS: dict = {}
+CONNS: set = set()
 
 
 def home() -> str:
@@ -206,6 +211,8 @@ class Conn(socketserver.StreamRequestHandler):
         self.callbacks: list = []
         self.waiting: dict = {}
         self.authed = False
+        with LOCK:
+            CONNS.add(self)
 
     def push(self, doc: dict) -> None:
         try:
@@ -244,6 +251,8 @@ class Conn(socketserver.StreamRequestHandler):
         except OSError:
             pass
         finally:
+            with LOCK:
+                CONNS.discard(self)
             for slot in list(self.waiting.values()):
                 slot[0].set()
             if self.session is not None:
@@ -258,6 +267,8 @@ class Conn(socketserver.StreamRequestHandler):
             return {"version": version()}
         if not self.authed:
             raise PermissionError("say hello with the connection token first")
+        if op == "ping":
+            return {}
         if op == "sessions":
             try:
                 return sorted(os.listdir(home()))
@@ -302,6 +313,17 @@ class Conn(socketserver.StreamRequestHandler):
         raise ValueError(f"unknown op {op!r}")
 
 
+def drop_connections(*_a) -> None:
+    """Close every connection, and keep serving: what a controller sees when only its connection is lost."""
+    with LOCK:
+        conns = list(CONNS)
+    for c in conns:
+        try:
+            c.connection.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
@@ -321,6 +343,7 @@ def main(argv: list) -> int:
     port = int(argv[argv.index("--port") + 1])
     server = Server(("127.0.0.1", port), Conn)
     signal.signal(signal.SIGTERM, lambda *_a: threading.Thread(target=server.shutdown, daemon=True).start())
+    signal.signal(signal.SIGUSR1, lambda *_a: threading.Thread(target=drop_connections, daemon=True).start())
     print(f"CLI server listening on port {port}", flush=True)
     server.serve_forever()
     for s in list(SESSIONS.values()):   # a clean stop: what runs ends with the server
