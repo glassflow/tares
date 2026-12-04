@@ -19,6 +19,12 @@ classifiers = [
 dependencies = [
     "httpx>=0.27",
     "fastapi>=0.115",
+    # FastAPI 0.165 turns on its own request telemetry when an OpenTelemetry provider is set, and calls
+    # opentelemetry's get_logger with positional arguments that opentelemetry-api 1.46.0 (2026-12-04)
+    # refuses: every request answers 500. The SDK is held at the same line so the two stay a pair.
+    # Lift both caps once FastAPI or OpenTelemetry fixes the call.
+    "opentelemetry-api<1.46",
+    "opentelemetry-sdk<1.46",
     "uvicorn>=0.30",
     "pydantic>=2",
     "mcp>=1.2,<2",   # 2.0 renamed FastMCP->MCPServer and dropped mcp.server.fastmcp (see mcp_server.py)
