@@ -178,7 +178,7 @@ export function GithubPanel({ cloud, title, intro = false }: { cloud: Cloud; tit
                    }} />
         )}
         {adding === "token" && (
-          <TokenForm busy={busy} error={formErr} onCancel={close}
+          <TokenForm busy={busy} error={formErr} onCancel={close} taken={(creds ?? []).map((c) => c.name)}
                      onSubmit={async (body) => {
                        setBusy(true); setFormErr(undefined);
                        try { await api.createGithubCredential(body); close(); await load(); }
@@ -280,11 +280,19 @@ function AppForm({ busy, error, onCancel, onSubmit }: {
   );
 }
 
-function TokenForm({ busy, error, onCancel, onSubmit }: {
-  busy: boolean; error?: string; onCancel: () => void;
+/** "github", or "github-2" and on when that name is taken. */
+function freeName(base: string, taken: string[]) {
+  if (!taken.includes(base)) return base;
+  let n = 2;
+  while (taken.includes(`${base}-${n}`)) n++;
+  return `${base}-${n}`;
+}
+
+function TokenForm({ busy, error, taken, onCancel, onSubmit }: {
+  busy: boolean; error?: string; taken: string[]; onCancel: () => void;
   onSubmit: (body: { name: string; token: string; api_url: string }) => Promise<void>;
 }) {
-  const [name, setName] = useState("");
+  const [name, setName] = useState(() => freeName("github", taken));
   const [token, setToken] = useState("");
   const [apiUrl, setApiUrl] = useState("");
   const ok = Boolean(name.trim() && token.trim()) && !busy;
@@ -297,9 +305,9 @@ function TokenForm({ busy, error, onCancel, onSubmit }: {
         for private repositories.
       </p>
       <div className="grid items-start gap-4 sm:grid-cols-2">
-        <Input label="Name" hint="What connections and MCP servers pick it by." className="font-mono" spellCheck={false}
-               placeholder="github" value={name} error={error} onChange={(e) => setName(e.target.value)} />
-        <Input label="Token" type="password" autoComplete="new-password" className="font-mono" spellCheck={false}
+        <Input label="Name *" hint="What connections and MCP servers pick it by." className="font-mono" spellCheck={false}
+               required value={name} error={error} onChange={(e) => setName(e.target.value)} />
+        <Input label="Token *" type="password" required autoComplete="new-password" className="font-mono" spellCheck={false}
                hint="Starts with github_pat_ or ghp_. Once saved it is never shown again."
                value={token} onChange={(e) => setToken(e.target.value)} />
       </div>

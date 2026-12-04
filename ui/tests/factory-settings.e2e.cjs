@@ -214,7 +214,10 @@ const until = async (fn, tries = 40) => {
       ck("Add a personal token opens its form, with labelled fields, and hides the buttons",
         (await form.getByLabel("Name").count()) === 1 && (await form.getByLabel("Token").count()) === 1 && (await form.getByLabel("API URL").count()) === 1
         && (await gh.getByRole("button", { name: "Add a personal token" }).count()) === 0);
-      ck("Save waits for a name and a token", await form.getByRole("button", { name: "Save" }).isDisabled());
+      ck("the name starts filled in as github, and Name and Token are marked required",
+        (await form.getByLabel("Name").inputValue()) === "github"
+        && (await form.getByText("Name *", { exact: true }).count()) === 1 && (await form.getByText("Token *", { exact: true }).count()) === 1);
+      ck("Save waits for a token", await form.getByRole("button", { name: "Save" }).isDisabled());
       await form.getByLabel("Name").fill("not a name");
       await form.getByLabel("Token").fill("ghp_e2e_1392");
       await form.getByLabel("API URL").fill(DEAD);
