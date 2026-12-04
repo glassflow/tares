@@ -77,6 +77,7 @@ test_crew_regrant
 test_crew_report
 test_crew_rules
 test_crew_runtime_cmd
+test_crew_runtime_record
 test_crew_scratch_home
 test_crew_session
 test_crew_session_brain
@@ -257,6 +258,7 @@ test_revision_imports
 test_revisions_frozen
 test_role_text
 test_runtime_codex
+test_runtime_github_copilot
 test_runtime_launch
 test_schema_compat
 test_schema_compat_guards

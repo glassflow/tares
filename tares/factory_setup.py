@@ -467,8 +467,9 @@ def setup(tares: str, token: str, home: Path, claude: str) -> bool:
         return True
     # A crew on Codex loads nothing of Claude Code's, so Claude Code is not asked to trust its folder, and it is
     # not asked for the challenger, which no Codex station runs (TR-1853). When its team requires one, crew up
-    # refuses the crew before it asks anything and says why: nothing is asked here either.
-    codex = crew_runtime(tares, token, home) == "codex"
+    # refuses the crew before it asks anything and says why: nothing is asked here either. A crew on GitHub
+    # Copilot CLI is the same in both (TR-1881).
+    codex = crew_runtime(tares, token, home) in ("codex", "github_copilot")
     if codex and "challenger" in (settings.get("team_requires") or []):
         return True
     if not codex and not ask_trust(home, claude):
