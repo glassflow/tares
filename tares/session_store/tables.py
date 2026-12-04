@@ -873,6 +873,10 @@ desk_items = Table(
     # the waiting list's "From ..." reads them, never the Crew page's roll-up
     Column("crew_id", Text),
     Column("crew_person_id", Text),
+    # the role of the station that filed it (`orchestrator` for its own desk_add, `builder` for a
+    # builder's move to blocked), empty for one Tares files itself (the merge queue) or a person's
+    # own session files: the orchestrator's idle wake skips only the items it filed (TR-1947)
+    Column("filed_by", Text),
 )
 Index("desk_items_state_project", desk_items.c.state, desk_items.c.project)
 # a desk item by its label (D<number>): the question a grant answered (TR-1860)

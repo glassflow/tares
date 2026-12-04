@@ -2532,7 +2532,8 @@ class FactoryStore:
                 "state": r.state, "reason": r.reason, "created_at": r.created_at,
                 "closed_at": closed, "station": r.station, "command": r.command,
                 "person_id": r.person_id, "to_person_id": r.to_person_id,
-                "crew_id": getattr(r, "crew_id", None), "crew_person_id": getattr(r, "crew_person_id", None)}
+                "crew_id": getattr(r, "crew_id", None), "crew_person_id": getattr(r, "crew_person_id", None),
+                "filed_by": getattr(r, "filed_by", None)}
 
     def _dk_people(self, rows: list[dict]) -> list[dict]:
         """Desk rows with `person` (who asked) and `to_person` ({id, name} or None, who it is
@@ -2548,9 +2549,12 @@ class FactoryStore:
                       blocking: bool, asked_by: str, assumptions: list[str], at,
                       station: str | None = None, command: str | None = None,
                       person_id: str | None = None, to_person_id: str | None = None,
-                      crew_id: str | None = None, crew_person_id: str | None = None) -> dict:
+                      crew_id: str | None = None, crew_person_id: str | None = None,
+                      filed_by: str | None = None) -> dict:
         """`crew_id` and `crew_person_id` are the crew whose station asks and its person
-        (crew_of_station), kept so the waiting list says whom a question comes from (TR-1835)."""
+        (crew_of_station), kept so the waiting list says whom a question comes from (TR-1835).
+        `filed_by` is the role of the station that filed it (`orchestrator` for its own
+        desk_add), None for an item Tares files itself (TR-1947)."""
         did = "dk_" + uuid.uuid4().hex[:10]
         t = desk_table
         with self._swrite, self.sessions_db.begin() as conn:
@@ -2563,7 +2567,8 @@ class FactoryStore:
                 asked_by=asked_by or None, assumptions=assumptions or [], state="open",
                 created_at=at, station=station or None, command=command or None,
                 person_id=person_id or None, to_person_id=to_person_id or None,
-                crew_id=crew_id or None, crew_person_id=crew_person_id or None))
+                crew_id=crew_id or None, crew_person_id=crew_person_id or None,
+                filed_by=filed_by or None))
         return self.get_desk_item(did)
 
     def crew_of_station(self, station: str | None, person_id: str | None,
