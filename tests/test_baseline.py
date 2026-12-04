@@ -55,7 +55,7 @@ VERSION_TABLE = "session_store_version"
 # new revision appended here (tests/test_revisions_frozen.py fails on an edit of a shipped one).
 REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_milestone_target", "0004_crew_holders",
              "0005_grants_rows", "0006_standup_sends", "0007_project_budget", "0008_plan_by_person",
-             "0009_linear_on_slot"]
+             "0009_linear_on_slot", "0010_desk_filed_by"]
 HEAD = REVISIONS[-1]
 
 # The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,

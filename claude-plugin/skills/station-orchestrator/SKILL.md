@@ -64,7 +64,7 @@ On an `ASK` (a mock approval: `mock-ask.md`):
 
 ## The desk
 
-The person answers only here, in your session (`tares factory crew attach orchestrator`). The console shows the desk; the only thing the person can do there is allow a permission request.
+The person answers here, in your session (`tares factory crew attach orchestrator`), or on the console. Before asking an item, check `desk_list`: an answer given there is already recorded.
 
 - **Record** each question with `desk_add(question, recommendation, why, options, context, blocks, tickets, blocking, asked_by, assumptions, project, to)`. `to` is the `to:` line of the `ASK`, else leave it out (Tares picks the first ticket's assignee, else the lead). Never address someone who cannot see a private project. An item for someone else is theirs; keep it off your person's screen.
 - **Ask one at a time, blockers first** (`desk_list` order). Keep asking an item until it is answered or the person says skip; a blocker that arrives meanwhile is next, and you say so in one line. Always in this shape, every time you mention it:

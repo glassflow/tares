@@ -1,6 +1,7 @@
-"""The watch wakes the orchestrator to ask an open desk item again, at most once an hour (from the `desk` of
-/api/crew/my-work), and once for a project listed under `releasing` in /api/crew/projects (a takeover). Neither
-wakes it the moment it appears, and a project taken over again after a release wakes it again.
+"""The watch wakes the orchestrator once for a desk item someone else filed, in its first hour (TR-1947), then to
+ask an open desk item again, at most once an hour (from the `desk` of /api/crew/my-work), and once for a project
+listed under `releasing` in /api/crew/projects (a takeover). An item the orchestrator filed itself does not wake it
+in its first hour, and a project taken over again after a release wakes it again.
 
 Runs the orchestrator's scan, plan and send against a small fake Tares and a throwaway crew home, with Claude Code's
 view of the station and the restart replaced by values the test sets. HOME is fresh and there is no keyring.
@@ -171,8 +172,9 @@ def iso(epoch):
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(epoch)) + ".123456+00:00"
 
 
-def item(label="D7", created=None, project_name="Shop"):
-    return {"label": label, "project_name": project_name, "question": "q", "created_at": created, "blocking": True}
+def item(label="D7", created=None, project_name="Shop", filed_by=None):
+    return {"label": label, "project_name": project_name, "question": "q", "created_at": created, "blocking": True,
+            "filed_by": filed_by}
 
 
 def doc(*items):
@@ -197,12 +199,37 @@ def key_at(hours):
     return f"dk:D7@{hours}"
 
 
-print("an open desk item is asked about again once an hour")
+print("a desk item someone else filed wakes it once (TR-1947)")
 fresh()
 p = round_(doc(item(created=iso(NOW - 120))))
-ck("an item filed two minutes ago does not wake it", p is None and not restarted, str(p))
-p = round_(doc(item(created=iso(NOW - H + 60))))
-ck("59 minutes open is not an hour", p is None and not restarted, str(p))
+text = "desk item D7 of Shop was filed, ask it"
+ck("an item the merge queue filed two minutes ago wakes it", p and p["work"] and p["keys"] == ["dk:D7@0"]
+   and p["reason"] == f"work: {text}", str(p))
+ck("...with one restart", len(restarted) == 1 and restarted[0][0] == ORCH, str(restarted))
+del restarted[:]
+p = round_(doc(item(created=iso(NOW - 120))), NOW + 180)
+ck("the same item on the next round does not wake it", p is None and not restarted, str(p))
+p = round_(doc(item(created=iso(NOW - 120))), NOW + H - 300)
+ck("...nor later in its first hour (a liveness wake may come, not a work wake)",
+   not (p and p["work"]) and not (p and "D7" in p["reason"]), str(p))
+del restarted[:]
+p = round_(doc(item(created=iso(NOW - 120))), NOW + H)
+ck("the hourly ask comes as before", p and p["keys"] == [key_at(1)] and "still open, ask again" in p["reason"], str(p))
+del restarted[:]
+fresh()
+p = round_(doc(item(created=iso(NOW - 120), filed_by="builder")))
+ck("an item a builder's block filed wakes it", p and p["keys"] == ["dk:D7@0"], str(p))
+del restarted[:]
+fresh()
+p = round_(doc(item(created=iso(NOW - 120), filed_by="orchestrator")))
+ck("an item the orchestrator filed itself does not wake it", p is None and not restarted, str(p))
+p = round_(doc(item(created=iso(NOW - H + 60), filed_by="orchestrator")))
+ck("...59 minutes open is not an hour", p is None and not restarted, str(p))
+p = round_(doc(item(created=iso(NOW - H - 30), filed_by="orchestrator")))
+ck("...and its hourly ask still comes", p and p["keys"] == [key_at(1)], str(p))
+del restarted[:]
+
+print("an open desk item is asked about again once an hour")
 fresh()
 p = round_(doc(item(created=iso(NOW - H - 30))))
 text = "desk item D7 of Shop is still open, ask again"
@@ -228,10 +255,14 @@ ck("...and is remembered in the baseline", wake()["baseline"]["work"] == [key_at
 
 print("the items are told apart")
 fresh()
-p = round_(doc(item("D7", OPEN_AT), item("D8", OPEN_AT, "Blog"), item("D9", iso(NOW - 60))))
-ck("each item open for an hour wakes it, a new one does not", p and p["keys"] == [key_at(3), "dk:D8@3"], str(p))
+p = round_(doc(item("D7", OPEN_AT), item("D8", OPEN_AT, "Blog"), item("D9", iso(NOW - 60), filed_by="orchestrator")))
+ck("each item open for an hour wakes it, a new one it filed does not", p and p["keys"] == [key_at(3), "dk:D8@3"], str(p))
 ck("...naming each item and its project", "D7 of Shop" in p["reason"] and "D8 of Blog" in p["reason"] and "D9" not in p["reason"],
    str(p))
+fresh()
+p = round_(doc(item("D7", OPEN_AT), item("D9", iso(NOW - 60))))
+ck("an hour-old item and a new one wake it together", p and p["keys"] == [key_at(3), "dk:D9@0"] and len(restarted) == 1, str(p))
+del restarted[:]
 fresh()
 p = round_(doc(item("D7", OPEN_AT, None)))
 ck("an item with no project name is named alone", p and "desk item D7 is still open" in p["reason"], str(p))

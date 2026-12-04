@@ -260,9 +260,11 @@ def _stall_items(doc, client: TaresClient, paths: CrewPaths) -> list:
 
 
 def _desk_items(doc, now: int) -> list:
-    """The open desk items to ask about again, as [{key, text}]: one per full hour an item has been open, so each
-    wakes the orchestrator at most once an hour and never the moment it is filed. An item whose `created_at`
-    is not a time is keyed on the clock hour instead."""
+    """The open desk items to tell the orchestrator about, as [{key, text}]. In its first hour an item someone
+    else filed (the merge queue, Tares, a station's block) is new to it: `dk:<label>@0`, once (TR-1947); one it
+    filed itself (`filed_by` orchestrator) is not. After that, one key per full hour it has been open, so each
+    wakes it at most once an hour to ask again. An item whose `created_at` is not a time is keyed on the clock
+    hour instead."""
     items = []
     for d in _list(_get(doc, "desk")):
         label = _text(_alt(_get(d, "label"), ""))
@@ -270,10 +272,12 @@ def _desk_items(doc, now: int) -> list:
             continue
         since = _secs(_get(d, "created_at"))
         hours = now // DESK_ASK_EVERY if since is None else (now - since) // DESK_ASK_EVERY
-        if hours < 1:
-            continue
         project = _get(d, "project_name")
         where = f" of {_text(project)}" if project else ""
+        if hours < 1:
+            if _get(d, "filed_by") != "orchestrator":
+                items.append({"key": f"dk:{label}@0", "text": f"desk item {label}{where} was filed, ask it"})
+            continue
         items.append({"key": f"dk:{label}@{hours}", "text": f"desk item {label}{where} is still open, ask again"})
     return items
 

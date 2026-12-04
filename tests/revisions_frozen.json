@@ -7,5 +7,6 @@
  "0006_standup_sends.py": "ed65359020e1bb73aaf6e46e45ac19e85d8145005e625ca3b33b3dfa07ed4b93",
  "0007_project_budget.py": "23568c57bfd3a1f85ca403ef0faeaff2cb5b9a65aaf63d6de428a59278f59b2e",
  "0008_plan_by_person.py": "76787e4a2a78a29aa757e5a51c2913e2c405b5250fc35b04f8c3aa1f08ffbed3",
- "0009_linear_on_slot.py": "a6361ee11ef96e994553af9ccc6e7a3056e12d5cf986fc14d9ad0734827656c8"
+ "0009_linear_on_slot.py": "a6361ee11ef96e994553af9ccc6e7a3056e12d5cf986fc14d9ad0734827656c8",
+ "0010_desk_filed_by.py": "d694fddf84bccb10adf5f5b1db19de52059f0d146e960f3b2cca987810f73161"
 }

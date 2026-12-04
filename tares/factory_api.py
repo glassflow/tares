@@ -1770,7 +1770,8 @@ def register(app, h: Deps) -> SimpleNamespace:
                 me["id"], owned, [u for u in owned if projects[u].get("scope") == "private"],
                 me["id"] in o.project(None))
         desk = [{k: d[k] for k in ("label", "project_name", "question", "options", "recommendation",
-                                   "why", "context", "blocks", "tickets", "blocking", "created_at")}
+                                   "why", "context", "blocks", "tickets", "blocking", "created_at",
+                                   "filed_by")}
                 for d in map(desk_out, open_desk)
                 if d["project"] not in hidden and desk_is_mine(d, me["id"], o)]
         asked = team_mod.get().open_questions_for(team_reader(), me["id"], hidden, want)
@@ -2275,7 +2276,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             "The station holding it cannot continue without a person.",
             f"What happens to {label}", [label], True, station or by or "the crew", [], now_utc(),
             station or None, None, person_of(request), desk_target(request, None, uid, [label]),
-            *store.crew_of_station(station, person_of(request)))
+            *store.crew_of_station(station, person_of(request)), filed_by=caller(request)["role"] or None)
 
     def unstuck_on_desk(uid: str, t: dict, stage: str) -> None:
         """The ticket moved on: the item its block filed has nothing left to ask. Items a person
@@ -3196,7 +3197,7 @@ def register(app, h: Deps) -> SimpleNamespace:
                                 " ".join(str(body.get("blocks") or "").split())[:300], tickets,
                                 bool(body.get("blocking")), asked_by,
                                 asm, now_utc(), station, command, person_of(request), to,
-                                crew_id, crew_person)
+                                crew_id, crew_person, filed_by=caller(request)["role"] or None)
         for x in stuck:     # the station's own question says more than "is stuck"
             store.close_desk_item(x["id"], "withdrawn", f"asked in {d['label']}", now_utc())
         return desk_out(d)
