@@ -1085,8 +1085,8 @@ def _warn_clash(client: TaresClient, env: dict) -> None:
 def on_codex(client: TaresClient, env: dict | None = None) -> bool:
     """Does this crew run on Codex? Its recorded stations say, and Tares is not asked. For a crew that has
     recorded none, the cell's runtime slot says wherever Codex is installed, Claude Code or not (the factory's
-    choice decides, TR-1599). Where Codex is not installed it is Claude Code, as bash had it, and nothing more
-    is asked of Tares (with no Claude Code either, that it is missing is said before Tares is asked anything).
+    choice decides, TR-1599). Where Codex is not installed it is Claude Code, as bash had it. The slot is read
+    once for a client, here or by on_copilot, which reads it first for such a crew (TR-1881).
     A Tares that cannot say leaves it Claude Code. Asked once per client."""
     from . import codex as cx
     from . import launch, proc
@@ -1103,10 +1103,7 @@ def on_codex(client: TaresClient, env: dict | None = None) -> bool:
         except CrewError:
             answer = False   # no Codex: Claude Code, as before
         else:
-            try:
-                answer = proc.planned_runtime(client) == proc.CODEX
-            except Exception:  # noqa: BLE001 - a client that cannot ask Tares: Claude Code, as before
-                answer = False
+            answer = _planned(client) == proc.CODEX   # a client that cannot ask Tares: Claude Code, as before
     try:
         client._planning_on_codex = answer
     except AttributeError:
@@ -1114,28 +1111,33 @@ def on_codex(client: TaresClient, env: dict | None = None) -> bool:
     return answer
 
 
+def _planned(client: TaresClient) -> str:
+    """The runtime a crew that has recorded none starts on: what the cell's runtime slot holds, read once for a
+    client (`spec` and `session` ask twice: is it Copilot, is it Codex). "" when Tares cannot say."""
+    from . import proc
+    known = getattr(client, "_planned_runtime", None)
+    if known is None:
+        try:
+            known = proc.planned_runtime(client)
+        except Exception:  # noqa: BLE001 - a client that cannot ask Tares names no runtime
+            known = ""
+        try:
+            client._planned_runtime = known
+        except AttributeError:
+            pass
+    return known
+
+
 def on_copilot(client: TaresClient, env: dict | None = None) -> bool:
     """Does this crew run on GitHub Copilot CLI, or will it? Its recorded runtime says (its stations, else
     crew.json), and Tares is not asked. A crew that has recorded none starts on the runtime the cell's slot holds,
     so the slot is asked, with the preview on or off: `crew up` refuses a Copilot cell with the preview off, and
-    planning for that crew is not opened in another runtime either. A Tares that cannot say leaves it not.
-    Asked once for a client."""
+    planning for that crew is not opened in another runtime either. A Tares that cannot say leaves it not."""
     from . import launch, proc
     have = launch.crew_runtime(client.paths)
     if have:
         return have == proc.COPILOT
-    known = getattr(client, "_planning_on_copilot", None)
-    if known is not None:
-        return known
-    try:
-        answer = proc.planned_runtime(client) == proc.COPILOT
-    except Exception:  # noqa: BLE001 - a client that cannot ask Tares: not Copilot, as before
-        answer = False
-    try:
-        client._planning_on_copilot = answer
-    except AttributeError:
-        pass
-    return answer
+    return _planned(client) == proc.COPILOT
 
 
 def refuse_on_copilot(client: TaresClient, env: dict | None = None) -> None:
