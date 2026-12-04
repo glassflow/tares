@@ -1115,31 +1115,42 @@ def on_codex(client: TaresClient, env: dict | None = None) -> bool:
 
 
 def on_copilot(client: TaresClient, env: dict | None = None) -> bool:
-    """Does this crew run on GitHub Copilot CLI? Its recorded runtime says (its stations, else crew.json), and
-    Tares is not asked. For a crew that has recorded none the cell's runtime slot says, asked only on a machine
-    where the preview is on: nowhere else does a crew start on it. A Tares that cannot say leaves it not."""
-    from . import copilot as cp
+    """Does this crew run on GitHub Copilot CLI, or will it? Its recorded runtime says (its stations, else
+    crew.json), and Tares is not asked. A crew that has recorded none starts on the runtime the cell's slot holds,
+    so the slot is asked, with the preview on or off: `crew up` refuses a Copilot cell with the preview off, and
+    planning for that crew is not opened in another runtime either. A Tares that cannot say leaves it not.
+    Asked once for a client."""
     from . import launch, proc
-    env = os.environ if env is None else env
     have = launch.crew_runtime(client.paths)
     if have:
         return have == proc.COPILOT
-    if not cp.preview_on(env):
-        return False
+    known = getattr(client, "_planning_on_copilot", None)
+    if known is not None:
+        return known
     try:
-        return proc.planned_runtime(client) == proc.COPILOT
+        answer = proc.planned_runtime(client) == proc.COPILOT
     except Exception:  # noqa: BLE001 - a client that cannot ask Tares: not Copilot, as before
-        return False
+        answer = False
+    try:
+        client._planning_on_copilot = answer
+    except AttributeError:
+        pass
+    return answer
 
 
 def refuse_on_copilot(client: TaresClient, env: dict | None = None) -> None:
-    """Dies for a crew on GitHub Copilot CLI: planning has no Copilot session yet, and the person's prompt is
-    never handed to another runtime in its place (TR-1881). Asked before `claude` is looked for or opened."""
+    """Dies for a crew on GitHub Copilot CLI, and for one that would start on it: planning has no Copilot session
+    yet, and the person's prompt is never handed to another runtime in its place (TR-1881). Asked before `claude`
+    is looked for or opened."""
     from . import copilot as cp
-    if on_copilot(client, env):
-        raise CrewError(f"planning is not available for a crew on {cp.TITLE} yet ({ME} spec, {ME} session): "
-                        "this crew runs on it, and its planning is not opened in another runtime in its place. "
-                        "Nothing was started.")
+    from . import launch
+    if not on_copilot(client, env):
+        return
+    whose = ("this crew runs on it" if launch.crew_runtime(client.paths)
+             else "it is the factory's runtime, so this crew starts on it")
+    raise CrewError(f"planning is not available for a crew on {cp.TITLE} yet ({ME} spec, {ME} session): "
+                    f"{whose}, and its planning is not opened in another runtime in its place. "
+                    "Nothing was started.")
 
 
 def app_name(client: TaresClient, env: dict | None = None) -> str:
