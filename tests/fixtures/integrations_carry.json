@@ -259,6 +259,13 @@
           "name": "codex",
           "settings_schema": [],
           "title": "Codex"
+        },
+        {
+          "allowed": true,
+          "ee": false,
+          "name": "github_copilot",
+          "settings_schema": [],
+          "title": "GitHub Copilot CLI"
         }
       ],
       "choice": null,
