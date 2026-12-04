@@ -70,7 +70,7 @@ PROMPTS: dict[str, str] = {
         "words the facts give for it. Do not add up, count, compare as a new "
         "number or convert anything. In each sentence name what a number measures next to it. "
         "Call money API-equivalent cost, and write at least before an amount when the facts say "
-        "so. Leave out a figure the facts do not have, or say it is not known. Do not use words "
+        "so. Leave out a figure the facts do not have; never say it is not known. Do not use words "
         "of praise or judgement (such as great, smooth, significant, successfully, quickly) or "
         "adjectives that the figures do not support."),
 }
@@ -143,32 +143,36 @@ def _milestone_template(f: dict) -> str:
 
 
 def _week_pair(f: dict, now: str, before: str, said: Callable[[Any], str],
-               name: str) -> str:
-    """"<name> was X, from Y the week before", with what is not known said in words."""
+               name: str) -> str | None:
+    """"<name> was X, from Y the week before"; None when this week has no value, so the
+    sentence is left out rather than saying it is not known."""
     a, b = f.get(now), f.get(before)
     if a is None:
-        was = "" if b is None else f"; it was {said(b)} the week before"
-        return f"{name} is not known for this week{was}"
+        return None
     return f"{name} was {said(a)}" + ("" if b is None else f", from {said(b)} the week before")
 
 
 def _week_template(f: dict) -> str:
-    """Six sentences: delivered, speed, quality, cost, stuck, the biggest change."""
+    """Up to six sentences: delivered, speed, quality, cost, stuck, the biggest change. A figure
+    the facts do not have is left out, never said to be not known."""
+    sentences: list[str] = []
     n, before = f.get("merged_tickets"), f.get("merged_tickets_week_before")
-    if n is None:
-        delivered = "The number of merged tickets is not known."
-    else:
+    if n is not None:
         was = "" if before is None else f", from {before:,} in the week before"
-        delivered = f"{_count(n, 'ticket')} {'was' if n == 1 else 'were'} merged{was}."
+        sentences.append(f"{_count(n, 'ticket')} {'was' if n == 1 else 'were'} merged{was}.")
 
     speed = _week_pair(f, "start_to_merge_median", "start_to_merge_median_week_before", str,
-                       "The median time from start to merge") + "."
+                       "The median time from start to merge")
+    if speed:
+        sentences.append(speed + ".")
 
     first = _week_pair(f, "first_round_pass_pct", "first_round_pass_week_before_pct",
                        lambda v: f"{v:,}%", "First-round review pass")
     rounds = _week_pair(f, "review_rounds_per_ticket", "review_rounds_per_ticket_week_before",
                         lambda v: f"{v:,}", "the number of review rounds per ticket")
-    quality = f"{first}; {rounds}."
+    if first or rounds:
+        quality = "; ".join(x for x in (first, rounds) if x)
+        sentences.append(quality[0].upper() + quality[1:] + ".")
 
     def money(key: str) -> Callable[[Any], str]:
         def said(v: Any) -> str:
@@ -179,25 +183,21 @@ def _week_template(f: dict) -> str:
 
     now_money, before_money = money("api_equivalent_cost_is"), money("api_equivalent_cost_week_before_is")
     a, b = f.get("api_equivalent_cost_usd"), f.get("api_equivalent_cost_week_before_usd")
-    if a is None:
-        cost = "API-equivalent cost is not known for this week."
-    else:
+    if a is not None:
         was = "" if b is None else f", from {before_money(b)} the week before"
-        cost = f"API-equivalent cost was {now_money(a)}{was}."
+        sentences.append(f"API-equivalent cost was {now_money(a)}{was}.")
 
     tickets, questions = f.get("tickets_in_a_stage_now"), f.get("blocking_project_questions_open_now")
-    if tickets is None or questions is None:
-        stuck = "What is stuck is not worked out yet."
-    else:
-        stuck = (f"Stuck now, as of the last pass: {_count(tickets, 'ticket')} "
-                 f"{'was' if tickets == 1 else 'were'} in a stage and "
-                 f"{_count(questions, 'blocking project question')} "
-                 f"{'was' if questions == 1 else 'were'} open.")
+    if tickets is not None and questions is not None:
+        sentences.append(f"Stuck now, as of the last pass: {_count(tickets, 'ticket')} "
+                         f"{'was' if tickets == 1 else 'were'} in a stage and "
+                         f"{_count(questions, 'blocking project question')} "
+                         f"{'was' if questions == 1 else 'were'} open.")
 
     most = f.get("changed_most_against_week_before")
-    change = (f"The biggest change against the week before: {most}." if most
-              else "There is no biggest change against the week before to name.")
-    return " ".join([delivered, speed, quality, cost, stuck, change])
+    if most:
+        sentences.append(f"The biggest change against the week before: {most}.")
+    return " ".join(sentences)
 
 
 TEMPLATES: dict[str, Callable[[dict], str]] = {"milestone": _milestone_template,

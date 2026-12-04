@@ -33,6 +33,7 @@ log = logging.getLogger("tares.report_week")
 
 KIND = "week"       # the report_texts kind
 MAX_AT_ONCE = 2     # model calls for paragraphs, as for milestone summaries
+QUIET = "quiet"     # the source of a week with no work in it or the week before: no sentences
 RETRY_S = 300       # after a write that failed, a read starts it again no sooner than this
 
 # Every facts key a number can stand for: the figure's id on the page, and which week it is of (0 the
@@ -137,6 +138,26 @@ def figures(rows: list[dict], week: date, stuck: dict | None) -> dict:
     if changes:     # the first of the largest, in the order above
         out["changed_most_against_week_before"] = max(changes, key=lambda c: c[0])[1]
     return out
+
+
+# a count or a cost: work when it is not zero (or, for `_is`, when some of it had no price)
+_COUNTED = ("merged_tickets", "merged_tickets_week_before", "api_equivalent_cost_usd",
+            "api_equivalent_cost_week_before_usd", "api_equivalent_cost_is",
+            "api_equivalent_cost_week_before_is")
+# a measure of work: there only when the week had that work, and work even at 0 (every first
+# review failed reads 0%)
+_MEASURED = ("start_to_merge_median_s", "start_to_merge_median_week_before_s",
+             "first_round_pass_pct", "first_round_pass_week_before_pct",
+             "review_rounds_per_ticket", "review_rounds_per_ticket_week_before")
+
+
+def quiet(facts: dict) -> bool:
+    """Whether the week and the week before hold no work: nothing merged, no review and no cost in
+    either. A cell that has just started reads so until its first finished week with work in it,
+    and the page says that in one line instead of a paragraph of zeros. What is stuck now does not
+    count: the Time section shows it."""
+    return (not any(facts.get(k) for k in _COUNTED)
+            and all(facts.get(k) is None for k in _MEASURED))
 
 
 class Subject(NamedTuple):
@@ -300,9 +321,9 @@ class Paragraphs:
 
     async def write(self, about: Subject, replace: bool = False) -> dict | None:
         """Write the paragraph, keep it and return the kept row. One that is kept already stays
-        unless `replace`. None when nothing can be kept: the week's figures are not final, or the
-        cell has no model."""
-        if not about.final:
+        unless `replace`. None when nothing can be kept: the week's figures are not final, the
+        week and the week before had no work (`quiet`), or the cell has no model."""
+        if not about.final or quiet(about.facts):
             return None
         async with self._turns:
             # another write may have finished between the read that asked for this one and now
@@ -369,6 +390,9 @@ class Paragraphs:
             text = report_words.TEMPLATES[KIND](about.facts)
             return self._shown(about, text, about.facts, source, **more)
 
+        if quiet(about.facts):      # nothing to write about, and no model call for it
+            return {"week": about.week.isoformat(), "writing": False, "source": QUIET,
+                    "written_at": None, "can_rewrite": False, "stale": False, "segments": []}
         if not about.final:
             return plain(report_words.TEMPLATE if self._has_model() else report_words.NO_KEY)
         if not self._has_model():
@@ -388,6 +412,6 @@ class Paragraphs:
     def rewrite(self, about: Subject) -> dict:
         """Write it again from today's figures. The kept text is shown until the new one replaces
         it."""
-        if about.final and self._has_model():
+        if about.final and not quiet(about.facts) and self._has_model():
             self.queue(about, replace=True)
         return self.read(about)

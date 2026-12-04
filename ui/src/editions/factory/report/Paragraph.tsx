@@ -81,7 +81,10 @@ const WHY: Record<ParagraphSource, string> = {
   "template:no-key": "No model key is set, so these are plain sentences.",
   "template:rejected": "The model's text held a number that is not in the figures, so these are plain sentences.",
   template: "The model did not answer, so these are plain sentences.",
+  quiet: "",
 };
+/** The week that is over had no work in the scope: one line instead of a paragraph of zeros. */
+const QUIET = "Tares writes a summary here once a finished week has work in it.";
 /** A model is set, and the cell has not worked out the week's figures since the week ended: nothing is
  *  written yet, and there is nothing to ask for again. */
 const NOT_YET = "Tares writes this paragraph once it has worked out the week's figures. Until then these are plain sentences.";
@@ -111,6 +114,13 @@ export function Paragraph({ data, query, reread, slow }: {
   if (!paragraph) return null;
 
   const { week, writing, source, written_at: at } = paragraph;
+  if (source === "quiet") {
+    return (
+      <div className="grid justify-items-start gap-1" data-testid="report-paragraph" data-source={source} data-week={week}>
+        <p className={NOTE} data-testid="report-paragraph-text">{QUIET}</p>
+      </div>
+    );
+  }
   const why = source === "template" && !paragraph.can_rewrite ? NOT_YET : WHY[source];
   /** Whether the figure's week is not on this page, so its link opens other weeks. */
   const away = (figure: ParagraphFigure, of: string | null) =>

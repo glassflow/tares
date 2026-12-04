@@ -17,6 +17,7 @@ import sys
 import tempfile
 import uuid
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
 sys.path.insert(0, os.path.dirname(__file__))
 from _env import scrub_os_environ  # noqa: E402
@@ -742,8 +743,10 @@ def paragraph_facts():
         ck(f"{label}: every number is one of the figures, and the check passes",
            not report_words.unbacked(text, facts) and not report_words.CHECKS["week"](text, facts),
            (text, report_words.unbacked(text, facts)))
-        ck(f"{label}: six sentences, no em dash, every digit inside a link to a figure",
-           len(re.split(r"(?<=\.) ", text)) == 6 and "\u2014" not in text and said(parts) == text
+        ck(f"{label}: one to six sentences, none saying a figure is not known, no em dash, every digit "
+           "inside a link to a figure",
+           1 <= len(re.split(r"(?<=\.) ", text)) <= 6 and "not known" not in text
+           and "no biggest change" not in text and "\u2014" not in text and said(parts) == text
            and not loose_digits(parts)
            and {p["figure"] for p in parts if "figure" in p} <= PAGE_FIGURES, (text, parts))
         ck(f"{label}: each link stands for the value written",
@@ -1128,9 +1131,26 @@ async def paragraph_through_the_api(fake):
                == "2 tickets were merged, from 1 in the week before.", got)
 
 
+def quiet_weeks():
+    print("== the weekly paragraph: a week with no work ==")
+    quiet = report_week.quiet
+    ck("no row at all is quiet", quiet(report_week.figures([], WEEK, stuck_at(2, 1))))
+    ck("the seeded weeks are not", not quiet(report_week.figures(ROWS, WEEK, stuck_at(2, 1))))
+    nothing = {"merged_tickets": 0, "merged_tickets_week_before": 0,
+               "api_equivalent_cost_usd": Decimal(0), "api_equivalent_cost_week_before_usd": Decimal(0)}
+    ck("zeros and no measure are quiet", quiet(nothing))
+    for label, more in (("every first review failed: 0% is review work", {"first_round_pass_pct": 0}),
+                        ("so is a week before where every one failed", {"first_round_pass_week_before_pct": 0}),
+                        ("a merge is work", {"merged_tickets": 1}),
+                        ("cost with no price is work", {"api_equivalent_cost_is": "at least"})):
+        ck(label, not quiet({**nothing, **more}))
+    ck("what is stuck now does not count", quiet({**nothing, "tickets_in_a_stage_now": 3}))
+
+
 async def main():
     number_check()
     paragraph_facts()
+    quiet_weeks()
     app = make_app()
     store = app.state.store
     fake = Fake()

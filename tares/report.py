@@ -1205,6 +1205,15 @@ def range_weeks(from_: str | None, to: str | None, today: date) -> list[date]:
     return [start + timedelta(weeks=i) for i in range((end - start).days // 7 + 1)]
 
 
+def _began(read: list[dict], projects: list[dict]) -> date | None:
+    """The first week of a scope: the week its oldest project was made or its oldest weekly row,
+    whichever is earlier (None with neither). `read` is the page's read, which reaches back past
+    the range; a row older than that read only keeps the start further back, never moves it in."""
+    weeks = [r["week"] for r in read] + [week_of(p["created_at"]) for p in projects
+                                         if p.get("created_at")]
+    return min(weeks, default=None)
+
+
 def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owners,
          scope: str = "factory", from_: str | None = None, to: str | None = None,
          today: date | None = None, asks_me: Callable[[dict], bool] | None = None,
@@ -1219,6 +1228,10 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
     answers `sections["paragraph"]` for the newest week of the range that is over, from (scope,
     ids, rest, rows, week, stuck over projects only) (report_week.subject); null with no such
     week or nothing in the scope, and no such section without it.
+
+    With no first date, the range starts no earlier than the scope's first week (`_began`), so a
+    cell that started two weeks ago reads two weeks, not six empty ones before them; `range.began`
+    is that week when it cut the range, else null.
 
     A team is the projects one person leads, named by that person's id; a cell of one person has
     none. The "" rows (cost no project claims) belong to the whole factory only."""
@@ -1256,6 +1269,11 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
     # one read for the range, the same number of weeks before it, and the weeks "rising" needs
     read = read_weeks(store, ids + ([NO_PROJECT] if rest else []),
                       min(compared, finished - timedelta(weeks=RISE_WEEKS - 1)), weeks[-1])
+    began = _began(read, [visible[i] for i in ids]) if not from_ else None
+    cut = bool(began and weeks[0] < began <= weeks[-1])
+    if cut:      # a young scope: its weeks, not empty ones before it
+        weeks = [w for w in weeks if w >= began]
+        compared = weeks[0] - timedelta(weeks=len(weeks))
     rows = [r for r in read if r["week"] >= weeks[0]]
     before = [r for r in read if compared <= r["week"] < weeks[0]]
     sections = {k: build(rows, weeks, before) if k in COMPARED else build(rows, weeks)
@@ -1286,6 +1304,7 @@ def page(store, projects: list[dict], mine: Callable[[], set[str] | None], owner
                   "to": (weeks[-1] + timedelta(days=6)).isoformat(),
                   "weeks": [w.isoformat() for w in weeks],
                   "running_week": running.isoformat() if running in weeks else None,
+                  "began": weeks[0].isoformat() if cut else None,
                   "merged": sum(r["merged"] for r in rows)},
         "scope": {"value": scope, "name": name, "count": len(ids), "teams": teams,
                   "projects": [{"id": p["id"], "name": p["name"]} for p in factory_projects]},

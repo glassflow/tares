@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import { EmptyState, STATUS_TONES, StatusLabel } from "../../../components/edition";
 import { formatCount } from "../../../lib/number";
+import { usePrintedAt } from "../../../lib/print";
 import { formatDayUTC, formatDistance, formatStampUTC } from "../../../lib/time";
 import type { HealthData, HealthRow, ReportData } from "../FactoryReport.api";
 import { Amount } from "./Cost";
@@ -18,10 +19,34 @@ const HEADS = ["Project", "State", "Why", "Merged this week", "Next milestone", 
 const RULE = [
   "Stuck: a blocking question has been open for more than 24 hours, or no ticket moved stage for more than 48 hours of Monday to Friday time (UTC) while tickets are open. With no move recorded, the count starts when the project was made.",
   "Slipping: the next milestone is past its target date, or it has a target date and either no ticket merged in the last 7 days, or at the pace of those 7 days its open tickets would land after that date. Or the first-round pass rate this week fell by a third or more against the 4 weeks before, with at least 3 first reviews on each side. The next milestone is the first one not done that has an open ticket.",
-  "Otherwise on track. A finished project and one kept for later read on track. A project with no ticket merged, closed or in progress reads Not started, unless a blocking question is old or a target date has passed.",
+  "Otherwise on track. A finished project and one kept for later read on track. A project whose every ticket is done, merged or canceled, with at least one done or merged, reads on track and asks for the project to be closed; closing it reads Finished. A project with no ticket merged, closed or in progress reads Not started, unless a blocking question is old or a target date has passed.",
   "A line gives one reason: the first that holds, in the order above.",
   "In Linear or GitHub Issues, moving a ticket by hand counts as a move only when it closes or cancels a ticket that Tares has in a stage. A merged pull request linked to a ticket counts too. A team that moves tickets by hand may read stuck.",
 ];
+
+/** The rule, folded under one line on screen and open on a printed page, which has no way to open it. */
+function Rule() {
+  const printing = usePrintedAt() !== null;
+  const ref = React.useRef<HTMLDetailsElement>(null);
+  React.useLayoutEffect(() => {
+    const details = ref.current;
+    if (!printing || !details || details.open) return;
+    details.open = true;
+    return () => { details.open = false; };
+  }, [printing]);
+  return (
+    <details ref={ref} className="group min-w-0" data-testid="health-rule">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 py-0.5 text-[13px] text-muted-foreground underline [&::-webkit-details-marker]:hidden"
+               data-testid="health-rule-toggle">
+        <span aria-hidden className="text-[11px] transition-transform group-open:rotate-90">{"▸"}</span>
+        How the state is worked out
+      </summary>
+      <div className="mt-1 grid min-w-0 gap-1">
+        {RULE.map((line) => <p key={line} className={NOTE}>{line}</p>)}
+      </div>
+    </details>
+  );
+}
 
 function Milestone({ of }: { of: HealthRow["milestone"] }) {
   if (!of) return <>No open milestone</>;
@@ -77,9 +102,7 @@ export function Health({ data }: { data: ReportData }) {
     <div className="grid min-w-0 grid-cols-1 gap-3 pt-3 [overflow-wrap:anywhere]">
       {at ? <Table at={at} rows={rows} />
         : <EmptyState className="py-1" data-testid="health-not-yet">Project health is not worked out yet.</EmptyState>}
-      <div className="grid min-w-0 gap-1" data-testid="health-rule">
-        {RULE.map((line) => <p key={line} className={NOTE}>{line}</p>)}
-      </div>
+      <Rule />
     </div>
   );
 }
