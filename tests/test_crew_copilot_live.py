@@ -837,7 +837,10 @@ d = cs.hand(paths, REV, "\n".join([bash(f"touch {began_k}; sleep 2"), step_of("t
                                     bash(f"touch {after_k}")]))
 until(began_k.exists, 60)
 tares.world["mcp"] = False
-ends = lambda: [e for e in tool_ends(paths) if "MCP server 'tares'" in ((e.get("error") or {}).get("message") or "")]  # noqa: E731
+# the real CLI says it in two ways: "MCP server 'tares': MCP request failed ..." for a call it made, and "MCP tool
+# catalog changed before tool ... could be invoked: Failed to verify cached MCP tools ..." when its look at the
+# server's tools before the call found it down (it then drops the server for the session: `mend` loads it again)
+ends = lambda: [e for e in tool_ends(paths) if "MCP request failed" in ((e.get("error") or {}).get("message") or "")]  # noqa: E731
 n_fail = len(ends())
 ck("the endpoint goes down inside a turn: the real CLI fails that call, and the turn goes on to its end",
    done(paths, d) and after_k.exists() and len(ends()) == n_fail + 1 and ends()[-1].get("success") is False, tool_ends(paths)[-3:])
