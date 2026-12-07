@@ -279,6 +279,13 @@ def _restart_copilot(client: TaresClient, paths: CrewPaths, station: str, rest: 
     fresh = bool(rest) and rest[0] == "--fresh"
     prompt = (rest[1:] if fresh else rest)[:1]
     prompt = prompt[0] if prompt else ""
+    from . import copilot_pace
+    if only_between_turns:
+        why = copilot_pace.held(paths, station)   # the account's limit ended its last turn (TR-1885)
+        if why:
+            raise LimitHeldError(f"{station} is held until the account has room ({why}); not handing it a prompt")
+    else:
+        copilot_pace.release(paths, station, "restarted by hand")   # a person's own restart is their decision
     alive = copilot_station.is_alive(paths, station)
     resting = alive and copilot_station.at_rest(paths, station)
     if only_between_turns and alive and not resting:

@@ -303,7 +303,7 @@ before = pids(paths)
 said = watch_round(paths)
 ck("the watch leaves it alone: the same server, the same controller, the same session",
    pids(paths) == before and "reviving" not in said and cs.session_id(paths, REV) == rec["session"], said)
-ck("for a Copilot crew the round runs the steps that know it, and no other", watch.COPILOT_STEPS == ("revive", "copilot", "docker", "strays")
+ck("for a Copilot crew the round runs the steps that know it, and no other", watch.COPILOT_STEPS == ("revive", "copilot", "pace", "docker", "strays")
    and watch._on_copilot(paths))
 
 # ---------------------------------------------------------------------------------------------

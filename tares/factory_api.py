@@ -23,7 +23,7 @@ from fastapi.encoders import jsonable_encoder
 
 from . import answers as answers_mod
 from . import claude_usage
-from . import codex_usage
+from . import codex_usage, copilot_usage
 from . import crew_conversation
 from . import crew_onboarding
 from . import docs as docs_mod
@@ -1478,6 +1478,8 @@ def register(app, h: Deps) -> SimpleNamespace:
             mine, who = crew_settings(store, {"id": person}), person
         if crew_runtime(runtime) == "codex":
             return codex_usage.pace(store, mine, now_utc(), factory_mod.pace_now)
+        if crew_runtime(runtime) == "github_copilot":   # from the Copilot account's quota alone (TR-1885)
+            return copilot_usage.pace(store, mine, now_utc(), factory_mod.pace_now)
         return factory_mod.pace_now(mine, claude_usage.plan_for(store, who), now_utc())
 
     def caller_person_id(request: Request) -> str:
@@ -1675,10 +1677,31 @@ def register(app, h: Deps) -> SimpleNamespace:
         and the answer also has `source` ("codex"), `reading` (ok, none, stale or unsupported; `known`
         is true only for ok), `read_at`, `limits` (every window Codex reported, each {kind, label,
         percent, resets_at, reset, paces}; one with `paces` false is shown and never slows the crew),
-        `account` ({type, plan}) and `reached`. Claude's plan is never used for it."""
-        if runtime not in ("", "claude_code", "codex"):
-            h.err(ValueError("runtime is claude_code or codex"))
+        `account` ({type, plan}) and `reached`. Claude's plan is never used for it.
+
+        For `github_copilot` the pace comes from the Copilot account's quota (TR-1885): `source` is
+        "github_copilot", `reading` and `read_at` are as for codex, `limits` holds the quotas that can
+        stop the account, and `quotas` every quota Copilot reported (each {name, kind, label, percent,
+        used, entitlement, resets_at, unlimited, usable_when_used_up, paces}; `percent` is null when
+        Copilot gave no measure, never 0). Only the premium requests quota paces the crew."""
+        if runtime not in ("", "claude_code", "codex", "github_copilot"):
+            h.err(ValueError("runtime is claude_code, codex or github_copilot"))
         return pace(request, runtime)
+
+    @app.put("/api/crew/copilot-limits")
+    def put_copilot_limits(request: Request, body: dict = Body(...)):
+        """The Copilot account's quota as a crew on GitHub Copilot CLI just read it (TR-1885): {quota,
+        taken_at}. `quota` is the `quotaSnapshots` Copilot answered to `account.getQuota`, one snapshot
+        per quota type. Each snapshot's counts, its reset date and whether the account stops when it is
+        used up are kept, with the cell's own time; nothing that names the account is. It replaces the
+        last reading. GET /api/crew/pace?runtime=github_copilot is worked out from it; a reading older
+        than 30 minutes is not used. The factory watch sends this once a round."""
+        if not isinstance(body.get("quota"), dict):
+            h.err(ValueError("quota must be the quotaSnapshots of account.getQuota, an object"))
+        if len(json.dumps(body)) > 200_000:
+            h.err(ValueError("the reading is too large"))
+        kept = copilot_usage.save(store, body, caller_person_id(request), now_utc())
+        return {"quotas": len(kept["quotas"])}
 
     @app.put("/api/crew/codex-limits")
     def put_codex_limits(request: Request, body: dict = Body(...)):

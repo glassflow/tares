@@ -93,6 +93,14 @@ class RuntimeGithubCopilot(Runtime):
     the spec uses, with what it stands for)."""
     name = NAME
     title = "GitHub Copilot CLI"
+
+    def push_lines(self, payload, *, store=None, person_id: str | None = None) -> list:
+        """A push to /ingest/github_copilot (TR-1885): what a crew's recorder read of its Copilot stations,
+        made into session lines and stored with the Claude Code ones, where every session reader looks."""
+        from ...session_copilot import session_lines
+        from ...session_map import ClaudeCodeLines
+        lines = session_lines(payload)
+        return self._stamp(ClaudeCodeLines(store, person_id=person_id).map_payload(lines), person_id)
     ee = False
     settings_schema: list = []
 

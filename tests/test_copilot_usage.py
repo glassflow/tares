@@ -1,0 +1,170 @@
+"""The cell's routes for a crew on GitHub Copilot CLI (TR-1885): its account's quota and its stations' record.
+
+The mapping itself (readings, thresholds, facts to lines) is tests/test_copilot_record.py; here the daemon's own
+routes are asked, with its own store.
+
+  a. PUT /api/crew/copilot-limits keeps a reading, and GET /api/crew/pace?runtime=github_copilot is worked out
+     from it and from nothing else; who may send one
+  b. POST /ingest/github_copilot stores what a crew's recorder posts; a repeat adds nothing; who may post
+
+Run: python tests/test_copilot_usage.py
+"""
+import asyncio
+import json
+import os
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+SCRATCH = Path(tempfile.mkdtemp(prefix="tares-copilot-usage-"))
+for _k in [k for k in os.environ if k.startswith(("TARES", "FACTORY", "FAKE_CLAUDE", "CLAUDE_PLUGIN_OPTION_"))]:
+    del os.environ[_k]
+os.environ.pop("TARESD_URL", None)
+os.environ.update(
+    HOME=str(SCRATCH / "home"), USERPROFILE=str(SCRATCH / "home"),
+    PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring", TARES_HOME=str(SCRATCH / "tares-home"),
+    TARES_CATALOG=str(SCRATCH / "none.yaml"),
+    TARES_OTLP_GRPC_PORT="off", TARES_AUTH_TOKEN="root-token-copilot-usage",
+)
+(SCRATCH / "home").mkdir()
+ROOT_TOKEN = os.environ["TARES_AUTH_TOKEN"]
+
+sys.path.insert(0, str(ROOT))
+
+import httpx  # noqa: E402
+
+from tares import copilot_usage as cu  # noqa: E402
+from tares import factory  # noqa: E402
+
+P = F = 0
+
+
+def ck(label, cond, detail=""):
+    global P, F
+    P += 1 if cond else 0
+    F += 0 if cond else 1
+    print(("  ok   " if cond else "  FAIL ") + label + ("" if cond else f"  {detail}"))
+
+
+def has(got, want):
+    return all(got.get(k) == v for k, v in want.items())
+
+
+def quota(left, resets, **more):
+    return {"premium_interactions": {"entitlementRequests": 300, "usedRequests": round(3 * (100 - left)),
+                                     "remainingPercentage": left, "overage": 0, "isUnlimitedEntitlement": False,
+                                     "usageAllowedWithExhaustedQuota": False, "overageAllowedWithExhaustedQuota": False,
+                                     "resetDate": resets.isoformat().replace("+00:00", "Z"), **more},
+            "chat": {"entitlementRequests": -1, "usedRequests": 0, "remainingPercentage": 100.0, "isUnlimitedEntitlement": True}}
+
+
+async def main():
+    from tares.daemon import make_app
+    app = make_app()
+    store = app.state.store
+    hdr = {"Authorization": f"Bearer {ROOT_TOKEN}"}
+    PACE = {"runtime": "github_copilot"}
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", headers=hdr) as root:
+            print("a. the quota and the pace")
+            await root.put("/api/crew/settings", json={"pace": True})
+            now = datetime.now(timezone.utc)
+            resets = now + timedelta(days=12)
+            r = await root.get("/api/crew/pace", params=PACE)
+            ck("before any reading a Copilot crew's pace is unknown, and says so",
+               r.status_code == 200 and has(r.json(), {"on": True, "known": False, "level": 0, "reading": "none",
+                                                       "source": "github_copilot", "read_at": None, "quotas": []})
+               and "no reading of the Copilot account's quota has arrived" in r.json()["note"], r.text[:300])
+            body = {"quota": {**quota(5.0, resets), "login": "pat", "premium_interactions": {
+                **quota(5.0, resets)["premium_interactions"], "login": "pat", "email": "pat@example.com"}},
+                    "taken_at": now.isoformat()}
+            r = await root.put("/api/crew/copilot-limits", json=body)
+            ck("a reading is taken, and the answer says how many quotas were kept", r.status_code == 200 and r.json() == {"quotas": 2}, r.text[:300])
+            raw = store.get_setting(cu.PLAN_SETTING) or ""
+            ck("what the cell keeps names nobody", "pat" not in raw and "example.com" not in raw and "premium_interactions" in raw, raw[:300])
+            got = (await root.get("/api/crew/pace", params=PACE)).json()
+            ck("the pace is worked out from it: slow at 95% of the premium requests, until the reset date",
+               has(got, {"known": True, "level": 1, "state": "slow", "at_limit": False, "reading": "ok", "source": "github_copilot"})
+               and [(x["kind"], x["percent"]) for x in got["limits"]] == [("copilot_premium", 95.0)]
+               and got["until"] and "Copilot account's premium requests quota" in got["note"], got)
+            ck("both quotas are shown, the unlimited one as never pacing",
+               [(q["name"], q["paces"]) for q in got["quotas"]] == [("chat", False), ("premium_interactions", True)], got["quotas"])
+            crew = (await root.get("/api/crew/pace")).json()
+            ck("a Claude Code crew on the same cell is not paced from it", has(crew, {"known": False, "level": 0}) and "source" not in crew, crew)
+            codex = (await root.get("/api/crew/pace", params={"runtime": "codex"})).json()
+            ck("nor is a Codex crew", has(codex, {"known": False, "level": 0, "source": "codex", "reading": "none"}), codex)
+            store.set_plan_usage(None, now, {"limits": [
+                {"kind": "session", "label": "Current session (5 hours)", "percent": 99,
+                 "resets_at": (now + timedelta(hours=1)).isoformat()}]})
+            await root.put("/api/crew/copilot-limits", json={"quota": quota(70.0, resets), "taken_at": now.isoformat()})
+            got = (await root.get("/api/crew/pace", params=PACE)).json()
+            ck("a Claude plan at 99% leaves the Copilot crew alone: its own reading says there is room",
+               has(got, {"known": True, "level": 0, "state": "ok", "at_limit": False}), got)
+            await root.put("/api/crew/copilot-limits", json={"quota": quota(0.0, resets), "taken_at": now.isoformat()})
+            got = (await root.get("/api/crew/pace", params=PACE)).json()
+            ck("a used-up quota is the account at its limit", has(got, {"known": True, "at_limit": True, "state": "limit"}), got)
+            await root.put("/api/crew/copilot-limits", json={"quota": quota(0.0, resets, overageAllowedWithExhaustedQuota=True)})
+            got = (await root.get("/api/crew/pace", params=PACE)).json()
+            ck("one the account may run over is nothing to pace by: unknown, said as unsupported",
+               has(got, {"known": False, "level": 0, "at_limit": False, "reading": "unsupported"})
+               and got["quotas"] and "nothing to pace by" in got["note"], got)
+            r = await root.put("/api/factory/integrations/runtime", json={"name": "github_copilot", "settings": {}})
+            await root.put("/api/crew/copilot-limits", json={"quota": quota(5.0, resets)})
+            got = (await root.get("/api/crew/pace")).json()
+            on_crew = (await root.get("/api/crew")).json()["pace"]
+            ck("with the cell's runtime set to Copilot, the pace asked without a runtime is the Copilot one, on /api/crew too",
+               r.status_code == 200 and has(got, {"source": "github_copilot", "level": 1})
+               and has(on_crew, {"source": "github_copilot", "level": 1}), (r.status_code, got, on_crew))
+            await root.put("/api/factory/integrations/runtime", json={"name": "claude_code", "settings": {}})
+            for junk in ({}, {"quota": [1]}, {"quota": "full"}):
+                r = await root.put("/api/crew/copilot-limits", json=junk)
+                ck(f"a reading without a quota is refused: {junk}", r.status_code == 400, r.text[:200])
+            rk = (await root.post("/api/keys", json={"name": "reader", "scopes": ["read"]})).json()["secret"]
+            ik = (await root.post("/api/keys", json={"name": "crew", "scopes": ["ingest", "read"]})).json()["secret"]
+
+            print("b. the record")
+            sid = "20e77f38-1e64-46ff-84fc-4605ec3c1d3c"
+            base = {"type": "copilot", "v": 1, "sessionId": sid, "timestamp": now.isoformat(), "factory_station": "crew-builder",
+                    "factory_crew": "crew", "cwd": "/w", "model": "gpt-5.6"}
+            posted = [{**base, "kind": "session", "station": "crew-builder", "role": "builder"},
+                      {**base, "kind": "start", "call": "c1", "tool": "Bash", "command": "pytest -q"},
+                      {**base, "kind": "end", "call": "c1", "tool": "Bash", "command": "pytest -q", "outcome": "ended",
+                       "exit_code": 0, "failed": False, "output": "14 passed", "command_cwd": "/w/app"},
+                      {**base, "kind": "start", "call": "c2", "tool": "Bash", "command": "sleep 40"},
+                      {**base, "kind": "unknown", "call": "c2", "why": "its turn was cut off with no record of how the call ended"},
+                      {**base, "kind": "usage", "id": "u1", "usage": {"input_tokens": 100, "cache_read_tokens": 40, "output_tokens": 7}}]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as cx:
+            r = await cx.put("/api/crew/copilot-limits", json=body, headers={"Authorization": f"Bearer {rk}"})
+            ck("a read key may not send a reading", r.status_code == 403, (r.status_code, r.text[:200]))
+            r = await cx.put("/api/crew/copilot-limits", json=body, headers={"Authorization": f"Bearer {ik}"})
+            ck("an ingest key may", r.status_code == 200, (r.status_code, r.text[:200]))
+            r = await cx.put("/api/crew/copilot-limits", json=body)
+            ck("no key at all is refused", r.status_code in (401, 403), r.status_code)
+            KH = {"Authorization": f"Bearer {ik}", "content-type": "application/json"}
+            r = await cx.post("/ingest/github_copilot", headers=KH, content=json.dumps(posted))
+            ck("POST /ingest/github_copilot answers 202 with what it stored", r.status_code == 202 and r.json().get("ingested", 0) >= 5, r.text[:200])
+            from tares.session_map import SOURCE  # noqa: E402
+            rows = {c["command"]: c for c in store.recorded_commands(SOURCE, [sid])}
+            ck("the commands are rows of the session's, with how each ended",
+               rows.get("pytest -q", {}).get("outcome") == "ended" and rows["pytest -q"]["exit_code"] == 0
+               and rows.get("sleep 40", {}).get("outcome") == "unknown" and rows["sleep 40"]["exit_code"] is None, rows)
+            r = await cx.post("/ingest/github_copilot", headers=KH, content=json.dumps(posted))
+            ck("the same post again is taken and adds no row",
+               r.status_code == 202 and len(store.recorded_commands(SOURCE, [sid])) == 2, (r.text[:200], store.recorded_commands(SOURCE, [sid])))
+            again = store.recorded_commands(SOURCE, [sid])
+            ck("a command that ended matches a claim that it passed; one of unknown outcome does not",
+               factory.match_check({"command": "pytest -q", "result": "14 passed"}, again)[0] == "matched"
+               and factory.match_check({"command": "sleep 40", "result": "passed"}, again)[0] == "differs")
+            r = await cx.post("/ingest/github_copilot", headers={"Authorization": f"Bearer {rk}", "content-type": "application/json"},
+                              content=json.dumps(posted))
+            ck("a read key may not post a record", r.status_code == 403, r.status_code)
+            r = await cx.post("/ingest/github_copilot", content=json.dumps(posted))
+            ck("no key at all is refused", r.status_code in (401, 403), r.status_code)
+    print(f"\n{P} passed, {F} failed")
+    sys.exit(1 if F else 0)
+
+
+asyncio.run(main())

@@ -196,6 +196,11 @@ def pace_status_line(client: TaresClient) -> str:
                    "unsupported": "this Codex account reports no limits"}.get(
                        p.get("reading"), "no reading of the Codex account's limits yet")
             return f"pace: on, {why}"
+        if p.get("source") == "github_copilot":   # a crew on GitHub Copilot CLI, the same (TR-1885)
+            why = {"stale": "the last reading of the Copilot account's quota is too old to use",
+                   "unsupported": "this Copilot account reports no quota that stops it"}.get(
+                       p.get("reading"), "no reading of the Copilot account's quota yet")
+            return f"pace: on, {why}"
         return "pace: on, no reading of the plan limits yet"
 
     def pc(v):
@@ -211,6 +216,9 @@ def pace_status_line(client: TaresClient) -> str:
         how = f"hold, builders finish their step and wait, until {until}"
     else:
         how = f"at the limit, stopped stations wait for the reset, until {until}"
+    if p.get("source") == "github_copilot":   # one quota paces a crew on Copilot: its premium requests (TR-1885)
+        used = next((x.get("percent") for x in p.get("limits") or [] if isinstance(x, dict) and x.get("paces")), None)
+        return f"pace: {how} (premium requests {pc(used)})"
     return f"pace: {how} (5-hour {pc(p.get('session_pct'))}, week {pc(p.get('weekly_pct'))})"
 
 

@@ -28,16 +28,28 @@ measured on Copilot CLI 1.0.119 and the crew relies on:
   * a request that waits when the last controller leaves stays with the session: nothing runs, the history has
     no end for the call, and a controller that joins later is not asked. It is listed (`pending`) and answered
     by id (`settle`), which runs or refuses the call and carries on with the rest of the turn it was part of;
-  * `ask_user` asks the controllers that registered a question handler and gives the tool the words they answer.
+  * `ask_user` asks the controllers that registered a question handler and gives the tool the words they answer;
+  * what TR-1885 reads (run on 1.0.119). Every event has an id of its own and a time, the same in the history as
+    when it was told. A command that ran ends with `success` true whatever it returned, its exit code in
+    `shellExecution.exitCode`, what it printed in `result.content` and the folder in `result.contents`. Every
+    model reply is told once as `assistant.usage` (tokens, and the account's quota snapshots when it has any)
+    and kept in no history. A model that refuses the prompt ends the turn with `session.error` (kept) and the
+    session goes idle: 402 at once (`errorType` "query"), 429 as "rate_limit". `account.getQuota` answers
+    with the quota snapshots, or fails when nobody is signed in.
 
 The "model" does what the prompt says: every line `STEP {"tool": "bash", "args": {"command": "..."}}` is one tool
 call, in order (the form of the TR-1880 probe's stand-in model). A prompt with no such line is a turn with no call.
-`bash` runs its command; `create` writes `file_text` to `path`; any other tool does nothing and succeeds.
+`bash` runs its command; `create` writes `file_text` to `path`; any other tool does nothing and succeeds. A prompt
+with a line `FAIL {"status": 402, "body": {"error": {...}}}` is one the model refuses (tests/factory/copilot_standin.py
+takes the same line).
 
 For the tests: SIGUSR1 closes every connection and leaves the server running (a controller's connection that
 is lost while both processes live).
 
-Environment: FAKE_COPILOT_VERSION is the version `--version` prints (1.0.119 when unset). Standard library only.
+Environment: FAKE_COPILOT_VERSION is the version `--version` prints (1.0.119 when unset). FAKE_COPILOT_QUOTA names
+a file with what `account.getQuota` answers ({"quotaSnapshots": {...}}), read at every call, so a test changes the
+account's quota under a running server; unset, or no such file, nobody is signed in. FAKE_COPILOT_USAGE is JSON
+with the tokens every model reply reports (inputTokens, outputTokens, cacheReadTokens, ...). Standard library only.
 """
 from __future__ import annotations
 
@@ -60,6 +72,16 @@ CONNS: set = set()
 
 # What the stand-in takes for a part of a command that only reads, as Copilot marks `ls`, `cat` or `git status`.
 READS = ("ls", "cat", "head", "pwd", "true", "git status", "git log", "git diff")
+
+
+def quota() -> dict:
+    """What `account.getQuota` answers now: the file FAKE_COPILOT_QUOTA names, {} when nobody is signed in."""
+    try:
+        with open(os.environ.get("FAKE_COPILOT_QUOTA") or "", encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) and isinstance(doc.get("quotaSnapshots"), dict) else {}
 
 
 def home() -> str:
@@ -85,14 +107,32 @@ class Session:
         except OSError:
             return []
 
-    def emit(self, kind: str, data: dict | None = None) -> None:
-        event = {"type": kind, "data": data or {}, "at": round(time.time(), 3)}
+    def emit(self, kind: str, data: dict | None = None, keep: bool = True) -> None:
+        """Tell an event to the attached controllers and, unless `keep` is False (an event Copilot tells once
+        and keeps in no history), write it to the session's history."""
+        now = time.time()
+        event = {"type": kind, "data": data or {}, "at": round(now, 3), "id": str(uuid.uuid4()),
+                 "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now)) + f".{int(now % 1 * 1000):03d}Z"}
         with LOCK:
-            os.makedirs(self.dir, exist_ok=True)
-            with open(os.path.join(self.dir, "events.jsonl"), "a", encoding="utf-8") as f:
-                f.write(json.dumps(event) + "\n")
+            if keep:
+                os.makedirs(self.dir, exist_ok=True)
+                with open(os.path.join(self.dir, "events.jsonl"), "a", encoding="utf-8") as f:
+                    f.write(json.dumps(event) + "\n")
             for c in list(self.controllers):
                 c.push({"event": event})
+
+    def _reply(self) -> None:
+        """One model reply: its usage, told once and kept in no history."""
+        try:
+            usage = json.loads(os.environ.get("FAKE_COPILOT_USAGE") or "{}")
+        except ValueError:
+            usage = {}
+        usage = usage if isinstance(usage, dict) and usage else {"inputTokens": 10, "outputTokens": 2, "cacheReadTokens": 4,
+                                                                  "cacheWriteTokens": 0}
+        call = "chatcmpl-" + uuid.uuid4().hex[:12]
+        self.emit("assistant.usage", {"model": str(self.opts.get("model") or "fake"), "apiCallId": call,
+                                      "accounting": {"usageId": call}, "cost": 1.0, **usage,
+                                      "quotaSnapshots": quota().get("quotaSnapshots") or {}}, keep=False)
 
     # -- the guard's two locks ---------------------------------------------------------------------------
     def _file_hooks(self, tool: str, args: dict, call: str, cwd: str) -> str:
@@ -263,7 +303,7 @@ class Session:
 
     # -- a turn ------------------------------------------------------------------------------------------
     def run_turn(self, prompt: str, turn_id: str) -> None:
-        self.emit("user.message", {"content": prompt, "clientTurnId": turn_id})
+        self.emit("user.message", {"content": prompt, "clientTurnId": turn_id, "messageId": str(uuid.uuid4())})
         steps = []
         for line in prompt.splitlines():
             if line.startswith("STEP "):
@@ -271,6 +311,21 @@ class Session:
                     steps.append(json.loads(line[5:]))
                 except ValueError:
                     pass
+            elif line.startswith("FAIL "):   # the model refuses the prompt: the turn ends with an error
+                try:
+                    fail = json.loads(line[5:])
+                except ValueError:
+                    continue
+                status = fail.get("status")
+                error = (fail.get("body") or {}).get("error") or {}
+                self.emit("session.error", {
+                    "errorType": "rate_limit" if status == 429 else "query", "statusCode": status,
+                    "message": f"{status} {error.get('message') or ''}".strip(),
+                    "providerErrorCode": error.get("code"), "providerErrorType": error.get("type"), "turnId": "0"})
+                with LOCK:
+                    self.turn, self.cut = None, ""
+                self.emit("session.idle", {})
+                return
         self._steps(steps)
         self._finish(len(steps))
 
@@ -284,6 +339,8 @@ class Session:
             if self.cut:
                 break
             tool, args = str(step.get("tool") or ""), step.get("args") if isinstance(step.get("args"), dict) else {}
+            if decided is None:
+                self._reply()   # the model's reply that asks for this call
             if decided is not None:
                 call, (said, why), decided = decided_call, decided, None
                 if said == "approve":   # as Copilot does: the call's start is said again once it is let through
@@ -335,16 +392,21 @@ class Session:
             env["COPILOT_AGENT_SESSION_ID"] = self.id
             with LOCK:
                 self.child = subprocess.Popen(["bash", "-c", str(args.get("command") or "true")], cwd=cwd, env=env,
-                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                              stderr=subprocess.DEVNULL, start_new_session=True)
+                                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                              stderr=subprocess.STDOUT, start_new_session=True)
+            printed = self.child.stdout.read().decode("utf-8", errors="replace")   # until it ends, or is killed
             code = self.child.wait()
             with LOCK:
                 self.child = None
             if self.cut:
                 self.emit("tool.execution_complete", {"toolCallId": call, "success": False, "error": interrupted})
                 break
-            self.emit("tool.execution_complete", {"toolCallId": call, "success": code == 0,
-                                                  "shellExecution": {"exitCode": code}})
+            # as Copilot does: a command that ran is a success whatever it returned; its exit code says the rest
+            text = f"{printed}{'' if printed.endswith(chr(10)) or not printed else chr(10)}<shellId: 0 completed with exit code {code}>"
+            self.emit("tool.execution_complete", {
+                "toolCallId": call, "success": True, "shellExecution": {"exitCode": code},
+                "result": {"content": text, "contents": [{"type": "shell_exit", "shellId": "0", "exitCode": code,
+                                                          "cwd": cwd, "outputPreview": printed[:2000]}]}})
 
     def _finish(self, steps: int) -> None:
         cut = self.cut
@@ -356,7 +418,8 @@ class Session:
         if cut == "abort":
             self.emit("abort", {"reason": "user initiated"})
         else:
-            self.emit("assistant.message", {"content": f"did {steps} step(s)"})
+            self._reply()
+            self.emit("assistant.message", {"content": f"did {steps} step(s)", "messageId": str(uuid.uuid4())})
         self.emit("session.idle", {"aborted": cut == "abort"})
 
     def end_turn(self, why: str) -> None:
@@ -458,6 +521,12 @@ class Conn(socketserver.StreamRequestHandler):
             raise PermissionError("say hello with the connection token first")
         if op == "ping":
             return {}
+        if op == "quota":
+            found = quota()
+            if not found:
+                raise PermissionError("Request account.getQuota failed with message: Not authenticated. "
+                                      "Please authenticate first.")
+            return found
         if op == "sessions":
             try:
                 return sorted(os.listdir(home()))

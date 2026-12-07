@@ -1030,11 +1030,11 @@ class FactoryStore:
     def newest_session_line_at(self, source: str = "claude_code"):
         """When the newest line of a Claude Code session on `source` was written, from the sessions
         table; None when the cell holds none. A Codex station's lines share the source and are left
-        out (its station row says runtime codex)."""
+        out (its station row says runtime codex), and so are those of a station on GitHub Copilot CLI."""
         sx, ss = sessions_table, session_stations
         q = (select(func.max(sx.c.last_line_at))
              .select_from(sx.outerjoin(ss, ss.c.session == sx.c.session))
-             .where(sx.c.source == source, or_(ss.c.runtime.is_(None), ss.c.runtime != "codex")))
+             .where(sx.c.source == source, or_(ss.c.runtime.is_(None), ss.c.runtime.notin_(("codex", "github_copilot")))))
         with self.sessions_db.read() as conn:
             return conn.execute(q).scalar()
 

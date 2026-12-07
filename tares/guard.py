@@ -84,7 +84,7 @@ def install(app: FastAPI, deps: Deps) -> None:
     def _webhook_key(key: str) -> bool:
         """True when `key` is a GitHub App's webhook key. A store that cannot answer says no: the
         delivery then needs a Tares credential, and other ingest is not held up."""
-        if key in ("claude_code", "codex"):
+        if key in ("claude_code", "codex", "github_copilot"):
             return False   # the runtime intakes, the busiest ingest paths: never a webhook key
         try:
             return store.integration_key(key) is not None
@@ -144,9 +144,10 @@ def install(app: FastAPI, deps: Deps) -> None:
         if method == "POST" and path == "/api/crew/machine":
             return "ingest"  # the command line's report after `tares login` (TR-1312): a name and a
                              # version, from a key that can write the crew's settings
-        if method == "PUT" and path == "/api/crew/codex-limits":
-            return "ingest"  # a crew's own reading of its Codex account's limits (TR-1597), as its
-                             # Claude plan reading comes in over /ingest/claude_code. A read key is refused
+        if method == "PUT" and path in ("/api/crew/codex-limits", "/api/crew/copilot-limits"):
+            return "ingest"  # a crew's own reading of its Codex account's limits (TR-1597) or of its
+                             # Copilot account's quota (TR-1885), as its Claude plan reading comes in
+                             # over /ingest/claude_code. A read key is refused
         if (method == "PUT" and path in ("/api/crew/settings", "/api/factory/setup/commit-as")) or (
                 method == "POST" and _PERSONAL_LINES.match(path)):
             return "ingest"  # a person's own crew settings, Commit as (TR-1426) and personal docs
