@@ -492,8 +492,16 @@ class Controller:
             waiting = cs.pending(paths, station)   # the line as it stands now: the ask took a moment
             if not waiting or not holds(paths, station, self.epoch):
                 continue
+            # said before the claim: between the claim (the file leaves the inbox) and the send the station
+            # would else look at rest, with nothing waiting and no turn running, and whoever asks whether it
+            # is between turns (the watch's pace, a hand-over, a test) would be told yes
+            self.turn = "running"
+            self.idle.clear()
+            self.write()
             doc = cs.take(paths, station, waiting[0])
             if doc is None:
+                self.turn = "idle"
+                self.write()
                 continue
             delivery = doc["id"]
             cs.journal_note(paths, station, delivery, "taken", epoch=self.epoch)   # right after the claim

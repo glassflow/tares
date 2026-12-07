@@ -275,6 +275,28 @@ tail = [k for k in kinds(paths) if k in ("user.message", "session.idle")]
 ck("the second turn was sent only after the first had ended", tail[-4:] == ["user.message", "session.idle", "user.message", "session.idle"], tail)
 ck("then it is at rest", until(lambda: cs.turn_state(paths, REV) == "done", 5) and proc.at_rest(REV, paths=paths)
    and proc.between_turns(REV, paths=paths) and proc.station_updated(REV, paths) is not None)
+# between the claim of a delivery (its file leaves the inbox) and the send, the controller has said it runs:
+# whoever asks in that moment whether the station is between turns is not told yes
+looked_at_rest = []
+
+
+def no_turn_no_work():
+    """What `turn_state` reads to say a station that is up is between turns (asked here without its look at
+    the server's port, which this loop would ask thousands of times)."""
+    return cs.controller(paths, REV).get("turn") != "running" and not cs.pending(paths, REV)
+
+
+for i in range(10):
+    d = cs.hand(paths, REV, bash("true"))
+    end_at = time.monotonic() + 20
+    while states(paths).get(d) != "done" and time.monotonic() < end_at:
+        # at rest is read first: a delivery that is done is so in the journal before the controller says idle
+        if no_turn_no_work() and states(paths).get(d) != "done":
+            looked_at_rest.append((i, states(paths).get(d)))
+            break
+    done(paths, d)
+    until(lambda: cs.turn_state(paths, REV) == "done", 5)
+ck("from its hand-over to its end, a delivery never leaves the station looking at rest", not looked_at_rest, looked_at_rest)
 
 # ---------------------------------------------------------------------------------------------
 print("c. the guard, two locks")
