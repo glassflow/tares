@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -83,6 +84,7 @@ DEFAULT_WORLD = {
     "mcp": True,             # does POST /mcp answer `initialize` like an MCP server (the spawn command wants one)
     "mcp_tool": "[]",        # the text a tool call at /mcp answers with, for a key the cell takes
     "mcp_key": None,         # the key the cell takes from a tool call at /mcp, when it is another than `token`
+    "mcp_wait": 0.0,         # seconds POST /mcp takes before it answers (an endpoint that hangs)
     "desk": [],              # the desk's items, as POST /api/desk files them (FakeTares.reply answers one as a person)
     "answers": [],           # the cell's record of answers people gave (GET /api/answers)
     "ingested": [],          # every fact a station's recorder posted to /ingest/codex or /ingest/github_copilot, in order
@@ -173,6 +175,8 @@ class FakeTares:
                 # cell refuses comes back as the tool's text, "error 401: ...", with no error flag
                 auth = self.headers.get("Authorization")
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.path == "/mcp" and outer.world.get("mcp_wait"):
+                    time.sleep(float(outer.world["mcp_wait"]))
                 try:
                     asked = json.loads(raw.decode() or "{}")
                 except ValueError:

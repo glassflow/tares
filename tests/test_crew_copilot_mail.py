@@ -427,6 +427,25 @@ ck("and the next call after it is back goes through, with nothing loaded again",
    done(paths, d, REV) and tool_ends(paths, REV)[-1].get("success") is True and len(events(paths, "mcp-reloaded")) == 1,
    (tool_ends(paths, REV)[-1], events(paths, "mcp-reloaded")))
 
+# an endpoint that takes the request and does not answer: the ask waits for it, and a stop does not
+rest(paths)
+tares.world["mcp_wait"] = 8.0
+d = cs.hand(paths, REV, bash("true"))
+n = len(checks(tares, REV))
+until(lambda: len(tares.log) and any(e.get("path") == "/mcp" for e in tares.log[-3:]), 5)
+time.sleep(0.5)   # the ask is on its way, unanswered
+ctl_hang = cs.controller(paths, REV)["pid"]
+t0 = time.monotonic()
+cs.stop_controller(paths, REV)
+took = time.monotonic() - t0
+tares.world["mcp_wait"] = 0.0
+ck("a controller asked to stop while Tares does not answer ends at once, not when the ask gives up",
+   not alive(ctl_hang) and took < 5 and states(paths, REV).get(d) == "queued", took)
+cs.start_controller(paths, REV, dict(os.environ))
+pids(paths)
+ck("and the work it had not taken is done by the next one, once", done(paths, d, REV)
+   and [x for x, _ in prompts(paths, REV)].count(d) == 1, states(paths, REV).get(d))
+
 # ---------------------------------------------------------------------------------------------
 print("e. no key")
 rest(paths)

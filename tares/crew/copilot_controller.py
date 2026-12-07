@@ -58,6 +58,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 import uuid
 
@@ -530,12 +531,13 @@ class Controller:
         whether it holds its own connection to Tares (`mend`). True when Tares answers and takes the station's
         key and identity, and Copilot holds the server. False after saying why and waiting RETRY seconds (less
         when the controller is asked to stop or loses its session): the caller looks again."""
-        try:
-            why = await asyncio.to_thread(copilot_mcp.ask, self.tares)
-        except Exception as e:  # noqa: BLE001 - an ask that cannot be made is no yes
-            why = f"Tares could not be asked ({type(e).__name__})"
+        why = await self._ask()
+        if why is None:   # asked to stop, or the session is lost, while Tares did not answer: the caller looks
+            return False
         if not why:   # Tares takes the station: does Copilot still hold its own connection to it?
-            why = await self.mend()
+            why = await self._unless_gone(self.mend())   # its looks at Copilot may each take MCP_WAIT seconds
+            if why is None:
+                return False
         if not why:
             if self.blind:
                 _say(f"{self.station} reaches Tares again; its work goes on")
@@ -554,6 +556,44 @@ class Controller:
         except asyncio.TimeoutError:
             pass
         return False
+
+    async def _ask(self):
+        """`copilot_mcp.ask` off the loop: its answer, or None when the controller is asked to stop or loses
+        its session first. An endpoint that takes a request and never answers holds the ask for its whole
+        timeout, longer than a stop's grace: the stop is not kept waiting for it, and neither is the loop's
+        end (the ask runs in a thread of its own that nothing waits for, not in the loop's pool)."""
+        loop, done = asyncio.get_running_loop(), asyncio.get_running_loop().create_future()
+
+        def tell(why: str) -> None:
+            if not done.done():
+                done.set_result(why)
+
+        def work() -> None:
+            try:
+                why = copilot_mcp.ask(self.tares)
+            except Exception as e:  # noqa: BLE001 - an ask that cannot be made is no yes
+                why = f"Tares could not be asked ({type(e).__name__})"
+            try:
+                loop.call_soon_threadsafe(tell, why)
+            except RuntimeError:   # the loop is closed: the controller has ended, and nobody asks any more
+                pass
+
+        threading.Thread(target=work, name="tares-ask", daemon=True).start()
+        return await self._unless_gone(done)
+
+    async def _unless_gone(self, what):
+        """What `what` (a coroutine or a future) gives; None when the controller is asked to stop or loses its
+        session first, and `what` is then given up."""
+        task = asyncio.ensure_future(what)
+        gone = asyncio.ensure_future(self._either(self.lost, self.stopping))
+        try:
+            await asyncio.wait({task, gone}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            gone.cancel()
+        if task.done() and not task.cancelled():
+            return task.result()
+        task.cancel()
+        return None
 
     async def _server(self) -> dict:
         """Copilot's word on the session's Tares server now: {status, error}, {} when the session has none."""
