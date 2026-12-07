@@ -701,7 +701,8 @@ def how(command):
 
 ck("the watch's rounds posted the station's record, all of this session", posted and "not recorded" not in said
    and {f["sessionId"] for f in posted} == {session} and {f["factory_station"] for f in posted} == {REV}, said[-300:])
-end = next((f for f in posted if f["kind"] == "end" and f.get("command") == FAILS), {})
+fails_calls = {f["call"] for f in posted if f["kind"] == "start" and f.get("command") == FAILS}
+end = next((f for f in posted if f["kind"] == "end" and f.get("call") in fails_calls), {})
 ck("a command has the exit code the real CLI gave, what it printed and the folder it ran in",
    (end.get("outcome"), end.get("exit_code"), end.get("failed")) == ("ended", 3, True) and "out-line" in end.get("output", "")
    and "err-line" in end.get("output", "") and end.get("command_cwd") == row(paths)["cwd"], end)
