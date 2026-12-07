@@ -18,7 +18,7 @@ import { useSample } from "../sample";
 import { usePagePolling } from "../usePagePolling";
 import { CopyCommand, StartChecklistHidden } from "../StartChecklist";
 import {
-  allowDesk, approveMerge, deskReply, finishProject, getAnsweredToday, getAnswerTo, getHome, keepAssumption, keepForLater,
+  acceptMilestone, allowDesk, approveMerge, deskReply, finishProject, getAnsweredToday, getAnswerTo, getHome, keepAssumption, keepForLater,
   type AllowedGrant,
 } from "./FactoryHome.api";
 import type {
@@ -83,7 +83,7 @@ type OnAction = (a: HomeAction, item?: HomeItem) => void;
 const BUSY_LABEL: Partial<Record<HomeVerb, string>> = {
   keep_assumptions: "Keeping...", keep_batch: "Keeping...", allow: "Allowing...", close: "Closing...", agree: "Agreeing...",
   answer: "Sending...", choose: "Sending...", decline: "Declining...", later: "Moving...",
-  approve_merge: "Approving...",
+  approve_merge: "Approving...", accept_milestone: "Accepting...",
 };
 
 function ActionButton({ action, item, onAction, state, top }: {
@@ -653,6 +653,13 @@ export function useHomeActions(live: boolean, changed: (done?: Done) => void) {
       // the merge queue's question, answered on the pull request it is about (TR-1450)
       const queue = typeof a.queue === "string" ? a.queue : "";
       if (queue) void run(item, "approve_merge", () => approveMerge(queue), "Approved. Tares merges it in a moment.", () => {});
+    } else if (a.do === "accept_milestone") {
+      // a milestone whose tickets all merged, accepted from its item (TR-1948)
+      const project = String(a.project ?? item.project?.id ?? "");
+      const milestone = typeof a.milestone === "string" ? a.milestone : "";
+      if (project && milestone) {
+        void run(item, "accept_milestone", () => acceptMilestone(project, milestone), "Accepted.", () => {});
+      }
     } else if (a.do === "answer") {
       // a spec question is the team's part: without it there is no box to open, so the row says what is missing
       if (live && typeof a.desk !== "string" && a.project && a.question && !team.current) {

@@ -213,8 +213,8 @@ def _my_work(client: TaresClient):
 
 def _work_items(doc) -> list:
     """The orchestrator's tickets and milestones that want it, as [{key, text}]: tickets that can start, tickets
-    that came back from review enough times to reach a new ladder step, and milestones whose tickets are all
-    delivered."""
+    that came back from review enough times to reach a new ladder step, milestones whose tickets are all
+    delivered, and led projects with every milestone accepted (`fin:`, TR-1949), ready to ask if they are done."""
     items = []
     for t in _list(_get(doc, "ready")):
         project, ticket = _text(_get(t, "project")), _text(_get(t, "ticket"))
@@ -227,6 +227,9 @@ def _work_items(doc) -> list:
         project = _text(_get(lp, "project"))
         for m in _list(_get(lp, "milestones_ready_to_check")):
             items.append({"key": f"ms:{project}/{_text(m)}", "text": f"milestone {_text(m)} of {project} is ready to check"})
+        if _get(lp, "ready_to_finish") is True:   # every milestone accepted (TR-1949)
+            items.append({"key": f"fin:{project}",
+                          "text": f"project {project} has every milestone accepted, ask if it is done"})
     return items
 
 
@@ -260,9 +263,11 @@ def _stall_items(doc, client: TaresClient, paths: CrewPaths) -> list:
 
 
 def _desk_items(doc, now: int) -> list:
-    """The open desk items to ask about again, as [{key, text}]: one per full hour an item has been open, so each
-    wakes the orchestrator at most once an hour and never the moment it is filed. An item whose `created_at`
-    is not a time is keyed on the clock hour instead."""
+    """The open desk items to tell the orchestrator about, as [{key, text}]. In its first hour an item someone
+    else filed (the merge queue, Tares, a station's block) is new to it: `dk:<label>@0`, once (TR-1947); one it
+    filed itself (`filed_by` orchestrator) is not. After that, one key per full hour it has been open, so each
+    wakes it at most once an hour to ask again. An item whose `created_at` is not a time is keyed on the clock
+    hour instead."""
     items = []
     for d in _list(_get(doc, "desk")):
         label = _text(_alt(_get(d, "label"), ""))
@@ -270,10 +275,12 @@ def _desk_items(doc, now: int) -> list:
             continue
         since = _secs(_get(d, "created_at"))
         hours = now // DESK_ASK_EVERY if since is None else (now - since) // DESK_ASK_EVERY
-        if hours < 1:
-            continue
         project = _get(d, "project_name")
         where = f" of {_text(project)}" if project else ""
+        if hours < 1:
+            if _get(d, "filed_by") != "orchestrator":
+                items.append({"key": f"dk:{label}@0", "text": f"desk item {label}{where} was filed, ask it"})
+            continue
         items.append({"key": f"dk:{label}@{hours}", "text": f"desk item {label}{where} is still open, ask again"})
     return items
 
@@ -288,9 +295,10 @@ def _takeover_items(projs) -> list:
 
 
 def _keep_seen(seen: list, current: list) -> list:
-    """The work keys already told, without the desk and takeover keys that no longer show: an item answered, or a
-    project released, is forgotten, so the same project taken over again wakes it again."""
-    return [k for k in seen if not (isinstance(k, str) and k.startswith(("dk:", "rl:"))) or k in current]
+    """The work keys already told, without the desk, takeover and finish keys that no longer show: an item
+    answered, a project released, or one that got new work after it was ready to finish (TR-1949), is forgotten,
+    so the same project taken over again, or ready to finish again, wakes it again."""
+    return [k for k in seen if not (isinstance(k, str) and k.startswith(("dk:", "rl:", "fin:"))) or k in current]
 
 
 def scan_orchestrator(client: TaresClient, paths: CrewPaths, s: str) -> dict:

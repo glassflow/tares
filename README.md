@@ -32,6 +32,8 @@ tares factory spec "what you want to build"   # in your repo: plan the project a
 
 Needs Claude Code (signed in, on a plan with background sessions) or Codex 0.171.0 or newer (signed in; see [the Software Factory on Codex](docs/codex.md)), and `gh` with write access to your repos.
 
+Prefer an app? [Tares Desktop](https://download.tares-glassflow.com/desktop/index.html) for Mac, Windows and Linux: sign in, run your crew and answer what waits for you, all from one app on your computer.
+
 → [Get started](https://docs.glassflow.ai/tares/software-factory/get-started), [The console](https://docs.glassflow.ai/tares/software-factory/console), [Teams](https://docs.glassflow.ai/tares/software-factory/teams), [A project, end to end](https://docs.glassflow.ai/tares/software-factory/a-project-end-to-end)
 
 ## Tares Cloud or your own machine

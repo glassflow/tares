@@ -5,6 +5,27 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.5] - 2026-12-04
+
+A fresh install works again: Tares holds opentelemetry-api and opentelemetry-sdk below 1.46, whose release on 2026-12-04 made every request answer 500.
+
+### Fixed
+- A fresh install answered 500 on every request, `/health` and the console included, because it picked up opentelemetry-api 1.46.0, released on 2026-12-04, which FastAPI 0.165 calls in a way it no longer accepts. Tares now holds opentelemetry-api and opentelemetry-sdk below 1.46 until that is fixed upstream.
+
+## [2.1.4] - 2026-12-04
+
+The orchestrator hears about a merge question at the next watch round, a finished milestone waits on Home with an Accept button, and once every milestone is accepted the orchestrator asks whether the project is done.
+
+### Added
+- When every ticket of a milestone is merged, Home and the project page show "Milestone to accept" for the project's lead, with Accept and a link to the milestone on the Milestones tab (TR-1948). Before, nothing in the console said the milestone was waiting, and the person had to know to open the Milestones tab. The item is read from the milestone's own done time in one statement, without reading any ticket, and it goes as soon as the milestone is accepted.
+- Once every milestone of a project is accepted and no open ticket sits outside a milestone, the orchestrator is woken at the next watch round and asks on the desk whether the project is done (TR-1949). Before, accepting the last milestone woke nothing and the project stayed open. `/api/crew/my-work` marks each led project `ready_to_finish`, read in one statement over the milestones and their acceptances.
+
+### Changed
+- Adding a GitHub personal token now fills in the name as github (or github-2 when that is taken) instead of showing it as a grey example, and marks Name and Token as required.
+
+### Fixed
+- With `idle_wake` on, a merge question the merge queue put on the desk reached the orchestrator 15 to 45 minutes after it showed on the console (TR-1947). The watch woke the orchestrator for a desk item only once it had been open for an hour. Now a desk item filed for the person by anyone but the orchestrator (the merge queue, Tares, a builder's block) wakes it once at the next watch round; the hourly re-ask stays as it was, and an item the orchestrator filed itself does not wake it. Each desk item records who filed it (`filed_by`, in `/api/crew/my-work`), and the orchestrator's manual says the person can answer any desk item on the console.
+
 ## [2.1.3] - 2026-12-04
 
 The Report reads sensibly on a young cell.

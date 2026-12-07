@@ -1754,11 +1754,13 @@ def register(app, h: Deps) -> SimpleNamespace:
                     "project": name, "ticket": factory_mod.label(t), "title": t["title"],
                     "holder": t["holder"] or "", "stage": t["stage"] or "",
                     "count": b["count"], "ladder": b["step"], "reason": merge_queue._first_line(b["reason"])})
-        to_check = store.milestones_to_check(led)
+        # the milestones done and not accepted, and the projects with every one accepted (TR-1949)
+        to_check, finished = store.led_milestones(led)
         led_out = []
         for uid in led:
             ms = to_check.get(uid) or []
             led_out.append({"project": projects[uid]["name"], "milestones_ready_to_check": [m["name"] for m in ms],
+                            "ready_to_finish": uid in finished,
                             **({"project_id": uid, "milestones": [
                                 {"id": m["id"], "name": m["name"], "checks": len(m["checks"]),
                                  "since": m["done_at"]} for m in ms]} if detail else {})})
@@ -1770,7 +1772,8 @@ def register(app, h: Deps) -> SimpleNamespace:
                 me["id"], owned, [u for u in owned if projects[u].get("scope") == "private"],
                 me["id"] in o.project(None))
         desk = [{k: d[k] for k in ("label", "project_name", "question", "options", "recommendation",
-                                   "why", "context", "blocks", "tickets", "blocking", "created_at")}
+                                   "why", "context", "blocks", "tickets", "blocking", "created_at",
+                                   "filed_by")}
                 for d in map(desk_out, open_desk)
                 if d["project"] not in hidden and desk_is_mine(d, me["id"], o)]
         asked = team_mod.get().open_questions_for(team_reader(), me["id"], hidden, want)
@@ -1788,7 +1791,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         lead's, or `local`'s when the project has no lead), `bouncing` (those of them that came
         back from review three or more times since their last pass, each with `count`, `ladder` (3
         or 5) and the last `reason`, as the ticket keeps them; TR-1092, TR-1847), and `led_projects`
-        with the milestones that are done and not accepted yet (TR-1847). Only the projects handed
+        with the milestones that are done and not accepted yet (TR-1847) and `ready_to_finish`
+        (every milestone accepted, no open ticket outside one: TR-1949). Only the projects handed
         to a crew count, not one a person builds in their own session. `desk` is the open desk items addressed to them (TR-634);
         `spec_questions` is the open questions a spec asked of them (TR-636), in any project they
         can see, finished or not; `project` (an id or a name) keeps only that project's, and one
@@ -2275,7 +2279,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             "The station holding it cannot continue without a person.",
             f"What happens to {label}", [label], True, station or by or "the crew", [], now_utc(),
             station or None, None, person_of(request), desk_target(request, None, uid, [label]),
-            *store.crew_of_station(station, person_of(request)))
+            *store.crew_of_station(station, person_of(request)), filed_by=caller(request)["role"] or None)
 
     def unstuck_on_desk(uid: str, t: dict, stage: str) -> None:
         """The ticket moved on: the item its block filed has nothing left to ask. Items a person
@@ -3196,7 +3200,7 @@ def register(app, h: Deps) -> SimpleNamespace:
                                 " ".join(str(body.get("blocks") or "").split())[:300], tickets,
                                 bool(body.get("blocking")), asked_by,
                                 asm, now_utc(), station, command, person_of(request), to,
-                                crew_id, crew_person)
+                                crew_id, crew_person, filed_by=caller(request)["role"] or None)
         for x in stuck:     # the station's own question says more than "is stuck"
             store.close_desk_item(x["id"], "withdrawn", f"asked in {d['label']}", now_utc())
         return desk_out(d)

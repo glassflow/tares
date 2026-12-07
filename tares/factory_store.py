@@ -846,6 +846,39 @@ class FactoryStore:
                 out.setdefault(r.project, []).append(self._ms_row(r))
         return out
 
+    def led_milestones(self, projects: list[str]) -> tuple[dict[str, list[dict]], set[str]]:
+        """(to check, ready to finish) for the crew's led projects, in one statement (TR-1949):
+        to check is {project: its milestones done (`done_at`) and not accepted, in order}, as
+        milestones_to_check gives it; ready to finish is the projects with at least one milestone,
+        every one accepted, and no open ticket outside a milestone (open: not done or canceled,
+        and not merged or shipped, as factory.finished says). The milestone rows come with their
+        acceptance and a NOT EXISTS over the project's tickets with no milestone, in the same form
+        as the open-ticket read of `my_work`; no ticket row comes back."""
+        from .factory import DONE_STATUSES
+        m, a, t = milestones_table, acceptances_table, tickets_table
+        loose = (select(t.c.id).where(
+            t.c.project == m.c.project, t.c.milestone.is_(None),
+            or_(t.c.status.is_(None), t.c.status.notin_(DONE_STATUSES)),
+            or_(t.c.stage.is_(None), t.c.stage.notin_(("merged", "shipped")))).exists())
+        q = (select(m, a.c.milestone.label("accepted_ms"), loose.label("loose_open"))
+             .select_from(m.outerjoin(a, a.c.milestone == m.c.id))
+             .where(m.c.project.in_(sorted(set(projects)) or [""]))
+             .order_by(m.c.project, *self._ms_order()))
+        rows: dict[str, list] = {}
+        with self.sessions_db.read() as conn:
+            for r in conn.execute(q):
+                rows.setdefault(r.project, []).append(r)
+        to_check: dict[str, list[dict]] = {}
+        ready: set[str] = set()
+        for project, rs in rows.items():
+            for r in rs:
+                if r.done_at is not None and r.accepted_ms is None:
+                    to_check.setdefault(project, []).append(
+                        self._ms_row({k: v for k, v in r._mapping.items() if k not in ("accepted_ms", "loose_open")}))
+            if all(r.accepted_ms is not None for r in rs) and not any(r.loose_open for r in rs):
+                ready.add(project)
+        return to_check, ready
+
     def milestones_by_project(self, projects: list[str]) -> dict[str, list[dict]]:
         """{project: its milestones in order} in one query (the home page)."""
         if not projects:
@@ -2532,7 +2565,8 @@ class FactoryStore:
                 "state": r.state, "reason": r.reason, "created_at": r.created_at,
                 "closed_at": closed, "station": r.station, "command": r.command,
                 "person_id": r.person_id, "to_person_id": r.to_person_id,
-                "crew_id": getattr(r, "crew_id", None), "crew_person_id": getattr(r, "crew_person_id", None)}
+                "crew_id": getattr(r, "crew_id", None), "crew_person_id": getattr(r, "crew_person_id", None),
+                "filed_by": getattr(r, "filed_by", None)}
 
     def _dk_people(self, rows: list[dict]) -> list[dict]:
         """Desk rows with `person` (who asked) and `to_person` ({id, name} or None, who it is
@@ -2548,9 +2582,12 @@ class FactoryStore:
                       blocking: bool, asked_by: str, assumptions: list[str], at,
                       station: str | None = None, command: str | None = None,
                       person_id: str | None = None, to_person_id: str | None = None,
-                      crew_id: str | None = None, crew_person_id: str | None = None) -> dict:
+                      crew_id: str | None = None, crew_person_id: str | None = None,
+                      filed_by: str | None = None) -> dict:
         """`crew_id` and `crew_person_id` are the crew whose station asks and its person
-        (crew_of_station), kept so the waiting list says whom a question comes from (TR-1835)."""
+        (crew_of_station), kept so the waiting list says whom a question comes from (TR-1835).
+        `filed_by` is the role of the station that filed it (`orchestrator` for its own
+        desk_add), None for an item Tares files itself (TR-1947)."""
         did = "dk_" + uuid.uuid4().hex[:10]
         t = desk_table
         with self._swrite, self.sessions_db.begin() as conn:
@@ -2563,7 +2600,8 @@ class FactoryStore:
                 asked_by=asked_by or None, assumptions=assumptions or [], state="open",
                 created_at=at, station=station or None, command=command or None,
                 person_id=person_id or None, to_person_id=to_person_id or None,
-                crew_id=crew_id or None, crew_person_id=crew_person_id or None))
+                crew_id=crew_id or None, crew_person_id=crew_person_id or None,
+                filed_by=filed_by or None))
         return self.get_desk_item(did)
 
     def crew_of_station(self, station: str | None, person_id: str | None,
