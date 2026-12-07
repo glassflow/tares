@@ -356,9 +356,10 @@ def stop(paths: CrewPaths, say, timeout: float | None = None, env: dict | None =
 # What a round does for a crew on GitHub Copilot CLI (TR-1882): it looks at each station's server and controller
 # and brings back what is missing, it takes what a station asks to the desk and the person's answer back, with
 # the station's grants kept current ("copilot", TR-1884), it sends what each station did to Tares (the same step,
-# TR-1885) and paces the crew by the Copilot account's quota ("pace", TR-1885), and it cleans up as for any crew.
-# The other steps read Claude Code's or Codex's own state (idle wake, regrants, mail, updates, the readings of a
-# tick) and are not run until Copilot has each (TR-1883, TR-1886).
+# TR-1885), it carries the messages its stations send each other (the same step, TR-1886: `copilot_mail`) and
+# paces the crew by the Copilot account's quota ("pace", TR-1885), and it cleans up as for any crew.
+# The other steps read Claude Code's or Codex's own state (idle wake, regrants, Codex's mail, updates, the
+# readings of a tick) and are not run until Copilot has each (TR-1883).
 COPILOT_STEPS = ("revive", "copilot", "pace", "docker", "strays")
 
 

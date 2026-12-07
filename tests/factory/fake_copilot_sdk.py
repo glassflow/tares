@@ -55,6 +55,13 @@ class Session:
     async def settle(self, request_id: str, verdict: str, why: str = "") -> None:
         await self._link.call("settle", request_id=request_id, verdict=verdict, why=why)
 
+    async def mcp_servers(self) -> dict:
+        return {str(x["name"]): {"status": str(x.get("status") or ""), "error": str(x.get("error") or "")}
+                for x in (await self._link.call("mcp_list")).get("servers") or []}
+
+    async def mcp_reload(self) -> None:
+        await self._link.call("mcp_reload")
+
     async def disconnect(self) -> None:
         await self._link.call("disconnect")
 

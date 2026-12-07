@@ -1,0 +1,252 @@
+"""Messages between the stations of a crew on GitHub Copilot CLI (TR-1886).
+
+A Copilot station has no tool of its own to message another station, as a Codex station has none: the
+factory carries the message, through the crew's mailbox (`codex_mail`, TR-1599: the same queue, the same
+notes, the same words around a message). What is Copilot's own:
+
+  sending    the station calls the Tares MCP tool `send_to_station(to, message)` (Copilot lists it as
+             `tares-send_to_station`). Tares checks the call and answers that it is queued; it stores nothing.
+  collecting the call is read from the station's record (`copilot_record`: every event its controllers were
+             told, and what the session's history held that none was told), not from a running server. So a
+             station that is stopped, or whose controller or server died under the call, loses nothing it
+             sent: the record is on disk, and the controller that attaches next writes what was missed. The
+             sender is the station whose record holds the call. A call counts when Copilot says it went
+             through and Tares answered it as queued. The message's id is made of the conversation and the
+             call (`message_id`), so a call read again is the same message: it is queued once (`taken`).
+  delivery   every message waiting for a station that is up and between turns is handed over as one turn, in
+             the station's inbox (`copilot_station.hand`), behind whatever waits there. A station in a turn,
+             waiting for its person, held at the account's limit or not reaching Tares gets it afterwards; a
+             stopped one after the watch has brought it back.
+  once       the delivery's id is made of the messages' ids, and is written with them and the prompt to the
+             `handing` note before the turn is handed, and the ids to `done` after. A round that finds a
+             `handing` left by one that did not finish asks the station's own inbox and journal: the delivery
+             waits there, was taken, or went further, and it was handed; none of these, and it never reached
+             the inbox, so it is handed again under the same id. A restart of the watch, of the controller
+             or of the station between any two of these steps delivers each message once.
+  identity   as for Codex: the turn names each message's sender and says it is a station's message, never
+             the person's answer or consent. An approval is answered on the desk only (`copilot_asks`).
+
+A message to a station that is not one of the crew, is retired or is not on Copilot is not delivered, and its
+sender is told so by the same route. A station retired with mail waiting sends each sender a note that its
+message was not delivered.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+
+from . import codex_mail as box
+from . import copilot_record, locks, proc, state
+from . import copilot_station as cs
+from .errors import CrewError, StationLockedError
+from .paths import ME, CrewPaths
+
+TOOL = box.TOOL
+SERVER = box.SERVER
+READ = "copilot.mail.read"   # {offset, open}: how far the station's record was read for its mail, and the
+#                              calls whose start was read and whose end was not yet
+KIND = "mail"
+OPEN_KEPT = 50   # calls whose start was read and whose end was not, kept from one look to the next
+
+
+def message_id(session: str, call: str) -> str:
+    """The id of the message a call sent: the same for the same call of the same conversation, whoever reads it."""
+    return "cm-" + hashlib.sha1(f"{session}:{call}".encode()).hexdigest()[:14]
+
+
+def delivery_id(ids: list) -> str:
+    """The id of the turn that hands these messages over: the same for the same messages."""
+    return "mail-" + hashlib.sha1("\n".join(ids).encode()).hexdigest()[:16]
+
+
+# ---------- collecting ----------
+
+
+def _queued(output) -> bool:
+    """Did Tares answer the call as queued? Copilot hands a tool's JSON text on rewritten (no spaces), so the
+    answer is read as JSON, not looked for as text."""
+    try:
+        doc = json.loads(output) if isinstance(output, str) else None
+    except ValueError:
+        return False
+    return isinstance(doc, dict) and doc.get("queued") is True
+
+
+def calls(lines: list, open_calls: dict) -> list:
+    """The `send_to_station` calls that ended in `lines` (the record's lines, in order) and that Tares answered
+    as queued: [{id, to, text}]. `open_calls` ({session:call: {to, text}}) holds the calls whose start was read
+    and whose end was not; it is changed in place, so a call that starts in one look and ends in the next is
+    found. Pure but for that."""
+    out = []
+    for line in lines:
+        data = line.get("data") if isinstance(line.get("data"), dict) else {}
+        call, sid = str(data.get("toolCallId") or ""), str(line.get("s") or "")
+        if not call:
+            continue
+        key = f"{sid}:{call}"
+        if line.get("type") == "tool.execution_start":
+            if data.get("mcpServerName") == SERVER and data.get("mcpToolName") == TOOL:
+                args = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
+                open_calls[key] = {"to": str(args.get("to") or "").strip(), "text": str(args.get("message") or "").strip()}
+        elif line.get("type") == "tool.execution_complete" and key in open_calls:
+            sent = open_calls.pop(key)
+            if data.get("success") is True and _queued(data.get("output")):
+                out.append({"id": message_id(sid, call), **sent})
+    return out
+
+
+def _recipient(paths: CrewPaths, word: str) -> tuple:
+    """(the station's name, "") or ("", why the message cannot go to it)."""
+    from . import stations
+    rows = state.stations_load(paths)
+    to = stations.station_name(word, paths) if word else ""
+    row = rows.get(to)
+    if not isinstance(row, dict):
+        return "", f"{to or '(no name)'} is not a station of this crew ({', '.join(sorted(rows)) or 'none'})"
+    if row.get("status") == "retired":
+        return "", f"{to} was retired"
+    if not proc.on_copilot(to, paths):
+        return "", f"{to} does not run on GitHub Copilot CLI"
+    return to, ""
+
+
+def _read(paths: CrewPaths, station: str) -> dict:
+    doc = state.read_json(paths.station_file(station, READ), None)
+    if not (isinstance(doc, dict) and isinstance(doc.get("offset"), int) and isinstance(doc.get("open"), dict)):
+        return {"offset": 0, "open": {}}
+    return {"offset": doc["offset"], "open": {str(k): v for k, v in doc["open"].items() if isinstance(v, dict)}}
+
+
+def collect(paths: CrewPaths, station: str) -> int:
+    """Take the station's new `send_to_station` calls from its record into the recipients' mail. The number
+    taken. The caller holds the station's lock. A call is noted in `taken` when it is queued, and how far the
+    record was read is kept after: a look that dies in between reads the same lines again and takes nothing
+    twice."""
+    read = _read(paths, station)
+    lines, offset = copilot_record.read_new(paths, station, read["offset"])
+    if offset < read["offset"]:
+        read["open"] = {}   # the record was replaced: it is read from its start, and `taken` keeps what was taken
+    if not lines and offset == read["offset"]:
+        return 0
+    taken = set(box._ids(paths, station, box.TAKEN))
+    new = [c for c in calls(lines, read["open"]) if c["id"] not in taken]
+    for c in new:
+        to, why = _recipient(paths, c["to"])
+        if to and to != station:
+            box.queue(paths, to, {"id": c["id"], "from": station, "at": state.utc_stamp(), "text": c["text"]})
+        else:
+            why = why or "a station does not send itself a message; write it to your report"
+            box.queue(paths, station, {"id": c["id"] + "-undelivered", "from": box.FACTORY, "at": state.utc_stamp(),
+                                       "text": f"Your message {c['id']} was not delivered: {why}. "
+                                               f"`{ME} roster` lists the stations of your crew."})
+        box._note_ids(paths, station, box.TAKEN, [c["id"]])
+    # a call whose end never comes (its turn was cut off) is not kept for good: the newest OPEN_KEPT are
+    still_open = dict(list(read["open"].items())[-OPEN_KEPT:])
+    state.write_json(paths.station_file(station, READ), {"offset": offset, "open": still_open}, mode=0o600)
+    return len(new)
+
+
+# ---------- delivery ----------
+
+
+def _handing(paths: CrewPaths, station: str) -> dict:
+    got = state.read_json(paths.station_file(station, box.HANDING), None)
+    if not (isinstance(got, dict) and isinstance(got.get("ids"), list) and isinstance(got.get("prompt"), str)
+            and isinstance(got.get("delivery"), str) and got["delivery"]):
+        return {}
+    return {"ids": [str(i) for i in got["ids"]], "prompt": got["prompt"], "delivery": got["delivery"]}
+
+
+def handed(paths: CrewPaths, station: str, delivery: str) -> bool:
+    """Did the delivery reach the station's inbox? It waits there, or was taken from it, or its journal has it
+    further than `queued` (`queued` alone is written before the file is in the inbox). Asked in the order a
+    delivery moves, so one that is taken between two of the looks is still found."""
+    if any(p.name.endswith(f"-{delivery}.json") for p in cs.pending(paths, station)):
+        return True
+    if (cs.folder(paths, station) / "taken" / f"{delivery}.json").exists():
+        return True
+    return cs.last_states(cs.journal(paths, station)).get(delivery) not in (None, "queued")
+
+
+def _settle_handing(paths: CrewPaths, station: str) -> None:
+    """Finish what a round that died left: the batch its `handing` note names is handed over if it never
+    reached the inbox, and noted as delivered. Dies (CrewError) when it cannot be handed now; the note stays."""
+    file = paths.station_file(station, box.HANDING)
+    if not file.exists():
+        return
+    h = _handing(paths, station)
+    if h:
+        if not handed(paths, station, h["delivery"]):
+            cs.hand(paths, station, h["prompt"], kind=KIND, delivery=h["delivery"])
+        box._note_ids(paths, station, box.DONE, [i for i in h["ids"] if i not in set(box.delivered(paths, station))])
+        state.event("mail-delivered", station, ",".join(h["ids"]), paths=paths)
+    box._drop(file)   # a note that cannot be read names no batch: the waiting mail is handed again
+
+
+def deliver(paths: CrewPaths, station: str) -> int:
+    """Hand the station its waiting mail as one turn, when it is up and between turns. The number of messages
+    handed (0 when nothing was, or it has to wait). The caller holds the station's lock."""
+    _settle_handing(paths, station)
+    msgs = box.waiting(paths, station)
+    if not msgs or cs.turn_state(paths, station) != "done":
+        return 0
+    ids = [m["id"] for m in msgs]
+    prompt, delivery = box.turn_text(msgs), delivery_id(ids)
+    state.write_json(paths.station_file(station, box.HANDING), {"ids": ids, "prompt": prompt, "delivery": delivery},
+                     mode=0o600)
+    cs.hand(paths, station, prompt, kind=KIND, delivery=delivery)
+    box._note_ids(paths, station, box.DONE, ids)
+    box._drop(paths.station_file(station, box.HANDING))
+    state.event("mail-delivered", station, ",".join(ids), paths=paths)
+    return len(msgs)
+
+
+def final(paths: CrewPaths, station: str) -> int:
+    """The last look at what the station sent, made when it is retired (its record stays on disk, so nothing
+    it sent can be out of reach). The caller holds the station's lock."""
+    return collect(paths, station)
+
+
+def bounce(paths: CrewPaths, station: str, why: str) -> int:
+    """Send each message still waiting for `station` back to its sender, as a note that it was not delivered.
+    A batch a round was handing over when it died is settled first: what reached the inbox is not sent back."""
+    h = _handing(paths, station)
+    if h and handed(paths, station, h["delivery"]):
+        box._note_ids(paths, station, box.DONE, [i for i in h["ids"] if i not in set(box.delivered(paths, station))])
+    box._drop(paths.station_file(station, box.HANDING))
+    return box.bounce(paths, station, why)
+
+
+def step(client, paths: CrewPaths, say=None) -> int:
+    """The Copilot round's mail part: collect from every Copilot station of the crew, running or not, then
+    deliver to each with mail. The number of messages handed over. A station another command is at work on
+    (a start, a stop) is left to the next round."""
+    say = say or (lambda _msg: None)
+    if not paths.stations.is_file():
+        return 0
+    rows = state.stations_load(paths)
+    mine = [s for s, r in rows.items() if isinstance(r, dict) and r.get("status") != "retired" and proc.on_copilot(s, paths)]
+    for s in mine:
+        try:
+            with locks.held_station_lock(s, paths):
+                collect(paths, s)
+        except StationLockedError:
+            continue
+        except (CrewError, OSError, ValueError) as e:
+            say(f"could not read the messages {s} sent: {e}; will look again next round")
+    n = 0
+    for s in mine:
+        if not (box.waiting(paths, s) or paths.station_file(s, box.HANDING).exists()):
+            continue
+        try:
+            with locks.held_station_lock(s, paths):
+                got = deliver(paths, s)
+        except StationLockedError:
+            continue
+        except (CrewError, OSError, ValueError) as e:
+            say(f"could not hand {s} its messages: {e}; will try again next round")
+            continue
+        if got:
+            say(f"handed {s} {got} message(s) from the crew")
+            n += got
+    return n

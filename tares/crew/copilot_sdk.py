@@ -159,6 +159,19 @@ class Session:
         await self._inner.rpc.permissions.handle_pending_permission_request(
             PermissionDecisionRequest(request_id=request_id, result=result))
 
+    async def mcp_servers(self) -> dict:
+        """Copilot's own word on the session's MCP servers (`session.mcp.list`): {name: {status, error}}, the
+        status one of connected, pending (not used yet: Copilot connects at the first use), failed, needs-auth,
+        disabled, stopped, not_configured."""
+        doc = _wire(await self._inner.rpc.mcp.list())
+        return {str(x["name"]): {"status": str(x.get("status") or ""), "error": str(x.get("error") or "")}
+                for x in doc.get("servers") or [] if isinstance(x, dict) and x.get("name")}
+
+    async def mcp_reload(self) -> None:
+        """Make Copilot connect to the session's MCP servers anew (`session.mcp.reload`). Run on 1.0.119: a
+        server whose connection failed stays failed, also once it answers again, until this is asked."""
+        await self._inner.rpc.mcp.reload()
+
     async def disconnect(self) -> None:
         await self._inner.disconnect()
 
