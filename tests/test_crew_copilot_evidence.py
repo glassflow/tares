@@ -280,7 +280,10 @@ def age_mark(paths, seconds=2000.0, station=REV):
 def held_at(paths, text, station=REV):
     """Hand the station a prompt its model refuses with `text`, and wait for the hold. Returns the delivery."""
     d = cs.hand(paths, station, "Do the work.\n" + text)
-    until(lambda: pace.mark_read(paths, station) is not None and states(paths, station).get(d) == "done")
+    # its controller has said the turn is over too: the journal's `done` is written a moment before that word,
+    # and until it is the station still reads as working, not as held
+    until(lambda: pace.mark_read(paths, station) is not None and states(paths, station).get(d) == "done"
+          and cs.controller(paths, station).get("turn") != "running")
     return d
 
 
