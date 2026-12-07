@@ -488,7 +488,9 @@ ck("the record says who let it through", ("approve", "desk") in said_by(paths), 
 ca.give(paths, REV, ca.kept(paths, REV)[key]["answer"])   # the same answer, handed over again
 ck("the same answer handed over again finds no request: it is dropped and nothing runs twice",
    until(lambda: not ca.answer_file(paths, REV, key).exists()) and count.read_text() == "ran\n"
-   and any(e.get("event") == "answer-late" and e.get("detail") == key for e in events(paths)), count.read_text())
+   # the controller takes the file, then writes the event: the event is waited for, not looked at once
+   and until(lambda: any(e.get("event") == "answer-late" and e.get("detail") == key for e in events(paths))),
+   count.read_text())
 watch_round(paths)
 ck("a round after that changes nothing", len(tares.world["desk"]) == 1 and ca.kept(paths, REV)[key]["state"] == "closed", ca.kept(paths, REV))
 
