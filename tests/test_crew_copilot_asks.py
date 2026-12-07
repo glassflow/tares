@@ -395,6 +395,33 @@ ck("a round the cell fails in still writes down what it did: a late answer is ha
    failed == 3 and len(cs.pending(kp, REV)) == 1 and ca.kept(kp, REV)["q-1"]["state"] == "gone"
    and ca.kept(kp, REV)["c-2"]["state"] == "open", (failed, len(cs.pending(kp, REV)), ca.kept(kp, REV)))
 
+# a yes counts only from the desk (decided on 7 Dec 2026)
+class Answers:
+    def __init__(self, *rows):
+        self.rows = list(rows)
+
+    def tares_http(self, method, path, body=None):
+        return json.dumps({"answers": self.rows} if "/api/answers" in path else {"desk": []})
+
+
+cmd_row = {"label": "D9", "desk": "d-9", "ask": {"key": "r-1", "kind": "command", "command": "make deploy"}}
+q_row = {"label": "D9", "desk": "d-9", "ask": {"key": "q-1", "kind": "question", "question": "Which?"}}
+
+
+def how(row, **answer):
+    return ca._decided(Answers({"by": "Pat", "kind": "question", "at": now, **answer}), row, now)[0]
+
+
+ck("a yes on the desk is the person's words", [how(cmd_row, via=v, said="Approve") for v in ca.ON_THE_DESK] == ["words"] * 3)
+ck("a yes that came through a session authorizes nothing", how(cmd_row, via="session", said="Approve") == "relayed"
+   and how(cmd_row, via="session", said=" approve. ") == "relayed")
+ck("nor does a standing yes recorded from a session", how(cmd_row, via="session", kind="permission", choice="yes", said="Allowed") == "relayed")
+ck("a standing yes in the console is a grant to wait for", how(cmd_row, via="console", kind="permission", choice="yes", said="Allowed") == "allow")
+ck("a no through a session is the person's words", how(cmd_row, via="session", said="No, wait") == "words")
+ck("a question in words is answered from a session too", how(q_row, via="session", said="Approve") == "words")
+ck("an answer nobody gave, or from somewhere unknown, is none", how(cmd_row, via="console", said="Approve", by="") == ""
+   and how(cmd_row, via="import", said="Approve") == "")
+
 ck("a request's id is taken as a name only when it is a plain one", ca.plain_key("0d7e110b-5592-458d-86da-d6e31e412324")
    and not ca.plain_key("../x") and not ca.plain_key("") and not ca.plain_key(".hidden") and not ca.plain_key(None))
 
@@ -630,7 +657,51 @@ said = watch_round(paths)
 ck("and only once", "new grant" not in said and len(turns(paths)) == n_turns, said)
 
 # ---------------------------------------------------------------------------------------------
-print("k. crew down while a request waits")
+print("k. a yes that came through a session")
+until(lambda: cs.at_rest(paths, REV))
+ran_k, ran_k2 = SCRATCH / "ran-k", SCRATCH / "ran-k2"
+d = cs.hand(paths, REV, bash(f"echo one >> {ran_k}"))
+blocked(paths)
+watch_round(paths)
+first = desk(tares)[-1]["label"]
+key = next(iter(ca.waiting(paths, REV)))
+ck("the item tells the person to answer on the desk, and names the folder", "here on the desk" in desk(tares)[-1]["why"]
+   and "Folder: " in desk(tares)[-1]["context"], desk(tares)[-1])
+tares.reply(first, "Approve", via="session")   # the orchestrator passed on what the person typed in a session
+said = watch_round(paths)
+second = desk(tares)[-1]["label"]
+ck("a yes passed on from a session runs nothing: the station still waits", not ran_k.exists() and blocked(paths)
+   and key in ca.waiting(paths, REV) and not ca.answer_file(paths, REV, key).exists(), said)
+ck("its request waits on the desk again, on a new item that says why", second != first and "is not used" in said
+   and desk(tares)[-1]["command"] == f"echo one >> {ran_k}" and f"The yes given to {first} came through a session" in desk(tares)[-1]["why"]
+   and ca.kept(paths, REV)[key]["label"] == second and ca.kept(paths, REV)[key]["relayed"] == 1, (said, desk(tares)[-1]))
+said = watch_round(paths)
+ck("a round later nothing more is filed", desk(tares)[-1]["label"] == second and not ran_k.exists(), said)
+tares.reply(second, "Approve")   # the person, on the desk
+watch_round(paths)
+ck("the person's Approve on the desk runs the call, once", done(paths, d) and ran_k.read_text() == "one\n", states(paths).get(d))
+until(lambda: cs.at_rest(paths, REV))
+d = cs.hand(paths, REV, bash(f"echo two >> {ran_k2}"))
+blocked(paths)
+watch_round(paths)
+tares.reply(desk(tares)[-1]["label"], "No, not that one", via="session")
+said = watch_round(paths)
+ck("a no passed on from a session is still a no, with the person's words", done(paths, d) and not ran_k2.exists() and "(decline)" in said
+   and "not that one" in json.dumps(tool_ends(paths)[-1]), said)
+until(lambda: cs.at_rest(paths, REV))
+d = cs.hand(paths, REV, bash(f"echo two >> {ran_k2}"))
+blocked(paths)
+for _n in range(ca.RELAYS + 1):
+    watch_round(paths)
+    tares.reply(desk(tares)[-1]["label"], "approve", via="session")
+said = watch_round(paths)
+ck("a yes that only ever comes through a session is refused in the end, and the station is told where an action is authorized",
+   done(paths, d) and not ran_k2.exists() and "never approved on the desk" in said
+   and "on the desk in the console only" in json.dumps(tool_ends(paths)[-1]), (said, tool_ends(paths)[-1]))
+ck("no item is left open for it", not [x for x in desk(tares) if x.get("command") == f"echo two >> {ran_k2}"], desk(tares))
+
+# ---------------------------------------------------------------------------------------------
+print("l. crew down while a request waits")
 until(lambda: cs.at_rest(paths, REV))
 never = SCRATCH / "never-k"
 d = cs.hand(paths, REV, bash(f"touch {never}"))
