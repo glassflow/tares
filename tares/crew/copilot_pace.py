@@ -288,10 +288,20 @@ def _stamp(t: float) -> str:
 @locks.scoped   # the station's lock goes with the prompt it is handed
 def limit_step(client: TaresClient, paths: CrewPaths, s: str, reading, *, now: float | None = None) -> bool:
     """One round for one Copilot station (see the module's note). True when the station is held for a limit
-    that ended its turn, or was just carried on after it: the caller then tells it nothing else this round."""
+    that ended its turn, or was just carried on after it: the caller then tells it nothing else this round.
+
+    Every look at the mark that decides something, and every change to it, is under the station's lock. Two
+    rounds at once (two watches of one crew) would else each read a mark with no delivery in it and each choose
+    one of their own, and the station would be carried on twice for the one error."""
+    if mark_read(paths, s) is None:
+        return False
+    try:
+        locks.station_lock(s, paths)
+    except (CrewError, OSError):
+        return True   # another command is at work on it (another round, a person's restart): it is theirs this round
     mark = mark_read(paths, s)
     if mark is None:
-        return False
+        return True   # lifted while this round waited: whoever lifted it has said what there was to say
     if reading.state == "off":
         release(paths, s, "pace is off")
         return False
@@ -331,7 +341,6 @@ def limit_step(client: TaresClient, paths: CrewPaths, s: str, reading, *, now: f
         mark["resume"] = delivery
         _mark_write(paths, s, mark)
     try:
-        locks.station_lock(s, paths)   # raises when another command is at work on it: next round
         # handed over already when it waits in the inbox, or was taken since. The journal alone does not say:
         # `queued` is written before the file is in the inbox, and a round may have died in between. The
         # controller takes nothing while the mark is there, so a delivery that is only `queued` and not in the

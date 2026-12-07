@@ -34,6 +34,10 @@ controller or the server died under it), is sent as `unknown`: it may have done 
 none, and it proves nothing (`tares.factory` lets no command verify a check unless it ended). A call that still
 waits for a person's approval is left open: it has not run yet.
 
+A command is kept whole, from its start alone: its end says nothing of its text, so nothing is written over it.
+One longer than `COMMAND_KEPT` is cut and marked, and its end is sent as `unknown`: a part of a command is not
+the command, and must not verify a check that names the part.
+
 Sending twice is harmless. What was read is kept in stations/<station>.copilot.sent (how far into the record,
 and the calls that are open), written after Tares took the post. A post that fails is sent again next round;
 one whose answer was lost is sent twice; a record read again from its start sends everything again. Every line
@@ -59,6 +63,7 @@ ATTACHED = "tares.attached"   # the controller's own line: it attached, and the 
 OUTPUT_KEPT = 20000        # characters of a command's output kept: its end, where a test run sums up
 TEXT_KEPT = 20000          # characters of a message kept
 ARGS_KEPT = 8000           # characters of a tool call's arguments kept, as JSON
+COMMAND_KEPT = 100000      # characters of a shell command kept. A longer one is cut and said to be (`commandCut`)
 POST_FACTS = 50            # facts in one post
 CLOSED_KEPT = 200          # calls sent as unknown that are remembered, so a late end of one is not sent
 READ_BYTES = 4_000_000     # of the record read in one look
@@ -102,12 +107,20 @@ def slim(kind: str, data: dict) -> dict:
                 "model": data.get("model")}
     if kind == "tool.execution_start":
         args = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
-        if len(json.dumps(args, default=str)) > ARGS_KEPT:
+        cut = {}
+        if tool_name(data) == "Bash":
+            # a command is what a check is verified against: it is kept whole, never as a prefix that reads
+            # like a command of its own. One too long to keep is cut, and the line says so.
+            command = args.get("command") if isinstance(args.get("command"), str) else ""
+            if len(command) > COMMAND_KEPT:
+                cut = {"commandCut": True}
+            args = {"command": command[:COMMAND_KEPT]}
+        elif len(json.dumps(args, default=str)) > ARGS_KEPT:
             args = {k: _cut(v, ARGS_KEPT // 4) if isinstance(v, str) else v for k, v in list(args.items())[:20]}
             if len(json.dumps(args, default=str)) > ARGS_KEPT:
                 args = {"cut": True}
         return {"toolCallId": data.get("toolCallId"), "toolName": data.get("toolName"), "arguments": args,
-                "turnId": data.get("turnId"),
+                "turnId": data.get("turnId"), **cut,
                 **{k: data[k] for k in ("mcpServerName", "mcpToolName") if data.get(k)}}
     if kind == "tool.execution_complete":
         result = data.get("result") if isinstance(data.get("result"), dict) else {}
@@ -330,8 +343,10 @@ def facts(lines: list, sent: dict, base: dict, status: tuple | None = None, sess
             tool = tool_name(data)
             args = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
             more = {"command": str(args.get("command") or "")} if tool == "Bash" else {"arguments": args}
-            out.append(_fact(base, sid, "start", at, call=call, tool=tool, turn=data.get("turnId"), **more))
-            opened[call] = {"tool": tool, "at": at, "command": more.get("command", "")[:4096]}
+            cut = {"cut": True} if tool == "Bash" and data.get("commandCut") else {}
+            out.append(_fact(base, sid, "start", at, call=call, tool=tool, turn=data.get("turnId"), **more, **cut))
+            # the command itself is not kept here: the start said it whole, and the end says it again to nobody
+            opened[call] = {"tool": tool, "at": at, **cut}
         elif kind == "tool.execution_complete":
             call = str(data.get("toolCallId") or "")
             if not call:
@@ -345,7 +360,7 @@ def facts(lines: list, sent: dict, base: dict, status: tuple | None = None, sess
             out.append(_fact(base, sid, "end", at, call=call, tool=tool, turn=data.get("turnId"),
                              outcome=end["outcome"], exit_code=end["exit_code"], failed=end["failed"],
                              output=end["output"], command_cwd=data.get("cwd") or "",
-                             command=start.get("command") or ""))
+                             **({"cut": True} if start.get("cut") else {})))
             sent["waiting"] = {r: c for r, c in sent["waiting"].items() if c != call}
         elif kind == "permission.requested":
             if data.get("requestId") and data.get("toolCallId"):

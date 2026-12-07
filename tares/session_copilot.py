@@ -27,11 +27,15 @@ What makes a repeat harmless: every line carries a `uuid` made of the session an
 about, and a command's row in `session_commands` is keyed by `copilot:<session>:<call>`. A fact sent twice (a
 post whose answer was lost, a record read again from its start) is taken once.
 
-A command's line carries `copilot`: {exit_code, cwd, outcome, command}. `outcome` is `started` (no end yet),
+A command's line carries `copilot`: {exit_code, cwd, outcome}. `outcome` is `started` (no end yet),
 `ended` (Copilot gave its exit code), `failed`, `declined` (the guard or a person refused it: it never ran) or
 `unknown`. A fact that says `ended` with no exit code is kept as `unknown`: an end nobody measured proves
 nothing. `tares.session_ingest` writes these to the command's row, and the check verification
 (`tares.factory`) lets no command verify a claim unless it ended.
+
+The command's text is its start's, whole, and an end never writes it again. A fact marked `cut` holds only the
+first part of a command too long to record: its line carries `cut`, and its end is kept as `unknown`, so the part
+verifies no claim that names it.
 
 Tokens. Copilot counts the cached tokens inside its input (run on Copilot CLI 1.0.119 against a model that
 reported 100 prompt tokens of which 40 cached: `inputTokens` 100, `cacheReadTokens` 40); the cell keeps them
@@ -48,6 +52,7 @@ RUNTIME = "github_copilot"     # what a line's `runtime` says, as the runtime sl
 STAMPS = ("cwd", "gitBranch", "factory_station", "factory_crew", "factory_machine", "tares_project", "flow")
 STATES = ("working", "idle", "waiting", "ended")
 OUTCOMES = ("started", "ended", "failed", "declined", "unknown")
+CUT = "the command was too long to record whole"
 CREW = {"kind": "crew"}        # a station's prompts come from its crew, never from a person typing
 
 
@@ -136,7 +141,8 @@ def _start(fact: dict) -> list:
     if tool == "Bash":
         command = fact.get("command") if isinstance(fact.get("command"), str) else ""
         return [_tool_use(fact, call, "Bash", {"command": command},
-                          {"outcome": "started", "cwd": fact.get("command_cwd") or None})]
+                          {"outcome": "started", "cwd": fact.get("command_cwd") or None,
+                           **({"cut": True} if fact.get("cut") else {})})]
     args = fact.get("arguments")
     return [_tool_use(fact, call, tool, args if isinstance(args, dict) else {}, {})]
 
@@ -156,10 +162,16 @@ def _end(fact: dict) -> list:
     outcome = fact.get("outcome") if fact.get("outcome") in OUTCOMES else "unknown"
     if outcome == "started" or (outcome == "ended" and code is None):
         outcome = "unknown"   # an end with nothing measured: it proves nothing
+    if fact.get("cut") and outcome == "ended":
+        # the record holds only the first part of this command: its result is no proof for a check that names
+        # that part, so it is kept as one whose outcome nobody can vouch for
+        outcome = "unknown"
+        text = f"outcome unknown: {CUT} (exit code {code})" + (f"\n{text}" if text else "")
     if outcome != "ended":
         code = None           # an exit code belongs to a command that ran to its end
+    # the command is the start's, whole: an end never writes it again
     extra = {"exit_code": code, "cwd": fact.get("command_cwd") or None, "outcome": outcome,
-             "command": fact.get("command") if isinstance(fact.get("command"), str) and fact.get("command") else None}
+             **({"cut": True} if fact.get("cut") else {})}
     return [_tool_result(fact, call, text, bool(code) or outcome != "ended", extra)]
 
 

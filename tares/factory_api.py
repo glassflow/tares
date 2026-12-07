@@ -1481,8 +1481,8 @@ def register(app, h: Deps) -> SimpleNamespace:
             mine, who = crew_settings(store, {"id": person}), person
         if crew_runtime(runtime) == "codex":
             return codex_usage.pace(store, mine, now_utc(), factory_mod.pace_now)
-        if crew_runtime(runtime) == "github_copilot":   # from the Copilot account's quota alone (TR-1885)
-            return copilot_usage.pace(store, mine, now_utc(), factory_mod.pace_now)
+        if crew_runtime(runtime) == "github_copilot":   # from that person's Copilot account alone (TR-1885)
+            return copilot_usage.pace(store, mine, now_utc(), factory_mod.pace_now, who)
         return factory_mod.pace_now(mine, claude_usage.plan_for(store, who), now_utc())
 
     def caller_person_id(request: Request) -> str:
@@ -1682,7 +1682,8 @@ def register(app, h: Deps) -> SimpleNamespace:
         percent, resets_at, reset, paces}; one with `paces` false is shown and never slows the crew),
         `account` ({type, plan}) and `reached`. Claude's plan is never used for it.
 
-        For `github_copilot` the pace comes from the Copilot account's quota (TR-1885): `source` is
+        For `github_copilot` the pace comes from the quota of the caller's person's Copilot account,
+        as their own crews last sent it (TR-1885; another person's reading never paces this crew): `source` is
         "github_copilot", `reading` and `read_at` are as for codex, `limits` holds the quotas that can
         stop the account, and `quotas` every quota Copilot reported (each {name, kind, label, percent,
         used, entitlement, resets_at, unlimited, usable_when_used_up, paces}; `percent` is null when
@@ -1697,9 +1698,11 @@ def register(app, h: Deps) -> SimpleNamespace:
         taken_at, age_s}. `quota` is the `quotaSnapshots` Copilot answered to `account.getQuota`, one
         snapshot per quota type; `age_s` is how many seconds ago the crew read it (0 when absent). Each
         snapshot's counts, its reset date and whether the account stops when it is used up are kept,
-        with when it was read by the cell's own clock; nothing that names the account is. It replaces
-        the last reading. GET /api/crew/pace?runtime=github_copilot is worked out from it; a reading
-        read more than 30 minutes ago is not used. The factory watch sends this once a round."""
+        with when it was read by the cell's own clock; nothing that names the account is. It is kept
+        as the reading of the caller's person and replaces that person's last one; another person's
+        reading is not touched. GET /api/crew/pace?runtime=github_copilot is worked out from the
+        caller's person's reading alone; a reading read more than 30 minutes ago is not used. The
+        factory watch sends this once a round."""
         if not isinstance(body.get("quota"), dict):
             h.err(ValueError("quota must be the quotaSnapshots of account.getQuota, an object"))
         if len(json.dumps(body)) > 200_000:

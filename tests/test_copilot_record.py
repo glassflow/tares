@@ -176,9 +176,9 @@ ck("a prompt and what the station said are messages, keyed by Copilot's own mess
    and by[("message", "m-asst-1")]["role"] == "assistant" and by[("message", "m-asst-1")]["model"] == "standin")
 ck("a command's start carries the command", by[("start", "call_1")]["tool"] == "Bash" and by[("start", "call_1")]["command"] == "pytest -q")
 end1 = by[("end", "call_1")]
-ck("a command that returned 0 ended, with its exit code, output, folder and command",
-   (end1["outcome"], end1["exit_code"], end1["failed"], end1["command_cwd"], end1["command"]) == ("ended", 0, False, "/w/app", "pytest -q")
-   and "14 passed" in end1["output"], end1)
+ck("a command that returned 0 ended, with its exit code, output and folder; the command is its start's alone",
+   (end1["outcome"], end1["exit_code"], end1["failed"], end1["command_cwd"]) == ("ended", 0, False, "/w/app")
+   and "14 passed" in end1["output"] and "command" not in end1, end1)
 end2 = by[("end", "call_2")]
 ck("a command that returned 3 ended and failed: Copilot's `success` says nothing of it",
    (end2["outcome"], end2["exit_code"], end2["failed"]) == ("ended", 3, True), end2)
@@ -259,8 +259,7 @@ ck("a command's start is a Bash tool_use, keyed by session and call, not ended y
 res = by_uuid[f"copilot:{SID}:call_2:end"]
 ck("its end is the tool_result of that call, with the exit code, folder and outcome",
    res["message"]["content"][0]["tool_use_id"] == f"copilot:{SID}:call_2" and res["message"]["content"][0]["is_error"] is True
-   and res["copilot"] == {"turn": "0", "exit_code": 3, "cwd": "/w/app", "outcome": "ended",
-                          "command": "echo out-line; echo err-line >&2; exit 3"}, res)
+   and res["copilot"] == {"turn": "0", "exit_code": 3, "cwd": "/w/app", "outcome": "ended"}, res)
 ck("a declined and an interrupted command keep their outcome and no exit code",
    by_uuid[f"copilot:{SID}:call_3:end"]["copilot"]["outcome"] == "declined"
    and by_uuid[f"copilot:{SID}:call_4:end"]["copilot"] ["outcome"] == "unknown"
@@ -329,6 +328,53 @@ ck("an interrupted command verifies nothing", factory.match_check({"command": "s
 ck("nor does one that was declined", factory.match_check({"command": "gh pr merge 3", "result": "passed"}, all_rows)[0] == "differs")
 ck("one that returned 3 does not back a passing claim",
    factory.match_check({"command": "echo out-line; echo err-line >&2; exit 3", "result": "passed"}, all_rows)[0] == "differs")
+# a long command (review of #1135): the row keeps the whole of it, and a part of it verifies nothing
+LONG_SID = "02b3-long"
+LONG = "echo " + "x" * 6000 + " && echo 3 passed"          # longer than what the end once wrote over it
+LONGER = "echo " + "y" * 9000 + " && echo 3 passed"        # longer than a tool call's arguments are kept
+HUGE = "echo 3 passed && echo " + "z" * (rec.COMMAND_KEPT + 500)   # too long to keep whole
+kept_long = rec.slim("tool.execution_start", start("call_l1", LONG)["data"])
+kept_huge = rec.slim("tool.execution_start", start("call_l3", HUGE)["data"])
+ck("a long command is kept whole in the record", kept_long["arguments"] == {"command": LONG} and "commandCut" not in kept_long
+   and rec.slim("tool.execution_start", start("call_l2", LONGER)["data"])["arguments"] == {"command": LONGER})
+ck("one too long to keep is cut, and the line says so",
+   kept_huge.get("commandCut") is True and kept_huge["arguments"]["command"] == HUGE[:rec.COMMAND_KEPT], list(kept_huge))
+long_lines = [line(x, LONG_SID) for x in (start("call_l1", LONG), complete("call_l1", 0, "3 passed"),
+                                         start("call_l2", LONGER), complete("call_l2", 0, "3 passed"),
+                                         start("call_l3", HUGE), complete("call_l3", 0, "3 passed"))]
+long_facts, long_sent = rec.facts(long_lines, rec.new_sent(), BASE)
+long_by = {(f["kind"], f.get("call") or ""): f for f in long_facts}
+ck("its start says the whole command, and its end says none",
+   long_by[("start", "call_l1")]["command"] == LONG and long_by[("start", "call_l2")]["command"] == LONGER
+   and not any("command" in f for f in long_facts if f["kind"] == "end"))
+ck("the cut one is marked at its start and at its end",
+   long_by[("start", "call_l3")].get("cut") is True and long_by[("end", "call_l3")].get("cut") is True
+   and "cut" not in long_by[("start", "call_l1")] and "cut" not in long_by[("end", "call_l1")])
+ck("what is remembered of an open call holds no command", "command" not in json.dumps(
+    rec.facts(long_lines[:1], rec.new_sent(), BASE)[1]["open"]))
+store.append(conn.map_payload(cell.session_lines(long_facts)))
+long_rows = store.recorded_commands("claude_code", [LONG_SID])
+texts = {c["command"]: c for c in long_rows}
+ck("the cell's rows hold the whole commands, after their ends too", LONG in texts and LONGER in texts, [len(c["command"]) for c in long_rows])
+ck("the whole command verifies a passing claim",
+   factory.match_check({"command": LONG, "result": "3 passed"}, long_rows)[0] == "matched"
+   and factory.match_check({"command": LONGER, "result": "3 passed"}, long_rows)[0] == "matched")
+ck("a part of it is not in the recording, and verifies nothing",
+   factory.match_check({"command": LONG[:4096], "result": "3 passed"}, long_rows)[0] == "not_found"
+   and factory.match_check({"command": LONGER[:2000], "result": "3 passed"}, long_rows)[0] == "not_found",
+   factory.match_check({"command": LONG[:4096], "result": "3 passed"}, long_rows))
+huge_row = texts.get(HUGE[:rec.COMMAND_KEPT])
+ck("the command that was cut is kept as one whose outcome is unknown, with no exit code",
+   huge_row and huge_row["outcome"] == "unknown" and huge_row["exit_code"] is None
+   and "too long to record whole" in huge_row["output"] and "3 passed" in huge_row["output"], huge_row)
+ck("so the part that was kept verifies no claim, by itself or as a step of its chain",
+   factory.match_check({"command": HUGE[:rec.COMMAND_KEPT], "result": "3 passed"}, long_rows)[0] == "differs"
+   and factory.match_check({"command": "echo 3 passed", "result": "3 passed"}, long_rows)[0] == "differs",
+   factory.match_check({"command": "echo 3 passed", "result": "3 passed"}, long_rows))
+store.append(conn.map_payload(cell.session_lines(long_facts)))
+ck("sent again, the rows are the same", sorted(c["command"] for c in store.recorded_commands("claude_code", [LONG_SID]))
+   == sorted(c["command"] for c in long_rows) and len(long_rows) == 3)
+
 CRASH = "01a2-crash"
 crash = [{**f, "sessionId": CRASH} for f in facts2 + died]
 store.append(conn.map_payload(cell.session_lines(crash)))

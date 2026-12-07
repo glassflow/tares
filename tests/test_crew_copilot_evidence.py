@@ -75,7 +75,7 @@ import psutil  # noqa: E402
 
 from tares.crew import copilot as cp  # noqa: E402
 from tares.crew import copilot_controller as cc  # noqa: E402
-from tares.crew import copilot_guard, copilot_sdk, lifecycle, proc, state, up, watch, watch_revive  # noqa: E402
+from tares.crew import copilot_guard, copilot_sdk, lifecycle, locks, proc, state, up, watch, watch_revive  # noqa: E402
 from tares.crew import codex_station  # noqa: E402
 from tares.crew import copilot_station as cs  # noqa: E402
 from tares.crew import launch as L  # noqa: E402
@@ -307,7 +307,7 @@ ck("every fact is of this station and its session",
 ck("the first says whose session it is", facts(tares)[0]["kind"] == "session" and facts(tares)[0]["role"] == "reviewer")
 ck("the prompt is a message of the crew's", any(f["role"] == "user" and f["text"].startswith("Run it.") for f in facts(tares, "message")))
 starts = [f for f in facts(tares, "start") if f.get("command") == FAILS]
-ends = [f for f in facts(tares, "end") if f.get("command") == FAILS]
+ends = [f for f in facts(tares, "end") if f.get("call") in {x["call"] for x in starts}]
 ck("the command is one start and one end", len(starts) == 1 and len(ends) == 1 and starts[0]["call"] == ends[0]["call"], (starts, ends))
 ck("the end has the real exit code, what it printed and the folder it ran in",
    ends and (ends[0]["outcome"], ends[0]["exit_code"], ends[0]["failed"]) == ("ended", 3, True)
@@ -319,8 +319,8 @@ ck("each reply's tokens are a fact, with the counts Copilot told",
 ck("the last fact is the station's state: idle", facts(tares)[-1]["kind"] == "state" and facts(tares)[-1]["state"] == "idle", facts(tares)[-1])
 kept = command_ends(tares, FAILS)
 ck("the cell keeps the command as ended with exit code 3",
-   len(kept) == 1 and (kept[0]["exit_code"], kept[0]["cwd"], kept[0]["outcome"], kept[0]["command"])
-   == (3, row(paths)["cwd"], "ended", FAILS), kept)
+   len(kept) == 1 and (kept[0]["exit_code"], kept[0]["cwd"], kept[0]["outcome"])
+   == (3, row(paths)["cwd"], "ended") and "command" not in kept[0], kept)
 
 # ---------------------------------------------------------------------------------------------
 print("b. replay")
@@ -558,6 +558,85 @@ said = watch_round(paths)
 ck("a round that died before the prompt was in the inbox: the next one hands that same delivery over, once",
    "carrying" in said and pace.mark_read(paths, REV) is None and until(lambda: states(paths).get("resume-never-arrived") == "done")
    and until(lambda: cs.at_rest(paths, REV)) and turns(paths)[n_turns:] == [d1, "resume-never-arrived"], (said, turns(paths)[n_turns:]))
+
+# two rounds at once (review of #1135): another watch of this crew reads the mark, and before it does anything
+# with it this round carries the station on. The other one must find the hold lifted, not choose a second prompt.
+OTHER_ROUND = """
+import os, sys, time
+from pathlib import Path
+from tares.crew import copilot_pace, pace
+from tares.crew.client import TaresClient
+from tares.crew.paths import CrewPaths
+station, read, go = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+paths = CrewPaths.at(os.environ["FACTORY_CREW_HOME"])
+client = TaresClient(paths, dict(os.environ))
+reading = pace.read(client)
+real, first = copilot_pace.mark_read, [True]
+def slow(paths_, s):
+    doc = real(paths_, s)
+    if first[0]:
+        first[0] = False
+        read.write_text("read")
+        end = time.time() + 60
+        while not go.exists() and time.time() < end:
+            time.sleep(0.05)
+    return doc
+copilot_pace.mark_read = slow
+print(copilot_pace.limit_step(client, paths, station, reading))
+client.close()
+"""
+until(lambda: cs.at_rest(paths, REV))
+n_turns = len(turns(paths))
+
+
+def resume_ids():
+    return {e.get("id") for e in cs.journal(paths, REV) if e.get("kind") == pace.RESUME and e.get("state") == "queued"}
+
+
+before = resume_ids()
+d1 = held_at(paths, QUOTA_402)
+locks.release_lock(REV, paths)   # this test handed the prompt, and is no command at work on the station
+age_mark(paths)
+mark = pace.mark_read(paths, REV)
+mark.update(seen=True)
+state.write_json(pace.mark_file(paths, REV), mark, compact=True)
+read_flag, go_flag = SCRATCH / "other-round-read", SCRATCH / "other-round-go"
+other = subprocess.Popen([sys.executable, "-c", OTHER_ROUND, REV, str(read_flag), str(go_flag)], env=dict(os.environ),
+                         cwd=str(ROOT), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+ck("another round has read the mark, with no delivery chosen in it", until(read_flag.exists) and not pace.mark_read(paths, REV).get("resume"))
+said = watch_round(paths)
+ck("this round carries the station on", "carrying" in said and pace.mark_read(paths, REV) is None, said)
+go_flag.write_text("go")
+out, err = other.communicate(timeout=90)
+ck("the other round then finds the hold lifted: it marks nothing and says the station is not its to tell",
+   out.strip() == "True" and pace.mark_read(paths, REV) is None, (out, err[-600:]))
+until(lambda: cs.at_rest(paths, REV))
+resumes = resume_ids() - before
+ck("one error, one prompt: two rounds at once hand the station a single delivery",
+   len(turns(paths)) == n_turns + 2 and len(resumes) == 1 and not cs.pending(paths, REV), (turns(paths)[n_turns:], resumes))
+other_lock = paths.lock_dir(REV)
+d1 = held_at(paths, QUOTA_402)
+locks.release_lock(REV, paths)
+age_mark(paths)
+sleeper = subprocess.Popen(["sleep", "120"])
+other_lock.mkdir()
+(other_lock / "pid").write_text(f"{sleeper.pid}\n")
+client = TaresClient(paths, dict(os.environ))
+try:
+    from tares.crew import pace as crew_pace  # noqa: E402
+    got = pace.limit_step(client, paths, REV, crew_pace.read(client))
+finally:
+    client.close()
+after = pace.mark_read(paths, REV)
+ck("while another command holds the station's lock the round leaves the mark as it is: no delivery is chosen",
+   got is True and after is not None and not after.get("resume") and not after.get("seen"), after)
+sleeper.kill()
+sleeper.wait()
+(other_lock / "pid").unlink()
+other_lock.rmdir()
+said = watch_round(paths) + watch_round(paths)
+ck("the lock free again, the next round carries it on", "carrying" in said and pace.mark_read(paths, REV) is None
+   and until(lambda: cs.at_rest(paths, REV)), said)
 
 # ---------------------------------------------------------------------------------------------
 print("h. an old reading carries nothing on")

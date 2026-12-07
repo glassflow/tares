@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 
-PLAN_SETTING = "copilot_plan"        # the last reading a crew sent, with when it arrived and from whom
+PLAN_SETTING = "copilot_plan"        # `copilot_plan:<person>`: the last reading a crew of that person's sent
 SOURCE = "copilot account.getQuota"
 PACES = "premium_interactions"       # the quota an agent's turns are counted against
 KIND = "copilot_premium"             # the limit it is, as `tares.factory.PACE_SLOW` names it
@@ -146,20 +146,29 @@ def plan_now(saved: dict | None, now: datetime, max_age: timedelta = MAX_AGE) ->
     return {"limits": limits, "extra_usage": None, "at": at}, "ok"
 
 
+def _key(person_id) -> str:
+    """Where one person's reading is kept. A Copilot account is a person's: each person's crews send the quota
+    of the account they are signed in to, and are paced by that reading and no other, as a crew on Claude Code
+    is by its own person's plan (TR-1857). `local` is the person of a credential that names nobody."""
+    return f"{PLAN_SETTING}:{person_id or 'local'}"
+
+
 def save(store, doc: dict, person_id, now: datetime) -> dict:
-    """Keep what a crew sent, with when it was read by the cell's own clock: now, less the `age_s` the crew
+    """Keep what a crew sent, as its person's reading (another person's is not touched), with when it was read
+    by the cell's own clock: now, less the `age_s` the crew
     says the reading has (a crew sends its last reading again each round; how long ago it read it is a
     difference on its own clock, so a clock that is wrong does not matter). A crew's own time of day is not
     trusted, and an age that is not a number of seconds from 0 to a day is taken as 0."""
     reading = compact_reading(doc)
     age = _num(doc.get("age_s"))
     at = now - timedelta(seconds=age) if age is not None and 0 <= age <= 86400 else now
-    store.set_setting(PLAN_SETTING, json.dumps({"at": _iso(at), "reading": reading, "person_id": person_id}))
+    store.set_setting(_key(person_id), json.dumps({"at": _iso(at), "reading": reading, "person_id": person_id or "local"}))
     return reading
 
 
-def saved(store) -> dict | None:
-    raw = store.get_setting(PLAN_SETTING)
+def saved(store, person_id) -> dict | None:
+    """The last reading `person_id`'s crews sent, or None."""
+    raw = store.get_setting(_key(person_id))
     try:
         doc = json.loads(raw) if raw else None
     except ValueError:
@@ -179,13 +188,14 @@ def _note(reading: str, saved_doc: dict | None, max_age: timedelta) -> str:
             "may run over, or were not reported), so there is nothing to pace by.")
 
 
-def pace(store, settings: dict, now: datetime, pace_now) -> dict:
-    """What GET /api/crew/pace answers for a crew on GitHub Copilot CLI: `pace_now`'s answer for the Copilot
-    reading, and with it `source` ("github_copilot"), `reading` (one of READINGS), `read_at` (when the reading
+def pace(store, settings: dict, now: datetime, pace_now, person_id=None) -> dict:
+    """What GET /api/crew/pace answers for a crew of `person_id`'s on GitHub Copilot CLI: `pace_now`'s answer for
+    that person's Copilot reading (never another person's: their account may have room when this one has none),
+    and with it `source` ("github_copilot"), `reading` (one of READINGS), `read_at` (when the reading
     arrived, or null) and `quotas` (every quota Copilot reported, the ones that never pace too: {name, kind,
     label, percent, used, entitlement, resets_at, unlimited, usable_when_used_up, paces}; `percent` is null
     when Copilot gave no measure). `known` is true only for an `ok` reading."""
-    doc = saved(store)
+    doc = saved(store, person_id)
     plan, reading = plan_now(doc, now)
     out = pace_now(settings, plan, now)
     kept = (doc or {}).get("reading") if isinstance((doc or {}).get("reading"), dict) else {}

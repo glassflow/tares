@@ -83,7 +83,7 @@ async def main():
                     "taken_at": now.isoformat()}
             r = await root.put("/api/crew/copilot-limits", json=body)
             ck("a reading is taken, and the answer says how many quotas were kept", r.status_code == 200 and r.json() == {"quotas": 2}, r.text[:300])
-            raw = store.get_setting(cu.PLAN_SETTING) or ""
+            raw = store.get_setting(f"{cu.PLAN_SETTING}:local") or ""
             ck("what the cell keeps names nobody", "pat" not in raw and "example.com" not in raw and "premium_interactions" in raw, raw[:300])
             got = (await root.get("/api/crew/pace", params=PACE)).json()
             ck("the pace is worked out from it: slow at 95% of the premium requests, until the reset date",
@@ -92,6 +92,39 @@ async def main():
                and got["until"] and "Copilot account's premium requests quota" in got["note"], got)
             ck("both quotas are shown, the unlimited one as never pacing",
                [(q["name"], q["paces"]) for q in got["quotas"]] == [("chat", False), ("premium_interactions", True)], got["quotas"])
+            # each person's crews are paced by their own account's reading (review of #1135)
+            ana = store.create_person("Ana Example", email="ana@example.test", via="admin")
+            ben = store.create_person("Ben Example", email="ben@example.test", via="admin")
+            keys = {}
+            for who in (ana, ben):
+                made = await root.post("/api/keys", json={"name": who["name"], "scopes": ["read", "ingest"], "person_id": who["id"]})
+                keys[who["id"]] = {"Authorization": f"Bearer {made.json()['secret']}"}
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as people:
+                async def pace_of(who):
+                    return (await people.get("/api/crew/pace", params=PACE, headers=keys[who["id"]])).json()
+                got = await pace_of(ana)
+                ck("a person whose crews sent no reading has none: another person's reading is not theirs",
+                   has(got, {"known": False, "level": 0, "reading": "none", "read_at": None, "quotas": []}), got)
+                r1 = await people.put("/api/crew/copilot-limits", json={"quota": quota(0.0, resets)}, headers=keys[ana["id"]])
+                r2 = await people.put("/api/crew/copilot-limits", json={"quota": quota(70.0, resets)}, headers=keys[ben["id"]])
+                a, b = await pace_of(ana), await pace_of(ben)
+                ck("one person's used-up account holds their own crews, whoever sent a reading last",
+                   r1.status_code == 200 and r2.status_code == 200
+                   and has(a, {"known": True, "at_limit": True, "state": "limit", "reading": "ok"}), a)
+                ck("and not the other person's, whose account has room",
+                   has(b, {"known": True, "level": 0, "state": "ok", "at_limit": False, "reading": "ok"}), b)
+                await people.put("/api/crew/copilot-limits", json={"quota": quota(0.0, resets)}, headers=keys[ben["id"]])
+                await people.put("/api/crew/copilot-limits", json={"quota": quota(70.0, resets)}, headers=keys[ana["id"]])
+                a, b = await pace_of(ana), await pace_of(ben)
+                ck("each person's newer reading replaces their own alone",
+                   has(a, {"known": True, "level": 0, "at_limit": False}) and has(b, {"known": True, "at_limit": True}), (a, b))
+            got = (await root.get("/api/crew/pace", params=PACE)).json()
+            ck("none of it changed the reading of the person who sent the first one",
+               has(got, {"known": True, "level": 1, "state": "slow"})
+               and [(x["kind"], x["percent"]) for x in got["limits"]] == [("copilot_premium", 95.0)], got)
+            ck("a reading is kept under its person, and nowhere for the whole cell",
+               store.get_setting(cu.PLAN_SETTING) is None
+               and all(store.get_setting(f"{cu.PLAN_SETTING}:{w}") for w in ("local", ana["id"], ben["id"])))
             crew = (await root.get("/api/crew/pace")).json()
             ck("a Claude Code crew on the same cell is not paced from it", has(crew, {"known": False, "level": 0}) and "source" not in crew, crew)
             codex = (await root.get("/api/crew/pace", params={"runtime": "codex"})).json()
@@ -131,7 +164,7 @@ async def main():
                     "factory_crew": "crew", "cwd": "/w", "model": "gpt-5.6"}
             posted = [{**base, "kind": "session", "station": "crew-builder", "role": "builder"},
                       {**base, "kind": "start", "call": "c1", "tool": "Bash", "command": "pytest -q"},
-                      {**base, "kind": "end", "call": "c1", "tool": "Bash", "command": "pytest -q", "outcome": "ended",
+                      {**base, "kind": "end", "call": "c1", "tool": "Bash", "outcome": "ended",
                        "exit_code": 0, "failed": False, "output": "14 passed", "command_cwd": "/w/app"},
                       {**base, "kind": "start", "call": "c2", "tool": "Bash", "command": "sleep 40"},
                       {**base, "kind": "unknown", "call": "c2", "why": "its turn was cut off with no record of how the call ended"},
@@ -168,7 +201,7 @@ async def main():
                counts() == before and before[0] == 5 and before[2] == 1, (before, counts()))
             r = await cx.post("/ingest/github_copilot", headers=KH, content=json.dumps(posted[::-1] + posted[1:3]))
             ck("nor does a post in another order, with a fact in it twice", r.status_code == 202 and counts() == before, counts())
-            late = {**base, "kind": "end", "call": "c2", "tool": "Bash", "command": "sleep 40", "outcome": "ended", "exit_code": 0,
+            late = {**base, "kind": "end", "call": "c2", "tool": "Bash", "outcome": "ended", "exit_code": 0,
                     "failed": False, "output": "late"}
             r = await cx.post("/ingest/github_copilot", headers=KH, content=json.dumps([late]))
             row = {c["command"]: c for c in store.recorded_commands(SOURCE, [sid])}["sleep 40"]
