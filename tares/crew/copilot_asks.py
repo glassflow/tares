@@ -13,7 +13,10 @@ answers (`Asked`), in this order:
      working folder (not under its `.git`), and a command the person allowed for this station by an
      exact-command grant (`guard.granted`, TR-644). Each is let through once: nothing is approved for the
      rest of the session.
-  3. Everything else waits for the person. The controller writes what waits (asks.json in the station's
+  3. What the person could not see whole is refused: a command longer than a desk item shows (COMMAND_SHOWN,
+     counted as the item shows it, with runs of blanks and line breaks as one blank), and a file whose path
+     is. An approval is for what the person read, and the rest of such a text would run unread.
+  4. Everything else waits for the person. The controller writes what waits (asks.json in the station's
      Copilot folder), the watch files a desk item for it and brings the answer back as one file a request
      (answers/<request id>.json), and the controller gives the answer to that request only.
 
@@ -27,7 +30,8 @@ Whose answer counts, and for what:
     (the controller asks `guard.granted` for what waits). One that is not in effect within APPROVAL_EXPIRY is
     a no.
   * An approval is applied to the request it answered and to nothing else: the request's id, and for a
-    command its exact text, must be the ones the person saw. Before the call is let through the guard's rules
+    command its exact text, must be the ones the person saw (so a command the item could not show whole is
+    never approved from the desk; a grant for exactly it still lets it through). Before the call is let through the guard's rules
     are asked once more, so a halt called while the request waited still holds.
   * An approval expires: one given more than APPROVAL_EXPIRY seconds before it reaches the request (the watch
     or the station was away that long) is a no, and the station is told to ask again.
@@ -73,6 +77,9 @@ APPROVAL_EXPIRY = 3600.0       # seconds an approval stays good for the request 
 CLOSED_KEPT = 50               # answered and gone requests kept per station, newest first
 SHOWN = 2000                   # characters of a file change kept to show the person
 MAX_COMMAND = 2000             # the longest command a desk item carries (tares.factory.MAX_COMMAND)
+COMMAND_SHOWN = 900            # characters of a command a desk item shows: a longer one is not put to the person
+PATH_SHOWN = 500               # the same for the path of a file
+DIFF_SHOWN = 700               # characters of a file's change a desk item shows; the item says when there is more
 
 NO_ID = "The request carries no id an answer could be matched to. It is refused."
 UNDECIDED = "The request could not be decided ({}), so it is refused."
@@ -87,6 +94,11 @@ NOT_IN_EFFECT = ("The person allowed this as a standing grant, and the grant is 
                  "it may wait for someone's consent. Nothing ran. Go on without it; you are told when the "
                  "grant is in effect.")
 STOPPED = "The station was stopped while this waited for an answer. Nothing ran."
+TOO_LONG = ("This command is {} characters long and a desk item shows the person {}: they would approve text they "
+            "cannot see, so it is not put to them. Nothing ran. Put it in a script file in your own folder and "
+            "ask to run that file, or run it in shorter steps.")
+PATH_TOO_LONG = ("The path of this file is {} characters long and a desk item shows the person {}: they would "
+                 "approve a file they cannot see the name of, so it is not put to them. Nothing was written.")
 NO_ANSWER = "the person withdrew the question without answering it"
 NOBODY = "nobody can be asked right now; go on with your best judgement and say on your ticket what you assumed"
 
@@ -117,7 +129,8 @@ def ask_from(request: dict, session: str = "", cwd: str = "") -> dict:
         ask.update(kind="command", command=str(request.get("fullCommandText") or ""),
                    read_only=request.get("readOnly") is True and request.get("hasWriteFileRedirection") is False)
     elif kind == "write":
-        ask.update(kind="file", path=str(request.get("fileName") or ""), diff=str(request.get("diff") or "")[:SHOWN])
+        diff = str(request.get("diff") or "")
+        ask.update(kind="file", path=str(request.get("fileName") or ""), diff=diff[:SHOWN], diff_chars=len(diff))
     elif kind == "read":
         ask.update(kind="read", path=str(request.get("path") or ""))
     elif kind == "mcp":
@@ -171,7 +184,22 @@ def decide(rules, env, ask: dict) -> tuple:
         return "approve", "a grant for this exact command"
     if kind == "file" and inside(ask["path"], ask.get("cwd") or ""):
         return "approve", "a file in the station's own folder"
+    hidden = unseen(ask)
+    if hidden:
+        return "reject", hidden
     return "desk", ""
+
+
+def unseen(ask: dict) -> str:
+    """Why this request is not put to the person, "" when it is: what they approve must be in the desk item
+    whole (`item_for` shows a command and a path with their blanks and line breaks as one blank each)."""
+    if ask["kind"] == "command":
+        n = len(" ".join(ask["command"].split()))
+        return TOO_LONG.format(n, COMMAND_SHOWN) if n > COMMAND_SHOWN else ""
+    if ask["kind"] == "file":
+        n = len(" ".join(ask["path"].split()))
+        return PATH_TOO_LONG.format(n, PATH_SHOWN) if n > PATH_SHOWN else ""
+    return ""
 
 
 def verdict(rules, env, ask: dict, answer: dict, now: float | None = None) -> tuple:
@@ -186,6 +214,8 @@ def verdict(rules, env, ask: dict, answer: dict, now: float | None = None) -> tu
         return "reject", words if how == "refuse" else (f"{DECLINED}: {words}" if words else f"{DECLINED}.")
     if ask["kind"] == "command" and answer.get("command") != ask["command"]:
         return "reject", MISMATCH
+    if answer.get("by") != "grant" and unseen(ask):
+        return "reject", unseen(ask)   # no item showed this whole: a person's yes is not for what they did not read
     try:
         age = (time.time() if now is None else now) - float(answer.get("answered"))
     except (TypeError, ValueError):
@@ -423,7 +453,7 @@ def item_for(station: str, ask: dict, project: str = "") -> dict:
     body = {}
     if kind == "command":
         question = f"{station} asks to run a command: `{_cut(ask['command'], 400)}`"
-        detail = f"Command: {_cut(ask['command'], 900)}\nFolder: {ask.get('cwd') or 'not given'}"
+        detail = f"Command: {_cut(ask['command'], COMMAND_SHOWN)}\nFolder: {ask.get('cwd') or 'not given'}"
         # a command a grant can name (one line, of a length the desk takes) is handed over whole, so the
         # console can allow exactly it for good
         if ask["command"].strip() and "\n" not in ask["command"] and len(ask["command"].strip()) <= MAX_COMMAND:
@@ -431,7 +461,11 @@ def item_for(station: str, ask: dict, project: str = "") -> dict:
             why += " Allow makes it a standing grant for exactly this command."
     elif kind == "file":
         question = f"{station} asks to write a file outside its own folder: {_cut(ask['path'], 400)}"
-        detail = f"File: {_cut(ask['path'], 500)}\nThe change: {_cut(ask.get('diff'), 700) or 'not given'}"
+        diff = " ".join(str(ask.get("diff") or "").split())
+        total = max(int(ask.get("diff_chars") or 0), len(str(ask.get("diff") or "")))
+        part = (f"The change (it is {total} characters long; only its first {DIFF_SHOWN} are shown here)"
+                if len(diff) > DIFF_SHOWN or total > len(str(ask.get("diff") or "")) else "The change")
+        detail = f"File: {_cut(ask['path'], PATH_SHOWN)}\n{part}: {_cut(diff, DIFF_SHOWN) or 'not given'}"
     elif kind == "mcp":
         question = f"{station} asks to use the tool {_cut(ask['tool'], 120)} of the MCP server {_cut(ask['server'], 120)}"
         detail = "The server is not the crew's own."
@@ -573,80 +607,84 @@ def _station(client, paths: CrewPaths, station: str, srow: dict) -> list:
     rows = kept(paths, station)
     was = state.dumps_compact(rows)
     retired = srow.get("status") == "retired"   # stopped for good: it asks nothing, and is told nothing
-    new = "" if retired else regrant(client, paths, station, srow)
-    asks = {} if retired else waiting(paths, station)
-    if new and cs.folder(paths, station).is_dir():
-        waits_for = [a["command"] for a in asks.values() if a["kind"] == "command"]
-        lines = "\n".join(line for line in new.split("\n")
-                          if not any("`" + " ".join(c.split()) + "`" in line for c in waits_for))
-        if lines:   # a grant for what waits lets that call through; any other is news to the station
-            cs.hand(paths, station, GRANTED.format(human=_human(paths), lines=lines), kind="grants")
-            state.event("granted", station, _cut(lines, 300), paths=paths)
-            did.append(f"{station} was told of a new grant that names it")
-    for key, row in rows.items():
-        if key in asks or row.get("state") in ("gone", "closed"):
-            continue
-        if row.get("state") != "open":   # answered, and the request took the answer or ended
-            row.update(state="closed", at=now)
-            continue
-        ask = row.get("ask") or {}
-        how, words = "", ""
-        if ask.get("kind") == "question":
-            try:
-                how, words, _at = _decided(client, row, now)
-            except CrewError:
-                continue   # the cell cannot say whether the person answered: looked at again next round
-        if how == "words" and cs.folder(paths, station).is_dir():
-            cs.hand(paths, station, LATE_ANSWER.format(question=ask.get("question") or "", words=words), kind="answer")
-            did.append(f"{station} no longer asks {row['label']}; the person's answer is handed to it as its next turn")
-        else:
-            _withdraw(client, row, f"{station} no longer asks this: its turn ended, it was stopped, or a grant "
-                                   "already allows it")
-            did.append(f"{station} no longer asks {row['label']}; the item is withdrawn")
-        row.update(state="gone", at=now)
-        state.event("ask-gone", station, f"{row['label']} {key}", paths=paths)
-    project = str(srow.get("project_id") or "")
-    for key, ask in asks.items():
-        row = rows.get(key)
-        if row is None or row.get("state") in ("gone", "closed"):
-            item = _filed(client, key) or _json(client, "POST", "/api/desk", item_for(station, ask, project))
-            if not isinstance(item, dict) or not item.get("label"):
-                raise CrewError(f"Tares gave no desk item for what {station} asks")
-            rows[key] = {"ask": ask, "desk": item.get("id"), "label": item["label"], "state": "open", "at": now}
-            state.event("asked", station, f"{item['label']} {ask['kind']} {key}", paths=paths)
-            did.append(f"{station} waits for an answer: {item['label']} on the desk")
-            continue
-        if row.get("state") == "answered":
-            if not answer_file(paths, station, key).exists():   # the controller that took it ended before it used it
-                give(paths, station, row["answer"])
-            continue
-        if row.get("state") == "allowed":
-            if now - float(row.get("allowed") or now) > APPROVAL_EXPIRY:
-                answer = {"key": key, "verdict": "refuse", "words": NOT_IN_EFFECT.format(int(APPROVAL_EXPIRY // 60)),
-                          "answered": now, "label": row["label"], "by": "desk"}
-                give(paths, station, answer)
-                row.update(state="answered", answer=answer, gave="not in effect", at=now)
-                did.append(f"{station} was told that the grant for {row['label']} is not in effect")
-            continue
-        how, words, at = _decided(client, row, now)
-        if not how:
-            continue
-        if how == "allow":
-            row.update(state="allowed", allowed=at, at=now)
-            state.event("ask-allowed", station, f"{row['label']} {key}", paths=paths)
-            did.append(f"{row['label']} was allowed as a standing grant: what {station} asks runs once the grant is in effect")
-            continue
-        said = "withdrawn" if how == "withdrawn" else "answer" if ask["kind"] == "question" else \
-            "approve" if _yes(words) else "decline"
-        answer = {"key": key, "verdict": said, "words": words, "answered": at, "label": row["label"], "by": "desk"}
-        if ask["kind"] == "command":
-            answer["command"] = (row.get("ask") or {}).get("command")   # what the person saw, not what waits now
-        give(paths, station, answer)
-        row.update(state="answered", answer=answer, gave=said, at=now)
-        state.event("ask-answered", station, f"{row['label']} {said} {key}", paths=paths)
-        did.append(f"{station} was given the answer to {row['label']} ({said})")
-    if state.dumps_compact(rows) != was:
-        _keep(paths, station, rows)
+    try:
+        new = "" if retired else regrant(client, paths, station, srow)
+        asks = {} if retired else waiting(paths, station)
+        if new and cs.folder(paths, station).is_dir():
+            waits_for = [a["command"] for a in asks.values() if a["kind"] == "command"]
+            lines = "\n".join(line for line in new.split("\n")
+                              if not any("`" + " ".join(c.split()) + "`" in line for c in waits_for))
+            if lines:   # a grant for what waits lets that call through; any other is news to the station
+                cs.hand(paths, station, GRANTED.format(human=_human(paths), lines=lines), kind="grants")
+                state.event("granted", station, _cut(lines, 300), paths=paths)
+                did.append(f"{station} was told of a new grant that names it")
+        for key, row in rows.items():
+            if key in asks or row.get("state") in ("gone", "closed"):
+                continue
+            if row.get("state") != "open":   # answered, and the request took the answer or ended
+                row.update(state="closed", at=now)
+                continue
+            ask = row.get("ask") or {}
+            how, words = "", ""
+            if ask.get("kind") == "question":
+                try:
+                    how, words, _at = _decided(client, row, now)
+                except CrewError:
+                    continue   # the cell cannot say whether the person answered: looked at again next round
+            if how == "words" and cs.folder(paths, station).is_dir():
+                cs.hand(paths, station, LATE_ANSWER.format(question=ask.get("question") or "", words=words), kind="answer")
+                did.append(f"{station} no longer asks {row['label']}; the person's answer is handed to it as its next turn")
+            else:
+                _withdraw(client, row, f"{station} no longer asks this: its turn ended, it was stopped, or a grant "
+                                       "already allows it")
+                did.append(f"{station} no longer asks {row['label']}; the item is withdrawn")
+            row.update(state="gone", at=now)
+            state.event("ask-gone", station, f"{row['label']} {key}", paths=paths)
+        project = str(srow.get("project_id") or "")
+        for key, ask in asks.items():
+            row = rows.get(key)
+            if row is None or row.get("state") in ("gone", "closed"):
+                item = _filed(client, key) or _json(client, "POST", "/api/desk", item_for(station, ask, project))
+                if not isinstance(item, dict) or not item.get("label"):
+                    raise CrewError(f"Tares gave no desk item for what {station} asks")
+                rows[key] = {"ask": ask, "desk": item.get("id"), "label": item["label"], "state": "open", "at": now}
+                state.event("asked", station, f"{item['label']} {ask['kind']} {key}", paths=paths)
+                did.append(f"{station} waits for an answer: {item['label']} on the desk")
+                continue
+            if row.get("state") == "answered":
+                if not answer_file(paths, station, key).exists():   # the controller that took it ended before it used it
+                    give(paths, station, row["answer"])
+                continue
+            if row.get("state") == "allowed":
+                if now - float(row.get("allowed") or now) > APPROVAL_EXPIRY:
+                    answer = {"key": key, "verdict": "refuse", "words": NOT_IN_EFFECT.format(int(APPROVAL_EXPIRY // 60)),
+                              "answered": now, "label": row["label"], "by": "desk"}
+                    give(paths, station, answer)
+                    row.update(state="answered", answer=answer, gave="not in effect", at=now)
+                    did.append(f"{station} was told that the grant for {row['label']} is not in effect")
+                continue
+            how, words, at = _decided(client, row, now)
+            if not how:
+                continue
+            if how == "allow":
+                row.update(state="allowed", allowed=at, at=now)
+                state.event("ask-allowed", station, f"{row['label']} {key}", paths=paths)
+                did.append(f"{row['label']} was allowed as a standing grant: what {station} asks runs once the grant is in effect")
+                continue
+            said = "withdrawn" if how == "withdrawn" else "answer" if ask["kind"] == "question" else \
+                "approve" if _yes(words) else "decline"
+            answer = {"key": key, "verdict": said, "words": words, "answered": at, "label": row["label"], "by": "desk"}
+            if ask["kind"] == "command":
+                answer["command"] = (row.get("ask") or {}).get("command")   # what the person saw, not what waits now
+            give(paths, station, answer)
+            row.update(state="answered", answer=answer, gave=said, at=now)
+            state.event("ask-answered", station, f"{row['label']} {said} {key}", paths=paths)
+            did.append(f"{station} was given the answer to {row['label']} ({said})")
+    finally:
+        # also when the cell failed for one request: what was already done for another (an answer handed over,
+        # an item withdrawn) is written down, or the next round would do it again
+        if state.dumps_compact(rows) != was:
+            _keep(paths, station, rows)
     return did
 
 
