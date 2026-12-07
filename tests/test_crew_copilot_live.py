@@ -17,7 +17,8 @@ The binary is the native `copilot` of the npm package @github/copilot-<platform>
     question in words is answered with the person's words; the controller is killed while a request waits:
     nothing runs, the controller the watch starts finds the request in the session, and the person's answer
     runs it once, by its id, with the rest of its turn; a station stopped while it waits runs nothing, and a
-    late answer runs nothing;
+    late answer runs nothing; a station stopped while a request its controller found still waits refuses it
+    by id;
  b. a start, with the guard as the only gate (allow-all, set by this test): the versions, the delivery id on the
     real `user.message`, the file hook refusing a reviewer's merge and letting an allowed command run;
  c. a Watch restart preserves the conversation: a watch is started, killed, and started again; the server, the
@@ -426,6 +427,27 @@ watch_round(paths)
 ck("a late answer runs nothing, and the cut-off call is no call of unknown outcome",
    until(lambda: not ca.answer_file(paths, REV, key).exists()) and not never.exists() and cs.unknown(paths, REV) == [],
    cs.unknown(paths, REV))
+until(lambda: cs.at_rest(paths, REV), 60)
+d = cs.hand(paths, REV, bash(f"touch {never}"))
+blocked(paths)
+watch_round(paths)
+label = open_items()[0]["label"]
+os.kill(ctl, signal.SIGKILL)
+until(lambda: not alive(ctl))
+watch_round(paths)
+server, ctl = pids(paths)
+ck("a request the next controller found still waits, with its item", blocked(paths)
+   and [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["open"]
+   and bool(ca.waiting(paths, REV)) and all(a.get("found") for a in ca.waiting(paths, REV).values()), ca.waiting(paths, REV))
+ck("the station is stopped while that one waits", cs.stop_controller(paths, REV) and until(lambda: not alive(ctl)))
+ck("it is refused by its id and its turn ended: nothing waits and nothing ran", ca.waiting(paths, REV) == {} and not never.exists()
+   and "denied" in json.dumps([e["data"] for e in history(paths) if e["type"] == "permission.completed"][-1]),
+   (ca.waiting(paths, REV), kinds(paths)[-6:]))
+said = watch_round(paths)
+server, ctl = pids(paths)
+ck("its item is withdrawn, and the controller the watch starts finds nothing waiting",
+   [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["withdrawn"] and until(lambda: cs.at_rest(paths, REV), 60)
+   and ca.waiting(paths, REV) == {}, said)
 code, out, err = run(lifecycle.cmd_down, ["crew", "down"])
 ck("crew down stops it", code == 0 and until(lambda: not alive(server) and not alive(ctl)), err[-300:])
 tares.__exit__(None, None, None)

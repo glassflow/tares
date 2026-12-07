@@ -492,6 +492,26 @@ watch_round(paths)
 until(lambda: not ca.answer_file(paths, REV, key).exists())
 ck("a late answer runs nothing", not never.exists() and not ca.answer_file(paths, REV, key).exists())
 ck("the cut-off call is no call of unknown outcome either", cs.unknown(paths, REV) == [], cs.unknown(paths, REV))
+until(lambda: cs.at_rest(paths, REV))
+d = cs.hand(paths, REV, bash(f"touch {never}"))
+blocked(paths)
+watch_round(paths)
+label = desk(tares)[-1]["label"]
+server, ctl = pids(paths)
+os.kill(ctl, signal.SIGKILL)
+until(lambda: not alive(ctl))
+watch_round(paths)
+server, ctl = pids(paths)
+ck("a request the next controller found still waits, with its item", blocked(paths) and [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["open"]
+   and ca.waiting(paths, REV) and all(a.get("found") for a in ca.waiting(paths, REV).values()), ca.waiting(paths, REV))
+ck("the station is stopped while that one waits", cs.stop_controller(paths, REV) and until(lambda: not alive(ctl)))
+ck("it is refused by its id and its turn ended: nothing waits and nothing ran", ca.waiting(paths, REV) == {} and not never.exists()
+   and [e["data"]["result"]["kind"] for e in history(paths) if e["type"] == "permission.completed"][-1].startswith("denied"),
+   (ca.waiting(paths, REV), kinds(paths)[-5:]))
+said = watch_round(paths)
+ck("its item is withdrawn, and the controller the watch starts finds nothing waiting",
+   [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["withdrawn"] and until(lambda: cs.at_rest(paths, REV))
+   and ca.waiting(paths, REV) == {}, said)
 
 # ---------------------------------------------------------------------------------------------
 print("j. Allow is a standing grant")

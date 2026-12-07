@@ -461,14 +461,24 @@ class Controller:
                 _say(f"a look for answers failed ({type(e).__name__}: {e})")
             await asyncio.sleep(ASK_POLL)
 
+    async def _end_turn(self) -> None:
+        """End what the session is in the middle of: a request an earlier controller left is refused by id
+        (which makes its turn go on), and the running turn is ended."""
+        for key in self.asked.found() if self.asked is not None else []:
+            await self.settle_request(key, "reject", copilot_asks.STOPPED)
+        if self.turn == "running":
+            await self.session.abort()
+            await self.idle.wait()
+
     async def leave(self, code: int) -> None:
-        """End the running turn when asked to stop, leave the session, and say so."""
+        """End the running turn when asked to stop, leave the session, and say so. A station that is stopped
+        asks nothing any more: what waited for an answer ends with its turn."""
         self.stopping.set()
-        if self.session is not None and code == OK and self.turn == "running":
+        waits = self.asked is not None and bool(self.asked.found())
+        if self.session is not None and code == OK and (self.turn == "running" or waits):
             ended = False
             try:
-                await asyncio.wait_for(self.session.abort(), LEAVE_WAIT)
-                await asyncio.wait_for(self.idle.wait(), LEAVE_WAIT)
+                await asyncio.wait_for(self._end_turn(), 2 * LEAVE_WAIT)
                 ended = True
             except Exception:  # noqa: BLE001 - leaving the session ends the turn as well
                 pass

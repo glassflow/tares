@@ -85,6 +85,7 @@ EXPIRED = ("The person's approval is more than {} minutes old, so it is not used
 NOT_IN_EFFECT = ("The person allowed this as a standing grant, and the grant is not in effect after {} minutes: "
                  "it may wait for someone's consent. Nothing ran. Go on without it; you are told when the "
                  "grant is in effect.")
+STOPPED = "The station was stopped while this waited for an answer. Nothing ran."
 NO_ANSWER = "the person withdrew the question without answering it"
 NOBODY = "nobody can be asked right now; go on with your best judgement and say on your ticket what you assumed"
 
