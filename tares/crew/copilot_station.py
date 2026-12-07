@@ -181,6 +181,10 @@ def turn_state(paths: CrewPaths, station: str) -> str:
     between turns, "down" when the station is not up."""
     if not is_alive(paths, station):
         return "down"
+    # the inbox is looked at before the controller's word, the order a delivery moves in: its controller says
+    # it runs before it takes the file. Read the other way round, a delivery claimed between the two looks
+    # would be in neither: not yet running in the first, no longer waiting in the second
+    waiting = bool(pending(paths, station))
     doc = controller(paths, station)
     if doc.get("asks"):
         return "blocked"
@@ -188,7 +192,7 @@ def turn_state(paths: CrewPaths, station: str) -> str:
         return "held"
     if doc.get("turn") != "running" and doc.get("mcp"):
         return "blind"
-    if doc.get("turn") == "running" or pending(paths, station):
+    if doc.get("turn") == "running" or waiting:
         return "working"
     return "done"
 

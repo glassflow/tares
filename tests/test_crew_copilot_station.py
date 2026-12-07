@@ -281,9 +281,10 @@ looked_at_rest = []
 
 
 def no_turn_no_work():
-    """What `turn_state` reads to say a station that is up is between turns (asked here without its look at
-    the server's port, which this loop would ask thousands of times)."""
-    return cs.controller(paths, REV).get("turn") != "running" and not cs.pending(paths, REV)
+    """What `turn_state` reads to say a station that is up is between turns, in its order: the inbox, then the
+    controller's word (asked here without its look at the server's port, which this loop would ask thousands
+    of times)."""
+    return not cs.pending(paths, REV) and cs.controller(paths, REV).get("turn") != "running"
 
 
 for i in range(10):
