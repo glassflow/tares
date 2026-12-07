@@ -613,7 +613,8 @@ ck("the other round then finds the hold lifted: it marks nothing and says the st
 until(lambda: cs.at_rest(paths, REV))
 resumes = resume_ids() - before
 ck("one error, one prompt: two rounds at once hand the station a single delivery",
-   len(turns(paths)) == n_turns + 2 and len(resumes) == 1 and not cs.pending(paths, REV), (turns(paths)[n_turns:], resumes))
+   until(lambda: len(turns(paths)) == n_turns + 2 and not cs.pending(paths, REV)) and len(resume_ids() - before) == 1
+   and len(turns(paths)) == n_turns + 2, (turns(paths)[n_turns:], resumes))
 other_lock = paths.lock_dir(REV)
 d1 = held_at(paths, QUOTA_402)
 locks.release_lock(REV, paths)
