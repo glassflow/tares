@@ -65,7 +65,8 @@ def _cost(usd) -> str:
     return "under $1 at API prices" if c < 1 else f"${round(c)} at API prices"
 
 
-RUNTIME_TITLE = {"claude_code": "Claude Code", "codex": "Codex"}
+RUNTIME_TITLE = {"claude_code": "Claude Code", "codex": "Codex", "github_copilot": "GitHub Copilot CLI"}
+RECORDED = {"codex": "Codex", "github_copilot": "Copilot"}   # stations a crew's recorder sends, as a sentence names each
 STOPPED = "the crew stopped it: "   # how the crew words an end it caused (tares/crew/codex_record.py, TR-1600)
 
 
@@ -107,18 +108,19 @@ def _runtime_text(s: dict) -> str:
     title = RUNTIME_TITLE.get(runtime, runtime)
     if s.get("model"):
         return f"{title}, {s['model']}"
-    return f"{title}, its account's default model" if runtime == "codex" else title
+    return f"{title}, its account's default model" if runtime in RECORDED else title
 
 
 def _usage_text(s: dict) -> str | None:
     """What a Codex station's current session used (TR-1856: its newest session only, no total across
-    sessions), and that a count Codex did not give is unknown, never 0 (TR-1600). None for Claude Code,
-    whose use the Usage page shows."""
-    if (s.get("runtime") or "claude_code") != "codex":
+    sessions), and that a count Codex did not give is unknown, never 0 (TR-1600). The same for a station on
+    GitHub Copilot CLI (TR-1885). None for Claude Code, whose use the Usage page shows."""
+    name = RECORDED.get(s.get("runtime") or "claude_code")
+    if not name:
         return None
     u = s.get("usage") or {}
     if not u.get("replies") or not u.get("tokens"):
-        return "Usage unknown: Codex has given no token counts yet."
+        return f"Usage unknown: {name} has given no token counts yet."
     return f"{u['tokens']:,} tokens this session"
 
 

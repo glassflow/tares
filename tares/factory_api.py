@@ -49,6 +49,9 @@ from .factory_store import MapChanged
 from .deps import Deps
 
 CREW_SETTING = "crew_settings"
+# the runtimes whose stations a crew's recorder sends (TR-1595, TR-1885): a station's model is the one it was
+# started on, and its tokens are the ones the recorder posted, since it has no status line to read them from
+RECORDED_RUNTIMES = ("codex", "github_copilot")
 CLAUDE_RETRY_SETTING = "crew_claude_retry"   # stations the watch is retrying onto a new Claude Code
 NO_PERSON = "This key has no person. An admin binds it in Settings, Keys."
 
@@ -854,7 +857,7 @@ def blank_session(row: dict) -> None:
     row.update(session=None, started_at=None, lines=None, claude_version=None, state_reason=None)
     if row["context"]:
         row["context"] = dict.fromkeys(row["context"])
-    if row.get("runtime") != "codex":   # read from the session's status line; a Codex station's is its launch's
+    if row.get("runtime") not in RECORDED_RUNTIMES:   # read from the session's status line; a Codex or Copilot station's is its launch's
         row["model"] = None
 
 
@@ -1338,7 +1341,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             if st["context"] and st["session"] in no_cost:
                 st["context"]["cost_usd"] = None
             st["claude_version"] = claude_usage.code_version(meters.get(st["session"]))
-            if st["runtime"] != "codex":   # a Claude Code station's model is the one its status line names
+            if st["runtime"] not in RECORDED_RUNTIMES:   # a Claude Code station's model is the one its status line names
                 st["model"] = (st["context"] or {}).get("model") or None
             # set while the watch retries its move, else null: the crew's own marks, else those
             # of its person that name no crew
@@ -1379,7 +1382,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             return {p for p in (x["own_project"], *x["linked"]) if p}
         heads = [x for x in every if not (worked(x) and worked(x) <= hidden)] if hidden else every
         own = bool(own_crew_ids(h, [crew])) if hidden else True
-        codex = {x["session"] for x in heads if x.get("runtime") == "codex"}
+        codex = {x["session"] for x in heads if x.get("runtime") in RECORDED_RUNTIMES}
         # which project each reply of the current sessions counts for, from their own rows: what the
         # caller may read of a session and of its cost (TR-1696, TR-1704), and a Codex station's tokens
         used = store.heads_usage([x["session"] for x in heads if hidden or x["session"] in codex])
@@ -1427,7 +1430,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             row["claude_version"] = claude_usage.code_version(x["meters"])
             if meters:
                 row["meters"] = x["meters"] or {}
-            if row["runtime"] != "codex":
+            if row["runtime"] not in RECORDED_RUNTIMES:
                 row["model"] = (row["context"] or {}).get("model") or None
             out.append(row)
         for row in out:

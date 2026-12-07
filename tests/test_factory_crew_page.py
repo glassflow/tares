@@ -745,6 +745,54 @@ async def codex_members():
             ck("the page is still free of forbidden words", words.offenders_in(a, ("name", "doing", "text")) == [])
 
 
+async def copilot_members():
+    """A crew on GitHub Copilot CLI (TR-1885): the same card, from what its recorder posts
+    (/ingest/github_copilot)."""
+    import tares.daemon as daemon_mod
+    d = os.path.join(_TMP, "copilot")
+    os.makedirs(d, exist_ok=True)
+    daemon_mod.DATA_DIR = os.path.join(d, "copilot")
+    from tares.daemon import make_app
+    app = make_app()
+    stamps = {"cwd": "/w/crew", "factory_crew": "crew"}
+
+    def fact(kind, sid, ago, **more):
+        return {"type": "copilot", "kind": kind, "sessionId": sid, "timestamp": ts(ago), **stamps, **more}
+    facts = [
+        fact("session", "cp-rev", 120, station="crew-reviewer", role="reviewer", factory_station="crew-reviewer",
+             model="gpt-5.6"),
+        fact("state", "cp-rev", 60, state="waiting", reason="the account's limit ended its last turn (quota)",
+             factory_station="crew-reviewer"),
+        fact("usage", "cp-rev", 50, id="u1", usage={"input_tokens": 1240, "cache_read_tokens": 40, "output_tokens": 300},
+             model="gpt-5.6", factory_station="crew-reviewer"),
+        fact("usage", "cp-rev", 40, id="u1", usage={"input_tokens": 1240, "cache_read_tokens": 40, "output_tokens": 300},
+             model="gpt-5.6", factory_station="crew-reviewer"),   # the same reply, posted twice
+        fact("session", "cp-orch", 120, station="crew-orchestrator", role="orchestrator",
+             factory_station="crew-orchestrator"),
+        fact("state", "cp-orch", 30, state="idle", factory_station="crew-orchestrator"),
+    ]
+    print("== a crew on GitHub Copilot CLI ==")
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
+                                     headers={"Authorization": f"Bearer {TOKEN}"}) as cx:
+            r = await cx.post("/ingest/github_copilot", content="\n".join(json.dumps(x) for x in facts) + "\n",
+                              headers={"Content-Type": "application/x-ndjson"})
+            assert r.status_code < 300, r.text
+            a = await opened(cx)
+            rv, t = a.get("reviewer") or {}, a.get("talk_to") or {}
+            ck("a Copilot member says what it runs on, with the model it was started on",
+               rv.get("runtime") == "github_copilot" and rv.get("runtime_text") == "GitHub Copilot CLI, gpt-5.6", rv)
+            ck("one started with no model named runs on its account's default, and says so",
+               t.get("runtime_text") == "GitHub Copilot CLI, its account's default model", t)
+            ck("a station the account's limit holds says so", rv.get("doing") == "the account's limit ended its last turn (quota)"
+               or "limit" in str(rv.get("doing")), rv)
+            ck("its tokens are counted once, though the reply was posted twice",
+               rv.get("usage_text") == "1,540 tokens this session", rv.get("usage_text"))
+            ck("one with no token counts says its usage is unknown, not 0",
+               t.get("usage_text") == "Usage unknown: Copilot has given no token counts yet.", t.get("usage_text"))
+            ck("the page is still free of forbidden words", words.offenders_in(a, ("name", "doing", "text")) == [])
+
+
 def ended_mark():
     """A crew's ended mark (TR-1856): its last station's newest session ending sets it; a late `idle` of
     an older session of that station leaves it (review of TR-1856); the newest session working again
@@ -875,6 +923,7 @@ late_first_line()
 concurrent_ends()
 asyncio.run(main())
 asyncio.run(codex_members())
+asyncio.run(copilot_members())
 asyncio.run(holes())
 asyncio.run(private_shares())
 asyncio.run(no_questions())
