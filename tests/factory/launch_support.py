@@ -230,8 +230,9 @@ class FakeTares:
                     want = (parse_qs(u.query).get("state") or ["open"])[0]
                     return self._send(200, {"desk": [d for d in w["desk"] if d["state"] == want]})
                 if u.path == "/api/answers":
-                    item = (parse_qs(u.query).get("item") or [""])[0]
-                    return self._send(200, {"answers": [a for a in w["answers"] if a["id"] == item]})
+                    # as the cell does: a desk item is found under any of its ids (question:, permission:, desk:)
+                    label = (parse_qs(u.query).get("item") or [""])[0].partition(":")[2]
+                    return self._send(200, {"answers": [a for a in w["answers"] if a["id"].partition(":")[2] == label]})
                 if u.path == "/api/factory/integrations/effective":   # what a crew that has started nothing asks
                     return self._send(200, {"project": None, "slots": [
                         {"slot": "runtime", "integration": w["runtime"], "title": w["runtime"], "source": "factory",
@@ -246,10 +247,12 @@ class FakeTares:
     def reply(self, label: str, said: str, via: str = "console", by: str = "Pat") -> None:
         """A person answers a desk item, as the console's reply does: the item is closed and the cell's record
         of answers gets a row. `via` and `by` are what that row says of where and who."""
+        kind = "question"
         for d in self.world["desk"]:
             if d["label"] == label:
                 d["state"] = "answered"
-        self.world["answers"].append({"id": f"question:{label}", "kind": "question", "choice": None, "said": said,
+                kind = "permission" if d.get("command") else "question"   # as the cell records it
+        self.world["answers"].append({"id": f"{kind}:{label}", "kind": kind, "choice": None, "said": said,
                                       "via": via, "by": by})
 
     def allow(self, label: str, by: str = "Pat") -> None:
@@ -258,7 +261,7 @@ class FakeTares:
         for d in self.world["desk"]:
             if d["label"] == label:
                 d["state"] = "answered"
-        self.world["answers"].append({"id": f"question:{label}", "kind": "permission", "choice": "yes",
+        self.world["answers"].append({"id": f"permission:{label}", "kind": "permission", "choice": "yes",
                                       "said": "Allowed for every project", "via": "console", "by": by})
 
     def rules_for(self, name: str, role: str) -> dict:

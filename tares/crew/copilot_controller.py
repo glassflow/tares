@@ -345,8 +345,9 @@ class Controller:
         found = settle(paths, station, history, joined=bool(known))   # before any work is sent
         self.cut_off = bool(found["interrupted"])
         # the turn a waiting request is part of is the last one the history holds, and it has not ended
-        open_turns = [d for d, ended in received(history).items() if not ended]
-        self.delivery = open_turns[-1] if open_turns else ""
+        got = received(history)
+        last = list(got)[-1] if got else ""
+        self.delivery = last if last and not got[last] else ""
         answered = await self.asked.adopt(self.session) if known else 0
         if not known:
             self.asked.clear()   # a new conversation: nothing an earlier one asked waits in it

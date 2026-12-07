@@ -377,6 +377,8 @@ ck("the turn still waits, and nothing ran", cs.turn_state(paths, REV) == "blocke
 tares.reply("D1", "Approve")
 said = watch_round(paths)
 ck("the person's Approve is given to the station", f"{REV} was given the answer to D1 (approve)" in said, said)
+ck("the cell recorded it as the answer to a permission request, with no decision of its own: it is no standing grant",
+   [(a["kind"], a["choice"]) for a in tares.world["answers"]] == [("permission", None)], tares.world["answers"])
 ck("the call runs, the rest of the turn too, and the turn ends", done(paths, d) and count.read_text() == "ran\n", states(paths))
 ck("the record says who let it through", ("approve", "desk") in said_by(paths), said_by(paths)[-3:])
 ca.give(paths, REV, ca.kept(paths, REV)[key]["answer"])   # the same answer, handed over again
@@ -536,11 +538,17 @@ until(lambda: cs.at_rest(paths, REV))
 never = SCRATCH / "never-k"
 d = cs.hand(paths, REV, bash(f"touch {never}"))
 blocked(paths)
+watch_round(paths)
+label = desk(tares)[-1]["label"]
 server, ctl = pids(paths)
 code, out, err = run(lifecycle.cmd_down, ["crew", "down"])
 ck("crew down ends well", code == 0 and "all stations stopped" in err, err[-400:])
 ck("the controller and the server are gone, and nothing ran", until(lambda: not alive(ctl)) and until(lambda: not alive(server))
    and not never.exists())
+said = watch_round(paths)
+ck("a round after that withdraws what the retired station asked, and starts nothing",
+   [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["withdrawn"] and "reviving" not in said
+   and not cs.server_alive(paths, REV), said)
 tares.__exit__(None, None, None)
 
 for pid in STARTED:

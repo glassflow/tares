@@ -35,6 +35,8 @@ Whose answer counts, and for what:
     again, so an answer handed over twice, or one that arrives after the request is gone (its turn ended, the
     station was stopped or started on a new conversation), finds nothing to answer and is dropped.
 
+A station that was retired (`crew down`, `retire`) asks nothing: the items of what it still asked are withdrawn.
+
 A request outlives its controller. One that waits when the controller is lost stays with the session; the
 next controller is not asked about it, it finds it in the session's list of waiting requests (`adopt`), and
 answers it by id. The desk item, the kept file and the answer are the same ones: the id does not change. The
@@ -69,6 +71,7 @@ BY_A_PERSON = ("console", "feed", "message", "session")   # where the cell recor
 APPROVAL_EXPIRY = 3600.0       # seconds an approval stays good for the request it answered
 CLOSED_KEPT = 50               # answered and gone requests kept per station, newest first
 SHOWN = 2000                   # characters of a file change kept to show the person
+MAX_COMMAND = 2000             # the longest command a desk item carries (tares.factory.MAX_COMMAND)
 
 NO_ID = "The request carries no id, so no answer could be matched to it. It is refused."
 UNDECIDED = "The request could not be decided ({}), so it is refused."
@@ -410,8 +413,10 @@ def item_for(station: str, ask: dict, project: str = "") -> dict:
     if kind == "command":
         question = f"{station} asks to run a command: `{_cut(ask['command'], 400)}`"
         detail = f"Command: {_cut(ask['command'], 900)}\nFolder: {ask.get('cwd') or 'not given'}"
-        if ask["command"].strip() and "\n" not in ask["command"]:
-            body["command"] = ask["command"]   # the console can then allow exactly it for good (a grant)
+        # a command a grant can name (one line, of a length the desk takes) is handed over whole, so the
+        # console can allow exactly it for good
+        if ask["command"].strip() and "\n" not in ask["command"] and len(ask["command"].strip()) <= MAX_COMMAND:
+            body["command"] = ask["command"]
             why += " Allow makes it a standing grant for exactly this command."
     elif kind == "file":
         question = f"{station} asks to write a file outside its own folder: {_cut(ask['path'], 400)}"
@@ -556,8 +561,9 @@ def _station(client, paths: CrewPaths, station: str, srow: dict) -> list:
     now = time.time()
     rows = kept(paths, station)
     was = state.dumps_compact(rows)
-    new = regrant(client, paths, station, srow)
-    asks = waiting(paths, station)
+    retired = srow.get("status") == "retired"   # stopped for good: it asks nothing, and is told nothing
+    new = "" if retired else regrant(client, paths, station, srow)
+    asks = {} if retired else waiting(paths, station)
     if new and cs.folder(paths, station).is_dir():
         waits_for = [a["command"] for a in asks.values() if a["kind"] == "command"]
         lines = "\n".join(line for line in new.split("\n")
