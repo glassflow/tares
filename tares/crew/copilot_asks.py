@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import time
 from datetime import datetime, timezone
 
@@ -73,7 +74,7 @@ CLOSED_KEPT = 50               # answered and gone requests kept per station, ne
 SHOWN = 2000                   # characters of a file change kept to show the person
 MAX_COMMAND = 2000             # the longest command a desk item carries (tares.factory.MAX_COMMAND)
 
-NO_ID = "The request carries no id, so no answer could be matched to it. It is refused."
+NO_ID = "The request carries no id an answer could be matched to. It is refused."
 UNDECIDED = "The request could not be decided ({}), so it is refused."
 NOT_RECORDED = "The decision could not be written to the station's record, so the call is refused."
 MISMATCH = ("The answer on the desk was given to another request than this one, so it is not used. Ask again "
@@ -88,6 +89,13 @@ NOT_IN_EFFECT = ("The person allowed this as a standing grant, and the grant is 
 STOPPED = "The station was stopped while this waited for an answer. Nothing ran."
 NO_ANSWER = "the person withdrew the question without answering it"
 NOBODY = "nobody can be asked right now; go on with your best judgement and say on your ticket what you assumed"
+
+
+_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")   # a request's id names a file: Copilot's are UUIDs
+
+
+def plain_key(key) -> bool:
+    return isinstance(key, str) and _KEY.fullmatch(key) is not None
 
 
 def _cut(text, limit: int) -> str:
@@ -195,7 +203,7 @@ def waiting(paths: CrewPaths, station: str) -> dict:
     """{key: ask}: what the station's controller last said it waits on."""
     doc = state.read_json(cs.folder(paths, station) / WAITING, None)
     asks = doc.get("asks") if isinstance(doc, dict) else None
-    return {a["key"]: a for a in asks or [] if isinstance(a, dict) and a.get("key") and a.get("kind")}
+    return {a["key"]: a for a in asks or [] if isinstance(a, dict) and plain_key(a.get("key")) and a.get("kind")}
 
 
 def answer_file(paths: CrewPaths, station: str, key: str):
@@ -291,7 +299,7 @@ class Asked:
         said, why = self._decide(ask)
         if said != "desk":
             return self._close(ask, said, why, "rules")
-        if not ask["key"]:
+        if not plain_key(ask["key"]):
             return self._close(ask, "reject", NO_ID, "rules")
         self._close(ask, "desk", "", "rules")
         answer = await self._wait(ask)
@@ -301,7 +309,7 @@ class Asked:
     async def question(self, asked: dict) -> str:
         """The session's handler for a question in words: the person's answer."""
         key = str((asked or {}).get("id") or "")
-        if not key:
+        if not plain_key(key):
             return NOBODY
         ask = {"key": key, "session": self.session_id, "kind": "question", "call": "", "cwd": self.cwd,
                "question": _cut(asked.get("question"), 1500), "choices": [_cut(c, 280) for c in asked.get("choices") or []][:8],
@@ -325,6 +333,8 @@ class Asked:
             ask = ask_from({**item["request"], "id": item["id"]}, self.session_id, self.cwd)
             ask["found"] = True
             said, why = self._decide(ask)
+            if said == "desk" and not plain_key(ask["key"]):
+                said, why = "reject", NO_ID
             if said == "desk":
                 self.waiting[ask["key"]] = {"ask": ask, "fut": None}
                 self._close(ask, "desk", "", "rejoined")

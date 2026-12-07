@@ -321,6 +321,9 @@ ck("a command over several lines is no command to allow for good", "command" not
 qi = ca.item_for(REV, {"key": "q-1", "kind": "question", "question": "Which branch?", "choices": ["main", "dev"], "session": "s"})
 ck("a question's item carries its choices and no command", qi["options"] == ["main", "dev"] and "command" not in qi and "Which branch?" in qi["question"])
 
+ck("a request's id is taken as a name only when it is a plain one", ca.plain_key("0d7e110b-5592-458d-86da-d6e31e412324")
+   and not ca.plain_key("../x") and not ca.plain_key("") and not ca.plain_key(".hidden") and not ca.plain_key(None))
+
 hist = [{"type": "tool.execution_start", "data": {"toolCallId": "c1", "toolName": "bash", "arguments": {"command": "touch a"}}},
         {"type": "permission.requested", "data": {"requestId": "r1", "permissionRequest": {"kind": "shell", "toolCallId": "c1"}}},
         {"type": "tool.execution_start", "data": {"toolCallId": "c2", "toolName": "bash", "arguments": {"command": "touch b"}}},
