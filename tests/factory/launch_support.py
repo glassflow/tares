@@ -136,11 +136,14 @@ class FakeTares:
 
             def _send(self, code, body):
                 raw = (body if isinstance(body, str) else json.dumps(body)).encode()
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True   # the client left before the answer (`mcp_wait`): nothing to say
 
             def do_PUT(self):
                 # the factory's runtime slot (tares factory runtime, TR-1600): an admin key sets it
