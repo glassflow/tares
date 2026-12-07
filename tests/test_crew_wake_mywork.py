@@ -1,5 +1,5 @@
 """The watch wakes the orchestrator for what /api/crew/my-work shows: a ticket ready to start, a ticket that came
-back from review to a new ladder step, and a milestone ready to check. Each wakes once; a Tares without the route
+back from review to a new ladder step, a milestone ready to check, and a led project ready to finish (TR-1949). Each wakes once; a Tares without the route
 (404) wakes nothing and leaves the baseline as it was.
 
 Runs the orchestrator's scan, plan and send against a small fake Tares and a throwaway crew home, with Claude Code's
@@ -136,6 +136,7 @@ EMPTY = {"ready": [], "bouncing": [], "led_projects": []}
 READY = {"project": "Shop", "ticket": "T5", "title": "x", "repo": ""}
 BOUNCE = {"project": "Shop", "ticket": "T3", "title": "y", "holder": "b", "stage": "changes", "count": 3, "ladder": 3, "reason": "r"}
 LED = {"project": "Shop", "milestones_ready_to_check": ["M1 Core"]}
+FIN = {"project": "Shop", "milestones_ready_to_check": [], "ready_to_finish": True}
 
 
 def routes(mywork=None):
@@ -171,7 +172,9 @@ for label, doc, key, text in (
         ("a ticket bouncing to a new ladder step", {**EMPTY, "bouncing": [BOUNCE]}, "bn:Shop/T3@3",
          "ticket T3 of Shop bounced again (ladder step 3)"),
         ("a milestone ready to check", {**EMPTY, "led_projects": [LED]}, "ms:Shop/M1 Core",
-         "milestone M1 Core of Shop is ready to check")):
+         "milestone M1 Core of Shop is ready to check"),
+        ("a led project with every milestone accepted (TR-1949)", {**EMPTY, "led_projects": [FIN]}, "fin:Shop",
+         "project Shop has every milestone accepted, ask if it is done")):
     print(label)
     reset({"released": True, "clock": NOW - 60, "baseline": {**BASE, "work": []}})
     p = round_(doc)
@@ -182,6 +185,22 @@ for label, doc, key, text in (
     del restarted[:]
     p = round_(doc, NOW + 60)
     ck("the same signal does not wake it again", p is None and not restarted, str(p))
+
+print("ready to finish (TR-1949)")
+reset({"released": True, "clock": NOW - 60, "baseline": {**BASE, "work": []}})
+p = round_({**EMPTY, "led_projects": [{**FIN, "ready_to_finish": False}]})
+ck("a led project not ready to finish gives no fin key", p is None and not restarted, str(p))
+p = round_({**EMPTY, "led_projects": [{**FIN, "ready_to_finish": "yes"}]}, NOW + 10)
+ck("...nor one whose flag is not true", p is None and not restarted, str(p))
+p = round_({**EMPTY, "led_projects": [FIN]}, NOW + 20)
+ck("ready, it wakes once", p and p["keys"] == ["fin:Shop"], str(p))
+del restarted[:]
+p = round_({**EMPTY, "led_projects": [{**FIN, "ready_to_finish": False}]}, NOW + 80)
+ck("new work on it: no wake, and the key is forgotten",
+   p is None and "fin:Shop" not in wake()["baseline"]["work"], str(wake()))
+p = round_({**EMPTY, "led_projects": [FIN]}, NOW + 140)
+ck("ready again, it wakes again", p and p["keys"] == ["fin:Shop"], str(p))
+del restarted[:]
 
 print("a new ladder step is a new signal")
 reset({"released": True, "clock": NOW - 60, "baseline": {**BASE, "work": ["bn:Shop/T3@3"]}})

@@ -25,7 +25,7 @@ find = '''6. Arm your schedule with `CronCreate`: every 20 minutes, prompt `Orch
 with = '''6. You hold no schedule: the factory wakes you when there is work (a ready ticket, a stall, a new project, a takeover, an answer on the desk) and after quiet.'''
 
 [[edit]]
-find = '''The person answers only here, in your session (`tares factory crew attach orchestrator`). The console shows the desk; the only thing the person can do there is allow a permission request.'''
+find = '''The person answers here, in your session (`tares factory crew attach orchestrator`), or on the console. Before asking an item, check `desk_list`: an answer given there is already recorded.'''
 with = '''Your person does not talk to a Codex station: they answer on the desk, in the Tares console, where each item you record shows with its options, and the console records their answer. The factory wakes you when an item is answered.'''
 
 [[edit]]

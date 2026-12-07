@@ -11,7 +11,7 @@ from fastapi import APIRouter, Body, Request
 
 from .. import docs as docs_mod
 from .. import factory as factory_mod
-from .. import factory_api, milestone_summary, milestone_targets
+from .. import factory_api, factory_home, milestone_summary, milestone_targets
 from .. import github_tickets as _gh_tickets
 from .. import linear as _linear
 from ..deps import Deps
@@ -168,8 +168,8 @@ def router(deps: Deps) -> APIRouter:
     @r.post("/api/projects/{uid}/milestones/{ref}/accept")
     def accept_milestone(uid: str, ref: str, request: Request, body: dict = Body(default={})):
         """The person accepts a milestone as it is (TR-1017), from the project's Milestones tab:
-        every ticket merged, whatever checks are still open. The orchestrator asks or tells the
-        person when one is ready; the waiting list has no item of its own for it (TR-1835)."""
+        every ticket merged, whatever checks are still open, or from its "Milestone to accept" item on
+        Home (TR-1948), which this takes off the list."""
         _project_or_404(uid)
         m = _milestone_or_404(uid, ref)
         if factory_api.caller(request)["station"]:
@@ -177,6 +177,7 @@ def router(deps: Deps) -> APIRouter:
         person = _current_person(request)
         store.accept_milestone(uid, m["id"], _by(request, body), (person or {}).get("id"), now_utc())
         summaries.queue(uid, m["id"])   # written in the background (TR-1645); never raises
+        factory_home.clear_cache()      # its Home item goes on the next read (TR-1948)
         return next(x for x in _milestones_out(uid) if x["id"] == m["id"])
 
     @r.post("/api/projects/{uid}/milestones", status_code=201)

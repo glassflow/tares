@@ -7,8 +7,8 @@ whole cell, once per builder; a project's page passes `only`, its project, and e
 that project's rows alone, so the list costs the same however big the cell is.
 
 Everything is built from what the cell already stores: the merge queue, the projects and their
-hand-overs, the desk, the spec questions and the stations stopped at a prompt. A milestone ready to
-check is the orchestrator's to bring to the person (TR-1835), so it is no item here.
+hand-overs, the desk, the spec questions, the milestones done and not accepted (their own
+`done_at`, TR-1839, so no ticket is read: TR-1948) and the stations stopped at a prompt.
 Nothing is kept for them.
 """
 from __future__ import annotations
@@ -408,6 +408,36 @@ def ready_to_start(store, fx, now, only: str | None = None) -> list[dict]:
     return out
 
 
+# ── milestones whose tickets all merged ───────────────────────────────────────
+
+def milestones_to_accept(store, fx, now, only: str | None = None) -> list[dict]:
+    """Per open project, each milestone that is done and not accepted (TR-1948): every ticket
+    merged or closed, as its own `done_at` says (TR-1839), with no acceptance row. One statement
+    over the milestone and acceptance rows of the open projects (store.milestones_to_check): no
+    ticket, check result or session is read. It waits for the project's lead; accepting it takes
+    it off the list."""
+    projects = _open_projects(store, only)
+    if not projects:
+        return []
+    by_project = store.milestones_to_check([p["id"] for p in projects])
+    o = owners_mod.Owners(store)
+    out = []
+    for p in projects:
+        for m in by_project.get(p["id"]) or []:
+            since = m.get("done_at") or now
+            out.append(owners_mod.tag(fh.home_item(
+                "milestone_to_accept", label="Milestone to accept", title=f"{p['name']}, {m['name']}",
+                detail="Every ticket of this milestone is merged.",
+                meta="Done " + fh.plain_ago(since, now), since=since, now=now,
+                project=_ref(p), id=f"milestone_to_accept:{p['id']}:{m['id']}",
+                ask=f"Accept {m['name']} of {p['name']}",
+                actions=[{"label": "Accept", "primary": True, "do": "accept_milestone",
+                          "project": p["id"], "milestone": m["id"]},
+                         {"label": "Milestones", "href": f"/projects/{p['id']}/milestones#milestone-{m['id']}"}]),
+                o, o.project(p), p))
+    return out
+
+
 # ── the calls of a desk batch ──────────────────────────────────────────────────
 
 def call_lines(calls: list[dict]) -> list[str]:
@@ -616,5 +646,5 @@ def stations_waiting(store, fx, now, only: str | None = None) -> list[dict]:
     return station_items(rows, owners_mod.Owners(store), now, hidden, projects)
 
 
-fh.WAITING_BUILDERS.extend([prs_to_review, ready_to_start, desk_items, rules_to_decide,
-                            stations_waiting])
+fh.WAITING_BUILDERS.extend([prs_to_review, ready_to_start, desk_items, milestones_to_accept,
+                            rules_to_decide, stations_waiting])

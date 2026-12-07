@@ -260,7 +260,7 @@ async def main():
         ck("R has no ready tickets and nothing in progress", wr["ready"] == [] and wr["in_progress"] == []
            and wr["person"]["id"] == pid["R"], wr)
         ck("R leads Blog, whose first milestone has all its tickets delivered",
-           wr["led_projects"] == [{"project": "Blog", "milestones_ready_to_check": ["M1"]}],
+           wr["led_projects"] == [{"project": "Blog", "milestones_ready_to_check": ["M1"], "ready_to_finish": False}],
            wr["led_projects"])
         ck("P leads nothing", wp["led_projects"] == [])
         ck("Q's work in Blog (an open M2 ticket) is ready, the delivered one is not",
