@@ -24,6 +24,12 @@ Whose answer counts, and for what:
 
   * "Approve" lets that one call through, once. Any other words decline it, and the station is told them. An
     item the person withdrew is a no.
+  * A yes counts only when the person gave it on the desk, signed in to the console (ON_THE_DESK). A session
+    is where a person guides the crew, not where they authorize an action: the cell takes an answer a station
+    passes on from the person's session when it finds the words there, and one typed "Approve" would then
+    answer every request that waits. Such a yes is not used: the request goes on waiting and its item is
+    filed again (RELAYS times, then the call is refused). A no that came through a session is still a no, and
+    a question in words is answered from either.
   * "Allow" in the console is a standing grant for exactly that command, which can wait for someone's consent
     before it is in effect. It is never taken as a yes by itself: the watch keeps the station's grants current
     (stations/<station>.grants, each round), and the grant lets the waiting call through once it is in effect
@@ -73,6 +79,8 @@ ANSWERS = "answers"            # the folder beside it: one file a request, writt
 KEPT = "copilot.asks.json"     # stations/<station>.copilot.asks.json: {key: {ask, desk, label, state, at, ...}}
 APPROVE, DECLINE = "Approve", "Decline"
 BY_A_PERSON = ("console", "feed", "message", "session")   # where the cell records a person's answer from
+ON_THE_DESK = ("console", "feed", "message")   # of those, the console's own surfaces: the person, signed in
+RELAYS = 2                     # times a request is filed again after a yes that came through a session
 APPROVAL_EXPIRY = 3600.0       # seconds an approval stays good for the request it answered
 CLOSED_KEPT = 50               # answered and gone requests kept per station, newest first
 SHOWN = 2000                   # characters of a file change kept to show the person
@@ -94,6 +102,11 @@ NOT_IN_EFFECT = ("The person allowed this as a standing grant, and the grant is 
                  "it may wait for someone's consent. Nothing ran. Go on without it; you are told when the "
                  "grant is in effect.")
 STOPPED = "The station was stopped while this waited for an answer. Nothing ran."
+NOT_ON_DESK = ("The person's yes to this came through a session {} times and never on the desk. An action is "
+               "authorized on the desk in the console only, so nothing ran. Go on without it, or ask again and "
+               "tell the person that it waits for them on the desk.")
+DESK_ONLY = (" Answer it here on the desk: a yes typed in a session and passed on by a station authorizes "
+             "nothing for a station's call.")
 TOO_LONG = ("This command is {} characters long and a desk item shows the person {}: they would approve text they "
             "cannot see, so it is not put to them. Nothing ran. Put it in a script file in your own folder and "
             "ask to run that file, or run it in shorter steps.")
@@ -443,17 +456,21 @@ def marker(key: str) -> str:
     return f"Request {key}."
 
 
-def item_for(station: str, ask: dict, project: str = "") -> dict:
-    """The desk item for one request: the body of POST /api/desk. Pure."""
+def item_for(station: str, ask: dict, project: str = "", again: str = "") -> dict:
+    """The desk item for one request: the body of POST /api/desk. Pure. `again` is the label of the item this
+    one replaces, whose yes came through a session and was not used."""
     kind = ask["kind"]
     options = [APPROVE, DECLINE]
     recommendation = "Approve it if the station's task calls for this; decline it otherwise."
     why = ("The station's turn waits for your answer and nothing runs until then. Approve lets this one call "
-           "through, once. Decline tells the station no, and it goes on without it.")
+           "through, once. Decline tells the station no, and it goes on without it.") + DESK_ONLY
+    if again:
+        why += f" The yes given to {again} came through a session and was not used."
+    folder = f"Folder: {ask.get('cwd') or 'not given'}"
     body = {}
     if kind == "command":
         question = f"{station} asks to run a command: `{_cut(ask['command'], 400)}`"
-        detail = f"Command: {_cut(ask['command'], COMMAND_SHOWN)}\nFolder: {ask.get('cwd') or 'not given'}"
+        detail = f"Command: {_cut(ask['command'], COMMAND_SHOWN)}\n{folder}"
         # a command a grant can name (one line, of a length the desk takes) is handed over whole, so the
         # console can allow exactly it for good
         if ask["command"].strip() and "\n" not in ask["command"] and len(ask["command"].strip()) <= MAX_COMMAND:
@@ -465,10 +482,10 @@ def item_for(station: str, ask: dict, project: str = "") -> dict:
         total = max(int(ask.get("diff_chars") or 0), len(str(ask.get("diff") or "")))
         part = (f"The change (it is {total} characters long; only its first {DIFF_SHOWN} are shown here)"
                 if len(diff) > DIFF_SHOWN or total > len(str(ask.get("diff") or "")) else "The change")
-        detail = f"File: {_cut(ask['path'], PATH_SHOWN)}\n{part}: {_cut(diff, DIFF_SHOWN) or 'not given'}"
+        detail = f"File: {_cut(ask['path'], PATH_SHOWN)}\n{_cut(folder, 200)}\n{part}: {_cut(diff, DIFF_SHOWN) or 'not given'}"
     elif kind == "mcp":
         question = f"{station} asks to use the tool {_cut(ask['tool'], 120)} of the MCP server {_cut(ask['server'], 120)}"
-        detail = "The server is not the crew's own."
+        detail = f"The server is not the crew's own.\n{folder}"
     elif kind == "question":
         question = f"{station} asks: {_cut(ask['question'], 800)}"
         options = list(ask.get("choices") or [])
@@ -477,7 +494,7 @@ def item_for(station: str, ask: dict, project: str = "") -> dict:
         detail = ""
     else:
         question = f"{station} asks for something the crew does not know ({_cut(ask.get('what'), 60)})"
-        detail = _cut(ask.get("url"), 400) and f"Address: {_cut(ask.get('url'), 400)}"
+        detail = (_cut(ask.get("url"), 400) and f"Address: {_cut(ask.get('url'), 400)}\n") + folder
     if kind != "question" and ask.get("intention"):
         question += f". What it says it is for: {ask['intention']}"
     names = f"GitHub Copilot CLI station {station}, conversation {ask.get('session') or 'not given'}"
@@ -528,13 +545,19 @@ def _filed(client, key: str):
 
 def _decided(client, row: dict, now: float) -> tuple:
     """(how, the person's words, when): how is "words" once a person answered the item, "allow" when they made
-    it a standing grant in the console, "withdrawn" when it was withdrawn, "" while it waits. CrewError when
-    the cell cannot say."""
+    it a standing grant in the console, "relayed" when a yes to a call came through a session and not on the
+    desk (it authorizes nothing), "withdrawn" when it was withdrawn, "" while it waits. CrewError when the cell
+    cannot say."""
+    call = (row.get("ask") or {}).get("kind") != "question"   # an action to authorize, not a question in words
     doc = _json(client, "GET", f"/api/answers?item=question:{row['label']}")
     for a in (doc.get("answers") if isinstance(doc, dict) else None) or []:
         if isinstance(a, dict) and a.get("via") in BY_A_PERSON and a.get("by"):
             words = str(a.get("said") or a.get("choice") or "")
-            if a.get("kind") == "permission" and str(a.get("choice") or "").lower() == "yes":
+            desk = a.get("via") in ON_THE_DESK
+            yes = a.get("kind") == "permission" and str(a.get("choice") or "").lower() == "yes"
+            if call and not desk and (yes or _yes(words)):
+                return "relayed", words, _when(a.get("at"), now)
+            if yes:
                 return "allow", words, _when(a.get("at"), now)
             return "words", words, _when(a.get("at"), now)
     gone = _json(client, "GET", "/api/desk?state=withdrawn")
@@ -668,6 +691,28 @@ def _station(client, paths: CrewPaths, station: str, srow: dict) -> list:
                 continue
             how, words, at = _decided(client, row, now)
             if not how:
+                continue
+            if how == "relayed":
+                # a yes that came through a session: the request goes on waiting, on an item of its own. An
+                # open item that names it already was filed by a round that ended before it wrote that down.
+                n = int(row.get("relayed") or 0) + 1
+                state.event("ask-relayed", station, f"{row['label']} {key}", paths=paths)
+                item = _filed(client, key)
+                if item is None and n > RELAYS:
+                    answer = {"key": key, "verdict": "refuse", "words": NOT_ON_DESK.format(n), "answered": now,
+                              "label": row["label"], "by": "desk"}
+                    give(paths, station, answer)
+                    row.update(state="answered", answer=answer, gave="not on the desk", relayed=n, at=now)
+                    did.append(f"{station} was told that {row['label']} was never approved on the desk")
+                    continue
+                if item is None:
+                    item = _json(client, "POST", "/api/desk", item_for(station, ask, project, row["label"]))
+                if not isinstance(item, dict) or not item.get("label"):
+                    raise CrewError(f"Tares gave no desk item for what {station} asks")
+                did.append(f"the yes to {row['label']} came through a session and is not used: what {station} asks "
+                           f"waits on the desk again as {item['label']}")
+                rows[key] = {"ask": ask, "desk": item.get("id"), "label": item["label"], "state": "open", "at": now,
+                             "relayed": n}
                 continue
             if how == "allow":
                 row.update(state="allowed", allowed=at, at=now)
