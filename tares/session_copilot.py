@@ -41,6 +41,8 @@ Pure: no store, no network. A fact that is not one of the kinds, or lacks what i
 """
 from __future__ import annotations
 
+import hashlib
+
 MARK = "copilot"               # a fact's `type`, and the key of what a line keeps of Copilot's own
 RUNTIME = "github_copilot"     # what a line's `runtime` says, as the runtime slot names it
 STAMPS = ("cwd", "gitBranch", "factory_station", "factory_crew", "factory_machine", "tares_project", "flow")
@@ -85,7 +87,11 @@ def _tool_result(fact: dict, call: str, text: str, failed: bool, extra: dict) ->
 def _session(fact: dict) -> list:
     if not fact.get("station"):
         return []
-    line = _base(fact, "session_station", "station")
+    # keyed by what it says: said again it is the same line, and a station that carries its conversation on
+    # under another model or parent is a new one
+    said = "\x1f".join(str(fact.get(k) or "") for k in ("station", "role", "parent", "model", "factory_crew",
+                                                         "factory_machine", "tares_project"))
+    line = _base(fact, "session_station", f"station:{hashlib.sha1(said.encode('utf-8')).hexdigest()[:10]}")
     line.update(station=fact["station"], role=fact.get("role") or "", parent=fact.get("parent") or "")
     if fact.get("model"):
         line["model"] = fact["model"]

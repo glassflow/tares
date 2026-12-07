@@ -220,6 +220,10 @@ ck("a later controller attached: the command that was running has an outcome nob
    [(f["call"], f["why"]) for f in unknown] == [("call_7", rec.CUT_OFF)], died)
 ck("the call that still waits for an approval is left open: it has not run",
    sent3["open"][SID].keys() == {"call_6"} and sent3["waiting"] == {"r-1": "call_6"})
+late_end, sent3b = rec.facts([line(refused("call_7", "interrupted", "The operation was aborted.")),
+                             line(complete("call_7", 0, "late"))], sent3, BASE)
+ck("what Copilot writes later of a call that was sent as unknown is not sent: unknown stays unknown",
+   late_end == [] and sent3b["closed"] == [f"{SID}:call_7"], late_end)
 approved, sent4 = rec.facts([line(ev("permission.completed", {"requestId": "r-1", "result": {"kind": "approve-once"}})),
                              line(e_wait), line(complete("call_6", 0, "pushed"))], sent3, BASE)
 ck("once approved it runs: Copilot says its start again, which is one start, and its end closes it",
@@ -262,8 +266,12 @@ ck("a declined and an interrupted command keep their outcome and no exit code",
    and by_uuid[f"copilot:{SID}:call_4:end"]["copilot"] ["outcome"] == "unknown"
    and by_uuid[f"copilot:{SID}:call_4:end"]["copilot"]["exit_code"] is None)
 ck("a prompt from the crew is the crew's, not a person's", by_uuid[f"copilot:{SID}:m-user-1"]["origin"] == {"kind": "crew"})
-ck("the session is its station's, with the project", by_uuid[f"copilot:{SID}:station"]["station"] == "crew-builder"
+station_line = next(x for x in lines1 if x["type"] == "session_station")
+ck("the session is its station's, with the project", station_line["station"] == "crew-builder"
    and by_uuid[f"copilot:{SID}:project"]["from_env"] is True)
+ck("the station's line is keyed by what it says: another model is another line",
+   station_line["uuid"] == cell.session_lines(facts1[:1])[0]["uuid"]
+   and station_line["uuid"] != cell.session_lines([{**facts1[0], "model": "other"}])[0]["uuid"])
 ck("the same facts give the same lines", cell.session_lines(facts1) == lines1)
 fact = {"type": "copilot", "kind": "end", "sessionId": SID, "call": "c", "tool": "Bash"}
 ck("an end that says `ended` with no exit code is kept as unknown",
@@ -411,6 +419,21 @@ stale = paced({"premium_interactions": snap(0.0)}, at=NOW - timedelta(minutes=31
 ck("a reading older than 30 minutes is not used, even one that said the account was full",
    (stale["reading"], stale["known"], stale["at_limit"]) == ("stale", False, False) and "older than 30 minutes" in stale["note"], stale)
 ck("one of 29 minutes is", paced({"premium_interactions": snap(0.0)}, at=NOW - timedelta(minutes=29))["at_limit"] is True)
+kept_at = Kept()
+cu.save(kept_at, {"quota": {"premium_interactions": snap(0.0)}, "age_s": 840}, "p-1", NOW)
+ck("a reading sent again is as old as the crew says it is, not as new as its arrival",
+   json.loads(kept_at.value)["at"] == "2026-12-07T11:46:00Z"
+   and cu.pace(kept_at, {"pace": True}, NOW + timedelta(minutes=15), factory.pace_now)["reading"] == "ok"
+   and cu.pace(kept_at, {"pace": True}, NOW + timedelta(minutes=17), factory.pace_now)["reading"] == "stale")
+for bad in (-5, 10 ** 9, "old", True, None):
+    cu.save(kept_at, {"quota": {"premium_interactions": snap(0.0)}, "age_s": bad}, "p-1", NOW)
+    ck(f"an age that is not one ({bad!r}) is taken as none", json.loads(kept_at.value)["at"] == "2026-12-07T12:00:00Z")
+ck("where the percentage and the counts disagree the counts are taken: 120 of 300 used is 40%, whatever unit the percentage is in",
+   cu.percent_used({"remaining": 0.6, "entitlement": 300, "used": 120}) == 40.0
+   and cu.percent_used({"remaining": 60.0, "entitlement": 300, "used": 120}) == 40.0)
+ck("with no counts the percentage stands, and with no percentage nothing is known",
+   cu.percent_used({"remaining": 25.0}) == 75.0 and cu.percent_used({"entitlement": 300, "used": 120}) is None
+   and cu.percent_used({"remaining": 25.0, "entitlement": -1, "used": 9}) == 75.0)
 blank = paced({"premium_interactions": {"entitlementRequests": 300, "resetDate": RESET}})
 ck("a quota with no measure is not a limit and not 0%: nothing to pace by",
    (blank["reading"], blank["known"]) == ("unsupported", False) and blank["quotas"][0]["percent"] is None
@@ -463,6 +486,9 @@ ck("lifting it keeps the error as done", pace.release(paths, "crew-builder", "")
    and not pace.held(paths, "crew-builder"))
 ck("the same error read again in a history marks nothing", not pace.limit_note(paths, "crew-builder", pace.limit_of(quota_err)))
 ck("a later error is a new limit", pace.limit_note(paths, "crew-builder", pace.limit_of(rate_err)) and pace.release(paths, "crew-builder"))
+ck("an error that is being lifted is seen in the mark or in the done file, whichever is read",
+   pace.limit_note(paths, "crew-builder", {"error": "err-9", "kind": "quota", "message": "m"})
+   and pace.release(paths, "crew-builder") and not pace.limit_note(paths, "crew-builder", {"error": "err-9", "kind": "quota", "message": "m"}))
 ck("no limit marks nothing", not pace.limit_note(paths, "crew-builder", None) and not pace.release(paths, "crew-builder"))
 
 doc = pace.quota_write(paths, "crew-builder", {"premium_interactions": snap(60.0)}, now=T0)
@@ -471,11 +497,17 @@ doc = pace.quota_write(paths, "crew-builder", None, "JSON-RPC Error -32603: Not 
 ck("a read that failed keeps the earlier snapshots and their time, and says the error: old is not new, nothing is not 0",
    doc["at"] == T0 and doc["failed_at"] == T0 + 300 and "Not authenticated" in doc["error"]
    and doc["snapshots"]["premium_interactions"]["remainingPercentage"] == 60.0, doc)
+part = pace.quota_write(paths, "crew-builder", {"chat": snap(100.0)}, now=T0 + 200)
+ck("a reply's usage that carries one quota only does not make the others new: the reading is as old as its oldest quota",
+   part["at"] == T0 and part["read"] == {"premium_interactions": T0, "chat": T0 + 200}
+   and part["snapshots"]["premium_interactions"]["remainingPercentage"] == 60.0, part)
+ck("a read of them all makes the reading new", pace.quota_write(paths, "crew-builder", {"premium_interactions": snap(60.0),
+                                                                                   "chat": snap(100.0)}, now=T0)["at"] == T0)
 ck("a read that answered with no snapshot is a failed read too",
    pace.quota_write(paths, "crew-builder", {}, now=T0 + 301)["at"] == T0 and pace.snapshots({"a": 1, "b": {"x": 1}}) == {"b": {"x": 1}})
 (home / "stations.json").write_text(json.dumps({"crew-builder": {"status": "active", "runtime": "github_copilot", "role": "builder"}}))
-ck("the watch takes a reading younger than 15 minutes",
-   (pace.take(paths, now=T0 + 600) or {}).get("station") == "crew-builder"
+ck("the watch takes a reading younger than 15 minutes, with its age",
+   (pace.take(paths, now=T0 + 600) or {}).get("station") == "crew-builder" and pace.take(paths, now=T0 + 600)["age_s"] == 600
    and pace.take(paths, now=T0 + 600)["quota"]["premium_interactions"]["remainingPercentage"] == 60.0, pace.take(paths, now=T0 + 600))
 ck("and none that is older: nothing is sent, and Tares says the reading is missing or old",
    pace.take(paths, now=T0 + 901) is None)

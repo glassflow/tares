@@ -60,6 +60,7 @@ OUTPUT_KEPT = 20000        # characters of a command's output kept: its end, whe
 TEXT_KEPT = 20000          # characters of a message kept
 ARGS_KEPT = 8000           # characters of a tool call's arguments kept, as JSON
 POST_FACTS = 50            # facts in one post
+CLOSED_KEPT = 200          # calls sent as unknown that are remembered, so a late end of one is not sent
 READ_BYTES = 4_000_000     # of the record read in one look
 SHELLS = ("bash", "powershell")   # Copilot's shell tools: their calls are commands
 KEPT = ("session.start", "session.resume", "user.message", "assistant.message", "tool.execution_start",
@@ -232,8 +233,10 @@ def new_sent() -> dict:
     """What is kept of a station's record: `offset` how far it was read, `open` the calls whose start was
     sent and whose end was not, by session and call ({tool, at}), `waiting` the permission requests not
     answered yet (request -> call), `announced` the sessions said to be the station's, `session` the one the
-    state was last said for, with that `state` and `reason`."""
-    return {"offset": 0, "open": {}, "waiting": {}, "announced": [], "session": "", "state": "", "reason": ""}
+    state was last said for, with that `state` and `reason`, `closed` the calls last sent as unknown
+    ("<session>:<call>": an end that turns up for one later is not sent)."""
+    return {"offset": 0, "open": {}, "waiting": {}, "announced": [], "session": "", "state": "", "reason": "",
+            "closed": []}
 
 
 def _fact(base: dict, session: str, kind: str, at, **more) -> dict:
@@ -307,6 +310,7 @@ def facts(lines: list, sent: dict, base: dict, status: tuple | None = None, sess
                     if other == sid and call in waits:
                         continue
                     out.append(_fact(base, other, "unknown", at, call=call, why=CUT_OFF if other == sid else GIVEN_UP))
+                    sent["closed"] = (sent["closed"] + [f"{other}:{call}"])[-CLOSED_KEPT:]
                     del calls[call]
                 if not calls and other != sid:
                     del sent["open"][other]
@@ -332,6 +336,8 @@ def facts(lines: list, sent: dict, base: dict, status: tuple | None = None, sess
             call = str(data.get("toolCallId") or "")
             if not call:
                 continue
+            if call not in opened and f"{sid}:{call}" in sent["closed"]:
+                continue   # sent as unknown already: what Copilot wrote of it at the resume changes nothing
             start = opened.pop(call, None) or {}
             # a call whose start was never read: one with an exit code was a command
             tool = start.get("tool") or ("Bash" if data.get("exitCode") is not None else "tool")
@@ -402,7 +408,10 @@ def _load(paths: CrewPaths, station: str) -> dict:
     doc = state.read_json(_sent_file(paths, station), None)
     if not isinstance(doc, dict) or not isinstance(doc.get("open"), dict) or not isinstance(doc.get("offset"), int):
         return new_sent()
-    return {**new_sent(), **doc}
+    doc = {**new_sent(), **doc}
+    if not isinstance(doc.get("closed"), list):
+        doc["closed"] = []
+    return doc
 
 
 def _keep(paths: CrewPaths, station: str, sent: dict) -> None:

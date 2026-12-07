@@ -438,7 +438,7 @@ watch_round(paths)
 sent = tares.world["copilot_limits"]
 ck("the watch's round sends it to Tares",
    sent and sent[-1]["quota"]["premium_interactions"]["remainingPercentage"] == 60.0 and sent[-1]["taken_at"]
-   and set(sent[-1]) == {"quota", "taken_at"}, sent[-1:])
+   and set(sent[-1]) == {"quota", "taken_at", "age_s"} and 0 <= sent[-1]["age_s"] < 60, sent[-1:])
 now = cell_pace(tares)
 ck("and the pace is known: premium requests at 40%, nothing to slow",
    (now["reading"], now["known"], now["level"], now["at_limit"]) == ("ok", True, 0, False)
@@ -547,6 +547,18 @@ ck("a round that died after handing the prompt over: the next one lifts the hold
    pace.mark_read(paths, REV) is None and until(lambda: states(paths).get("resume-died-half-way") == "done")
    and until(lambda: cs.at_rest(paths, REV)) and len(turns(paths)) == n_turns + 2 and "carrying" not in said, (said, turns(paths)[-3:]))
 
+n_turns = len(turns(paths))
+d1 = held_at(paths, QUOTA_402)
+age_mark(paths)
+mark = pace.mark_read(paths, REV)
+mark.update(seen=True, resume="resume-never-arrived")   # a round chose the delivery, wrote it in the journal and died
+state.write_json(pace.mark_file(paths, REV), mark, compact=True)
+cs.journal_note(paths, REV, "resume-never-arrived", "queued", kind=pace.RESUME)
+said = watch_round(paths)
+ck("a round that died before the prompt was in the inbox: the next one hands that same delivery over, once",
+   "carrying" in said and pace.mark_read(paths, REV) is None and until(lambda: states(paths).get("resume-never-arrived") == "done")
+   and until(lambda: cs.at_rest(paths, REV)) and turns(paths)[n_turns:] == [d1, "resume-never-arrived"], (said, turns(paths)[n_turns:]))
+
 # ---------------------------------------------------------------------------------------------
 print("h. an old reading carries nothing on")
 n_turns = len(turns(paths))
@@ -624,6 +636,14 @@ said = watch_round(paths) + watch_round(paths)
 ck("the pace step carries nothing on after that", age_mark_gone and len(turns(paths)) == n_turns + 2 and "carrying" not in said,
    (said, turns(paths)[-3:]))
 
+n_turns = len(turns(paths))
+state.stations_put(REV, {"role": "helper"}, paths)   # a helper is told nothing of the pace, and is still carried on
+d1 = held_at(paths, QUOTA_402)
+age_mark(paths)
+said = watch_round(paths)
+ck("a helper the limit held is carried on as any station", "carrying" in said and pace.mark_read(paths, REV) is None
+   and until(lambda: len(turns(paths)) == n_turns + 2) and until(lambda: cs.at_rest(paths, REV)), (said, turns(paths)[n_turns:]))
+state.stations_put(REV, {"role": "reviewer"}, paths)
 d1 = held_at(paths, QUOTA_402)
 old_session = cs.session_id(paths, REV)
 code, out, err = run(lifecycle.cmd_restart, ["restart", REV, "--fresh"])

@@ -90,7 +90,15 @@ def percent_used(q: dict):
     left = _num(q.get("remaining"))
     if left is None:
         return None
-    return round(min(max(100.0 - left, 0.0), 100.0), 2)
+    used = min(max(100.0 - left, 0.0), 100.0)
+    # the counts say the same thing in plain numbers. Where they disagree with the percentage they are taken:
+    # a count has one meaning, and the percentage's unit was never seen from a real account
+    total, spent = _num(q.get("entitlement")), _num(q.get("used"))
+    if total is not None and total > 0 and spent is not None and spent >= 0:
+        counted = min(spent / total * 100.0, 100.0)
+        if abs(counted - used) > 2.0:
+            used = counted
+    return round(used, 2)
 
 
 def stops(q: dict) -> bool:
@@ -139,9 +147,14 @@ def plan_now(saved: dict | None, now: datetime, max_age: timedelta = MAX_AGE) ->
 
 
 def save(store, doc: dict, person_id, now: datetime) -> dict:
-    """Keep what a crew sent, with the cell's own time (a crew's clock is not trusted for a reading's age)."""
+    """Keep what a crew sent, with when it was read by the cell's own clock: now, less the `age_s` the crew
+    says the reading has (a crew sends its last reading again each round; how long ago it read it is a
+    difference on its own clock, so a clock that is wrong does not matter). A crew's own time of day is not
+    trusted, and an age that is not a number of seconds from 0 to a day is taken as 0."""
     reading = compact_reading(doc)
-    store.set_setting(PLAN_SETTING, json.dumps({"at": _iso(now), "reading": reading, "person_id": person_id}))
+    age = _num(doc.get("age_s"))
+    at = now - timedelta(seconds=age) if age is not None and 0 <= age <= 86400 else now
+    store.set_setting(PLAN_SETTING, json.dumps({"at": _iso(at), "reading": reading, "person_id": person_id}))
     return reading
 
 

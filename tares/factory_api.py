@@ -1693,12 +1693,13 @@ def register(app, h: Deps) -> SimpleNamespace:
 
     @app.put("/api/crew/copilot-limits")
     def put_copilot_limits(request: Request, body: dict = Body(...)):
-        """The Copilot account's quota as a crew on GitHub Copilot CLI just read it (TR-1885): {quota,
-        taken_at}. `quota` is the `quotaSnapshots` Copilot answered to `account.getQuota`, one snapshot
-        per quota type. Each snapshot's counts, its reset date and whether the account stops when it is
-        used up are kept, with the cell's own time; nothing that names the account is. It replaces the
-        last reading. GET /api/crew/pace?runtime=github_copilot is worked out from it; a reading older
-        than 30 minutes is not used. The factory watch sends this once a round."""
+        """The Copilot account's quota as a crew on GitHub Copilot CLI last read it (TR-1885): {quota,
+        taken_at, age_s}. `quota` is the `quotaSnapshots` Copilot answered to `account.getQuota`, one
+        snapshot per quota type; `age_s` is how many seconds ago the crew read it (0 when absent). Each
+        snapshot's counts, its reset date and whether the account stops when it is used up are kept,
+        with when it was read by the cell's own clock; nothing that names the account is. It replaces
+        the last reading. GET /api/crew/pace?runtime=github_copilot is worked out from it; a reading
+        read more than 30 minutes ago is not used. The factory watch sends this once a round."""
         if not isinstance(body.get("quota"), dict):
             h.err(ValueError("quota must be the quotaSnapshots of account.getQuota, an object"))
         if len(json.dumps(body)) > 200_000:

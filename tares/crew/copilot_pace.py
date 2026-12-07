@@ -92,7 +92,14 @@ def quota_write(paths: CrewPaths, station: str, found=None, error: str = "", now
     doc = quota_read(paths, station)
     snaps = snapshots(found)
     if snaps:
-        doc = {"snapshots": {**(doc.get("snapshots") or {}), **snaps}, "at": now, "taken_at": state.utc_stamp(now)}
+        # each quota with when it was read: a reply's usage may carry some of them only, and the reading is
+        # as old as the oldest quota in it
+        old = doc.get("read") if isinstance(doc.get("read"), dict) else {}
+        kept = snapshots(doc.get("snapshots"))
+        read = {k: (now if k in snaps else old.get(k) if isinstance(old.get(k), (int, float)) else doc.get("at", now))
+                for k in {**kept, **snaps}}
+        at = min(read.values())
+        doc = {"snapshots": {**kept, **snaps}, "read": read, "at": at, "taken_at": state.utc_stamp(at)}
     else:
         doc = {**doc, "error": (error or "Copilot reported no quota")[:300], "failed_at": now}
     try:
@@ -121,8 +128,9 @@ def _copilot_stations(paths: CrewPaths) -> list:
 
 
 def take(paths: CrewPaths, now: float | None = None) -> dict | None:
-    """The account's quota as the crew's stations last read it: {quota, taken_at, station}, the newest reading
-    that is younger than MAX_AGE. None when no station has one: nothing is then sent, and Tares says the
+    """The account's quota as the crew's stations last read it: {quota, taken_at, station, age_s}, the newest
+    reading that is younger than MAX_AGE. `age_s` is how long ago it was read, which Tares takes off its own
+    clock: a reading sent again is as old as it is, not as new as its arrival. None when no station has one: nothing is then sent, and Tares says the
     reading is missing or old, never that the account has room."""
     now = time.time() if now is None else now
     best = None
@@ -133,7 +141,8 @@ def take(paths: CrewPaths, now: float | None = None) -> dict | None:
             continue
         if now - at > MAX_AGE or (best is not None and at <= best[0]):
             continue
-        best = (at, {"quota": snapshots(doc["snapshots"]), "taken_at": str(doc.get("taken_at") or ""), "station": s})
+        best = (at, {"quota": snapshots(doc["snapshots"]), "taken_at": str(doc.get("taken_at") or ""), "station": s,
+                     "age_s": max(int(now - at), 0)})
     return best[1] if best else None
 
 
@@ -158,7 +167,7 @@ def refresh(client: TaresClient, paths: CrewPaths) -> str:
                          "last one until it is 30 minutes old, and is unknown after that")
         return "no reading"
     try:
-        client.tares_http("PUT", LIMITS_PATH, {k: reading[k] for k in ("quota", "taken_at")})
+        client.tares_http("PUT", LIMITS_PATH, {k: reading[k] for k in ("quota", "taken_at", "age_s")})
     except TaresHTTPError:
         _once(paths, "could not send the Copilot account's quota to Tares; trying again next round")
         return "not sent"
@@ -226,10 +235,12 @@ def _done(paths: CrewPaths, station: str) -> str:
 def limit_note(paths: CrewPaths, station: str, hit: dict | None, delivery: str = "", now: float | None = None) -> bool:
     """The controller's: a limit ended a turn of the station. Writes the mark, once for one error; True when
     it wrote one."""
-    if not hit or not hit.get("error") or hit["error"] == _done(paths, station):
+    if not hit or not hit.get("error"):
         return False
+    # the mark first, then the error last carried on: `release` writes that one before it removes the mark, so
+    # an error that is being lifted this moment is seen in one of the two
     mark = mark_read(paths, station)
-    if mark and mark.get("error") == hit["error"]:
+    if (mark and mark.get("error") == hit["error"]) or hit["error"] == _done(paths, station):
         return False
     now = time.time() if now is None else now
     try:
@@ -321,7 +332,13 @@ def limit_step(client: TaresClient, paths: CrewPaths, s: str, reading, *, now: f
         _mark_write(paths, s, mark)
     try:
         locks.station_lock(s, paths)   # raises when another command is at work on it: next round
-        if delivery not in cs.last_states(cs.journal(paths, s)):
+        # handed over already when it waits in the inbox, or was taken since. The journal alone does not say:
+        # `queued` is written before the file is in the inbox, and a round may have died in between. The
+        # controller takes nothing while the mark is there, so a delivery that is only `queued` and not in the
+        # inbox was never handed over.
+        last = cs.last_states(cs.journal(paths, s)).get(delivery)
+        waits = any(p.name.endswith(f"-{delivery}.json") for p in cs.pending(paths, s))
+        if not waits and last in (None, "queued"):
             client.say(f"pacing: the account has room again; carrying {s} on in the same conversation")
             cs.hand(paths, s, limit_prompt(client), kind=RESUME, delivery=delivery, first=True)
     except (CrewError, OSError) as e:

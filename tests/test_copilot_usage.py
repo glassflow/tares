@@ -151,9 +151,29 @@ async def main():
             ck("the commands are rows of the session's, with how each ended",
                rows.get("pytest -q", {}).get("outcome") == "ended" and rows["pytest -q"]["exit_code"] == 0
                and rows.get("sleep 40", {}).get("outcome") == "unknown" and rows["sleep 40"]["exit_code"] is None, rows)
+            from sqlalchemy import func, select  # noqa: E402
+
+            from tares.session_store.tables import session_lines, session_usage, sessions  # noqa: E402
+
+            def counts():
+                with store.sessions_db.begin() as c:
+                    return (c.execute(select(func.count()).select_from(session_lines).where(session_lines.c.session == sid)).scalar(),
+                            c.execute(select(sessions.c.line_count, sessions.c.tool_calls).where(sessions.c.session == sid)).one()[:],
+                            c.execute(select(func.count()).select_from(session_usage).where(session_usage.c.session == sid)).scalar())
+            before = counts()
             r = await cx.post("/ingest/github_copilot", headers=KH, content=json.dumps(posted))
-            ck("the same post again is taken and adds no row",
+            ck("the same post again is taken and adds no command",
                r.status_code == 202 and len(store.recorded_commands(SOURCE, [sid])) == 2, (r.text[:200], store.recorded_commands(SOURCE, [sid])))
+            ck("and no line: the session's lines, its line and tool counts and its usage are what they were",
+               counts() == before and before[0] == 5 and before[2] == 1, (before, counts()))
+            r = await cx.post("/ingest/github_copilot", headers=KH, content=json.dumps(posted[::-1] + posted[1:3]))
+            ck("nor does a post in another order, with a fact in it twice", r.status_code == 202 and counts() == before, counts())
+            late = {**base, "kind": "end", "call": "c2", "tool": "Bash", "command": "sleep 40", "outcome": "ended", "exit_code": 0,
+                    "failed": False, "output": "late"}
+            r = await cx.post("/ingest/github_copilot", headers=KH, content=json.dumps([late]))
+            row = {c["command"]: c for c in store.recorded_commands(SOURCE, [sid])}["sleep 40"]
+            ck("a later end for a call the cell keeps as unknown changes nothing: unknown stays unknown",
+               r.status_code == 202 and (row["outcome"], row["exit_code"]) == ("unknown", None) and counts() == before, row)
             again = store.recorded_commands(SOURCE, [sid])
             ck("a command that ended matches a claim that it passed; one of unknown outcome does not",
                factory.match_check({"command": "pytest -q", "result": "14 passed"}, again)[0] == "matched"

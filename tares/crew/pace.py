@@ -573,9 +573,11 @@ def step(paths: CrewPaths, *, env=None, claude_bin=None) -> None:
             claude_bin = proc.binary(env, paths)
         for s in names:
             role = state.stations_get(s, "role", paths=paths)
-            if role == "helper":
-                continue
-            if role == "builder" and paths.station_file(s, "done").is_file():
+            # a helper and a builder that is done are told nothing of the pace. On Copilot one of them may
+            # still be held by a limit that ended its turn (its controller marks any station): that is lifted
+            # or carried on for it as for the others, and nothing else is said to it (TR-1885)
+            untold = role == "helper" or (role == "builder" and paths.station_file(s, "done").is_file())
+            if untold and not (proc.on_copilot(s, paths) and copilot_pace.mark_read(paths, s)):
                 continue
             try:
                 if not proc.is_alive(s, "", claude_bin, paths):
@@ -584,7 +586,7 @@ def step(paths: CrewPaths, *, env=None, claude_bin=None) -> None:
                     continue   # the limit ended its turn: it is held, or was just carried on
                 if proc.on_copilot(s, paths) and copilot_pace.limit_step(client, paths, s, reading):
                     continue   # the same on Copilot (TR-1885)
-                if reading.state == "unknown":
+                if untold or reading.state == "unknown":
                     continue
                 p = plan(client, paths, s, reading, claude_bin=claude_bin)
                 if p is not None:
