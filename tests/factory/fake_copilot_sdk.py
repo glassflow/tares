@@ -176,7 +176,9 @@ class Link:
 
 
 async def connect(host: str, port: int, token: str) -> Link:
-    reader, writer = await asyncio.open_connection(host, port)
+    # an answer is one line, and a session's whole history is one answer: asyncio's own limit of 64 KB a line
+    # would end the connection at the history of a longer test
+    reader, writer = await asyncio.open_connection(host, port, limit=64 * 1024 * 1024)
     link = Link(reader, writer)
     await link.call("hello", token=token)
     return link
