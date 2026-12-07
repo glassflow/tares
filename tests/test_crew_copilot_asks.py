@@ -349,6 +349,12 @@ ck("a change longer than the item shows goes to the desk, and the item says how 
    decide(req(kind="write", fileName=str(unit / "outside" / "keys"), diff=big)) == ("desk", "")
    and f"it is {len(big)} characters long; only its first {ca.DIFF_SHOWN} are shown" in big_item["context"]
    and ca.marker("r-1") in big_item["context"], big_item["context"][:200])
+deep = str(unit / "outside" / ("d" * 150) / ("e" * 150) / "keys")
+deep_ask = ca.ask_from(req(kind="write", fileName=deep, diff=big, toolCallId="call_" + "9" * 40), "s" * 36, W)
+deep_item = ca.item_for("crew-" + "r" * 40, deep_ask)
+ck("with the longest path and change an item takes, the path is whole and the request's marker is still in it",
+   ca.decide(RULES, ENV, deep_ask) == ("desk", "") and deep in deep_item["context"] and ca.marker("r-1") in deep_item["context"]
+   and len(deep_item["context"]) <= 1490, (len(deep_item["context"]), deep_item["context"][-120:]))
 small_item = ca.item_for(REV, ca.ask_from(req(kind="write", fileName=str(unit / "outside" / "a.txt"), diff="+x"), "s", W))
 ck("a change shown whole says nothing of the kind", "The change: +x" in small_item["context"], small_item["context"][:120])
 

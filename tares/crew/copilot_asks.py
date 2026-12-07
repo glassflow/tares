@@ -79,7 +79,7 @@ SHOWN = 2000                   # characters of a file change kept to show the pe
 MAX_COMMAND = 2000             # the longest command a desk item carries (tares.factory.MAX_COMMAND)
 COMMAND_SHOWN = 900            # characters of a command a desk item shows: a longer one is not put to the person
 PATH_SHOWN = 500               # the same for the path of a file
-DIFF_SHOWN = 700               # characters of a file's change a desk item shows; the item says when there is more
+DIFF_SHOWN = 600               # characters of a file's change a desk item shows; the item says when there is more
 
 NO_ID = "The request carries no id an answer could be matched to. It is refused."
 UNDECIDED = "The request could not be decided ({}), so it is refused."
@@ -485,7 +485,10 @@ def item_for(station: str, ask: dict, project: str = "") -> dict:
         names += f", call {ask['call']}"
     names += f", first asked at {_stamp(ask.get('asked'))}. {marker(ask['key'])}"
     body.update({"question": _cut(question, 990), "recommendation": recommendation, "why": why, "options": options,
-                 "context": ((detail or "") + "\n" + names).strip()[:1490], "station": station, "blocking": True,
+                 # the names end with the request's marker, which is how a filed item is found again: they are
+                 # kept whole, and what is cut when the two do not fit is the end of the detail
+                 "context": ((detail or "")[:max(0, 1490 - len(names) - 1)] + "\n" + names).strip()[:1490],
+                 "station": station, "blocking": True,
                  "asked_by": f"{station} (asked by GitHub Copilot CLI, filed by the crew's watch)"})
     if project:
         body["project"] = project
