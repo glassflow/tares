@@ -63,8 +63,9 @@ STOP_GRACE = 10.0     # seconds between asking a process to end and ending it
 PORT_WAIT = 0.5       # seconds a look at the server's port may take
 STATES = ("queued", "taken", "sent", "done", "interrupted", "requeued")
 
-# Tools whose interrupted call changed nothing, so its outcome needs no look: they only read.
-READ_ONLY = ("view", "grep", "glob", "read_bash", "list_bash", "list_agents", "read_agent", "skill")
+# Tools whose interrupted call changed nothing, so its outcome needs no look: they only read, or only ask the
+# person something (`ask_user`).
+READ_ONLY = ("view", "grep", "glob", "read_bash", "list_bash", "list_agents", "read_agent", "skill", "ask_user")
 
 _same_process = codex_station._same_process
 
@@ -173,11 +174,14 @@ def is_alive(paths: CrewPaths, station: str) -> bool:
 
 
 def turn_state(paths: CrewPaths, station: str) -> str:
-    """"working" while a turn runs or work waits to be taken, "done" between turns, "down" when the station is
-    not up."""
+    """"blocked" while the station waits for a person's answer (`copilot_asks`), "working" while a turn runs or
+    work waits to be taken, "done" between turns, "down" when the station is not up."""
     if not is_alive(paths, station):
         return "down"
-    if controller(paths, station).get("turn") == "running" or pending(paths, station):
+    doc = controller(paths, station)
+    if doc.get("asks"):
+        return "blocked"
+    if doc.get("turn") == "running" or pending(paths, station):
         return "working"
     return "done"
 
@@ -302,12 +306,23 @@ def _shell_exit(data: dict):
 def unknown_from(events: list) -> list:
     """The tool calls a session's history shows as started and never ended, or ended as interrupted: what may
     have run in part. `events` is the history as `copilot_sdk` gives it. Calls that only read are left out, and
-    so is a call the guard refused (it never ran). Pure."""
+    so is a call the guard refused (it never ran), and one that still waited for permission: a call runs only
+    once every request made for it was approved (TR-1884), so one with a request that was not never ran. Pure."""
     started: dict = {}
     ended: dict = {}
+    requests: dict = {}    # request id -> [the call it was made for, was it approved]
     for e in events:
         data = e.get("data") if isinstance(e, dict) else None
         if not isinstance(data, dict):
+            continue
+        if e.get("type") == "permission.requested":
+            asked = data.get("permissionRequest") if isinstance(data.get("permissionRequest"), dict) else {}
+            requests[data.get("requestId")] = [asked.get("toolCallId") or data.get("toolCallId"), False]
+            continue
+        if e.get("type") == "permission.completed":
+            result = data.get("result") if isinstance(data.get("result"), dict) else {}
+            held = requests.setdefault(data.get("requestId"), [data.get("toolCallId"), False])
+            held[1] = str(result.get("kind") or "").startswith("approved")
             continue
         call = data.get("toolCallId")
         if not isinstance(call, str) or not call:
@@ -316,10 +331,11 @@ def unknown_from(events: list) -> list:
             started[call] = data
         elif e.get("type") == "tool.execution_complete":
             ended[call] = data
+    never_ran = {call for call, approved in requests.values() if call and not approved}
     rows = []
     for call, data in started.items():
         tool = str(data.get("toolName") or "")
-        if tool in READ_ONLY:
+        if tool in READ_ONLY or call in never_ran:
             continue
         end = ended.get(call)
         if end is not None:

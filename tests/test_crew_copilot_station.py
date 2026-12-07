@@ -2,7 +2,9 @@
 
 Everything runs against tests/factory/fake_copilot.py (the server) and tests/factory/fake_copilot_sdk.py (what
 the controller talks through): real processes of this test's own, in a throwaway crew home. The same checks
-against the real Copilot CLI and SDK are tests/test_crew_copilot_live.py, run by hand.
+against the real Copilot CLI and SDK are tests/test_crew_copilot_live.py, run by hand. The session's permission
+mode is set to allow-all here, so the guard is the only gate: what a station must ask the person for, and how
+the answer reaches it, is tests/test_crew_copilot_asks.py (TR-1884).
 
  a. a start: `crew up` starts one server and one controller for the station, records both, hands the boot
     prompt as the first turn; the token is in no argument list; what stops a start stops it before a file;
@@ -59,6 +61,7 @@ os.environ.update(HOME=str(HOME), USERPROFILE=str(HOME), TARES_HOME=str(SCRATCH 
                   PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring", FACTORY_PAUSE="0", FACTORY_NO_WATCH="1",
                   FACTORY_DOCKER=str(SCRATCH / "no-docker"), TARES_FAKE_STRAYS_DIR=str(SCRATCH),
                   TARES_COPILOT_PREVIEW="1", TARES_FAKE_COPILOT_SDK=str(HERE / "factory" / "fake_copilot_sdk.py"),
+                  TARES_FAKE_COPILOT_SESSION=json.dumps({"permissions": {"mode": "allow-all"}}),
                   PYTHONPATH=str(ROOT), PATH=os.pathsep.join([str(BIN), "/usr/bin", "/bin"]))   # no claude, no codex
 COPILOT = BIN / "copilot"
 COPILOT_TEXT = f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "factory" / "fake_copilot.py"}" "$@"\n'
@@ -300,7 +303,7 @@ before = pids(paths)
 said = watch_round(paths)
 ck("the watch leaves it alone: the same server, the same controller, the same session",
    pids(paths) == before and "reviving" not in said and cs.session_id(paths, REV) == rec["session"], said)
-ck("for a Copilot crew the round runs the steps that know it, and no other", watch.COPILOT_STEPS == ("revive", "docker", "strays")
+ck("for a Copilot crew the round runs the steps that know it, and no other", watch.COPILOT_STEPS == ("revive", "copilot", "docker", "strays")
    and watch._on_copilot(paths))
 
 # ---------------------------------------------------------------------------------------------

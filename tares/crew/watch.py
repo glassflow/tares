@@ -73,7 +73,7 @@ RESTART_FLAGS = ("--restart", "--if-running", "--only-under", "--json")
 # What a round does, in this order. A later ticket registers the function for its name.
 # "codex" (a Codex crew's own round, TR-1593) comes first: it records what each station did before any other
 # step can start another turn, and does nothing for a crew on Claude Code.
-STEP_NAMES = ("codex", "revive", "mail", "regrant", "idle_wake", "pace", "updates", "docker", "strays")
+STEP_NAMES = ("codex", "revive", "copilot", "mail", "regrant", "idle_wake", "pace", "updates", "docker", "strays")
 # What a nap does on each of its ticks (the readings the Crew page asks for, TR-967).
 TICK_NAME = "readings"
 # What a nap also does on each tick: look for a desk answer, so the orchestrator hears it at once.
@@ -354,10 +354,11 @@ def stop(paths: CrewPaths, say, timeout: float | None = None, env: dict | None =
 
 
 # What a round does for a crew on GitHub Copilot CLI (TR-1882): it looks at each station's server and controller
-# and brings back what is missing, and it cleans up as for any crew. The other steps read Claude Code's or
-# Codex's own state (the pace, idle wake, regrants, mail, updates, the readings of a tick) and are not run until
-# Copilot has each (TR-1883 to TR-1886).
-COPILOT_STEPS = ("revive", "docker", "strays")
+# and brings back what is missing, it takes what a station asks to the desk and the person's answer back, with
+# the station's grants kept current ("copilot", TR-1884), and it cleans up as for any crew. The other steps read
+# Claude Code's or Codex's own state (the pace, idle wake, regrants, mail, updates, the readings of a tick) and
+# are not run until Copilot has each (TR-1883 to TR-1886).
+COPILOT_STEPS = ("revive", "copilot", "docker", "strays")
 
 
 def _on_copilot(paths: CrewPaths) -> bool:
@@ -646,6 +647,10 @@ register("revive", watch_revive.step)
 from . import codex_round as _codex_round  # noqa: E402
 
 register("codex", _codex_round.step)   # TR-1593: what a Codex station needs once a round (its questions to the person)
+
+from . import copilot_asks as _copilot_asks  # noqa: E402
+
+register("copilot", _copilot_asks.round_step)   # TR-1884: what a Copilot station asks the person, and their answer
 
 from . import codex_mail as _codex_mail  # noqa: E402
 

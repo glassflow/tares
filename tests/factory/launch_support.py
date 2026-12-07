@@ -157,9 +157,9 @@ class FakeTares:
                     if self.headers.get("X-Tares-Station") and self.headers.get("X-Tares-Role") != "orchestrator":
                         return self._send(403, {"detail": "only the orchestrator may do this"})
                     n = len(w["desk"]) + 1
-                    item = {"id": f"dk_{n:04d}", "number": n, "label": f"D{n}", "state": "open", "command": None,
+                    item = {"id": f"dk_{n:04d}", "number": n, "label": f"D{n}", "state": "open",
                             **{k: asked.get(k) for k in ("question", "recommendation", "why", "options", "context",
-                                                         "station", "project", "blocking", "asked_by")}}
+                                                         "station", "project", "blocking", "asked_by", "command")}}
                     w["desk"].append(item)
                     return self._send(201, item)
                 parts = u.path.strip("/").split("/")
@@ -251,6 +251,15 @@ class FakeTares:
                 d["state"] = "answered"
         self.world["answers"].append({"id": f"question:{label}", "kind": "question", "choice": None, "said": said,
                                       "via": via, "by": by})
+
+    def allow(self, label: str, by: str = "Pat") -> None:
+        """A person allows a permission request in the console (a desk item with a command): the item is closed
+        and the cell records a decision, not words. The grant it makes is the world's `grants` to change."""
+        for d in self.world["desk"]:
+            if d["label"] == label:
+                d["state"] = "answered"
+        self.world["answers"].append({"id": f"question:{label}", "kind": "permission", "choice": "yes",
+                                      "said": "Allowed for every project", "via": "console", "by": by})
 
     def rules_for(self, name: str, role: str) -> dict:
         """The rendered rules the launch route gives a station of `role` under project `name`."""
