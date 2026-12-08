@@ -272,23 +272,26 @@ def machine(env=None, platform: str | None = None, say=None) -> tuple:
 _ASKED: list = []   # at most one: what `preflight` found for the environment one command runs in
 
 
-def preflight(env=None, platform: str | None = None, say=None, sleep=time.sleep) -> dict:
+def preflight(env=None, platform: str | None = None, say=None, sleep=time.sleep, again: bool = False) -> dict:
     """What `crew up` asks of a crew on Copilot before it writes or asks anything (TR-1883): the machine
     (`machine`), and that Copilot, started as a station's is, finds a sign-in a model would answer
     (`copilot_account.probe`). Returns {binary, version, account}. Dies (CrewError) for a machine no station
     starts on and for a Copilot nobody is signed in to. A Copilot that could not be asked stops nothing: the
     reason is said (`say`), and each station's own server is asked again when it starts.
 
-    One command asks once. `tares factory crew up` in a terminal asks before its setup box is shown
-    (factory_setup.setup) and again when the crew's own command starts (up._crew_up), both with the environment
-    that command made for itself (the same dict): the second is answered as the first was, whatever Copilot
-    would say by then. So the answer that let the box be shown and its answers be saved on Tares is the one
-    the start goes by, and no setting is saved for a start that is then refused here; a refusal is said the
-    same way both times, and Copilot is started once for it. An account that is signed out after that is found
-    by each station's own server, as one that could not be asked is. Another environment (another command,
-    a test's next case) is asked anew, and so is the process's own (`env` None)."""
+    The answer that lets anything be saved is the one the start goes by. `tares factory crew up` in a terminal
+    asks before its setup box is shown (so no box is shown for a start that would be refused), asks again
+    when the person has answered the box and before any answer is saved (`again`: a person may be at the box
+    for minutes, and a sign-in that went meanwhile must not have settings saved for a start that is refused,
+    nor be passed over), and once more when the crew's own command starts (up._crew_up). All three are asked
+    with the environment that command made for itself (the same dict), and the last is answered as the one
+    before it was, whatever Copilot would say by then: so no setting is saved for a start that is then
+    refused here, a refusal is said in the same words wherever it is found, and Copilot is not started a
+    third time. An account that is signed out in the moment between the save and the start is found by each
+    station's own server, as one that could not be asked is. Another environment (another command, a test's
+    next case) is asked anew, and so is the process's own (`env` None)."""
     env = os.environ if env is None else env
-    kept = _ASKED[0] if _ASKED and env is not os.environ and _ASKED[0]["env"] is env \
+    kept = _ASKED[0] if not again and _ASKED and env is not os.environ and _ASKED[0]["env"] is env \
         and _ASKED[0]["platform"] == platform else None
     if kept is None:
         kept = {"env": env, "platform": platform, "notes": [], "found": None, "refused": None}

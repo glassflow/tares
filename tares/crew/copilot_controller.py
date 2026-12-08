@@ -675,7 +675,12 @@ class Controller:
             every = float(self.env.get(ACCOUNT_ENV) or copilot_account.EVERY)
         except ValueError:
             every = copilot_account.EVERY
-        said = ""   # what Copilot itself last answered: signed in (OK) or not. A read that failed changes nothing
+        # What Copilot itself last answered: signed in (OK) or not. A read that failed changes nothing. A
+        # controller that joins a server again starts from what the one before it kept of that server (the file
+        # is the last answer, whatever failed since; a new server's start removes it): a sign-out the earlier
+        # controller said is not said again, and the sign-in that follows it is.
+        said = copilot_account.verdict(copilot_account.load(self.paths, self.station))
+        said = "" if said == copilot_account.UNKNOWN else said
         while not self.stopping.is_set() and not self.lost.is_set():
             try:
                 found = await copilot_account.read(self.link, self.session, self.env)

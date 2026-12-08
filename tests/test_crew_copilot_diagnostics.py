@@ -315,21 +315,23 @@ mine = {k: os.environ.get(k) for k in ("FACTORY_CREW_HOME", "FACTORY_HOME", "TAR
 tares2, paths2 = crew()
 got = interactive_up(tares2, {})
 pids(paths2)
-ck("signed in: the box opens, its answers are saved, and the crew starts", got["opened"] and "autonomy" in got["saved"]
-   and got["code"] == 0 and (state.stations_load(paths2).get(REV) or {}).get("status") == "active" and got["asked"] == 1,
+ck("signed in: the box opens, its answers are saved, and the crew starts; Copilot is asked before the box and "
+   "again before the answers are saved, and the start goes by that", got["opened"] and "autonomy" in got["saved"]
+   and got["code"] == 0 and (state.stations_load(paths2).get(REV) or {}).get("status") == "active" and got["asked"] == 2,
    (got["opened"], got["saved"], got["code"], got["asked"], got["err"][-400:]))
 run(lifecycle.cmd_down, ["crew", "down"])
 tares2.__exit__(None, None, None)
 tares3, paths3 = crew()
+before3 = paths3.crew_cfg.read_bytes()
 got = interactive_up(tares3, {}, on_form=lambda: ACCOUNT.write_text(json.dumps(SIGNED_OUT)))
 pids(paths3)
-ck("signed in when the box was decided on, signed out while the person answered it: Copilot is not asked a second time",
-   got["opened"] and "autonomy" in got["saved"] and got["asked"] == 1, (got["opened"], got["saved"], got["asked"]))
-ck("so no start is refused after the answers were saved: the crew starts, and nothing says that nothing was written",
-   got["code"] == 0 and "Nothing of the crew was written" not in got["err"]
-   and (state.stations_load(paths3).get(REV) or {}).get("status") == "active", (got["code"], got["err"][-400:]))
-ck("the station's own server is what finds the account signed out", until(lambda: account.verdict(account.load(paths3, REV)) == account.SIGNED_OUT, 30),
-   account.load(paths3, REV))
+ck("signed in when the box was decided on, signed out while the person answered it: Copilot is asked again when "
+   "the box is answered, before anything is saved", got["opened"] and got["asked"] == 2, (got["opened"], got["asked"]))
+ck("so no answer is saved on Tares and nothing of the crew is written", not got["saved"] and not written(paths3, tares3, before3),
+   (got["saved"], written(paths3, tares3, before3)))
+ck("and the start is refused with why: no station is reported started on an account nobody is signed in to",
+   got["code"] == 1 and "finds no sign-in as a station runs it" in got["err"] and "Nothing of the crew was written" in got["err"]
+   and not state.stations_load(paths3), (got["code"], got["err"][-400:]))
 run(lifecycle.cmd_down, ["crew", "down"])
 tares3.__exit__(None, None, None)
 os.environ.update({k: v for k, v in mine.items() if v is not None})
@@ -601,6 +603,44 @@ ck("with the preview off that is a FIX that names the switch; the rest is still 
    ("fix", "copilot_preview") in [(r[0], r[1]) for r in rows_off]
    and "TARES_COPILOT_PREVIEW=1" in next(r[3] for r in rows_off if r[1] == "copilot_preview")
    and ("ok", "copilot_login") in [(r[0], r[1]) for r in rows_off], rows_off)
+
+# A controller that joins its server again (review of #1137): it starts from what the one before it kept, so a
+# sign-out that was said is not said again, a read that fails says nothing, and the sign-in after it is said.
+n_out, n_in = len(events(paths, "signed-out")), len(events(paths, "signed-in"))
+ACCOUNT.write_text(json.dumps(SIGNED_OUT))
+ck("the sign-in goes: said once", until(lambda: len(events(paths, "signed-out")) == n_out + 1), events(paths, "signed-out"))
+server, ctl = pids(paths)
+os.kill(ctl, signal.SIGKILL)
+ck("the station's controller dies", until(lambda: not cs.lease_held(paths, REV))
+   and account.verdict(account.load(paths, REV)) == account.SIGNED_OUT and "unread" not in account.load(paths, REV))
+ACCOUNT.write_text(json.dumps({**SIGNED_OUT, "about_error": "timed out"}))
+cs.start_controller(paths, REV, dict(os.environ))
+pids(paths)
+ck("its replacement joins the same server and its first reads time out: what Copilot last said is kept",
+   pids(paths)[0] == server and until(lambda: "timed out" in str((account.load(paths, REV).get("unread") or {}).get("error")))
+   and account.verdict(account.load(paths, REV)) == account.SIGNED_OUT, account.load(paths, REV))
+time.sleep(1.0)
+ck("a read that failed says nothing: no event", len(events(paths, "signed-out")) == n_out + 1 and len(events(paths, "signed-in")) == n_in,
+   (events(paths, "signed-out"), events(paths, "signed-in")))
+ACCOUNT.unlink()
+ck("signed in again: the new controller says so, though it never read the sign-out itself",
+   until(lambda: len(events(paths, "signed-in")) == n_in + 1) and account.verdict(account.load(paths, REV)) == account.OK,
+   (events(paths, "signed-in"), account.load(paths, REV)))
+ACCOUNT.write_text(json.dumps(SIGNED_OUT))
+ck("it goes again: said once more", until(lambda: len(events(paths, "signed-out")) == n_out + 2), events(paths, "signed-out"))
+server, ctl = pids(paths)
+os.kill(ctl, signal.SIGKILL)
+until(lambda: not cs.lease_held(paths, REV))
+cs.start_controller(paths, REV, dict(os.environ))
+pids(paths)
+time.sleep(1.5)   # the next controller reads the same answer a few times
+ck("a controller that joins again does not say a second time what the one before it said",
+   len(events(paths, "signed-out")) == n_out + 2 and len(events(paths, "signed-in")) == n_in + 1,
+   (events(paths, "signed-out"), events(paths, "signed-in")))
+ACCOUNT.unlink()
+ck("and says the sign-in that follows, once", until(lambda: len(events(paths, "signed-in")) == n_in + 2)
+   and (time.sleep(1.0), len(events(paths, "signed-in")))[1] == n_in + 2 and len(events(paths, "signed-out")) == n_out + 2,
+   (events(paths, "signed-in"), events(paths, "signed-out")))
 
 server, ctl = pids(paths)
 os.kill(ctl, signal.SIGKILL)
