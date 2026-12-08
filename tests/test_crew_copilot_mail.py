@@ -389,8 +389,10 @@ ck("Tares takes the key again: both deliveries are done", done(paths, d1, REV) a
 ck("in the order they were handed over, each once",
    [d for d, _ in prompts(paths, REV)][turns_before:] == [d1, d2] and (SCRATCH / "order").read_text() == "one\ntwo\n",
    (prompts(paths, REV)[turns_before:], (SCRATCH / "order").read_text()))
-ck("and the station says it reaches Tares again", cs.blind(paths, REV) == "" and len(events(paths, "mcp-back")) == 1
-   and cs.at_rest(paths, REV), cs.controller(paths, REV).get("mcp"))
+# a delivery is `done` in the journal before its controller says the station is at rest: wait for that, not for `done`
+ck("and the station comes to rest", rest(paths, REV), cs.turn_state(paths, REV))
+ck("and says it reaches Tares again, once", cs.blind(paths, REV) == "" and len(events(paths, "mcp-back")) == 1,
+   (cs.controller(paths, REV).get("mcp"), events(paths, "mcp-back")))
 
 # ---------------------------------------------------------------------------------------------
 print("d. the MCP server is down")
