@@ -22,6 +22,9 @@ the conversation goes on. What it does, in order:
      over the permission requests an earlier controller left waiting in the session: Copilot keeps them and
      does not ask the new controller, so they are listed and answered by id, now or when the person has
      answered. An answer makes the turn they were part of go on; no delivery is sent before that turn ends.
+     A session that does not give that list (the call fails or times out) may still hold a request: the
+     controller says so, goes on saying what the station was last said to wait on, sends no delivery, and
+     asks again every few seconds until the session answers.
   4. Says it is attached (controller.json), with a heartbeat every few seconds. Before each heartbeat it
      looks at both ends: that its server still runs, and that its own connection to it is still open (a
      probe the server answers). A connection that closed has ended the session on the server, and nothing is
@@ -64,6 +67,7 @@ ABORT_WAIT = 15.0
 LEAVE_WAIT = 2.5      # seconds each step of leaving may take: together less than a stop's grace (cs.STOP_GRACE)
 POLL = 0.25
 ASK_POLL = 1.0        # seconds between two looks for an answer the watch left
+ADOPT_AGAIN = 1.0     # seconds before the session is asked again which requests wait in it, after it could not say
 LEASE_TRIES = 5
 PROBE_MISSES = 3      # probes in a row the server may leave unanswered before the connection counts as lost
 
@@ -273,6 +277,8 @@ class Controller:
             "pid": os.getpid(), "born": self.born, "epoch": self.epoch, "attached": self.attached,
             "session": self.session.id if self.session else "", "server": self.server_pid, "turn": self.turn,
             "delivery": self.delivery, "asks": self.asked.count() if self.asked else 0,
+            # why the session's waiting requests are not known, when they are not (copilot_asks.Asked.adopt)
+            "asks_unknown": self.asked.unknown if self.asked else "",
             "beat": round(time.time(), 3), "mono": time.monotonic(), "why": self.why},
             mode=0o600)
 
@@ -352,7 +358,7 @@ class Controller:
         if not known:
             self.asked.clear()   # a new conversation: nothing an earlier one asked waits in it
         waits = self.asked.found()
-        if not answered and not waits:
+        if not answered and not waits and not self.asked.unknown:
             self.delivery = ""
         self.attached = True
         self.write()
@@ -361,6 +367,32 @@ class Controller:
              f"{len(found['interrupted'])} turn(s) cut off, {len(found['requeued'])} delivery(ies) back in line, "
              f"{len(waits)} request(s) still waiting for an answer, {answered} answered by the rules")
         state.event("controller-attached", station, f"epoch {self.epoch}, session {sid}", paths=paths)
+        if self.asked.unknown:
+            self._asks_unknown()
+
+    def _asks_unknown(self) -> None:
+        """The session did not say which requests wait in it: said once, with why."""
+        _say(f"the session of {self.station} did not say which requests wait in it ({self.asked.unknown}): what it "
+             "was last said to wait on stands, no delivery is sent, and it is asked again")
+        state.event("asks-unknown", self.station, self.asked.unknown, paths=self.paths)
+
+    async def _adopt_again(self) -> None:
+        """Ask the session again which requests wait in it. Once it says: a request the rules decide or a
+        person has answered makes its turn go on (`resumed`), one that still waits is waited for, and with
+        none the turn the history left open is over."""
+        was = self.asked.unknown
+        answered = await self.asked.adopt(self.session)
+        if self.asked.unknown:
+            if self.asked.unknown != was:
+                self._asks_unknown()
+            return
+        waits = self.asked.found()
+        if not answered and not waits:
+            self.delivery = ""
+        self._wrote()
+        _say(f"the session of {self.station} says what waits in it again: {len(waits)} request(s) still waiting "
+             f"for an answer, {answered} answered by the rules")
+        state.event("asks-known", self.station, f"{len(waits)} waiting, {answered} answered", paths=self.paths)
 
     def _lose(self, why: str) -> None:
         """The session cannot be reached from here any more: say why, and let whatever waits on it go."""
@@ -419,6 +451,11 @@ class Controller:
                     self.resumed, self.cut_off = False, False
                     self.turn, self.delivery = "idle", ""
                     self.write()
+                continue
+            if self.asked.unknown:   # what waits in the session is not known: nothing is sent into it
+                await asyncio.sleep(ADOPT_AGAIN)
+                if not self.stopping.is_set() and not self.lost.is_set():
+                    await self._adopt_again()
                 continue
             if self.asked.found():   # a request an earlier controller left still waits: its turn is not over
                 await asyncio.sleep(POLL)

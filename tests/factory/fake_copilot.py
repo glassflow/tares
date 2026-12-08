@@ -37,7 +37,10 @@ call, in order (the form of the TR-1880 probe's stand-in model). A prompt with n
 For the tests: SIGUSR1 closes every connection and leaves the server running (a controller's connection that
 is lost while both processes live).
 
-Environment: FAKE_COPILOT_VERSION is the version `--version` prints (1.0.119 when unset). Standard library only.
+Environment: FAKE_COPILOT_VERSION is the version `--version` prints (1.0.119 when unset). FAKE_COPILOT_PENDING
+names a file; while it is there the list of waiting permission requests (`pending`) fails with its text, and a
+text that starts with "timeout" is a call that got no answer (the SDK stand-in raises TimeoutError for it): a
+server that cannot say what waits, which is not one where nothing waits. Standard library only.
 """
 from __future__ import annotations
 
@@ -496,6 +499,10 @@ class Conn(socketserver.StreamRequestHandler):
         if op == "events":
             return s.events()
         if op == "pending":
+            fails = os.environ.get("FAKE_COPILOT_PENDING") or ""
+            if fails and os.path.exists(fails):   # the server cannot say what waits (see the module's note)
+                with open(fails, encoding="utf-8") as f:
+                    raise RuntimeError(f.read().strip() or "pending_requests failed")
             kept = s.pending()
             return [{"requestId": kept["requestId"], "request": kept.get("request") or {}}] if kept else []
         if op == "settle":
