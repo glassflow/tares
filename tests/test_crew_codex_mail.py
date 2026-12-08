@@ -43,7 +43,8 @@ import time
 from pathlib import Path
 
 if sys.platform == "win32":
-    print("skipped on Windows: a Codex station listens on a Unix socket\n\n0 passed, 0 failed")
+    print("skipped on Windows: the fake codex here is a POSIX shell script (tests/test_crew_codex_port.py runs a "
+          "Codex station there)\n\n0 passed, 0 failed")
     sys.exit(0)
 
 ROOT = Path(__file__).resolve().parent.parent

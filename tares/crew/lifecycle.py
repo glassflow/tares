@@ -147,7 +147,7 @@ def revive(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str
     if not role:
         raise CrewError(f"{station} is not a recorded station")
     if _codex_station(paths, station):
-        launch.cx.refuse_windows(platform)   # before its lock, its marks, its launch or its settings
+        launch.cx.refuse_windows(platform, client.env)   # before its lock, its marks, its launch or its settings
     parent, project, repo = get("parent"), get("project"), get("repo")
     cwd = get("cwd") or paths.raw
     model, effort, session = get("model"), get("effort"), get("sessionId")
@@ -265,8 +265,9 @@ def _restart_codex(client: TaresClient, paths: CrewPaths, station: str, rest: li
     goes on only when this call's own stop compared the last turn: when the stop could not, when an earlier
     one could not, or when the station was not running (nobody to ask), the station is left down and the
     error names the two ways on. A restart without `--fresh` goes on in all three: its start compares first,
-    in the same conversation. On Windows it is refused first, before the lock (TR-1852)."""
-    launch.cx.refuse_windows(platform)
+    in the same conversation. On Windows it is refused first, before the lock, unless the preview is on (TR-1852,
+    TR-1906)."""
+    launch.cx.refuse_windows(platform, client.env)
     locks.station_lock(station, paths)
     fresh = bool(rest) and rest[0] == "--fresh"
     prompt = (rest[1:] if fresh else rest)[:1]

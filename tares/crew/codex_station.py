@@ -30,7 +30,8 @@ SIGTERM in the middle of a command did not end the app-server in 20 s, and that 
 with the command gone. A kill leaves a running command behind, in a session of its own; `leftovers` finds
 what a station started (by the station's name in its environment, and by what `note_children` wrote down
 while the app-server ran), and a stop, and a revive of a station that died, end it (`end_leftovers`). The
-revived station is told, since what such a command did is not known.
+revived station is told, since what such a command did is not known. On Windows (TR-1906) the first signal ends
+the app-server at once, and what runs under it is ended with it: nothing there ends a process's children with it.
 
 The guard (TR-1594). A station's guard is a hook of its conversation (`tares.crew.codex_guard`), and Codex
 skips a hook it was not told to trust without an error. So the crew does not take the guard for granted; it
@@ -142,7 +143,7 @@ def visit(paths: CrewPaths, station: str, timeout: float = 15) -> Wire:
     if not _same_process(rec):
         raise CrewError(f"{station} is not running")
     try:
-        wire = Wire(str(rec.get("socket") or cx.socket_path(paths, station)), timeout)
+        wire = cx.reach(rec, paths, station, timeout)
     except WireError as e:
         raise CrewError(f"{station} does not answer: {e}") from None
     try:
@@ -393,9 +394,10 @@ AUDITED = ("commandExecution", "mcpToolCall")
 NOT_A_CALL = ("userShell", "unifiedExecInteraction")
 
 
-def unguarded(items: list, record: list) -> list:
+def unguarded(items: list, record: list, closed: bool = True) -> list:
     """What a turn's items show the guard did not do, one sentence each; [] when every command and MCP call
-    has the guard's record saying it was let through, and every command has its input closed. Pure."""
+    has the guard's record saying it was let through, and every command has its input closed (`closed`: the
+    guard closes it, everywhere but Windows, codex_guard.closes_input). Pure."""
     said = {r.get("call"): r.get("said") for r in record if isinstance(r, dict) and r.get("call")}
     found = []
     for item in items if isinstance(items, list) else []:
@@ -407,7 +409,7 @@ def unguarded(items: list, record: list) -> list:
             found.append(f"{what} ran with no run of the guard before it ({call})")
         elif said[call] != "allow":
             found.append(f"{what} ran though the guard refused it ({call})")
-        elif item["type"] == "commandExecution" and not codex_guard.input_closed(item):
+        elif closed and item["type"] == "commandExecution" and not codex_guard.input_closed(item):
             found.append(f"a command ran without the guard's line that closes its input ({call})")
     return found
 
@@ -447,7 +449,7 @@ def _audit(wire: Wire, thread: str, paths: CrewPaths, station: str, ended: bool 
     if turn.get("id") and turn.get("id") == state.stations_get(station, SEEN, paths=paths):
         _note_compared(paths, station, str(turn["id"]))
         return "", str(turn["id"])   # the station was stopped for this turn, and a person started it again
-    found = unguarded(turn.get("items"), _record(paths, station))
+    found = unguarded(turn.get("items"), _record(paths, station), codex_guard.closes_input())
     if ended and not found and turn.get("status") == "inProgress":
         raise NotCompared("its newest turn had not ended")
     if not found and turn.get("id") and turn.get("status") != "inProgress":
@@ -1086,10 +1088,11 @@ def _interrupt(paths: CrewPaths, station: str, wait: float, sleep) -> None:
 def _gone(pid: int, wait: float, sleep) -> bool:
     deadline = time.monotonic() + wait
     while True:
-        try:
-            os.waitpid(pid, os.WNOHANG)   # when it is this process's own child: collect it
-        except OSError:
-            pass
+        if hasattr(os, "WNOHANG"):   # when it is this process's own child: collect it (Windows has no zombies)
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except OSError:
+                pass
         try:
             if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
                 return True
@@ -1220,10 +1223,10 @@ def end_leftovers(paths: CrewPaths, station: str, *, grace: float = cx.STOP_GRAC
     if not found:
         return []
     names = sorted({_name(p) for p in found})
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+    for end in ("terminate", "kill"):   # SIGTERM, then SIGKILL (Windows has no such signals: both end it there)
         for p in found:
             try:
-                p.send_signal(sig)
+                getattr(p, end)()
             except (psutil.Error, OSError):
                 pass
         _, found = psutil.wait_procs(found, timeout=grace)
@@ -1265,11 +1268,10 @@ def stop(paths: CrewPaths, station: str, *, turn_wait: float = TURN_STOP_WAIT, g
     # does not look.
     from . import codex_mail   # here: it imports this module
     rec = info(paths, station)
-    sock = rec.get("socket") or str(cx.socket_path(paths, station))
     if not _same_process(rec) and mail == "require" and not codex_mail.settled(paths, station):
         raise CrewError(codex_mail.refusal(paths, station))
     if not _same_process(rec):
-        cx.remove_socket(sock)
+        cx.forget_endpoint(rec, paths, station)
         end_leftovers(paths, station, grace=grace, sleep=sleep)
         _record_now(paths, station, closing="the station was not running when it was stopped")
         return "not running"
@@ -1290,19 +1292,24 @@ def stop(paths: CrewPaths, station: str, *, turn_wait: float = TURN_STOP_WAIT, g
     elif mail == "take":
         _collect_mail_now(paths, station)
     note_children(paths, station)   # what runs under it now: told apart from any other process once it is gone
+    # On Windows nothing ends a process's children with it, and through npm's codex.cmd the app-server itself
+    # runs under cmd.exe and node: what runs under it is ended with it (TR-1906)
+    family = cx.under(pid) if cx.on_windows() else []
     how = "stopped"
     try:
-        os.kill(pid, signal.SIGTERM)
+        os.kill(pid, signal.SIGTERM)   # on Windows this ends it at once
     except OSError:
         pass
     if not _gone(pid, grace, sleep):
         how = "killed"
         try:
-            os.kill(pid, signal.SIGKILL)
-        except OSError:
+            psutil.Process(pid).kill()
+        except (psutil.Error, OSError):
             pass
         _gone(pid, grace, sleep)
-    cx.remove_socket(sock)
+    if family:
+        cx.end_all(family, grace)
+    cx.forget_endpoint(rec, paths, station)
     end_leftovers(paths, station, grace=grace, sleep=sleep)
     _record_now(paths, station, closing="the station was stopped while the command ran; how it ended was not recorded")
     if why:

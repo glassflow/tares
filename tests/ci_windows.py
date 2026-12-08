@@ -67,6 +67,7 @@ EXTRA = ["test_ci_windows.py", "test_factory_setup.py"]
 FLOOR = {
     "test_crew_claude.py": 298,
     "test_crew_client.py": 109,
+    "test_crew_codex_port.py": 66,
     "test_crew_codex_windows.py": 78,
     "test_crew_contract.py": 64,
     "test_crew_dispatch.py": 86,

@@ -526,7 +526,7 @@ if POSIX:
        stat.S_IMODE(shim.stat().st_mode) == 0o755 and stat.S_IMODE(env_file.stat().st_mode) == 0o600,
        (oct(shim.stat().st_mode), oct(env_file.stat().st_mode)))
 
-# a Codex station listens on a Unix socket, so there is none to compose on Windows
+# the fake codex here is a POSIX shell script, so a Codex crew is composed off Windows only
 RUNTIMES = ("claude_code", "codex") if POSIX else ("claude_code",)
 for label, opts in (("a cell that does not list the capability", {"caps": CAPS}),
                     ("a cell with no credential", {"status": 404, "body": {"code": "no_credential", "detail": "none"}}),

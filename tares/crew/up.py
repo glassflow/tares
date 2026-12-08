@@ -689,7 +689,7 @@ def start_stations(client: TaresClient, env: dict, roles: list, claude: str | No
     # may write. A station on Claude Code runs in the crew home, as before.
     cwd = paths.raw
     if planned_runtime(client) == CODEX:
-        cx.refuse_windows(platform)   # before its folder and its first station's lock (TR-1852)
+        cx.refuse_windows(platform, client.env)   # before its folder and its first station's lock (TR-1852)
         paths.worktrees_dir.mkdir(parents=True, exist_ok=True)
         cwd = str(paths.worktrees_dir)
     ordered = [r for r in roles if r == "orchestrator"][:1] + [r for r in roles if r != "orchestrator"]
@@ -737,12 +737,13 @@ def entry_crew_up(argv: list, env: dict) -> int:
 
 def codex_ready(env: dict, platform: str | None = None) -> str:
     """What a crew on Codex needs on this machine before a station is started, checked once at the start of
-    `crew up` so a missing piece stops here and not halfway: a platform it runs on (not Windows, TR-1852), the
+    `crew up` so a missing piece stops here and not halfway: a platform it runs on (Windows only with its
+    preview turned on, TR-1852, TR-1906), the
     `codex` program, a version stations start on, and the person's login file, which must hold a ChatGPT sign-in
     (codex.check_login). Returns the version. Dies (CrewError) with what is missing. `platform` is for tests
     ("win32")."""
     from . import codex as cx
-    cx.refuse_windows(platform)
+    cx.refuse_windows(platform, env)
     version = cx.check_version(cx.codex_version(cx.codex_bin(env)), lambda text: _err(f"  note: {text}\n"))
     cx.check_login(env)
     return version

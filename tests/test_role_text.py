@@ -169,6 +169,13 @@ ck("every edits file belongs to a skills file some role reads, and that file exi
 ck("every edit's passage is in its source exactly once, and changes it",
    all(row["find"] != row["with"] for n in have for row in rt.edits(KIT, rt.CODEX, n))
    and all(refused(rt.render_file, KIT, rt.CODEX, n) is None for n in used))
+kit = kit_copy()   # a kit checked out on Windows: git's autocrlf gives its text files \r\n
+for f in [*(kit / "skills").rglob("*.md"), *(kit / "runtimes").rglob("*.toml")]:
+    f.write_bytes(f.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+crlf = {r: refused(rt.manual, kit, rt.CODEX, r) or rt.manual(kit, rt.CODEX, r) for r in table}
+ck("a kit with \\r\\n line breaks renders every role's manual as the one with \\n does (TR-1906)",
+   all(crlf[r] == rt.manual(KIT, rt.CODEX, r) for r in table),
+   {r: crlf[r][:200] for r in table if crlf[r] != rt.manual(KIT, rt.CODEX, r)})
 kit = kit_copy()
 edit_file(kit, "skills/station-builder/SKILL.md", "4. **Implement through subagents.**", "4. **Implement with subagents.**")
 why = refused(rt.manual, kit, rt.CODEX, "builder") or ""

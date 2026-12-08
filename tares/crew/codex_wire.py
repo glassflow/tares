@@ -1,7 +1,11 @@
-"""Talking to a station's Codex app-server on its socket (TR-1592).
+"""Talking to a station's Codex app-server on its socket (TR-1592) or its loopback port (TR-1906).
 
 `codex app-server --listen unix://PATH` speaks JSON-RPC without the "jsonrpc" field. On the socket each JSON
-document is one WebSocket text frame (RFC 6455). This is just enough of both to ask a question and read its
+document is one WebSocket text frame (RFC 6455). On Windows, where Python has no Unix sockets, a station
+listens on `ws://127.0.0.1:PORT` instead, with Codex's capability-token check (`--ws-auth capability-token`):
+the same frames over TCP, and the upgrade carries `Authorization: Bearer <token>`, read from the token file
+the start wrote, sent only on a connection the caller's `peer` check found to be the app-server's. The token is
+never put in a message or an error. This is just enough of both to ask a question and read its
 answer: the upgrade handshake, masked text frames out, frames in, a pong for a ping. A notification that
 arrives while an answer is awaited is kept (the last KEPT of them) and given out by `next`, which also waits
 for the one after. A request of the server's own (an approval, a question to the person: a document with both
@@ -17,6 +21,7 @@ import base64
 import collections
 import json
 import os
+import re
 import socket
 import struct
 import time
@@ -26,8 +31,38 @@ class WireError(Exception):
     """The app-server could not be reached, hung up, or answered with an error."""
 
 
+class PeerError(WireError):
+    """The far end of a connection to a port is not the app-server's: nothing was sent on it."""
+
+
 KEPT = 500   # notifications kept while nobody reads them
 ASKED = 100  # requests of the server's own kept while nobody reads them
+
+
+LOOPBACK = "127.0.0.1"   # the only address a station's app-server listens on, when it is not a socket
+_WS = re.compile(r"ws://127\.0\.0\.1:(\d{1,5})")
+
+
+def ws_port(address: str):
+    """The port of `ws://127.0.0.1:PORT`, or None for anything else (a socket's path)."""
+    m = _WS.fullmatch(str(address or ""))
+    return int(m.group(1)) if m and 0 < int(m.group(1)) < 65536 else None
+
+
+def read_token(token_file) -> str:
+    """The capability token in `token_file`, without the spaces and line breaks around it. WireError, which
+    names the file and never its content, when there is none."""
+    if not token_file:
+        raise WireError("no token file was given for the app-server's port")
+    try:
+        with open(token_file, "rb") as f:
+            token = f.read().decode("ascii").strip()
+    except (OSError, UnicodeDecodeError) as e:
+        raise WireError(f"cannot read the app-server's token from {token_file}: "
+                        f"{getattr(e, 'strerror', None) or type(e).__name__}") from None
+    if not token or any(c.isspace() for c in token):
+        raise WireError(f"{token_file} holds no token for the app-server")
+    return token
 
 
 class Wire:
@@ -35,25 +70,43 @@ class Wire:
     `notify` tells; `next` gives the next notification; `close` hangs up. `timeout` is seconds for the
     connection and for each answer.
 
-    `path` may be a link to the socket: Codex 0.171.0 on macOS keeps the socket in a folder of its own and
-    makes the path it was given a link. The link is followed before connecting, since the address of a Unix
-    socket holds about a hundred bytes and the path given may be longer."""
+    `path` is the socket's path, or `ws://127.0.0.1:PORT` for an app-server on a loopback port, which then
+    needs `token_file`, the file that holds its capability token, and `peer`, a check of the connection once it
+    is made and before the token is sent on it: it raises PeerError unless the app-server holds the far end
+    (tares.crew.codex.owned_by). A port with no `peer` is not connected to. A socket's path may be a link to it: Codex
+    0.171.0 on macOS keeps the socket in a folder of its own and makes the path it was given a link. The link
+    is followed before connecting, since the address of a Unix socket holds about a hundred bytes and the path
+    given may be longer."""
 
-    def __init__(self, path: str, timeout: float = 15):
-        path = os.path.realpath(path)
+    def __init__(self, path: str, timeout: float = 15, token_file: str | None = None, peer=None):
         self.timeout = timeout
         self._next = 0
         self._buf = b""
         self._part = b""
         self._kept = collections.deque(maxlen=KEPT)
         self._asked = collections.deque(maxlen=ASKED)
-        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        port = ws_port(path)
+        if port is None:
+            if not hasattr(socket, "AF_UNIX"):   # Python on Windows: a station there listens on a port
+                raise WireError(f"cannot reach {path}: this Python has no Unix sockets")
+            path = os.path.realpath(path)
+            host, auth = "localhost", ""
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        else:
+            if peer is None:
+                raise WireError(f"cannot reach {path}: nothing would check that the port is the app-server's, so "
+                                "its token is not sent")
+            host, auth = f"{LOOPBACK}:{port}", f"Authorization: Bearer {read_token(token_file)}\r\n"
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.settimeout(timeout)
         try:
-            self.sock.connect(path)
+            self.sock.connect(path if port is None else (LOOPBACK, port))
+            if port is not None:
+                peer(self.sock)   # this very connection, before the token goes out on it
             key = base64.b64encode(os.urandom(16)).decode()
-            self.sock.sendall(("GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                               f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            self.sock.sendall((f"GET / HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                               f"{auth}Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+            auth = ""
             head = b""
             while b"\r\n\r\n" not in head:
                 chunk = self.sock.recv(4096)
@@ -66,9 +119,12 @@ class Wire:
         except WireError:
             self.sock.close()
             raise
-        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+        status = head.split(b"\r\n", 1)[0]
+        if b" 101 " not in status:
             self.sock.close()
-            raise WireError("the socket does not answer as an app-server: " + head[:120].decode("latin-1").strip())
+            if port is not None and b" 401 " in status:
+                raise WireError(f"the app-server on {path} refused the token in {token_file}")
+            raise WireError(f"{path} does not answer as an app-server: " + status[:120].decode("latin-1").strip())
         self._buf = head.split(b"\r\n\r\n", 1)[1]
 
     def __enter__(self):
