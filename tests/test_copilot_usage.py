@@ -155,6 +155,68 @@ async def main():
                 ck("a reading that really is newer clears the limit after the reset",
                    r.json() == {"quotas": 2, "kept": True} and has(a, {"known": True, "level": 0, "state": "ok", "at_limit": False})
                    and a["read_at"] > fresh_at and [x["percent"] for x in a["limits"]] == [0.0], a)
+                # Review of #1135, second round. Two crews of one person's read the quota within the same second:
+                # their ages, cut to whole seconds, were both 0, so the cell dated both by their arrival and the
+                # one that arrived last won, older or not.
+                async def person(name):
+                    one = store.create_person(f"{name} Example", email=f"{name.lower()}@example.test", via="admin")
+                    made = await root.post("/api/keys", json={"name": name, "scopes": ["read", "ingest"], "person_id": one["id"]})
+                    keys[one["id"]] = {"Authorization": f"Bearer {made.json()['secret']}"}
+                    return one
+                dee = await person("Dee")
+                r1 = await put(dee, 0.0, 0.2)
+                r2 = await put(dee, 70.0, 0.9)
+                d = await pace_of(dee)
+                ck("two readings less than a second apart: the older one, arriving second, does not reopen the account",
+                   r1.json()["kept"] is True and r2.json()["kept"] is False
+                   and has(d, {"known": True, "at_limit": True, "state": "limit", "reading": "ok"}), (r1.text, r2.text, d))
+                eli = await person("Eli")
+                r1 = await put(eli, 70.0, 0.45)
+                r2 = await put(eli, 0.0, 0.05)
+                r3 = await put(eli, 70.0, 0.5)   # the first one, sent again by its crew a round later
+                e = await pace_of(eli)
+                ck("and in the order they were read, the later one replaces the earlier, which sent again changes nothing",
+                   [r.json()["kept"] for r in (r1, r2, r3)] == [True, True, False]
+                   and has(e, {"known": True, "at_limit": True, "state": "limit"}), (r3.text, e))
+                fay = await person("Fay")
+                await put(fay, 0.0, 10)
+                r2 = await put(fay, 70.0, 0)
+                f = await pace_of(fay)
+                ck("a reading read ten seconds later that shows room (the account was given more) does clear the limit",
+                   r2.json()["kept"] is True and has(f, {"known": True, "at_limit": False, "state": "ok"}), (r2.text, f))
+                # One reading's quotas are not all as old as each other: a station that just found the premium
+                # requests used up still holds the chat quota it read ten minutes ago. Dated as a whole by its
+                # oldest quota, that reading lost to another crew's, read ten seconds before it.
+                gus = await person("Gus")
+                parts = lambda who, left, ages: people.put(  # noqa: E731
+                    "/api/crew/copilot-limits", headers=keys[who["id"]],
+                    json={"quota": quota(left, resets), "ages": ages, "age_s": max(ages.values())})
+                r1 = await parts(gus, 0.0, {"premium_interactions": 0.5, "chat": 600})
+                r2 = await parts(gus, 70.0, {"premium_interactions": 10, "chat": 10})
+                g = await pace_of(gus)
+                kept_now = {q["name"]: q for q in cu.saved(store, gus["id"])["reading"]["quotas"]}
+                ck("a fresh reading of the premium requests is not hidden by an old chat quota that came with it",
+                   has(g, {"known": True, "at_limit": True, "state": "limit", "reading": "ok"})
+                   and [x["percent"] for x in g["limits"]] == [100.0], g)
+                ck("each quota is kept as it was read last: the premium requests of the first, the chat quota of the second",
+                   r1.json()["kept"] is True and r2.json()["kept"] is True and kept_now["premium_interactions"]["remaining"] == 0.0
+                   and cu._when(kept_now["premium_interactions"]["at"]) - cu._when(kept_now["chat"]["at"]) > timedelta(seconds=8), kept_now)
+                r3 = await parts(gus, 70.0, {"premium_interactions": 10, "chat": 600})
+                ck("and a reading with nothing newer in it is not kept at all", r3.json()["kept"] is False, r3.text)
+                ck("the reading is dated by the quota that paces", g["read_at"] == kept_now["premium_interactions"]["at"], g)
+                # A reading kept before each quota had its own time is as old as the whole of it was.
+                store.set_setting(f"{cu.PLAN_SETTING}:before", json.dumps({
+                    "at": cu._iso(datetime.now(timezone.utc)), "person_id": "before",
+                    "reading": cu.compact_reading({"quota": quota(0.0, resets)})}))
+                was = cu.keep(store, {"quota": quota(70.0, resets), "age_s": 60}, "before", datetime.now(timezone.utc))[1]
+                ck("a reading kept before this is compared by the time of the whole of it", was is False
+                   and cu.plan_now(cu.saved(store, "before"), datetime.now(timezone.utc))[0]["limits"][0]["percent"] == 100.0)
+                old_chat = {"at": cu._iso(now), "person_id": "x", "reading": {"quotas": [
+                    {**cu.compact_reading({"quota": quota(95.0, resets)})["quotas"][1], "at": cu._iso(now)},
+                    {"name": "other", "remaining": 0.0, "resets_at": None, "at": cu._iso(now - timedelta(minutes=45))}]}}
+                plan, what = cu.plan_now(old_chat, now)
+                ck("a quota read more than 30 minutes ago is no limit, next to one that is fresh",
+                   what == "ok" and [x["kind"] for x in plan["limits"]] == ["copilot_premium"], plan)
             # Two readings that arrive together. The comparison and the write are one step: while one writer is
             # between the two, the other waits, and then compares with what the first one wrote.
             import threading

@@ -50,7 +50,12 @@ message was not delivered.
              lock is held while another is taken (a note to a sender is posted after the retired station's
              mailbox is let go), so two stations that message each other, or are retired at once, cannot
              wait on one another. A message that is in a retired station's mailbox all the same (one that
-             arrived before this was so, a retire that died half way) is sent back by the next round.
+             arrived before this was so, a retire that died half way) is sent back by the next round, which
+             asks under the station's lock whether it is still retired: one started again since the round
+             began keeps its mail.
+  replay     a look that queued a message and died before it noted the call as taken reads the call again.
+             The message is in its recipient's mailbox (`_there`), so it is noted and nothing else: whether
+             it was delivered, or went back when its recipient was retired, was said once already.
 """
 from __future__ import annotations
 
@@ -159,6 +164,19 @@ def reopen(paths: CrewPaths, station: str) -> None:
         box._drop(paths.station_file(station, CLOSED))
 
 
+def _there(paths: CrewPaths, word: str, ref: str) -> bool:
+    """Is the message `ref` in the mailbox of the station `word` names already, whatever became of it since?
+    A look that queued it and died before it noted the call as taken reads the call again: the message was
+    handed to that mailbox once, and what happened to it there (it was delivered; its station was retired and
+    it went back) is that mailbox's to say, not this look's."""
+    from . import stations
+    to = stations.station_name(word, paths) if word else ""
+    if not to or not isinstance(state.stations_load(paths).get(to), dict):
+        return False
+    with _mailbox(paths, to):
+        return any(m["id"] == ref for m in box.inbox(paths, to))
+
+
 def _recipient(paths: CrewPaths, word: str) -> tuple:
     """(the station's name, "") or ("", why the message cannot go to it)."""
     from . import stations
@@ -195,6 +213,11 @@ def collect(paths: CrewPaths, station: str) -> int:
     taken = set(box._ids(paths, station, box.TAKEN))
     new = [c for c in calls(lines, read["open"]) if c["id"] not in taken]
     for c in new:
+        if _there(paths, c["to"], c["id"]):
+            # queued by a look that died before the note below: the recipient may have been handed it, and
+            # may be retired by now. Asked first, or a message that was delivered is said not to have been
+            box._note_ids(paths, station, box.TAKEN, [c["id"]])
+            continue
         to, why = _recipient(paths, c["to"])
         if to and to != station and not post(paths, to, {"id": c["id"], "from": station, "at": state.utc_stamp(),
                                                          "text": c["text"]}):
@@ -420,6 +443,11 @@ def step(client, paths: CrewPaths, say=None) -> int:
     for s in late(paths, rows):
         try:
             with locks.held_station_lock(s, paths):
+                # asked again under its lock: `rows` is the round's first look, and a start of the station
+                # since (which holds this lock, and opens the mailbox) made what waits there mail of a
+                # running station's, to be delivered
+                if s not in late(paths):
+                    continue
                 back = bounce(paths, s, "it was retired")
         except StationLockedError:
             continue

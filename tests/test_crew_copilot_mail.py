@@ -23,7 +23,10 @@ tests/test_crew_copilot_live.py, run by hand; the real endpoint and cell are tes
  k. the recipient is retired between the watch's look at it and the queueing: the message is not left in the
     retired station's mailbox, and its sender is told once; the other order sends it back once; a late arrival
     in a retired station's mailbox is sent back by a round; two retires with mail from each other end, with
-    no mailbox held while another is taken.
+    no mailbox held while another is taken;
+ l. a look that queued a message and died before it noted the call reads it again: a message that was
+    delivered is not said to be undelivered, and one that went back does not go back twice; a station that is
+    started again while a round runs keeps the mail it took.
 
 Run: python tests/test_crew_copilot_mail.py
 """
@@ -857,6 +860,92 @@ ck("a closed mailbox takes nothing, whatever the station's row says, until the s
    and [m["id"] for m in box.waiting(paths, A)] == ["cm-test-open"])
 mail.bounce(paths, A, "it was retired", close=True)
 state.stations_put(A, {"status": "retired"}, paths)
+
+# ---------------------------------------------------------------------------------------------
+print("l. a look that queued a message and died reads the call again; a station started again keeps its mail")
+REL3, REL4 = "crew-releaser-three", "crew-releaser-four"
+real_note = box._note_ids
+
+
+def dies(paths_, station, name, ids):
+    """The watch dies after it put the message in the mailbox, before it noted the call as taken."""
+    if name == box.TAKEN and station == ORCH:
+        raise RuntimeError("the watch died here")
+    return real_note(paths_, station, name, ids)
+
+
+def queued_then_died(to, text):
+    """The orchestrator sends `text` to `to`; the look that queues it dies before the note. The message's id."""
+    state.stations_put(to, {"role": "releaser", "runtime": "github_copilot", "status": "active", "cwd": str(paths.home)}, paths)
+    done(paths, cs.hand(paths, ORCH, send(to, text)), ORCH)
+    box._note_ids = dies
+    try:
+        with locks.held_station_lock(ORCH, paths):
+            mail.collect(paths, ORCH)
+    except RuntimeError:
+        pass
+    finally:
+        box._note_ids = real_note
+    return next((m["id"] for m in box.waiting(paths, to) if m["text"] == text), "")
+
+
+def notes_of(ref):
+    return [m for m in box.inbox(paths, ORCH) if m["from"] == box.FACTORY and m["id"] == f"{ref}-undelivered"]
+
+
+M11 = "[TF:RELEASE] queued by a look that died, then delivered, then its recipient was retired"
+m11 = queued_then_died(REL3, M11)
+ck("the message is in the mailbox, and the call is not noted as taken", bool(m11) and m11 not in box._ids(paths, ORCH, box.TAKEN), m11)
+box._note_ids(paths, REL3, box.DONE, [m11])   # the recipient was handed it: its turn ended
+code, out, err = run(lifecycle.cmd_retire, ["retire", REL3])
+ck("the recipient got it, and is retired after", code == 0 and m11 in box.delivered(paths, REL3) and not notes_of(m11), err[-300:])
+with locks.held_station_lock(ORCH, paths):
+    again = mail.collect(paths, ORCH)   # the next look reads the same call
+ck("read again, a message that was delivered is not said to be undelivered",
+   again == 1 and not notes_of(m11) and m11 in box._ids(paths, ORCH, box.TAKEN), [m["text"][:90] for m in notes_of(m11)])
+with locks.held_station_lock(ORCH, paths):
+    ck("and a look after that takes nothing", mail.collect(paths, ORCH) == 0 and not notes_of(m11))
+M12 = "[TF:RELEASE] queued by a look that died, and its recipient was retired before it was delivered"
+m12 = queued_then_died(REL4, M12)
+code, out, err = run(lifecycle.cmd_retire, ["retire", REL4])
+ck("not delivered when its recipient is retired: it goes back, once", code == 0 and len(notes_of(m12)) == 1, err[-300:])
+with locks.held_station_lock(ORCH, paths):
+    mail.collect(paths, ORCH)
+ck("read again, it is not sent back a second time", len(notes_of(m12)) == 1 and m12 in box._ids(paths, ORCH, box.TAKEN)
+   and "was retired" in notes_of(m12)[0]["text"], notes_of(m12))
+# A round reads the stations, and one that is retired then is started again and takes a message before the
+# round comes to it: the round went by its first look and sent the new message back.
+REL5 = "crew-releaser-five"
+state.stations_put(REL5, {"role": "releaser", "runtime": "github_copilot", "status": "active", "cwd": str(paths.home)}, paths)
+mail.bounce(paths, REL5, "it was retired", close=True)
+state.stations_put(REL5, {"status": "retired"}, paths)
+real_collect, started = mail.collect, []
+
+
+def started_again(paths_, station):
+    """Between the round's look at the stations and its look at the retired ones' mail."""
+    if not started:
+        mail.reopen(paths, REL5)
+        state.stations_put(REL5, {"status": "active"}, paths)
+        started.append(mail.post(paths, REL5, {"id": "cm-test-restarted", "from": ORCH, "at": state.utc_stamp(),
+                                               "text": "[TF:RELEASE] for the station that was started again"}))
+    return real_collect(paths_, station)
+
+
+mail.collect = started_again
+try:
+    mail.step(None, paths)   # the mail part of one round
+finally:
+    mail.collect = real_collect
+ck("the station was started again and took the message while the round ran", started == [True]
+   and (state.stations_load(paths).get(REL5) or {}).get("status") == "active", started)
+ck("the round, which read it as retired, does not send the new message back: it waits for the running station",
+   [m["id"] for m in box.waiting(paths, REL5)] == ["cm-test-restarted"] and not notes_of("cm-test-restarted"),
+   ([m["id"] for m in box.waiting(paths, REL5)], notes_of("cm-test-restarted")))
+with locks.held_station_lock(REL5, paths):   # retired for good: the rest of the suite runs no station without a server
+    mail.bounce(paths, REL5, "it was retired", close=True)
+state.stations_put(REL5, {"status": "retired"}, paths)
+ck("retired after that, it goes back once", len(notes_of("cm-test-restarted")) == 1 and mail.late(paths) == [])
 rounds(paths, lambda: not box.waiting(paths, ORCH))
 rest(paths, ORCH)
 code, out, err = run(lifecycle.cmd_down, ["crew", "down"])

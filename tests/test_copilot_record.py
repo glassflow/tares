@@ -562,6 +562,30 @@ ck("the watch takes a reading younger than 15 minutes, with its age",
    and pace.take(paths, now=T0 + 600)["quota"]["premium_interactions"]["remainingPercentage"] == 60.0, pace.take(paths, now=T0 + 600))
 ck("and none that is older: nothing is sent, and Tares says the reading is missing or old",
    pace.take(paths, now=T0 + 901) is None)
+# Review of #1135, second round. One station finds the premium requests used up and still holds the chat quota
+# it read ten minutes ago; another read both ten seconds before that, with room. Dated by its oldest quota, the
+# first station's reading was the older of the two and the watch sent the second one's.
+cs.folder(paths, "crew-reviewer").mkdir(parents=True)
+(home / "stations.json").write_text(json.dumps({
+    n: {"status": "active", "runtime": "github_copilot", "role": r} for n, r in (("crew-builder", "builder"), ("crew-reviewer", "reviewer"))}))
+T1 = T0 + 5000
+pace.quota_write(paths, "crew-builder", {"chat": snap(100.0), "premium_interactions": snap(60.0)}, now=T1 - 600)
+pace.quota_write(paths, "crew-builder", {"premium_interactions": snap(0.0)}, now=T1)
+pace.quota_write(paths, "crew-reviewer", {"chat": snap(90.0), "premium_interactions": snap(40.0)}, now=T1 - 10)
+got = pace.take(paths, now=T1 + 0.25)
+ck("the watch takes each quota from the station that read it last: an old chat quota does not hide a fresh premium reading",
+   got["quota"]["premium_interactions"]["remainingPercentage"] == 0.0 and got["quota"]["chat"]["remainingPercentage"] == 90.0
+   and got["station"] == "crew-builder", got)
+ck("each with its own age, and a fraction of a second is not cut off: two crews' readings a moment apart stay in order",
+   got["ages"] == {"premium_interactions": 0.25, "chat": 10.25} and got["age_s"] == 10.25, got)
+late = pace.take(paths, now=T1 + 895)
+ck("a quota older than 15 minutes is left out, and the fresh ones are still sent",
+   set(late["quota"]) == {"premium_interactions"} and late["ages"] == {"premium_interactions": 895.0}, late)
+kept2 = Kept()
+cu.keep(kept2, {k: got[k] for k in ("quota", "taken_at", "age_s", "ages")}, "p-2", NOW)
+plan2 = cu.plan_now(cu.saved(kept2, "p-2"), NOW)[0]
+ck("and Tares keeps them so: the account is at its limit",
+   [(x["kind"], x["percent"]) for x in plan2["limits"] if x["paces"]] == [("copilot_premium", 100.0)], plan2)
 
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)
