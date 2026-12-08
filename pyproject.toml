@@ -26,8 +26,10 @@ dependencies = [
     "opentelemetry-api<1.46",
     "opentelemetry-sdk<1.46",
     "uvicorn>=0.30",
-    "pydantic>=2",
-    "mcp>=1.2,<2",   # 2.0 renamed FastMCP->MCPServer and dropped mcp.server.fastmcp (see mcp_server.py)
+    # pydantic 2.12 and mcp 1.23 are the oldest the suites pass on (2026-12-04): mcp before 1.8 has no
+    # stateless_http, up to 1.10 cannot register Tares's tools, and later ones need a newer pydantic.
+    "pydantic>=2.12",
+    "mcp>=1.23,<2",   # 2.0 renamed FastMCP->MCPServer and dropped mcp.server.fastmcp (see mcp_server.py)
     "anthropic>=0.40",  # the model provider layer (models.py): the summaries
     # /metrics (metrics.py): Prometheus text format for the daemon's own counters. Pure Python and
     # small, so base: a fleet scrapes every cell without an extra to remember.
