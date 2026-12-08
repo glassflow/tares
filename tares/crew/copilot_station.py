@@ -140,7 +140,7 @@ def lease_held(paths: CrewPaths, station: str) -> bool:
 
 def controller(paths: CrewPaths, station: str) -> dict:
     """What the station's controller last wrote of itself: {pid, born, epoch, attached, session, server, turn,
-    delivery, beat, why}; {} when none ever did."""
+    delivery, mcp, beat, why}; {} when none ever did."""
     doc = state.read_json(_file(paths, station, "controller.json"), None)
     return doc if isinstance(doc, dict) else {}
 
@@ -176,7 +176,9 @@ def is_alive(paths: CrewPaths, station: str) -> bool:
 def turn_state(paths: CrewPaths, station: str) -> str:
     """"blocked" while the station waits for a person's answer (`copilot_asks`), "working" while a turn runs or
     work waits to be taken, "held" while the account's limit holds it (TR-1885, `copilot_pace`: it takes no
-    work until the pace step carries it on), "done" between turns, "down" when the station is not up."""
+    work until the pace step carries it on), "blind" while Tares does not take it (TR-1886, `copilot_mcp`: its
+    key is refused or the crew's MCP server does not answer, and its work waits in line until it does), "done"
+    between turns, "down" when the station is not up."""
     if not is_alive(paths, station):
         return "down"
     # the inbox is looked at before the controller's word, the order a delivery moves in: its controller says
@@ -188,9 +190,16 @@ def turn_state(paths: CrewPaths, station: str) -> str:
         return "blocked"
     if doc.get("turn") != "running" and paths.station_file(station, "copilot.limit").is_file():
         return "held"
+    if doc.get("turn") != "running" and doc.get("mcp"):
+        return "blind"
     if doc.get("turn") == "running" or waiting:
         return "working"
     return "done"
+
+
+def blind(paths: CrewPaths, station: str) -> str:
+    """Why the station would work without Tares now, as its controller last said; "" when it reaches it."""
+    return str(controller(paths, station).get("mcp") or "") if is_alive(paths, station) else ""
 
 
 def at_rest(paths: CrewPaths, station: str) -> bool:

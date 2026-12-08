@@ -39,17 +39,31 @@ measured on Copilot CLI 1.0.119 and the crew relies on:
 
 The "model" does what the prompt says: every line `STEP {"tool": "bash", "args": {"command": "..."}}` is one tool
 call, in order (the form of the TR-1880 probe's stand-in model). A prompt with no such line is a turn with no call.
-`bash` runs its command; `create` writes `file_text` to `path`; any other tool does nothing and succeeds. A prompt
+`bash` runs its command; `create` writes `file_text` to `path`; a tool of one of the session's MCP servers
+(`<server>-<tool>`) is called at the server's address with the session's headers (TR-1886); any other tool does
+nothing and succeeds.
+
+  * MCP servers (TR-1886, run on 1.0.119). A session's server is `pending` until its first use, which connects
+    to it (the server's first request). A connection that fails leaves the server `failed`, told once as
+    `session.mcp_server_status_changed` (kept in no history), and it stays failed, every call failing with no
+    request made, also once the server answers again: until a reload (`mcp_reload`), which connects anew.
+    `mcp_list` says each server's status. A call to a connected server that gets no answer fails as that call,
+    and the next one is tried as any other. A prompt
 with a line `FAIL {"status": 402, "body": {"error": {...}}}` is one the model refuses (tests/factory/copilot_standin.py
 takes the same line).
 
 For the tests: SIGUSR1 closes every connection and leaves the server running (a controller's connection that
 is lost while both processes live).
 
-Environment: FAKE_COPILOT_VERSION is the version `--version` prints (1.0.119 when unset). FAKE_COPILOT_QUOTA names
+Environment: FAKE_COPILOT_MCP_LIST names a file; while it is there `mcp_list` fails with its text (a Copilot
+that does not say how its MCP servers are). FAKE_COPILOT_VERSION is the version `--version` prints (1.0.119 when unset). FAKE_COPILOT_QUOTA names
 a file with what `account.getQuota` answers ({"quotaSnapshots": {...}}), read at every call, so a test changes the
 account's quota under a running server; unset, or no such file, nobody is signed in. FAKE_COPILOT_USAGE is JSON
-with the tokens every model reply reports (inputTokens, outputTokens, cacheReadTokens, ...). Standard library only.
+with the tokens every model reply reports (inputTokens, outputTokens, cacheReadTokens, ...). FAKE_COPILOT_MODELS
+lists the models the account has, with commas: a session asked for another is not made, in the words the SDK
+has for a signed-in account's Copilot 1.0.122 ("... session construction failed: Model "x" is not available.").
+Unset, every model is given but Claude Code's short names (opus, sonnet, haiku, also `opus[1m]`), which are no
+model of Copilot's. Standard library only.
 """
 from __future__ import annotations
 
@@ -72,6 +86,14 @@ CONNS: set = set()
 
 # What the stand-in takes for a part of a command that only reads, as Copilot marks `ls`, `cat` or `git status`.
 READS = ("ls", "cat", "head", "pwd", "true", "git status", "git log", "git diff")
+
+
+def model_given(model: str) -> bool:
+    """Does the account have `model`? See FAKE_COPILOT_MODELS in the module's note."""
+    listed = os.environ.get("FAKE_COPILOT_MODELS")
+    if listed is not None:
+        return model in [m.strip() for m in listed.split(",")]
+    return not re.match(r"^(opus|sonnet|haiku)(\[[^\]]*\])?$", model, re.IGNORECASE)
 
 
 def quota() -> dict:
@@ -99,6 +121,7 @@ class Session:
         self.child = None               # the running command
         self.cut = ""                   # why the running turn is being ended: "abort", "shutdown"
         self.settled: dict = {}         # request id -> [verdict, why], given by id while its turn still runs
+        self.mcp: dict = {}             # MCP server -> {"status", "error"}: pending until its first use
 
     def events(self) -> list:
         try:
@@ -214,6 +237,94 @@ class Session:
                 return {"kind": "mcp", "serverName": server, "toolName": tool[len(server) + 1:], "toolTitle": tool,
                         "readOnly": False, "args": args, "toolCallId": call}
         return {"kind": "custom-tool", "toolName": tool, "toolDescription": "", "args": args, "toolCallId": call}
+
+    def _mcp(self, tool: str):
+        """(the server's name, the tool's own name, the server's settings) for a tool of one of the session's
+        MCP servers, which Copilot names `<server>-<tool>`; None for any other tool."""
+        servers = (self.opts.get("mcp") or {}).get("servers") or {}
+        for server in sorted(servers, key=len, reverse=True):
+            if tool.startswith(server + "-") and isinstance(servers[server], dict):
+                return server, tool[len(server) + 1:], servers[server]
+        return None
+
+    def _start(self, call: str, tool: str, args: dict) -> None:
+        """A call's start, as Copilot tells it: an MCP tool's with its server and its own name."""
+        found = self._mcp(tool)
+        more = {"mcpServerName": found[0], "mcpToolName": found[1]} if found else {}
+        self.emit("tool.execution_start", {"toolCallId": call, "toolName": tool, "arguments": args, **more})
+
+    @staticmethod
+    def _mcp_post(cfg: dict, method: str, params: dict) -> tuple:
+        """One request to an MCP server's address with the session's headers: (the answer, "") or ({}, why not)."""
+        import urllib.error
+        import urllib.request
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                   **{str(k): str(v) for k, v in (cfg.get("headers") or {}).items()}}
+        try:
+            req = urllib.request.Request(str(cfg.get("url") or ""), data=body, headers=headers, method="POST")
+            with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=10) as r:
+                doc = json.loads(r.read().decode("utf-8", errors="replace") or "{}")
+        except urllib.error.HTTPError as e:
+            return {}, f"Client error: HTTP {e.code} {e.reason}: {e.read().decode('utf-8', errors='replace')[:200]}"
+        except (OSError, ValueError) as e:
+            return {}, f"{type(e).__name__}: {e}"
+        return (doc if isinstance(doc, dict) else {}), ""
+
+    def mcp_servers(self) -> dict:
+        """The session's MCP servers and what became of each connection, for `mcp_list`."""
+        servers = (self.opts.get("mcp") or {}).get("servers") or {}
+        with LOCK:
+            for gone in [n for n in self.mcp if n not in servers]:
+                del self.mcp[gone]
+            for name in servers:
+                self.mcp.setdefault(name, {"status": "pending", "error": ""})
+            return {n: dict(v) for n, v in self.mcp.items()}
+
+    def mcp_connect(self, server: str, cfg: dict) -> dict:
+        """Connect to one MCP server, as Copilot does at its first use and at a reload (run on 1.0.119): the
+        server's first request. One that fails leaves the server failed, and it stays failed, also once the
+        server answers again, until a reload."""
+        _doc, why = self._mcp_post(cfg, "initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                                                       "clientInfo": {"name": "fake-copilot", "version": "0"}})
+        now = {"status": "connected", "error": ""} if not why else {
+            "status": "failed", "error": f"failed to initialize MCP client: transport failure during send initialize request: {why}"}
+        with LOCK:
+            self.mcp[server] = now
+        self.emit("session.mcp_server_status_changed", {"serverName": server, **{k: v for k, v in now.items() if v}}, keep=False)
+        return now
+
+    def mcp_reload(self) -> None:
+        for name, cfg in ((self.opts.get("mcp") or {}).get("servers") or {}).items():
+            if isinstance(cfg, dict) and cfg.get("url"):
+                self.mcp_connect(name, cfg)
+
+    def _mcp_call(self, call: str, server: str, name: str, cfg: dict, args: dict) -> None:
+        """Make an MCP tool's call as Copilot does (run on 1.0.119): the server is connected to at its first
+        use; a call is one request of its own to the server's address, with the headers the session was created
+        with. Its text is the tool's result, a JSON text written again without spaces. A server whose
+        connection failed fails every call, with no request made; a connected one that does not answer, or
+        answers with an error status, is that call's failure only. Either way the turn goes on."""
+        now = self.mcp_servers().get(server) or {}
+        if now.get("status") == "pending":
+            now = self.mcp_connect(server, cfg)
+        if now.get("status") != "connected":
+            self.emit("tool.execution_complete", {"toolCallId": call, "success": False, "error": {
+                "code": "failure", "message": f"MCP server '{server}': {now.get('error') or now.get('status')}"}})
+            return
+        doc, why = self._mcp_post(cfg, "tools/call", {"name": name, "arguments": args})
+        if why:
+            self.emit("tool.execution_complete", {"toolCallId": call, "success": False, "error": {
+                "code": "failure", "message": f"MCP server '{server}': MCP request failed: Transport send error: {why}"}})
+            return
+        result = doc.get("result") if isinstance(doc.get("result"), dict) else {}
+        text = "".join(str(c.get("text") or "") for c in result.get("content") or [] if isinstance(c, dict))
+        try:
+            text = json.dumps(json.loads(text), separators=(",", ":"), ensure_ascii=False)
+        except ValueError:
+            pass
+        self.emit("tool.execution_complete", {"toolCallId": call, "success": not result.get("isError"),
+                                              "result": {"content": text}})
 
     @staticmethod
     def _listed(req: dict) -> dict:
@@ -344,10 +455,10 @@ class Session:
             if decided is not None:
                 call, (said, why), decided = decided_call, decided, None
                 if said == "approve":   # as Copilot does: the call's start is said again once it is let through
-                    self.emit("tool.execution_start", {"toolCallId": call, "toolName": tool, "arguments": args})
+                    self._start(call, tool, args)
             else:
                 call = "call_" + uuid.uuid4().hex[:12]
-                self.emit("tool.execution_start", {"toolCallId": call, "toolName": tool, "arguments": args})
+                self._start(call, tool, args)
                 why = self._file_hooks(tool, args, call, cwd) or self._callbacks(tool, args, call, cwd)
                 if self.cut:
                     self.emit("tool.execution_complete", {"toolCallId": call, "success": False, "error": interrupted})
@@ -386,7 +497,11 @@ class Session:
                                                           "error": {"code": "failed", "message": str(e)}})
                 continue
             if tool != "bash":
-                self.emit("tool.execution_complete", {"toolCallId": call, "success": True})
+                found = self._mcp(tool)
+                if found and found[2].get("url"):
+                    self._mcp_call(call, found[0], found[1], found[2], args)
+                else:
+                    self.emit("tool.execution_complete", {"toolCallId": call, "success": True})
                 continue
             env = {k: v for k, v in os.environ.items() if k != "COPILOT_CONNECTION_TOKEN"}   # --secret-env-vars
             env["COPILOT_AGENT_SESSION_ID"] = self.id
@@ -533,6 +648,10 @@ class Conn(socketserver.StreamRequestHandler):
             except OSError:
                 return []
         if op in ("create", "resume"):
+            model = str((doc.get("opts") or {}).get("model") or "")
+            if model and not model_given(model):
+                raise ValueError(f'JSON-RPC Error -32603: Request session.{op} failed with message: session '
+                                 f'construction failed: Model "{model}" is not available.')
             sid = str(doc.get("session_id") or uuid.uuid4())
             with LOCK:
                 known = os.path.isdir(os.path.join(home(), sid))
@@ -542,6 +661,7 @@ class Conn(socketserver.StreamRequestHandler):
                     raise FileExistsError(f"session {sid} exists")
                 s = SESSIONS.setdefault(sid, Session(sid))
                 s.opts = doc.get("opts") or {}
+                s.mcp = {}   # the session's servers are given anew: each is connected to at its first use
                 self.callbacks = list(doc.get("callbacks") or [])
                 self.session = s
             s.emit("session.start" if op == "create" else "session.resume", {"sessionId": sid})
@@ -570,6 +690,16 @@ class Conn(socketserver.StreamRequestHandler):
         if op == "settle":
             s.settle(str(doc.get("request_id") or ""), str(doc.get("verdict") or ""), str(doc.get("why") or ""))
             return {"success": True}
+        if op == "mcp_list":
+            try:   # the file FAKE_COPILOT_MCP_LIST names, while it is there: Copilot does not say (its text is why)
+                with open(os.environ.get("FAKE_COPILOT_MCP_LIST") or "", encoding="utf-8") as f:
+                    raise RuntimeError(f.read().strip() or "Request session.mcp.list failed")
+            except OSError:
+                pass
+            return {"servers": [{"name": n, **{k: v for k, v in st.items() if v}} for n, st in s.mcp_servers().items()]}
+        if op == "mcp_reload":
+            s.mcp_reload()
+            return {}
         if op == "disconnect":
             self.session = None
             s.left(self)

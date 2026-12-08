@@ -122,10 +122,17 @@ ck("the token is the crew's file, never a value, and the connection token is nam
 session = spec.settings["session"]
 ck("the session starts with the model, and the effort is next to it", session["model"] == "gpt-5.6-luna"
    and spec.settings["effort"] == "low" and "effort" not in session, session)
+said = session["system_message"]["content"]
 ck("the identity says who the station is, appended to Copilot's own message, with the place for its rules",
-   session["system_message"] == {"mode": "append", "content": "You are a tares-factory station: role builder, session "
-                                 "name shop-build-api, project alpha, repo /work/alpha. Act only within your role.{ROLE_MANUAL}"},
-   session["system_message"])
+   session["system_message"]["mode"] == "append" and said.startswith(
+       "You are a tares-factory station: role builder, session name shop-build-api, project alpha, repo /work/alpha. "
+       "Act only within your role.") and said.endswith("{ROLE_MANUAL}"), session["system_message"])
+ck("and how it sends another station a message, which is never its person's consent (TR-1886)",
+   "`send_to_station(to, message)`" in said and "tares-send_to_station" in said
+   and "never your person's answer or consent" in said, said)
+ck("the read the controller asks of Tares before each delivery is named: who is in the station's crew (TR-1886)",
+   spec.settings["mcp_check"] == {"server": "tares", "tool": "list_crew", "arguments": {"mine": True}}
+   and spec.settings["mcp_check"]["server"] == spec.settings["mcp_auth"]["server"], spec.settings.get("mcp_check"))
 ck("the workflow tools are left out of the session", session["tools"] == {"excluded_tools": ["run_dynamic_workflow", "dynamic_workflows_manage"]}
    and tuple(session["tools"]["excluded_tools"]) == NOT_FOR_STATIONS, session["tools"])
 ck("the guard's file hook lives in a folder of the station's own; no hook of the repository or of the person runs, "

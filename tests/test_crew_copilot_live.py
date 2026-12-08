@@ -41,7 +41,13 @@ The binary is the native `copilot` of the npm package @github/copilot-<platform>
     unknown; the model answers 402 and the real CLI ends the turn with an error: the station is held, what is
     handed to it waits, nothing carries it on while no reading says there is room; with a reading (a fixture:
     no account is signed in here) it is carried on once, ahead of what waited;
- k. crew down interrupts the running turn and leaves no child process.
+ k. the crew's MCP server, and a message (TR-1886): the real CLI's requests to the endpoint carry the crew's key
+    and who the station is, and its tools are offered to the model; the controller asks Tares before each
+    delivery; with a key the cell refuses, and while the endpoint is down, the station gets no turn and its
+    work is done once afterwards; a call made while the endpoint is down inside a turn fails as that call
+    and the turn goes on; a real `tares-send_to_station` call is read from the record and its note is handed
+    over once, also after the controller was killed and the record was read again;
+ l. crew down interrupts the running turn and leaves no child process.
 """
 import io
 import json
@@ -98,7 +104,7 @@ os.environ.update(HOME=str(HOME), USERPROFILE=str(HOME), TARES_HOME=str(SCRATCH 
                   PATH=os.pathsep.join([str(BIN), "/usr/bin", "/bin"]),   # no claude, no codex, no gh
                   # the server's own: no network, no sign-in, the stand-in as its model
                   COPILOT_OFFLINE="true", COPILOT_PROVIDER_BASE_URL=MODEL.url, COPILOT_MODEL="standin",
-                  COPILOT_TELEMETRY_DISABLED="true")
+                  COPILOT_TELEMETRY_DISABLED="true", TARES_COPILOT_MCP_RETRY="0.5")
 (BIN / "tares").write_text(
     f'#!/bin/sh\nif [ -f "{HOOK_OFF}" ] && [ "$1" = hook ]; then exit 0; fi\n'
     f'PYTHONPATH="{ROOT}" exec "{sys.executable}" -c '
@@ -782,7 +788,104 @@ ck("Tares was told the session waited on the limit, then went on",
    ("waiting", "the account's limit ended its last turn (quota)") in states_said and states_said[-1][0] == "idle", states_said[-4:])
 
 # ---------------------------------------------------------------------------------------------
-print("k. crew down")
+print("k. the crew's MCP server, and a message")
+from tares.crew import codex_mail as box  # noqa: E402
+from tares.crew import copilot_mail as mail  # noqa: E402
+from tares.crew import copilot_record as rec  # noqa: E402
+
+until(lambda: cs.at_rest(paths, REV))
+
+
+def mcp_log(method, tool=None, since=0):
+    return [e for e in tares.log[since:] if e.get("path") == "/mcp" and e.get("method") == method
+            and (tool is None or e.get("tool") == tool)]
+
+
+def note_turns():
+    return [e["data"].get("clientTurnId") for e in history(paths)
+            if e["type"] == "user.message" and "was not delivered" in (e["data"].get("content") or "")]
+
+
+listed = mcp_log("tools/list")
+ck("the real CLI lists the endpoint's tools with the session's headers: the crew's key and who the station is",
+   bool(listed) and listed[-1].get("auth") == f"Bearer {FAKE_TOKEN}" and listed[-1].get("x-tares-station") == REV
+   and listed[-1].get("x-tares-role") == "reviewer" and listed[-1].get("x-tares-runtime") == "github_copilot"
+   and bool(listed[-1].get("x-tares-machine")), listed[-1:])
+ck("and offers them to the model under the server's name", {"tares-list_crew", "tares-send_to_station"} <= set(MODEL.offered_tools()),
+   [t for t in MODEL.offered_tools() if "tares" in str(t)])
+n = len(mcp_log("tools/call", "list_crew"))
+d = cs.hand(paths, REV, bash("true"))
+took = done(paths, d)
+asked = mcp_log("tools/call", "list_crew")
+ck("the controller asks Tares, as the station, before it takes a delivery", took and len(asked) == n + 1
+   and asked[-1].get("x-tares-station") == REV and asked[-1].get("arguments") == {"mine": True}, asked[-1:])
+
+tares.world["mcp_key"] = "tok-the-key-the-cell-takes-now"
+n_turns = len(turns(paths))
+d = cs.hand(paths, REV, bash("true"))
+ck("a key the cell refuses: the station gets no turn, and says why without the key",
+   until(lambda: cs.turn_state(paths, REV) == "blind") and "was refused (error 401" in cs.blind(paths, REV)
+   and "tok-" not in cs.blind(paths, REV), cs.blind(paths, REV))
+time.sleep(1.5)
+ck("its work waits, unsent", states(paths).get(d) == "queued" and len(turns(paths)) == n_turns, states(paths).get(d))
+tares.world["mcp_key"] = None
+ck("the cell takes the key again: the work is done, once", done(paths, d) and turns(paths).count(d) == 1
+   and cs.blind(paths, REV) == "", turns(paths)[n_turns:])
+
+began_k, after_k = SCRATCH / "began-k", SCRATCH / "after-k"
+d = cs.hand(paths, REV, "\n".join([bash(f"touch {began_k}; sleep 2"), step_of("tares-list_crew", mine=True),
+                                    bash(f"touch {after_k}")]))
+until(began_k.exists, 60)
+tares.world["mcp"] = False
+# the real CLI says it in two ways: "MCP server 'tares': MCP request failed ..." for a call it made, and "MCP tool
+# catalog changed before tool ... could be invoked: Failed to verify cached MCP tools ..." when its look at the
+# server's tools before the call found it down (it then drops the server for the session: `mend` loads it again)
+ends = lambda: [e for e in tool_ends(paths) if "MCP request failed" in ((e.get("error") or {}).get("message") or "")]  # noqa: E731
+n_fail = len(ends())
+ck("the endpoint goes down inside a turn: the real CLI fails that call, and the turn goes on to its end",
+   done(paths, d) and after_k.exists() and len(ends()) == n_fail + 1 and ends()[-1].get("success") is False, tool_ends(paths)[-3:])
+d_down = cs.hand(paths, REV, bash("true"))
+ck("while it is down the station gets no turn", until(lambda: cs.turn_state(paths, REV) == "blind")
+   and "does not answer as one" in cs.blind(paths, REV), cs.blind(paths, REV))
+tares.world["mcp"] = True
+d = cs.hand(paths, REV, step_of("tares-list_crew", mine=True))
+ck("it is back: what waited is done, and the next call of the real CLI goes through (a CLI that dropped the "
+   "server over the outage is told by the controller to connect again, before the turn)",
+   done(paths, d_down) and done(paths, d) and tool_ends(paths)[-1].get("success") is True, tool_ends(paths)[-1])
+
+M = "[TF:FYI] a message from the live test to a station that is not there"
+d = cs.hand(paths, REV, step_of("tares-send_to_station", to="crew-nobody", message=M))
+done(paths, d)
+start_line = [x for x in rec.read_new(paths, REV, 0)[0] if x.get("type") == "tool.execution_start"
+              and (x.get("data") or {}).get("mcpToolName") == "send_to_station"]
+ck("the real CLI's call is in the record with its server, its tool and the message whole",
+   bool(start_line) and start_line[-1]["data"].get("mcpServerName") == "tares"
+   and start_line[-1]["data"]["arguments"] == {"to": "crew-nobody", "message": M}, start_line[-1:])
+ck("Tares saw the call as the station's, and answered it as queued",
+   mcp_log("tools/call", "send_to_station")[-1].get("x-tares-station") == REV
+   and json.loads(tool_ends(paths)[-1]["result"]["content"]).get("queued") is True, tool_ends(paths)[-1])
+n_notes = len(note_turns())
+watch_round(paths)
+ck("the watch's round reads it from the record and hands the sender the note that nobody has that name, as a turn",
+   until(lambda: len(note_turns()) == n_notes + 1, 60), note_turns())
+until(lambda: cs.at_rest(paths, REV), 60)
+os.kill(cs.controller(paths, REV)["pid"], signal.SIGKILL)
+until(lambda: not cs.is_alive(paths, REV))
+for _ in range(4):
+    watch_round(paths)
+    if cs.is_alive(paths, REV):
+        break
+until(lambda: cs.at_rest(paths, REV), 60)
+paths.station_file(REV, mail.READ).unlink(missing_ok=True)   # and the note of how far its record was read is lost
+for _ in range(2):
+    watch_round(paths)
+    until(lambda: cs.at_rest(paths, REV), 60)
+ck("once: not again after its controller was killed and started again, nor after the record was read again from its start",
+   cs.is_alive(paths, REV) and len(note_turns()) == n_notes + 1 and not box.waiting(paths, REV), note_turns())
+server, ctl = pids(paths)
+
+# ---------------------------------------------------------------------------------------------
+print("l. crew down")
 until(lambda: cs.at_rest(paths, REV))
 sleeper = ["sleep", "43.25"]
 going = cs.hand(paths, REV, bash("(sleep 43.25 &) ; sleep 43.25"))

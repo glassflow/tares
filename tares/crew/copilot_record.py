@@ -64,6 +64,8 @@ OUTPUT_KEPT = 20000        # characters of a command's output kept: its end, whe
 TEXT_KEPT = 20000          # characters of a message kept
 ARGS_KEPT = 8000           # characters of a tool call's arguments kept, as JSON
 COMMAND_KEPT = 100000      # characters of a shell command kept. A longer one is cut and said to be (`commandCut`)
+MAIL_SERVER, MAIL_TOOL = "tares", "send_to_station"   # the call that sends another station a message
+MAIL_KEPT = 20000          # characters of that message kept: all of one Tares takes (tares/mcp_factory.py)
 POST_FACTS = 50            # facts in one post
 CLOSED_KEPT = 200          # calls sent as unknown that are remembered, so a late end of one is not sent
 READ_BYTES = 4_000_000     # of the record read in one look
@@ -115,6 +117,10 @@ def slim(kind: str, data: dict) -> dict:
             if len(command) > COMMAND_KEPT:
                 cut = {"commandCut": True}
             args = {"command": command[:COMMAND_KEPT]}
+        elif data.get("mcpServerName") == MAIL_SERVER and data.get("mcpToolName") == MAIL_TOOL:
+            # a message to another station is carried from this very line (`copilot_mail`, TR-1886): kept whole.
+            # Tares refuses one longer than MAIL_KEPT, so a call that went through never has more.
+            args = {"to": _cut(args.get("to"), 200), "message": _cut(args.get("message"), MAIL_KEPT)}
         elif len(json.dumps(args, default=str)) > ARGS_KEPT:
             args = {k: _cut(v, ARGS_KEPT // 4) if isinstance(v, str) else v for k, v in list(args.items())[:20]}
             if len(json.dumps(args, default=str)) > ARGS_KEPT:
@@ -412,6 +418,8 @@ def status_of(paths: CrewPaths, station: str) -> tuple:
     held = copilot_pace.held(paths, station)
     if held:
         return "waiting", held
+    if said == "blind":
+        return "waiting", f"cannot reach Tares: {cs.blind(paths, station)}"[:300]
     return ("working", "") if said == "working" else ("idle", "")
 
 

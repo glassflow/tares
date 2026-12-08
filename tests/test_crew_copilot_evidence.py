@@ -361,7 +361,9 @@ d = cs.hand(paths, REV, bash(SLOW_C))
 until(lambda: began.exists())
 server, ctl = pids(paths)
 os.kill(ctl, signal.SIGKILL)
-until(lambda: not alive(ctl))
+# gone with its lock: on Linux a killed process with a second thread is a zombie a moment before its files are
+# closed, and the watch asks the lock whether a controller is there
+until(lambda: not alive(ctl) and not cs.lease_held(paths, REV))
 watch_round(paths)
 ck("the watch starts a controller again", until(lambda: alive(cs.controller(paths, REV).get("pid")))
    and cs.controller(paths, REV).get("pid") != ctl and until(lambda: cs.at_rest(paths, REV)))
@@ -526,7 +528,9 @@ said = watch_round(paths) + watch_round(paths)
 ck("later rounds hand it nothing more", len(turns(paths)) == n_turns and "carrying" not in said, said)
 server, ctl = pids(paths)
 os.kill(ctl, signal.SIGKILL)
-until(lambda: not alive(ctl))
+# gone with its lock: on Linux a killed process with a second thread is a zombie a moment before its files are
+# closed, and the watch asks the lock whether a controller is there
+until(lambda: not alive(ctl) and not cs.lease_held(paths, REV))
 revived = watch_round(paths)
 until(lambda: alive(cs.controller(paths, REV).get("pid")) and cs.at_rest(paths, REV))
 said = watch_round(paths)

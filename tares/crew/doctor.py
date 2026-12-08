@@ -325,6 +325,7 @@ class Doctor:
         self.client: TaresClient | None = None
         self.claude_path = ""
         self.codex = False            # is this a crew on Codex (its stations', else the cell's runtime slot)?
+        self.copilot = False          # is it on GitHub Copilot CLI? The same two say so
         self.codex_version = ""       # the installed Codex, for such a crew
         self.sessions = None          # the session list, when it could be read (bash: $list)
         self._trust = None
@@ -598,7 +599,8 @@ class Doctor:
             return
         if self.codex:   # auto mode and its models are Claude Code's; a Codex crew is told what a Claude model does
             self.add_rows(doctor_codex.models(self.paths))
-        for r in () if self.codex else ("orchestrator", "reviewer", "releaser", "builder"):
+        # auto mode is Claude Code's: on Copilot a Haiku model's id is a model like any other
+        for r in () if self.codex or self.copilot else ("orchestrator", "reviewer", "releaser", "builder"):
             m = state.ccfg("stations", r, "model", paths=self.paths)
             if "haiku" in m:
                 self.no(f"model_{r}", f"station {r} uses {m}: auto mode doesn't run on Haiku, use sonnet or opus",
@@ -970,7 +972,9 @@ class Doctor:
             self.client = c
             # A crew on Codex (its recorded stations say so; for a crew that has started none, the cell's
             # runtime slot does) gets the checks of doctor_codex and none of Claude Code's.
-            self.codex = proc.planned_runtime(c, self.paths) == proc.CODEX
+            planned = proc.planned_runtime(c, self.paths)
+            self.codex = planned == proc.CODEX
+            self.copilot = planned == proc.COPILOT
             self.check_basics()
             c.tares_on()
             quiet, c.say = c.say, client_say
@@ -1007,6 +1011,8 @@ class Doctor:
             return
         if self.codex:
             self.add_rows(doctor_codex.models(self.paths))
+            return
+        if self.copilot:
             return
         for r in ("orchestrator", "reviewer", "releaser", "builder"):
             m = state.ccfg("stations", r, "model", paths=self.paths)

@@ -26,8 +26,11 @@ the conversation goes on. What it does, in order:
      looks at both ends: that its server still runs, and that its own connection to it is still open (a
      probe the server answers). A connection that closed has ended the session on the server, and nothing is
      told to this side: only the probe finds it. It then stops saying it is attached and ends (exit 3).
-  5. Delivers what waits in the inbox, one turn at a time: takes the file (one rename), checks it still holds
-     the station (the epoch), writes `sent` in the journal, sends, waits for the turn to end, writes `done`.
+  5. Delivers what waits in the inbox, one turn at a time: checks it still holds the station (the epoch), asks
+     Tares as the station (`copilot_mcp`, TR-1886: a station whose key Tares refuses, or whose MCP server is
+     down, gets no turn; its work stays in line and is taken when Tares answers again; a connection Copilot
+     itself lost in the meantime is loaded again first, see `mend`), takes the file (one
+     rename), writes `sent` in the journal, sends, waits for the turn to end, writes `done`.
      A station with calls of unknown outcome is told of them at the head of its next turn.
      Every event Copilot tells it is written to the station's record as it comes, and what the history holds
      that no controller wrote is written when it attaches (`copilot_record`, TR-1885): the watch sends that
@@ -45,7 +48,8 @@ Exit codes: 0 asked to stop, 1 could not attach (controller.json's `why` says), 
 the connection to it is gone, 4 another controller holds the station, 5 it lost the station to another controller.
 
 Test hooks: TARES_FAKE_COPILOT_SESSION is JSON merged into the session's options (the by-hand probe points a
-station at a stand-in model with it); TARES_COPILOT_QUOTA_EVERY is the seconds between two reads of the quota.
+station at a stand-in model with it); TARES_COPILOT_QUOTA_EVERY is the seconds between two reads of the quota;
+TARES_COPILOT_MCP_RETRY is the seconds between two asks of Tares while it does not take the station.
 """
 from __future__ import annotations
 
@@ -54,12 +58,13 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 import uuid
 
 import psutil
 
-from . import copilot_asks, copilot_guard, copilot_pace, copilot_record, copilot_sdk, state
+from . import copilot_asks, copilot_guard, copilot_mcp, copilot_pace, copilot_record, copilot_sdk, state
 from . import copilot_station as cs
 from .errors import CrewError
 from .paths import CrewPaths
@@ -67,12 +72,15 @@ from .paths import CrewPaths
 OK, FAILED, SERVER_GONE, HELD, FENCED = 0, 1, 3, 4, 5
 SESSION_ENV = "TARES_FAKE_COPILOT_SESSION"
 QUOTA_ENV = "TARES_COPILOT_QUOTA_EVERY"
+MCP_RETRY_ENV = "TARES_COPILOT_MCP_RETRY"
 ABORT_WAIT = 15.0
 LEAVE_WAIT = 2.5      # seconds each step of leaving may take: together less than a stop's grace (cs.STOP_GRACE)
 POLL = 0.25
 ASK_POLL = 1.0        # seconds between two looks for an answer the watch left
 LEASE_TRIES = 5
 PROBE_MISSES = 3      # probes in a row the server may leave unanswered before the connection counts as lost
+MCP_WAIT = 15.0       # seconds a look at Copilot's MCP servers, and a reload of them, may each take
+MCP_HELD = ("connected", "pending")   # Copilot holds the server: connected, or to be connected at its first use
 
 
 def _say(text: str) -> None:
@@ -116,8 +124,9 @@ def holds(paths: CrewPaths, station: str, epoch: int) -> bool:
 
 def session_options(settings: dict, row: dict, station: str, env) -> dict:
     """The session's options: the station's settings (`session`), the folder it works in, the crew's key on the
-    calls to the crew's MCP server (read from its file here, so it is in no settings file), and how permission
-    requests are asked."""
+    calls to the crew's MCP server (read from its file here, so it is in no settings file) with the machine
+    the crew runs on, and how permission requests are asked. Dies when the crew has a key file and it cannot
+    be read or holds nothing (TR-1886): no session is made that would reach Tares with no key."""
     opts = json.loads(json.dumps(settings.get("session") or {}))
     opts["name"] = station
     if row.get("cwd"):
@@ -129,9 +138,17 @@ def session_options(settings: dict, row: dict, station: str, env) -> dict:
                 key = f.read().strip()
         except OSError as e:
             raise CrewError(f"the crew's key cannot be read ({e}): {station} would reach Tares with none") from None
+        if not key:   # a session made with no key would start, and be told "error 401" by every tool of Tares
+            raise CrewError(f"the crew's key file is empty: {station} would reach Tares with none")
         server = ((opts.get("mcp") or {}).get("servers") or {}).get(auth.get("server"))
-        if key and isinstance(server, dict):
+        if isinstance(server, dict):
             server["headers"] = {**(server.get("headers") or {}), "Authorization": f"Bearer {key}"}
+    # the machine the crew runs on, with each call to Tares as a Claude Code or a Codex station sends it
+    # (TR-1856): the cell tells two crews of one name on two machines apart by it
+    machine = str((settings.get("env") or {}).get("FACTORY_MACHINE") or "").strip()
+    for server in ((opts.get("mcp") or {}).get("servers") or {}).values() if machine else ():
+        if isinstance(server, dict) and (server.get("headers") or {}).get("X-Tares-Station"):
+            server["headers"] = {**server["headers"], "X-Tares-Machine": machine}
     mode = (settings.get("permissions") or {}).get("mode") or "manual"
     opts["permissions"] = {"mode": mode}
     extra = str(env.get(SESSION_ENV) or "")
@@ -271,6 +288,8 @@ class Controller:
         self.asked = None     # what the station asks and waits on (copilot_asks.Asked), once it has settings
         self.recorder = copilot_record.Recorder(paths, station, _say)   # what the session does, written down (TR-1885)
         self.resumed = False  # a turn an earlier controller's request held open goes on, with no delivery of its own
+        self.tares = {}       # where the session reaches Tares (copilot_mcp.target), asked before each delivery
+        self.blind = ""       # why the station would work without Tares now; "" when the last ask went through
         self.idle = asyncio.Event()
         self.lost = asyncio.Event()
         self.stopping = asyncio.Event()
@@ -281,7 +300,7 @@ class Controller:
             "pid": os.getpid(), "born": self.born, "epoch": self.epoch, "attached": self.attached,
             "session": self.session.id if self.session else "", "server": self.server_pid, "turn": self.turn,
             "delivery": self.delivery, "asks": self.asked.count() if self.asked else 0,
-            "beat": round(time.time(), 3), "mono": time.monotonic(), "why": self.why},
+            "mcp": self.blind, "beat": round(time.time(), 3), "mono": time.monotonic(), "why": self.why},
             mode=0o600)
 
     def _wrote(self) -> None:
@@ -354,18 +373,27 @@ class Controller:
         self.asked = copilot_asks.Asked(paths, station, station_env(settings), guard_rules(settings),
                                         str(row.get("cwd") or ""), settle=self.settle_request, changed=self._wrote)
         opts, hs = session_options(settings, row, station, self.env), handlers(settings, self.asked)
+        self.tares = copilot_mcp.target(opts, settings)
         sid = str(rec.get("session") or "")
         known = sid and sid in await self.link.sessions()
-        if known:
-            self.session = await self.link.resume(sid, opts, hs)
-        else:
-            if sid:   # the conversation it recorded is not in its Copilot folder any more
-                state.event("conversation-replaced", station, sid, paths=paths)
-            sid = str(uuid.uuid4())
-            # recorded before the session is made: a controller that dies in between leaves an id nobody
-            # knows, which the next one replaces, never a session nobody recorded
-            state.stations_put(station, {"copilot": {**rec, "session": sid}, "sessionId": sid}, paths)
-            self.session = await self.link.create(sid, opts, hs)
+        try:
+            if known:
+                self.session = await self.link.resume(sid, opts, hs)
+            else:
+                if sid:   # the conversation it recorded is not in its Copilot folder any more
+                    state.event("conversation-replaced", station, sid, paths=paths)
+                sid = str(uuid.uuid4())
+                # recorded before the session is made: a controller that dies in between leaves an id nobody
+                # knows, which the next one replaces, never a session nobody recorded
+                state.stations_put(station, {"copilot": {**rec, "session": sid}, "sessionId": sid}, paths)
+                self.session = await self.link.create(sid, opts, hs)
+        except Exception as e:  # noqa: BLE001 - a model the account does not have: say which, and where it is set
+            from . import copilot as cp
+            refused = cp.model_refused(station, row, opts.get("model"), str(e), str(paths.crew_cfg))
+            if not refused:
+                raise
+            state.event("model-refused", station, f"{opts.get('model')}: {e}"[:300], paths=paths)
+            raise CrewError(refused) from None
         self.session.on(self._on_event(asyncio.get_running_loop()))
         self.asked.session_id = sid
         self.recorder.session = sid
@@ -466,6 +494,13 @@ class Controller:
                 continue
             if not holds(paths, station, self.epoch):
                 return FENCED
+            if not await self.reaches_tares():   # the work stays in line until Tares takes the station again
+                continue
+            if self.stopping.is_set() or self.lost.is_set() or copilot_pace.mark_read(paths, station):
+                continue   # what changed while Tares was asked is looked at first
+            waiting = cs.pending(paths, station)   # the line as it stands now: the ask took a moment
+            if not waiting or not holds(paths, station, self.epoch):
+                continue
             # said before the claim: between the claim (the file leaves the inbox) and the send the station
             # would else look at rest, with nothing waiting and no turn running, and whoever asks whether it
             # is between turns (the watch's pace, a hand-over, a test) would be told yes
@@ -498,6 +533,122 @@ class Controller:
                                 **({"by": "limit"} if limit.get("delivery") == delivery else {}))
                 self.turn, self.delivery = "idle", ""
                 self.write()
+
+    async def reaches_tares(self) -> bool:
+        """Ask Tares, as the station, before a delivery is taken (`copilot_mcp`, TR-1886), and then Copilot
+        whether it holds its own connection to Tares (`mend`). True when Tares answers and takes the station's
+        key and identity, and Copilot holds the server. False after saying why and waiting RETRY seconds (less
+        when the controller is asked to stop or loses its session): the caller looks again."""
+        why = await self._ask()
+        if why is None:   # asked to stop, or the session is lost, while Tares did not answer: the caller looks
+            return False
+        if not why:   # Tares takes the station: does Copilot still hold its own connection to it?
+            why = await self._unless_gone(self.mend())   # its looks at Copilot may each take MCP_WAIT seconds
+            if why is None:
+                return False
+        if not why:
+            if self.blind:
+                _say(f"{self.station} reaches Tares again; its work goes on")
+                state.event("mcp-back", self.station, self.blind[:300], paths=self.paths)
+                self.blind = ""
+                self._wrote()
+            return True
+        if why != self.blind:
+            _say(f"{self.station} would work without Tares: {why}; no work is handed to it until Tares answers "
+                 f"(asked again every {self._retry():g} seconds)")
+            state.event("mcp-blind", self.station, why[:300], paths=self.paths)
+            self.blind = why
+            self._wrote()
+        try:
+            await asyncio.wait_for(self._either(self.lost, self.stopping), self._retry())
+        except asyncio.TimeoutError:
+            pass
+        return False
+
+    async def _ask(self):
+        """`copilot_mcp.ask` off the loop: its answer, or None when the controller is asked to stop or loses
+        its session first. An endpoint that takes a request and never answers holds the ask for its whole
+        timeout, longer than a stop's grace: the stop is not kept waiting for it, and neither is the loop's
+        end (the ask runs in a thread of its own that nothing waits for, not in the loop's pool)."""
+        loop, done = asyncio.get_running_loop(), asyncio.get_running_loop().create_future()
+
+        def tell(why: str) -> None:
+            if not done.done():
+                done.set_result(why)
+
+        def work() -> None:
+            try:
+                why = copilot_mcp.ask(self.tares)
+            except Exception as e:  # noqa: BLE001 - an ask that cannot be made is no yes
+                why = f"Tares could not be asked ({type(e).__name__})"
+            try:
+                loop.call_soon_threadsafe(tell, why)
+            except RuntimeError:   # the loop is closed: the controller has ended, and nobody asks any more
+                pass
+
+        threading.Thread(target=work, name="tares-ask", daemon=True).start()
+        return await self._unless_gone(done)
+
+    async def _unless_gone(self, what):
+        """What `what` (a coroutine or a future) gives; None when the controller is asked to stop or loses its
+        session first, and `what` is then given up."""
+        task = asyncio.ensure_future(what)
+        gone = asyncio.ensure_future(self._either(self.lost, self.stopping))
+        try:
+            await asyncio.wait({task, gone}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            gone.cancel()
+        if task.done() and not task.cancelled():
+            return task.result()
+        task.cancel()
+        return None
+
+    async def _server(self) -> dict:
+        """Copilot's word on the session's Tares server now: {status, error}, {} when the session has none."""
+        found = await asyncio.wait_for(self.session.mcp_servers(), MCP_WAIT)
+        return found.get(self.tares["server"]) or {}
+
+    async def mend(self) -> str:
+        """Copilot's own connection to the crew's MCP server, looked at once Tares has answered (TR-1886).
+        Run on Copilot CLI 1.0.119: a server whose connection failed (it was down when Copilot first used it,
+        or when Copilot checked its tools again) stays failed for the session, and its tools are gone from the
+        model, also once it answers again; `session.mcp.reload` connects anew. So a server that is not
+        connected, and not waiting for its first use, is loaded again here, before the next turn is handed
+        over. "" only when Copilot itself says it holds the server; else why the station would still work
+        without Tares. A Copilot that does not say (the look fails, or takes longer than MCP_WAIT) is not
+        taken to hold it: that Tares answered the controller says nothing of Copilot's own connection, and
+        the delivery stays in line until Copilot says."""
+        name = self.tares.get("server")
+        if not name:
+            return ""
+        try:
+            now = await self._server()
+        except Exception as e:  # noqa: BLE001 - whatever kept Copilot from saying, it has not said
+            return f"Copilot did not say whether it holds the MCP server {name} ({type(e).__name__})"
+        if now.get("status") in MCP_HELD:
+            return ""
+        was = f"{now.get('status') or 'not in the session'}: {now.get('error') or 'no reason given'}"[:300]
+        try:
+            await asyncio.wait_for(self.session.mcp_reload(), MCP_WAIT)
+            end = time.monotonic() + MCP_WAIT
+            now = await self._server()
+            while now.get("status") not in MCP_HELD and time.monotonic() < end and not self.stopping.is_set():
+                await asyncio.sleep(POLL)
+                now = await self._server()
+        except Exception as e:  # noqa: BLE001
+            return f"Copilot lost the MCP server {name} ({was}) and could not load it again ({type(e).__name__})"
+        if now.get("status") in MCP_HELD:
+            _say(f"Copilot had lost the MCP server {name} ({was}); it is loaded again")
+            state.event("mcp-reloaded", self.station, was, paths=self.paths)
+            return ""
+        return (f"Copilot does not connect to the MCP server {name} "
+                f"({now.get('status') or 'not in the session'}: {now.get('error') or 'no reason given'})")[:400]
+
+    def _retry(self) -> float:
+        try:
+            return max(float(self.env.get(MCP_RETRY_ENV) or copilot_mcp.RETRY), 0.2)
+        except ValueError:
+            return copilot_mcp.RETRY
 
     async def quota(self) -> None:
         """Read the account's quota now and every few minutes, for the watch's pace step (`copilot_pace`)."""
@@ -568,7 +719,7 @@ class Controller:
         try:
             await self.attach()
         except Exception as e:  # noqa: BLE001 - why it could not attach is for whoever started it
-            self.why = str(e.line if isinstance(e, CrewError) else f"{type(e).__name__}: {e}")[:500]
+            self.why = str(e.line if isinstance(e, CrewError) else f"{type(e).__name__}: {e}")[:800]
             _say(f"could not attach to {self.station}: {self.why}")
             await self.leave(FAILED)
             return FAILED

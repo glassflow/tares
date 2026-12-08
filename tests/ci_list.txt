@@ -49,6 +49,8 @@ test_crew_contract
 test_crew_conversation
 test_crew_copilot_asks
 test_crew_copilot_evidence
+test_crew_copilot_mail
+test_crew_copilot_model
 test_crew_copilot_planning
 test_crew_copilot_station
 test_crew_dispatch
@@ -197,6 +199,7 @@ test_login
 test_login_json
 test_login_keyring
 test_mcp_auth
+test_mcp_copilot_station
 test_mcp_ee_tools
 test_mcp_factory_tools
 test_mcp_outcome_tools
