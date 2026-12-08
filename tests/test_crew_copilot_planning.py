@@ -497,6 +497,20 @@ ck("the crew runs on what it ran on, and its stations keep their conversations",
 used = {(s["home"], s["copilot_home"]) for s in sessions()[n:]}
 ck("no session ran in a station's Copilot folder, or was handed one",
    used == {(str(HOME), None)} and str(paths.home) not in json.dumps([x[:2] for x in asked()[k:]]), (used, asked()[k:]))
+mine = "tok-the-persons-own-key-0123456789"
+tares.world["token"] = mine     # Tares takes the person's key now; the crew's file holds the older one
+n = len(sessions())
+code, out, err = run(person.cmd_spec, SPEC, {**env, "TARES_AUTH_TOKEN": mine, "FAKE_PERSON_CALL": "list_crew"}, REPO)
+s = (sessions()[n:] or [{}])[0]
+srv = ((s.get("mcp") or {}).get("mcpServers") or {}).get("tares") or {}
+text = (((s.get("answer") or {}).get("result") or {}).get("content") or [{}])[0].get("text", "")
+ck("a person's own key in the environment: the session calls Tares with it, and it is not in Copilot's environment",
+   code == 0 and srv.get("headers", {}).get("Authorization") == f"Bearer {mine}" and "error 401" not in text
+   and mine not in json.dumps(s.get("env")) and mine not in json.dumps(s.get("argv")), (code, err[-300:], text))
+changed = {name for name, _ in set(snapshot(paths.home).items()) ^ set(before.items())}
+ck("  as every `tares factory` command it first keeps that key for the crew, in its key file; nothing else of "
+   "the crew home changes", changed == {paths.token_file.name} and paths.token_file.read_text().strip() == mine, changed)
+tares.world["token"] = TOKEN
 ck("and no station was started or asked for: Tares was asked for no launch, and no call went out as a station",
    not [x for x in tares.log if "/launch" in x.get("path", "") or x.get("x-tares-station")],
    [x for x in tares.log if "/launch" in x.get("path", "") or x.get("x-tares-station")][:3])

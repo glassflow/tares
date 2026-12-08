@@ -1304,8 +1304,8 @@ def copilot_prompt(prompt: str, manual_file: str) -> str:
 
 def copilot_mcp_config(client: TaresClient, child: dict) -> dict:
     """What Copilot is told of the Tares MCP server for one session of the person's (`--additional-mcp-config`):
-    the crew's endpoint, the key this command itself asks Tares with, and the crew and the project as the
-    headers the plugin sends for Claude Code. It is one session's: nothing is added to the person's own
+    the crew's endpoint, the key this command itself asks Tares with (the crew's, or the person's own when it
+    is in TARES_AUTH_TOKEN), and the crew and the project as the headers the plugin sends for Claude Code. It is one session's: nothing is added to the person's own
     `~/.copilot/mcp-config.json`."""
     headers = dict(client._auth(client.tares_token()))   # no key (a Tares with auth off): no header
     if child.get("FACTORY_CREW"):
@@ -1347,10 +1347,10 @@ def person_copilot(client: TaresClient, env: dict, cwd: str, sname: str, sfile: 
         raise CrewError(f"the kit at {kit} has no {role} manual for Copilot")
     if not os.path.isdir(cwd):
         raise CrewError(f"cannot open Copilot in {cwd}: no such folder")
+    # the person's key is kept from Copilot's environment, as from Claude Code's and Codex's. Nothing is written
+    # to the crew home here, and none is made for it: this session has the key in its own MCP file. (A key in
+    # TARES_AUTH_TOKEN was kept for the crew before this, as every command does it: `prelude`.)
     child = {k: v for k, v in env.items() if k not in ("TARES_AUTH_TOKEN", "TARES_FACTORY_SOURCE", "TARES_FACTORY_KEY_SOURCE")}
-    if env.get("TARES_AUTH_TOKEN") and not env.get("FACTORY_STATION"):
-        paths.home.mkdir(parents=True, exist_ok=True)
-        client.keep_token()
     tares = client.tares or client.tares_url()
     child.update(TARES_FACTORY_URL=tares, TARESD_URL=tares, TARES_FACTORY_MCP_URL=client.mcp_url())
     if not child.get("FACTORY_CREW"):
