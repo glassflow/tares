@@ -254,9 +254,10 @@ try:
 finally:
     state.stations_put = real_put
 ck("a start whose record cannot be written right after its server was made is refused, and says why",
-   code == 1 and len(made) == 1 and f"could not start {REV}: its record could not be written" in err, (code, err[-300:]))
+   code == 1 and made and f"could not start {REV}: its record could not be written" in err, (code, err[-300:]))
+# `made` ends with the station's server; a check of the account before it may have made one of its own, and ended it
 ck("the server it made is ended, by what making it returned: no record ever named it",
-   len(made) == 1 and until(lambda: not alive(made[0][0])) and not cs.listening(made[0][2]), made)
+   bool(made) and until(lambda: not any(alive(m[0]) for m in made)) and not cs.listening(made[-1][2]), made)
 ck("nothing of the start is left: no row, no token, no controller, no program of the station",
    not row(paths) and not cs.token_file(paths, REV).exists() and not cs.lease_held(paths, REV)
    and not cs.controller(paths, REV) and cs.leftovers(paths, REV) == []
