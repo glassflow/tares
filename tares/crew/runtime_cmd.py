@@ -1,6 +1,6 @@
 """`tares factory runtime`: what the factory starts a new crew on, and what this crew runs on (TR-1600).
 
-    tares factory runtime                  says both, and for Codex the version found
+    tares factory runtime                  says both, and for Codex and Copilot the version found
     tares factory runtime codex            new crews start on Codex
     tares factory runtime claude_code      new crews start on Claude Code
     tares factory runtime github_copilot   new crews start on GitHub Copilot CLI (a preview: TARES_COPILOT_PREVIEW=1)
@@ -13,7 +13,11 @@ the recorded runtime's spec (`launch.check_runtime` refuses any other). So setti
 moves no crew; this command says what it means for the crew of this crew home.
 
 GitHub Copilot CLI (TR-1881) is a preview that is off: it is set only with TARES_COPILOT_PREVIEW=1 on this
-machine, and it is left out of the usage line until it is on.
+machine. The cell holds the same rule for every way the runtime is set (TR-1883): it takes Copilot only from
+a request that says the preview is on (`preview: true`, which this command sends when it is), the console's
+Setup page lists it with why it cannot be chosen there, and `GET /api/factory/integrations` marks it
+`preview`. So the three runtimes are named the same everywhere, and none of the three ways sets a preview
+that is off. The usage line names it, marked as a preview.
 
 Text only: `tares factory status --json` and `tares factory doctor --json` carry the runtime for a program.
 """
@@ -27,7 +31,8 @@ from .errors import CrewError
 from .paths import ME, CrewPaths
 
 TITLES = launch.RUNTIME_TITLES
-USAGE = f"usage: {ME} runtime [claude_code|codex]"
+USAGE = (f"usage: {ME} runtime [claude_code|codex|{copilot.RUNTIME}]   ({copilot.RUNTIME} is a preview: "
+         f"{copilot.PREVIEW_ENV}=1)")
 
 
 def offered(env: dict) -> list:
@@ -62,6 +67,11 @@ def _codex_line(env: dict) -> str:
     return line(env).replace("runtime: Codex", "codex:", 1)
 
 
+def _copilot_line(env: dict) -> str:
+    from .views import _copilot_line as line
+    return line(env).replace(f"runtime: {copilot.TITLE}", "copilot:", 1)
+
+
 def cmd_runtime(argv: list, env: dict) -> int:
     args = [a for a in argv[1:] if a]
     if len(args) > 1 or (args and args[0] in ("-h", "--help")):
@@ -78,7 +88,10 @@ def cmd_runtime(argv: list, env: dict) -> int:
             if want not in TITLES:
                 raise CrewError(f"{want} is not a runtime: one of {', '.join(offered(env))}")
             try:
-                client.tares_http("PUT", "/api/factory/integrations/runtime", state.dumps_compact({"name": want}))
+                body = {"name": want}
+                if want == copilot.RUNTIME:
+                    body["preview"] = True   # the cell takes a preview only from a request that says it is on
+                client.tares_http("PUT", "/api/factory/integrations/runtime", state.dumps_compact(body))
             except CrewError as e:
                 raise CrewError(f"could not set the factory's runtime to {TITLES[want]}: {e}. It needs the admin "
                                 "scope; the console's Setup page sets it too") from None
@@ -90,6 +103,8 @@ def cmd_runtime(argv: list, env: dict) -> int:
             print(_crew_line(paths, now))
         if now == proc.CODEX or launch.crew_runtime(paths) == proc.CODEX:
             print(_codex_line(env))
+        if now == proc.COPILOT or launch.crew_runtime(paths) == proc.COPILOT:
+            print(_copilot_line(env))
         return 0
     except CrewError as e:
         print(e.line, file=sys.stderr)

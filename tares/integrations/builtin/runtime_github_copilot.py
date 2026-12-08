@@ -61,6 +61,10 @@ from .runtime_claude_code import ROLES, RuntimeClaudeCode, _text, rule_values
 from .runtime_codex import identity
 
 NAME = "github_copilot"
+# Why it is not chosen like any other runtime yet, and how it is (tares.crew.copilot names the same switch).
+PREVIEW = ("GitHub Copilot CLI is a preview that is off: its guard and lifecycle checks are not finished. It is set "
+           "from a machine where the preview is switched on (TARES_COPILOT_PREVIEW=1): tares factory runtime "
+           "github_copilot. A program that sets it says so with \"preview\": true.")
 
 # The server a station is: headless, on a loopback port of the station's own, never updating itself under a
 # running crew, and without Copilot's own GitHub MCP servers. Run on Copilot CLI 1.0.119: it listens on
@@ -145,6 +149,10 @@ class RuntimeGithubCopilot(Runtime):
     the spec uses, with what it stands for)."""
     name = NAME
     title = "GitHub Copilot CLI"
+    # One rule for every way the factory's runtime is set (TR-1883): the command line sets it on a machine where
+    # the preview is switched on and says so in its request, the console's Setup page lists it and does not set
+    # it, and the API takes it only with `"preview": true`. The switch is a machine's, so only a machine says it.
+    preview = PREVIEW
 
     def push_lines(self, payload, *, store=None, person_id: str | None = None) -> list:
         """A push to /ingest/github_copilot (TR-1885): what a crew's recorder read of its Copilot stations,

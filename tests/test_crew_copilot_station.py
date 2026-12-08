@@ -215,7 +215,7 @@ real_installed = copilot_sdk.installed
 copilot_sdk.installed = lambda env=None: False
 code, err = start(paths)
 ck("without the SDK a controller talks through, the start is refused and says what to install",
-   code == 1 and "microsoft-copilot-sdk" in err and f"{REV} was not started" in err and not row(paths)
+   code == 1 and "microsoft-copilot-sdk" in err and "pip install" in err and not row(paths)
    and not cs.folder(paths, REV).exists(), err[-300:])
 copilot_sdk.installed = real_installed
 COPILOT.unlink()

@@ -41,7 +41,7 @@ from pathlib import Path
 import httpx
 import psutil
 
-from . import claude, codex_challenger, contract, doctor_codex, doctor_lsp, github_access, proc, state, version
+from . import claude, codex_challenger, contract, doctor_codex, doctor_copilot, doctor_lsp, github_access, proc, state, version
 from .client import TaresClient, _say as client_say, cksum, key_name, settings_missing
 from .errors import ClaudeNotFoundError, CrewError, JobStateUnreadableError, SessionListUnreadableError
 from .paths import ME, CrewPaths
@@ -325,8 +325,10 @@ class Doctor:
         self.client: TaresClient | None = None
         self.claude_path = ""
         self.codex = False            # is this a crew on Codex (its stations', else the cell's runtime slot)?
-        self.copilot = False          # is it on GitHub Copilot CLI? The same two say so
         self.codex_version = ""       # the installed Codex, for such a crew
+        self.copilot = False          # is this a crew on GitHub Copilot CLI (TR-1883)? The same two say so
+        self.copilot_version = ""     # the installed Copilot CLI, for such a crew
+        self.copilot_account: dict = {}   # what Copilot, started as a station's is, said of the sign-in
         self.sessions = None          # the session list, when it could be read (bash: $list)
         self._trust = None
         self.github_console_ok = False   # the cell's token reaches every github.com repository of the crew
@@ -382,8 +384,13 @@ class Doctor:
 
     # -- the checks --
 
+    @property
+    def other(self) -> bool:
+        """Is the crew on a runtime that loads nothing of Claude Code's (Codex, GitHub Copilot CLI)?"""
+        return self.codex or self.copilot
+
     def add_rows(self, rows) -> None:
-        """The rows of doctor_codex. They are not marked `new`: that mark sets a check aside when a Claude Code
+        """The rows of doctor_codex and doctor_copilot. They are not marked `new`: that mark sets a check aside when a Claude Code
         crew's output is compared with the old bash doctor's, and bash never ran a crew on Codex."""
         for level, cid, message, fix in rows:
             self.add(level, cid, message, fix)
@@ -391,6 +398,13 @@ class Doctor:
     def check_basics(self) -> None:
         if self.codex:   # a crew on Codex is never asked for claude (TR-1593)
             rows, self.codex_version = doctor_codex.machine(self.env, self.platform)
+            self.add_rows(rows)
+            self.ok("crew_home", f"crew home: {self.paths.raw}")
+            self.check_tares_version()
+            self.check_tares_path()
+            return
+        if self.copilot:   # nor is a crew on GitHub Copilot CLI (TR-1883)
+            rows, self.copilot_version, self.copilot_account = doctor_copilot.machine(self.env, self.platform)
             self.add_rows(rows)
             self.ok("crew_home", f"crew home: {self.paths.raw}")
             self.check_tares_version()
@@ -599,8 +613,9 @@ class Doctor:
             return
         if self.codex:   # auto mode and its models are Claude Code's; a Codex crew is told what a Claude model does
             self.add_rows(doctor_codex.models(self.paths))
-        # auto mode is Claude Code's: on Copilot a Haiku model's id is a model like any other
-        for r in () if self.codex or self.copilot else ("orchestrator", "reviewer", "releaser", "builder"):
+        if self.copilot:   # a model's name is handed to Copilot as written: one the account may not ask is said
+            self.add_rows(doctor_copilot.models(self.paths, self.copilot_account))
+        for r in () if self.other else ("orchestrator", "reviewer", "releaser", "builder"):
             m = state.ccfg("stations", r, "model", paths=self.paths)
             if "haiku" in m:
                 self.no(f"model_{r}", f"station {r} uses {m}: auto mode doesn't run on Haiku, use sonnet or opus",
@@ -611,7 +626,7 @@ class Doctor:
             raw = c.settings_raw()
         except CrewError:
             raw = {}
-        missing = settings_missing(raw, codex=self.codex)
+        missing = settings_missing(raw, codex=self.other)
         settings = {}
         try:
             settings = c.crew_settings()
@@ -643,7 +658,7 @@ class Doctor:
                     self.ok(tool, tool)
                 else:
                     self.no(tool, msg, fix)
-        if settings.get("claude_update") is False and not self.codex:
+        if settings.get("claude_update") is False and not self.other:
             self.warn("claude_update", "crew setting claude_update is off: the watch does not move stations onto a new "
                       "Claude Code (one that restarts for another reason starts on it); "
                       f"{ME} crew update moves them", f"{ME} crew update")
@@ -656,15 +671,16 @@ class Doctor:
                     self.warn(cid, text, fix)
         except Exception:
             pass
-        if self.codex:   # TR-1599, TR-1853: said, never silently off, and never held as met by the second look
+        if self.other:   # TR-1599, TR-1853: said, never silently off, and never held as met by the second look
+            title = doctor_copilot.cp.TITLE if self.copilot else "Codex"
             why = codex_challenger.held(c, raw)
             if why == codex_challenger.TEAM:
-                self.no("challenger", codex_challenger.refusal(f"{ME} crew up does not start this crew"),
+                self.no("challenger", codex_challenger.refusal(f"{ME} crew up does not start this crew", title),
                         "use a crew on Claude Code, or turn the team's challenger off")
             elif why == codex_challenger.MINE:
-                self.warn("challenger", f"{codex_challenger.warning()} (builders say so in their pull requests)",
+                self.warn("challenger", f"{codex_challenger.warning(title)} (builders say so in their pull requests)",
                           f"{codex_challenger.OFF_HERE}, or keep it for a crew on Claude Code")
-        if not missing and settings.get("challenger") is True and not self.codex:   # a Codex crew's codex is checked first
+        if not missing and settings.get("challenger") is True and not self.other:   # a Codex crew's codex is checked first
             if shutil.which("codex", path=self.env.get("PATH")):
                 self.ok("codex", "codex (challenger on)")
             else:
@@ -758,7 +774,7 @@ class Doctor:
             if not os.path.isdir(repo):
                 self.no(f"project_{p}_{rid}", f"project {p}: {repo} does not exist on this machine", "fix the repo path on Tares")
                 continue
-            if self.codex:
+            if self.other:
                 pass   # a Codex station marks its folder not trusted itself; Claude Code's trust is not asked
             elif self.trusted(repo):
                 self.ok(f"project_{p}_{rid}_trust", f"project {p}: {repo} trusted")
@@ -902,6 +918,11 @@ class Doctor:
                 if not (self.paths.home / "stations" / f"{s}.done").is_file():
                     self.add_rows(doctor_codex.station(self.paths, s, row, self.env, self.codex_version))
             return
+        if self.copilot:
+            for s, row in active:
+                if not (self.paths.home / "stations" / f"{s}.done").is_file():
+                    self.add_rows(doctor_copilot.station(self.paths, s, row, self.env, self.copilot_version))
+            return
         if self.sessions is not None:
             target = claude.claude_version(self.claude_path or None)
             for s, _row in active:
@@ -943,7 +964,7 @@ class Doctor:
         except Exception:   # a process that cannot be read must not end the doctor
             return
         cl = found["claude"]
-        if self.codex:
+        if self.other:
             pass   # a crew on Codex owns no Claude process and needs no background service of Claude Code's
         else:
             if cl:
@@ -974,7 +995,7 @@ class Doctor:
             # runtime slot does) gets the checks of doctor_codex and none of Claude Code's.
             planned = proc.planned_runtime(c, self.paths)
             self.codex = planned == proc.CODEX
-            self.copilot = planned == proc.COPILOT
+            self.copilot = planned == proc.COPILOT   # doctor_copilot's, the same way (TR-1883)
             self.check_basics()
             c.tares_on()
             quiet, c.say = c.say, client_say
@@ -986,6 +1007,8 @@ class Doctor:
             self.check_key_files()
             if self.codex:   # no session list of Claude Code's, no trust of its, no plugin loaded by it
                 self.add_rows(doctor_codex.kit(self.root, self.env))
+            elif self.copilot:
+                self.add_rows(doctor_copilot.kit(self.root, self.env))
             else:
                 self.check_sessions()
                 self.check_trust_and_plugin()
@@ -993,7 +1016,7 @@ class Doctor:
             if on:
                 self.check_github_console(c)   # before check_crew: the project checks read its result
             self.check_crew(c) if on else self.check_crew_offline()
-            if not self.codex:   # the MCP servers and plugins a role keeps, cmux and the language servers are Claude Code's
+            if not self.other:   # the MCP servers and plugins a role keeps, cmux and the language servers are Claude Code's
                 self.check_allow()
                 self.check_cmux()
                 if on:
@@ -1013,6 +1036,7 @@ class Doctor:
             self.add_rows(doctor_codex.models(self.paths))
             return
         if self.copilot:
+            self.add_rows(doctor_copilot.models(self.paths, self.copilot_account))
             return
         for r in ("orchestrator", "reviewer", "releaser", "builder"):
             m = state.ccfg("stations", r, "model", paths=self.paths)

@@ -86,9 +86,14 @@ HIDE_WITHOUT_CHOICE = ("memory", "guardrails")
 HIDDEN_STEPS = ("monitoring",)
 # Installed, and not offered in setup. Codex is offered since a Codex crew works end to end (TR-1600); a crew
 # that runs keeps its runtime whatever the step says (the description below). GitHub Copilot CLI is a preview
-# that is off until its guard and lifecycle checks pass (TR-1881): `tares factory runtime github_copilot` sets
-# it, on a machine with TARES_COPILOT_PREVIEW=1.
-NOT_OFFERED: set = {("runtime", "github_copilot")}
+# that is off until its guard and lifecycle checks pass (TR-1881). It is listed, like the command line and the
+# API list it, and not chosen here (TR-1883): a preview is set by a request that says the preview is on
+# (the integration's `preview`), which the page never sends. `tares factory runtime github_copilot` sets it, on
+# a machine with TARES_COPILOT_PREVIEW=1. PREVIEW_NOTE is what the step says of such a choice: the command, and
+# not the switch's name, which the command's own refusal gives (the page shows no internal name).
+NOT_OFFERED: set = set()
+PREVIEW_NOTE = ("It cannot be chosen here: on the machine that runs the crew, switch the preview on and run "
+                "tares factory runtime {name}.")
 # Fields that only make sense for one project, never for the whole cell: set at the factory, "This
 # repository has no CI" would switch CI off for every repo. A repo with no workflow files is found
 # to have no CI without it (ci_github.py).
@@ -562,7 +567,8 @@ def register(app, h: Deps):
             actions, blocked = [], None
             if cls and fields_here(slot, n) and via != "app":
                 actions.append({"key": "edit", "label": "Edit settings"})
-            if not is_default and not one:
+            preview_off = bool(cls) and bool(cls.preview)
+            if not is_default and not one and not preview_off:
                 actions.append({"key": "make_default", "label": "Make default"})
             if is_default and not set_:
                 actions.append({"key": "keep", "label": "Keep it off" if n == "off" else f"Use {title}"})
@@ -572,6 +578,9 @@ def register(app, h: Deps):
                                "text": "Remove its checks on the Guardrails page first."}
                 else:
                     actions.append({"key": "remove", "label": "Disconnect" if via == "app" else "Remove"})
+            if preview_off and not is_default and not one and blocked is None:
+                # chosen once from a machine, and not made the default from here (TR-1883)
+                blocked = {"key": "make_default", "text": "A preview. " + PREVIEW_NOTE.format(name=n)}
             confirm = None
             if any(a["key"] == "remove" for a in actions):
                 gone = (f"Tares takes the access away in {APPS[(slot, n)]['service']} and deletes the "
@@ -615,13 +624,18 @@ def register(app, h: Deps):
                 reason = (f"{why_not}Without it, {title_of(slot, cls.name)} cannot be connected. "
                           "Your crew keeps using the built-in choice for this step.")
             block = app_block(slot, cls.name) if ok else None
+            desc = DESCRIPTIONS.get((slot, cls.name)) or ""
+            preview_off = bool(cls.preview)
+            if preview_off:   # listed with why it is not chosen here; no form, so its button does nothing
+                desc = f"{desc} {PREVIEW_NOTE.format(name=cls.name)}".strip()
             available.append({
                 "id": cls.name, "title": title_of(slot, cls.name),
-                "description": DESCRIPTIONS.get((slot, cls.name)) or "",
-                "enterprise": ee, "allowed": ok,
+                "description": desc,
+                "enterprise": ee, "allowed": ok, "preview": preview_off,
                 "button": block["button"] if block else "Connect",
                 "reason": reason, "app": block,
-                "form": form_of(slot, cls.name, "connect", None, names, default, chosen) if ok else None})
+                "form": (form_of(slot, cls.name, "connect", None, names, default, chosen)
+                         if ok and not preview_off else None)})
 
         banner = None
         if slot == "tickets":

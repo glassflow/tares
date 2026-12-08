@@ -115,6 +115,8 @@ def _available(slot: str) -> list[dict]:
     allowed = licence.ee_allowed()
     return [{"name": c.name, "title": c.title or c.name, "ee": bool(c.ee),
              "allowed": (not c.ee) or allowed,
+             # a preview that is off (TR-1883): listed, and set only by a request that carries "preview": true
+             "preview": bool(c.preview),
              "settings_schema": [_field(f) for f in c.settings_schema]}
             for c in registry.available(slot)]
 
@@ -175,6 +177,14 @@ def register(app, h: Deps):
         else:
             out["connections"] = conns
         return out
+
+    def preview_said(slot: str, name: str, body: dict) -> None:
+        """A preview that is off is chosen only by a request that says the preview is on (TR-1883): the same
+        rule for a connect and for a new default, so no way of setting the slot skips it. 422 with the
+        integration's own sentence otherwise."""
+        cls = registry.get(slot, name)
+        if cls is not None and cls.preview and body.get("preview") is not True:
+            refuse(422, cls.preview)
 
     # ── validation of a write or a test ──
     def checked(slot: str, body: dict, uid: str | None, test: bool = False):
@@ -293,6 +303,7 @@ def register(app, h: Deps):
         slot_of(slot)
         await asyncio.to_thread(licence.current, store)
         cls, name, merged, stored, schema = await asyncio.to_thread(checked, slot, body, None)
+        preview_said(slot, name, body)
         required_ok(refuse, schema, merged)
         make_default = body.get("default")
         if make_default is not None and not isinstance(make_default, bool):
@@ -317,6 +328,7 @@ def register(app, h: Deps):
         h.require_admin(request)
         slot_of(slot)
         licence.current(store)
+        preview_said(slot, str(body.get("name") or "").strip(), body)
         try:
             store.set_default(slot, str(body.get("name") or ""), h.by(request, body))
         except ValueError as e:

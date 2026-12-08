@@ -47,9 +47,15 @@ It never repeats work on its own: nothing in here sends a delivery twice or runs
 Exit codes: 0 asked to stop, 1 could not attach (controller.json's `why` says), 3 the server, the session or
 the connection to it is gone, 4 another controller holds the station, 5 it lost the station to another controller.
 
+It also asks its server, when it attaches and every few minutes, whether it is signed in, which models the
+account may ask and which one the session asks (`copilot_account`, TR-1883), and keeps the answer as the
+station's `copilot.account`: the status and the doctor say a station's sign-in and model from it. A sign-in
+that goes, or comes back, is an event of the crew's (`signed-out`, `signed-in`).
+
 Test hooks: TARES_FAKE_COPILOT_SESSION is JSON merged into the session's options (the by-hand probe points a
 station at a stand-in model with it); TARES_COPILOT_QUOTA_EVERY is the seconds between two reads of the quota;
-TARES_COPILOT_MCP_RETRY is the seconds between two asks of Tares while it does not take the station.
+TARES_COPILOT_ACCOUNT_EVERY the seconds between two reads of the sign-in; TARES_COPILOT_MCP_RETRY is the
+seconds between two asks of Tares while it does not take the station.
 """
 from __future__ import annotations
 
@@ -64,7 +70,7 @@ import uuid
 
 import psutil
 
-from . import copilot_asks, copilot_guard, copilot_mcp, copilot_pace, copilot_record, copilot_sdk, state
+from . import copilot_account, copilot_asks, copilot_guard, copilot_mcp, copilot_pace, copilot_record, copilot_sdk, state
 from . import copilot_station as cs
 from .errors import CrewError
 from .paths import CrewPaths
@@ -72,6 +78,7 @@ from .paths import CrewPaths
 OK, FAILED, SERVER_GONE, HELD, FENCED = 0, 1, 3, 4, 5
 SESSION_ENV = "TARES_FAKE_COPILOT_SESSION"
 QUOTA_ENV = "TARES_COPILOT_QUOTA_EVERY"
+ACCOUNT_ENV = "TARES_COPILOT_ACCOUNT_EVERY"   # seconds between two reads of the sign-in (copilot_account.EVERY)
 MCP_RETRY_ENV = "TARES_COPILOT_MCP_RETRY"
 ABORT_WAIT = 15.0
 LEAVE_WAIT = 2.5      # seconds each step of leaving may take: together less than a stop's grace (cs.STOP_GRACE)
@@ -660,6 +667,32 @@ class Controller:
             await copilot_pace.read_quota(self.paths, self.station, self.link)
             await asyncio.sleep(max(every, 1.0))
 
+    async def account(self) -> None:
+        """Ask the station's own server whether it is signed in, which models the account may ask and which one
+        the session asks, now and every few minutes (TR-1883, `copilot_account`): what the status and the
+        doctor say of the station is this server's word. A sign-in that went, or came back, is an event."""
+        try:
+            every = float(self.env.get(ACCOUNT_ENV) or copilot_account.EVERY)
+        except ValueError:
+            every = copilot_account.EVERY
+        # What was last said of the sign-in is kept in the station's file, with what Copilot last answered
+        # (`copilot_account.note`): a controller that joins a server again starts from what the one before it
+        # kept (a new server's start removes the file). A sign-out that controller said is not said again,
+        # the sign-in that follows it is, and a change it kept and did not get to say is said now, once. A
+        # read that failed (a timeout, a connection that went) says nothing: taken for an answer, it read as
+        # "signed in again" after a sign-out.
+        try:
+            copilot_account.settle(self.paths, self.station, _say)
+        except Exception as e:  # noqa: BLE001 - said with the first reading instead
+            _say(f"the sign-in kept could not be read ({type(e).__name__}: {e})")
+        while not self.stopping.is_set() and not self.lost.is_set():
+            try:
+                found = await copilot_account.read(self.link, self.session, self.env)
+                copilot_account.note(self.paths, self.station, found, _say)
+            except Exception as e:  # noqa: BLE001 - a reading that cannot be kept is not the controller's end
+                _say(f"the sign-in could not be read ({type(e).__name__}: {e})")
+            await asyncio.sleep(max(every, 0.2))
+
     async def answers(self) -> None:
         """Give the answers the watch leaves to the requests that wait, for as long as the controller runs."""
         while not self.stopping.is_set() and not self.lost.is_set():
@@ -724,13 +757,14 @@ class Controller:
             await self.leave(FAILED)
             return FAILED
         beat, answers = asyncio.ensure_future(self.beat()), asyncio.ensure_future(self.answers())
-        quota = asyncio.ensure_future(self.quota())
+        quota, account = asyncio.ensure_future(self.quota()), asyncio.ensure_future(self.account())
         try:
             code = await self.deliver()
         finally:
             beat.cancel()
             answers.cancel()
             quota.cancel()
+            account.cancel()
         await self.leave(code)
         return code
 
