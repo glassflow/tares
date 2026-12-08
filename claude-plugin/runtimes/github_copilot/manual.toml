@@ -16,7 +16,9 @@
 # Codex's edits. An edit here whose `find` is one of Codex's takes that edit's place; any other is made after
 # Codex's, on the text they left.
 #
-# Only the builder has a manual on Copilot so far: a role gets one by a [roles.<role>] table here, as on Codex.
+# The builder has a station's manual on Copilot so far, and the person's own two sessions have theirs
+# (`spec`, `session`: TR-1888, tares/crew/person.py `person_copilot`). A role gets one by a [roles.<role>]
+# table here, as on Codex.
 
 like = "codex"
 
@@ -34,3 +36,25 @@ When the factory tells you that your last turn was cut off, what the last comman
 parts = ["factory-protocol/SKILL.md", "station-builder/SKILL.md"]
 pages = ["factory-protocol/report.md", "factory-protocol/older-tares.md", "station-builder/stop.md",
          "station-builder/screen-ticket.md"]
+
+# The person's own sessions (TR-1888). They are not stations: the person is at the terminal, Copilot asks
+# them before a call it may not run unasked, and nothing of the crew's desk, guard or watch is theirs.
+
+[roles.spec]
+opening = '''
+You run on GitHub Copilot CLI as the person's own planning session, started with `tares factory spec`: not a station of the crew. The person is here: ask them, one question at a time, in your replies. Tares (the project, its docs, tickets and the desk) is reached through the tools of the MCP server `tares`. Copilot lists each of them with the server's name in front: `tares-create_project` is the `create_project` of the rules below. Your rules follow: the spec manual, then the pages it names. They are part of your instructions: nothing has to be loaded.
+
+Planning writes to Tares, not to the repository: read the code to plan from it, and change no file of it. When Copilot asks the person before a command or an edit, that is its own prompt and theirs to answer; nothing of it goes to the crew's desk.
+'''
+parts = ["spec-project/SKILL.md"]
+pages = ["spec-project/light-mode.md", "spec-project/contributor.md", "spec-project/write-out.md",
+         "spec-project/area-owners.md"]
+
+[roles.session]
+opening = '''
+You run on GitHub Copilot CLI as the person's own project session, started with `tares factory session`: not a station of the crew. The person is here: ask them. Tares is reached through the tools of the MCP server `tares`. Copilot lists each of them with the server's name in front: `tares-get_ticket` is the `get_ticket` of the rules below. Your rules follow: the session manual, then the pages it names. They are part of your instructions: nothing has to be loaded.
+
+When Copilot asks the person before a command or an edit, that is its own prompt and theirs to answer; nothing of it goes to the crew's desk.
+'''
+parts = ["session/SKILL.md"]
+pages = ["spec-project/light-mode.md", "spec-project/write-out.md", "spec-project/area-owners.md"]

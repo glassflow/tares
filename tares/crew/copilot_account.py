@@ -305,10 +305,14 @@ def age(doc: dict, now: float | None = None) -> float | None:
 # ---------- asking before a crew starts ----------
 
 
-def probe(binary: str, env=None, sleep=time.sleep) -> dict:
+def probe(binary: str, env=None, sleep=time.sleep, own: bool = False) -> dict:
     """Start a server as a station's is started, in a folder of its own that is removed again, and ask it
     (`read`). Never raises: a server that does not start, or an SDK that is not there, is the reading's
-    `error`. Nothing of the crew's is written."""
+    `error`. Nothing of the crew's is written.
+
+    `own` asks the person's own Copilot instead (TR-1888): the server starts with the home and the Copilot
+    folder of `env`, as the `copilot` the person types does, so the answer is the sign-in their own session
+    would find. A station's answer says nothing of that one, and that one nothing of a station's."""
     from . import copilot as cp
     from . import copilot_sdk
     from . import copilot_station as cs
@@ -322,8 +326,8 @@ def probe(binary: str, env=None, sleep=time.sleep) -> dict:
         for d in ("home", "copilot-home"):
             (root / d).mkdir()
         plan = {"args": list(cp.SERVER_ARGS),
-                "env": {"HOME": str(root / "home"), "COPILOT_HOME": str(root / "copilot-home"),
-                        "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1", "COPILOT_AUTO_UPDATE": "false"}}
+                "env": {"COPILOT_DISABLE_LOGIN_SHELL_ENV": "1", "COPILOT_AUTO_UPDATE": "false",
+                        **({} if own else {"HOME": str(root / "home"), "COPILOT_HOME": str(root / "copilot-home")})}}
         try:
             # started from what a station's server is started from: the person's own key for Tares is kept
             # from it, as from every process the crew starts

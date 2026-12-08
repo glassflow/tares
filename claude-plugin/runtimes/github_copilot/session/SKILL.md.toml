@@ -1,0 +1,23 @@
+# The session manual as the person's own Copilot session reads it (TR-1888): what it is told differently from
+# a Codex session (../../codex/session/SKILL.md.toml, which these edits start from; see ../manual.toml).
+
+# In place of Codex's edit of the takeover's message: nothing hands a Copilot station a turn for what changes
+# on Tares yet (tares/crew/watch.py, COPILOT_STEPS), so the orchestrator is not woken for a takeover.
+[[edit]]
+find = '''2. Send your crew's orchestrator (the name `hand_over` gave when the project was handed over, else `list_crew(mine=true)`, or `list_crew` on an older Tares that does not take `mine`: `<crew>-orchestrator`, never another person's) one message with
+   SendMessage:
+
+   ```
+   [TF:TAKEOVER] <project> was taken over by the person
+   project: <project>
+   session: <$TARES_SESSION_NAME>
+   holders: <the holders crew_projects lists>
+   Stop its builders: push what they have, write their progress, then release_project.
+   ```
+
+   If the message does not go through (no session by that name), carry on: Tares already has
+   the takeover, and the orchestrator handles it on its next tick.'''
+with = '''2. Nothing to send: Tares has the takeover. This session is not a station of the crew, so no message of yours
+   reaches one, and on Copilot nothing hands the orchestrator a turn for a takeover yet: it finds it on its next
+   turn. Tell the person that, and that the project's builders work on until then (step 4 says what to do when
+   nobody stops them).'''

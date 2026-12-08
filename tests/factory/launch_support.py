@@ -269,7 +269,9 @@ class FakeTares:
                     # (on) is tested by passing idle_wake None
                     return self._send(w["settings_status"], {"settings": {"idle_wake": False, **w["settings"]}})
                 if u.path == "/api/crew/projects":
-                    return self._send(200, {"projects": w["projects"]})
+                    # `releasing`: the projects a person took over that are still being released, when a world has any
+                    return self._send(200, {"projects": w["projects"],
+                                            **({"releasing": w["releasing"]} if w.get("releasing") else {})})
                 if u.path == "/api/grants":
                     if w["grants_status"] != 200:
                         return self._send(w["grants_status"], {"detail": "grants"})

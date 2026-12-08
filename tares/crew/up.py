@@ -855,10 +855,13 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | Non
     # nobody attaches to a Codex or a Copilot station: what it asks is on the desk
     answer = (f"  Answer its questions  {ME} desk\n" if other else
               f"  Answer its questions  {ME} crew attach orchestrator   (← to leave it running)\n")
+    # every crew is given a project the same way: on a crew on GitHub Copilot CLI `spec` opens the person's own
+    # Copilot session (TR-1888, person.person_copilot), as it opens Claude Code or Codex on the others
+    project = f"  Give it a project     {ME} spec \"what to build\"   (in the project's repo)\n"
     _err(f"\nThe crew takes a few minutes to check in. Next:\n"
          f"  Watch it              {c.tares}/crew\n"
          f"{answer}"
-         f"  Give it a project     {ME} spec \"what to build\"   (in the project's repo)\n"
+         f"{project}"
          f"  Stop it               {ME} crew down\n")
     return 0
 

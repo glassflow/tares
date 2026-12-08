@@ -1,0 +1,32 @@
+# The spec manual as the person's own Copilot session reads it (TR-1888): what it is told differently from a
+# Codex session (../../codex/spec-project/SKILL.md.toml, which these edits start from; see ../manual.toml).
+
+# In place of Codex's edit of step 4: `tares factory second-look` runs a Codex session, and a crew on Copilot
+# has none. No second session attacks the plan on Copilot yet, so the session does the pass itself and says so.
+[[edit]]
+find = '''Before writing anything to Tares, give a subagent on a **different model from yours** (`model:
+"sonnet"` if you run on Opus, `"opus"` if you run on Sonnet) the spec, the plan with its checks,
+and every ticket with its working doc, and ask it to find:'''
+with = '''Before writing anything to Tares, attack the plan yourself: no second session does it on Copilot yet. Do it as
+a pass of its own, after the plan is whole: read the spec, the plan with its checks, and every ticket with its
+working doc again as someone who did not write them, and tell the person that no other model looked at the
+plan. Find:'''
+
+# In place of Codex's edit of the hand-over: nothing hands a Copilot station a turn for what changes on Tares
+# yet (tares/crew/watch.py, COPILOT_STEPS), so the orchestrator is not woken for a project handed over.
+[[edit]]
+find = '''2. Send that orchestrator (`list_crew` names it: `<crew>-orchestrator`) the `[TF:SHIP]` message the tool returns,
+   with SendMessage, so it starts now rather than on its next tick.
+3. Tell the user the orchestrator has it and will start the builders; they talk to it with
+   `tares factory crew attach orchestrator`, and watch the crew on the Crew page.'''
+with = '''2. Nothing to send from here: this session is not a station of the crew, so no message of yours reaches one.
+3. Tell the user the project is with the crew on Tares, and that the Crew page shows it. Tell them too that on
+   Copilot nothing hands the orchestrator a turn for a hand-over yet: it takes the project up on its next turn.
+   When the orchestrator is at rest, they hand it that turn now with
+   `tares factory restart orchestrator "<the [TF:SHIP] message the tool returned>"`, which restarts nothing
+   then (while it is in a turn that command would cut the turn off, so not then). It asks them its questions on
+   the desk, in the Tares console.'''
+
+[[edit]]
+find = '''## 4. Have a second model attack the plan'''
+with = '''## 4. Attack the plan'''
