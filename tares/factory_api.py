@@ -1695,17 +1695,22 @@ def register(app, h: Deps) -> SimpleNamespace:
     @app.put("/api/crew/copilot-limits")
     def put_copilot_limits(request: Request, body: dict = Body(...)):
         """The Copilot account's quota as a crew on GitHub Copilot CLI last read it (TR-1885): {quota,
-        taken_at, age_s}. `quota` is the `quotaSnapshots` Copilot answered to `account.getQuota`, one
-        snapshot per quota type; `age_s` is how many seconds ago the crew read it (0 when absent). Each
+        taken_at, age_s, ages}. `quota` is the `quotaSnapshots` Copilot answered to `account.getQuota`,
+        one snapshot per quota type; `ages` says for each how many seconds ago the crew read it (a
+        fraction counts), `age_s` the same for every quota `ages` does not name (0 when absent). Each
         snapshot's counts, its reset date and whether the account stops when it is used up are kept,
         with when it was read by the cell's own clock; nothing that names the account is. It is kept
-        as the reading of the caller's person and replaces that person's last one, unless that one
-        was read later: a person's crews each send the account's quota as they last read it, and the
-        reading that was read last is the account's, whichever arrives last (the comparison and the
-        write are one step). Another person's reading is not touched. The answer is {quotas, kept}:
-        how many quotas the reading holds, and whether it is now the person's reading.
+        as the reading of the caller's person, quota by quota: a quota replaces the person's last
+        reading of it unless that one was read later. A person's crews each send the account's quota
+        as they last read it, and a quota's newest reading is the account's, whichever arrives last
+        and whatever else came with it (the comparison and the write are one step). A request with
+        `ages` says nothing of the quotas it does not name: they stay as they were read. One without
+        `ages` (a watch from before quotas had their own age) is one whole reading of the account: a
+        kept quota it does not name, and that was read before it, is dropped, and one read after it
+        stays. Another person's reading is not touched. The answer is {quotas, kept}: how many quotas
+        the reading holds, and whether it changed what is kept for the person.
         GET /api/crew/pace?runtime=github_copilot is worked out from the caller's person's reading
-        alone; a reading read more than 30 minutes ago is not used. The factory watch sends this
+        alone; a quota read more than 30 minutes ago is not used. The factory watch sends this
         once a round."""
         if not isinstance(body.get("quota"), dict):
             h.err(ValueError("quota must be the quotaSnapshots of account.getQuota, an object"))

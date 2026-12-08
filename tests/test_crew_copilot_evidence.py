@@ -443,7 +443,8 @@ watch_round(paths)
 sent = tares.world["copilot_limits"]
 ck("the watch's round sends it to Tares",
    sent and sent[-1]["quota"]["premium_interactions"]["remainingPercentage"] == 60.0 and sent[-1]["taken_at"]
-   and set(sent[-1]) == {"quota", "taken_at", "age_s"} and 0 <= sent[-1]["age_s"] < 60, sent[-1:])
+   and set(sent[-1]) == {"quota", "taken_at", "age_s", "ages"} and 0 <= sent[-1]["age_s"] < 60
+   and set(sent[-1]["ages"]) == set(sent[-1]["quota"]), sent[-1:])
 now = cell_pace(tares)
 ck("and the pace is known: premium requests at 40%, nothing to slow",
    (now["reading"], now["known"], now["level"], now["at_limit"]) == ("ok", True, 0, False)
@@ -658,6 +659,7 @@ def aged():
     doc = pace.quota_read(paths, REV)
     if doc.get("at", 0) > time.time() - 1000:
         doc["at"] = time.time() - 2000
+        doc["read"] = {k: doc["at"] for k in doc.get("snapshots") or {}}   # each quota is as old as the reading
         state.write_json(pace.quota_file(paths, REV), doc, compact=True, mode=0o600)
         return False
     return True
