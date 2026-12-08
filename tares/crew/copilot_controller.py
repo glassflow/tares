@@ -606,16 +606,17 @@ class Controller:
         or when Copilot checked its tools again) stays failed for the session, and its tools are gone from the
         model, also once it answers again; `session.mcp.reload` connects anew. So a server that is not
         connected, and not waiting for its first use, is loaded again here, before the next turn is handed
-        over. "" when Copilot holds the server (or cannot say: Tares itself has just answered); else why the
-        station would still work without Tares."""
+        over. "" only when Copilot itself says it holds the server; else why the station would still work
+        without Tares. A Copilot that does not say (the look fails, or takes longer than MCP_WAIT) is not
+        taken to hold it: that Tares answered the controller says nothing of Copilot's own connection, and
+        the delivery stays in line until Copilot says."""
         name = self.tares.get("server")
         if not name:
             return ""
         try:
             now = await self._server()
-        except Exception as e:  # noqa: BLE001 - a Copilot that cannot say is not taken to have lost its server
-            _say(f"Copilot could not say how its MCP servers are ({type(e).__name__}); going on")
-            return ""
+        except Exception as e:  # noqa: BLE001 - whatever kept Copilot from saying, it has not said
+            return f"Copilot did not say whether it holds the MCP server {name} ({type(e).__name__})"
         if now.get("status") in MCP_HELD:
             return ""
         was = f"{now.get('status') or 'not in the session'}: {now.get('error') or 'no reason given'}"[:300]

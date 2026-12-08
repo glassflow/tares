@@ -17,12 +17,20 @@ notes, the same words around a message). What is Copilot's own:
              the station's inbox (`copilot_station.hand`), behind whatever waits there. A station in a turn,
              waiting for its person, held at the account's limit or not reaching Tares gets it afterwards; a
              stopped one after the watch has brought it back.
-  once       the delivery's id is made of the messages' ids, and is written with them and the prompt to the
-             `handing` note before the turn is handed, and the ids to `done` after. A round that finds a
-             `handing` left by one that did not finish asks the station's own inbox and journal: the delivery
-             waits there, was taken, or went further, and it was handed; none of these, and it never reached
-             the inbox, so it is handed again under the same id. A restart of the watch, of the controller
-             or of the station between any two of these steps delivers each message once.
+  delivered  a message counts as delivered once Copilot has it, not once it is in the inbox: the inbox is the
+             controller's, and a turn waiting there may never be sent (the station does not reach Tares, is
+             held, is stopped, is retired). The batch is written to the `handing` note before the turn is
+             handed, and the note stays until the station's journal says where the turn went (`standing`):
+             `done`, or cut off with the turn in Copilot's history, and its messages are noted in `done`;
+             still in the inbox, taken or being sent, and the round looks again next time (nothing more is
+             handed to the station meanwhile); cut off with nothing that says Copilot got it (the station's
+             record holds no such turn), and the batch is handed again, as a new turn. A station retired
+             with a batch that Copilot never got has it taken out of its inbox, and each sender is told.
+  once       the delivery's id is made of the messages' ids and of how often the batch was handed. A round
+             that finds a `handing` left by one that did not finish asks the same journal: the turn never
+             reached the inbox, and it is handed under the same id; anything else, and it was handed. A
+             restart of the watch, of the controller or of the station between any two of these steps
+             delivers each message once.
   identity   as for Codex: the turn names each message's sender and says it is a station's message, never
              the person's answer or consent. An approval is answered on the desk only (`copilot_asks`).
 
@@ -54,9 +62,10 @@ def message_id(session: str, call: str) -> str:
     return "cm-" + hashlib.sha1(f"{session}:{call}".encode()).hexdigest()[:14]
 
 
-def delivery_id(ids: list) -> str:
-    """The id of the turn that hands these messages over: the same for the same messages."""
-    return "mail-" + hashlib.sha1("\n".join(ids).encode()).hexdigest()[:16]
+def delivery_id(ids: list, again: int = 0) -> str:
+    """The id of the turn that hands these messages over: the same for the same messages handed the same
+    time (`again` counts the times the batch was handed anew, after a turn Copilot never got)."""
+    return "mail-" + hashlib.sha1("\n".join([*ids, *([f"again:{again}"] if again else [])]).encode()).hexdigest()[:16]
 
 
 # ---------- collecting ----------
@@ -154,50 +163,125 @@ def _handing(paths: CrewPaths, station: str) -> dict:
     if not (isinstance(got, dict) and isinstance(got.get("ids"), list) and isinstance(got.get("prompt"), str)
             and isinstance(got.get("delivery"), str) and got["delivery"]):
         return {}
-    return {"ids": [str(i) for i in got["ids"]], "prompt": got["prompt"], "delivery": got["delivery"]}
+    again = got.get("again")
+    return {"ids": [str(i) for i in got["ids"]], "prompt": got["prompt"], "delivery": got["delivery"],
+            "again": again if isinstance(again, int) and not isinstance(again, bool) and again > 0 else 0}
 
 
-def handed(paths: CrewPaths, station: str, delivery: str) -> bool:
-    """Did the delivery reach the station's inbox? It waits there, or was taken from it, or its journal has it
-    further than `queued` (`queued` alone is written before the file is in the inbox). Asked in the order a
-    delivery moves, so one that is taken between two of the looks is still found."""
+GOT, COMING, NEVER, LOST = "got", "coming", "never", "lost"
+RECORD_TAIL = 4_000_000   # bytes of a station's record looked through for a turn, from its end
+
+
+def _last(paths: CrewPaths, station: str, delivery: str) -> dict:
+    """The last line the station's journal has of the delivery; {} when it has none."""
+    last = {}
+    for line in cs.journal(paths, station):
+        if line.get("id") == delivery and line.get("state") in cs.STATES:
+            last = line
+    return last
+
+
+def _in_record(paths: CrewPaths, station: str, delivery: str) -> bool:
+    """Does the station's record hold the turn as one Copilot took (its `user.message` carries the delivery's
+    id)? The record has every event a controller was told, and what a session's history held that none was."""
+    try:
+        with open(copilot_record.record_file(paths, station), "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - RECORD_TAIL))
+            raw = f.read()
+    except OSError:
+        return False
+    for line in raw.splitlines():
+        if delivery.encode() not in line:
+            continue
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        data = doc.get("data") if isinstance(doc, dict) and isinstance(doc.get("data"), dict) else {}
+        if doc.get("type") == "user.message" and data.get("clientTurnId") == delivery:
+            return True
+    return False
+
+
+def standing(paths: CrewPaths, station: str, delivery: str) -> str:
+    """Where a turn that was to be handed to the station is now:
+
+      GOT     Copilot has it: the turn ended, or was cut off with the turn in the session's history or in the
+              station's record;
+      COMING  it waits in the inbox, or a controller took it and is sending it;
+      NEVER   it never reached the inbox (the round that was to hand it died first);
+      LOST    it left the inbox and nothing says Copilot got it: the station was stopped under the send, or
+              went on in a new conversation, and its record holds no such turn.
+
+    Asked in the order a delivery moves (the inbox, then the journal), so one taken between the looks is found."""
     if any(p.name.endswith(f"-{delivery}.json") for p in cs.pending(paths, station)):
-        return True
-    if (cs.folder(paths, station) / "taken" / f"{delivery}.json").exists():
-        return True
-    return cs.last_states(cs.journal(paths, station)).get(delivery) not in (None, "queued")
+        return COMING
+    last = _last(paths, station, delivery)
+    said = last.get("state")
+    if said is None:
+        return NEVER
+    if said == "queued":   # written before the file is in the inbox; taken from it before `taken` is written
+        return COMING if (cs.folder(paths, station) / "taken" / f"{delivery}.json").exists() else NEVER
+    if said == "done" or (said == "interrupted" and last.get("by") == "history"):
+        return GOT
+    if said == "interrupted":
+        return GOT if _in_record(paths, station, delivery) else LOST
+    return COMING   # taken, sent, requeued
 
 
-def _settle_handing(paths: CrewPaths, station: str) -> None:
-    """Finish what a round that died left: the batch its `handing` note names is handed over if it never
-    reached the inbox, and noted as delivered. Dies (CrewError) when it cannot be handed now; the note stays."""
+def _delivered(paths: CrewPaths, station: str, h: dict) -> None:
+    box._note_ids(paths, station, box.DONE, [i for i in h["ids"] if i not in set(box.delivered(paths, station))])
+    box._drop(paths.station_file(station, box.HANDING))
+    state.event("mail-delivered", station, ",".join(h["ids"]), paths=paths)
+
+
+def _note(paths: CrewPaths, station: str, ids: list, prompt: str, again: int = 0) -> str:
+    """Write the batch down before it is handed; the delivery's id."""
+    delivery = delivery_id(ids, again)
+    state.write_json(paths.station_file(station, box.HANDING),
+                     {"ids": ids, "prompt": prompt, "delivery": delivery, "again": again}, mode=0o600)
+    return delivery
+
+
+def _settle_handing(paths: CrewPaths, station: str) -> bool:
+    """Look at the batch the `handing` note names. True when the station can be handed more (there is no
+    note, or Copilot has the batch and it is noted as delivered); False while the batch is still on its way.
+    Dies (CrewError) when it has to be handed and cannot be now; the note stays."""
     file = paths.station_file(station, box.HANDING)
     if not file.exists():
-        return
+        return True
     h = _handing(paths, station)
-    if h:
-        if not handed(paths, station, h["delivery"]):
-            cs.hand(paths, station, h["prompt"], kind=KIND, delivery=h["delivery"])
-        box._note_ids(paths, station, box.DONE, [i for i in h["ids"] if i not in set(box.delivered(paths, station))])
-        state.event("mail-delivered", station, ",".join(h["ids"]), paths=paths)
-    box._drop(file)   # a note that cannot be read names no batch: the waiting mail is handed again
+    if not h:
+        box._drop(file)   # a note that cannot be read names no batch: the waiting mail is handed again
+        return True
+    where = standing(paths, station, h["delivery"])
+    if where == GOT:
+        _delivered(paths, station, h)
+        return True
+    if where == NEVER:
+        cs.hand(paths, station, h["prompt"], kind=KIND, delivery=h["delivery"])
+    elif where == LOST and cs.is_alive(paths, station):
+        # only once the station is up again: the controller that attached has written to the record what the
+        # session's history held, so a turn Copilot did take is not handed a second time
+        delivery = _note(paths, station, h["ids"], h["prompt"], h["again"] + 1)
+        cs.hand(paths, station, h["prompt"], kind=KIND, delivery=delivery)
+        state.event("mail-again", station, ",".join(h["ids"]), paths=paths)
+    return False
 
 
 def deliver(paths: CrewPaths, station: str) -> int:
     """Hand the station its waiting mail as one turn, when it is up and between turns. The number of messages
-    handed (0 when nothing was, or it has to wait). The caller holds the station's lock."""
-    _settle_handing(paths, station)
+    handed (0 when nothing was, or it has to wait). A batch handed earlier is settled first, and while
+    Copilot does not have it nothing more is handed. The caller holds the station's lock."""
+    if not _settle_handing(paths, station):
+        return 0
     msgs = box.waiting(paths, station)
     if not msgs or cs.turn_state(paths, station) != "done":
         return 0
     ids = [m["id"] for m in msgs]
-    prompt, delivery = box.turn_text(msgs), delivery_id(ids)
-    state.write_json(paths.station_file(station, box.HANDING), {"ids": ids, "prompt": prompt, "delivery": delivery},
-                     mode=0o600)
-    cs.hand(paths, station, prompt, kind=KIND, delivery=delivery)
-    box._note_ids(paths, station, box.DONE, ids)
-    box._drop(paths.station_file(station, box.HANDING))
-    state.event("mail-delivered", station, ",".join(ids), paths=paths)
+    prompt = box.turn_text(msgs)
+    cs.hand(paths, station, prompt, kind=KIND, delivery=_note(paths, station, ids, prompt))
     return len(msgs)
 
 
@@ -209,10 +293,18 @@ def final(paths: CrewPaths, station: str) -> int:
 
 def bounce(paths: CrewPaths, station: str, why: str) -> int:
     """Send each message still waiting for `station` back to its sender, as a note that it was not delivered.
-    A batch a round was handing over when it died is settled first: what reached the inbox is not sent back."""
+    A batch that was handed to it is settled first: one Copilot has is delivered, and is not sent back; one
+    Copilot never got is taken out of the station's inbox (nothing sends it any more) and goes back with the
+    rest. The number sent back."""
     h = _handing(paths, station)
-    if h and handed(paths, station, h["delivery"]):
-        box._note_ids(paths, station, box.DONE, [i for i in h["ids"] if i not in set(box.delivered(paths, station))])
+    if h and standing(paths, station, h["delivery"]) == GOT:
+        _delivered(paths, station, h)
+    elif h:
+        for p in cs.pending(paths, station):
+            if p.name.endswith(f"-{h['delivery']}.json"):
+                box._drop(p)
+        if _last(paths, station, h["delivery"]):
+            cs.journal_note(paths, station, h["delivery"], "interrupted", by="withdrawn")
     box._drop(paths.station_file(station, box.HANDING))
     return box.bounce(paths, station, why)
 

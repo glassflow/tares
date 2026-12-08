@@ -59,6 +59,7 @@ os.environ.update(HOME=str(HOME), USERPROFILE=str(HOME), TARES_HOME=str(SCRATCH 
                   TARES_COPILOT_PREVIEW="1", TARES_FAKE_COPILOT_SDK=str(HERE / "factory" / "fake_copilot_sdk.py"),
                   TARES_FAKE_COPILOT_SESSION=json.dumps({"permissions": {"mode": "allow-all"}}),
                   TARES_COPILOT_MCP_RETRY="0.3", FACTORY_MACHINE="test-box",
+                  FAKE_COPILOT_MCP_LIST=str(SCRATCH / "mcp-list-fails"),
                   PYTHONPATH=str(ROOT), PATH=os.pathsep.join([str(BIN), "/usr/bin", "/bin"]))   # no claude, no codex
 COPILOT = BIN / "copilot"
 COPILOT.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "factory" / "fake_copilot.py"}" "$@"\n')
@@ -446,6 +447,22 @@ pids(paths)
 ck("and the work it had not taken is done by the next one, once", done(paths, d, REV)
    and [x for x, _ in prompts(paths, REV)].count(d) == 1, states(paths, REV).get(d))
 
+# Tares answers the controller, and Copilot does not say how its own connection to it is: that is no yes
+rest(paths)
+MCP_LIST = Path(os.environ["FAKE_COPILOT_MCP_LIST"])
+MCP_LIST.write_text("Request session.mcp.list failed: timeout\n")
+turns_before, n_back = len(prompts(paths, REV)), len(events(paths, "mcp-back"))
+d = cs.hand(paths, REV, bash("true"))
+ck("a station whose Copilot does not say whether it holds the server gets no turn, though Tares answers the controller",
+   until(lambda: cs.turn_state(paths, REV) == "blind")
+   and "Copilot did not say whether it holds the MCP server tares" in cs.blind(paths, REV), cs.blind(paths, REV))
+time.sleep(0.8)   # asked again, and again not told
+ck("its work waits, unsent, and nothing says it reaches Tares again", states(paths, REV).get(d) == "queued"
+   and len(prompts(paths, REV)) == turns_before and len(events(paths, "mcp-back")) == n_back, states(paths, REV).get(d))
+MCP_LIST.unlink()
+ck("Copilot says it holds the server: the work is done, once", done(paths, d, REV)
+   and [x for x, _ in prompts(paths, REV)].count(d) == 1 and len(events(paths, "mcp-back")) == n_back + 1, states(paths, REV).get(d))
+
 # ---------------------------------------------------------------------------------------------
 print("e. no key")
 rest(paths)
@@ -527,9 +544,9 @@ rest(paths)
 print("i. once, also after a restart")
 
 
-def note(station, text, n):
+def note(station, text, n, sender=None):
     """A message queued for `station`, and the batch a round was handing it when it died."""
-    msg = {"id": f"cm-test-{n}", "from": REV, "at": state.utc_stamp(), "text": text}
+    msg = {"id": f"cm-test-{n}", "from": sender or REV, "at": state.utc_stamp(), "text": text}
     box.queue(paths, station, msg)
     prompt, delivery = box.turn_text([msg]), mail.delivery_id([msg["id"]])
     state.write_json(paths.station_file(station, box.HANDING), {"ids": [msg["id"]], "prompt": prompt, "delivery": delivery})
@@ -538,7 +555,7 @@ def note(station, text, n):
 
 msg, prompt, delivery = note(ORCH, "[TF:FYI] the round died before the hand-over", 1)
 ck("a round died after it wrote what it was handing, before the turn was in the inbox: nothing reached the station",
-   not mail.handed(paths, ORCH, delivery) and not got(paths, ORCH, msg["text"]))
+   mail.standing(paths, ORCH, delivery) == mail.NEVER and not got(paths, ORCH, msg["text"]))
 watch_round(paths)
 ck("the next round hands that same delivery over", until(lambda: got(paths, ORCH, msg["text"]) == [delivery]), got(paths, ORCH, msg["text"]))
 rest(paths)
@@ -551,7 +568,8 @@ msg, prompt, delivery = note(ORCH, "[TF:FYI] the round died after the hand-over"
 cs.hand(paths, ORCH, prompt, kind=mail.KIND, delivery=delivery)   # what the round did before it died
 locks.release_lock(ORCH, paths)   # this test is no command at work on the station
 ck("a round died after the turn was in the inbox, before it noted the delivery: the station has it",
-   mail.handed(paths, ORCH, delivery) and done(paths, delivery, ORCH))
+   mail.standing(paths, ORCH, delivery) != mail.NEVER and done(paths, delivery, ORCH)
+   and mail.standing(paths, ORCH, delivery) == mail.GOT)
 watch_round(paths)
 rest(paths)
 watch_round(paths)
@@ -562,11 +580,68 @@ ck("the next rounds hand nothing again: the inbox and the journal say it was han
 msg, prompt, delivery = note(ORCH, "[TF:FYI] taken, and its journal line not written yet", 3)
 taken = cs.folder(paths, ORCH) / "taken"
 taken.mkdir(exist_ok=True)
+cs.journal_note(paths, ORCH, delivery, "queued", kind=mail.KIND)   # what `hand` writes before the file is in the inbox
+ck("queued in the journal and in no inbox: the hand-over died before the file was there, and it never arrived",
+   mail.standing(paths, ORCH, delivery) == mail.NEVER)
 (taken / f"{delivery}.json").write_text("{}")
-ck("a delivery a controller has taken, with no journal line of it yet, counts as handed", mail.handed(paths, ORCH, delivery))
+ck("a delivery a controller has taken, with no journal line of it yet, is on its way: not handed again",
+   mail.standing(paths, ORCH, delivery) == mail.COMING)
 (taken / f"{delivery}.json").unlink()
 box._drop(paths.station_file(ORCH, box.HANDING))
 box._note_ids(paths, ORCH, box.DONE, [msg["id"]])
+
+# delivered is when Copilot has the turn, not when the turn is in the inbox
+M8 = "[TF:FYI] handed to a station that does not reach Tares"
+d = cs.hand(paths, REV, send("orchestrator", M8))
+done(paths, d, REV)
+rest(paths)
+n_delivered = len(events(paths, "mail-delivered"))
+tares.world["mcp"] = False   # from here the orchestrator's controller takes nothing from its inbox
+watch_round(paths)
+ck("a turn handed to a station that then takes no work is in its inbox, and its message is not delivered yet",
+   until(lambda: cs.turn_state(paths, ORCH) == "blind") and [m["text"] for m in box.waiting(paths, ORCH)] == [M8]
+   and paths.station_file(ORCH, box.HANDING).exists() and not got(paths, ORCH, M8)
+   and len(events(paths, "mail-delivered")) == n_delivered, (box.waiting(paths, ORCH), cs.turn_state(paths, ORCH)))
+for _ in range(2):
+    watch_round(paths)
+ck("later rounds hand it no second turn while the first waits", len([p for p in cs.pending(paths, ORCH)]) == 1, cs.pending(paths, ORCH))
+tares.world["mcp"] = True
+ck("the station takes work again: it gets the message, once, and then it is delivered",
+   rounds(paths, lambda: len(got(paths, ORCH, M8)) == 1 and not box.waiting(paths, ORCH)
+          and not paths.station_file(ORCH, box.HANDING).exists())
+   and len(events(paths, "mail-delivered")) == n_delivered + 1, (got(paths, ORCH, M8), box.waiting(paths, ORCH)))
+rest(paths)
+
+msg, prompt, delivery = note(ORCH, "[TF:FYI] its turn left the inbox, and Copilot never had it", 4)
+for said, more in (("queued", {"kind": mail.KIND}), ("taken", {}), ("sent", {}), ("interrupted", {"by": "new-conversation"})):
+    cs.journal_note(paths, ORCH, delivery, said, **more)
+ck("a turn that was sent as its station went on in a new conversation, and that its record does not hold, is lost",
+   mail.standing(paths, ORCH, delivery) == mail.LOST)
+again = mail.delivery_id([msg["id"]], 1)
+ck("the round hands the batch again, as a new turn", rounds(paths, lambda: got(paths, ORCH, msg["text"]) == [again])
+   and any(e.get("detail") == msg["id"] for e in events(paths, "mail-again")), got(paths, ORCH, msg["text"]))
+rest(paths)
+for _ in range(2):
+    watch_round(paths)
+    rest(paths)
+ck("once, and then it is delivered", got(paths, ORCH, msg["text"]) == [again] and msg["id"] in box.delivered(paths, ORCH)
+   and not paths.station_file(ORCH, box.HANDING).exists(), got(paths, ORCH, msg["text"]))
+
+msg, prompt, delivery = note(ORCH, "[TF:FYI] its station was stopped under the send, and Copilot had it", 5)
+for said, more in (("queued", {"kind": mail.KIND}), ("taken", {}), ("sent", {}), ("interrupted", {"by": "stop"})):
+    cs.journal_note(paths, ORCH, delivery, said, **more)
+with open(rec.record_file(paths, ORCH), "a", encoding="utf-8") as f:   # as its controller writes a turn Copilot took
+    f.write(json.dumps({"id": "00000000-0000-4000-8000-00000000c0de", "at": "2026-12-08T00:00:00.000Z",
+                        "s": cs.session_id(paths, ORCH), "type": "user.message",
+                        "data": {"content": prompt, "messageId": "m-test-5", "clientTurnId": delivery}}) + "\n")
+ck("a turn cut off under the send that the station's record holds is one Copilot got",
+   mail.standing(paths, ORCH, delivery) == mail.GOT)
+n_turns = len(prompts(paths, ORCH))
+for _ in range(2):
+    watch_round(paths)
+    rest(paths)
+ck("it is delivered, and not handed again", msg["id"] in box.delivered(paths, ORCH) and len(prompts(paths, ORCH)) == n_turns
+   and not paths.station_file(ORCH, box.HANDING).exists(), len(prompts(paths, ORCH)) - n_turns)
 
 M4 = "[TF:FYI] sent while the orchestrator's controller is gone"
 os.kill(pids(paths)[ORCH][1], signal.SIGKILL)
@@ -620,8 +695,23 @@ done(paths, do, ORCH)
 with locks.held_station_lock(ORCH, paths):
     mail.collect(paths, ORCH)   # the watch read the orchestrator's message; the reviewer is in a turn, so it waits
 ck("mail waits for a reviewer in a turn", [m["text"] for m in box.waiting(paths, REV)] == [M7])
+# and a batch that was handed to it: the turn is in its inbox, behind the turn that runs, and Copilot has not had it
+M9 = "[TF:REVIEW] handed to the reviewer, and not sent to Copilot before it was retired"
+msg9, prompt9, delivery9 = note(REV, M9, 9, sender=ORCH)
+cs.hand(paths, REV, prompt9, kind=mail.KIND, delivery=delivery9)
+locks.release_lock(REV, paths)   # this test is no command at work on the station
+ck("a batch in the inbox of a station in a turn is on its way, not delivered",
+   mail.standing(paths, REV, delivery9) == mail.COMING and msg9["id"] not in box.delivered(paths, REV))
 code, out, err = run(lifecycle.cmd_retire, ["retire", REV])
 ck("the reviewer is retired", code == 0 and (state.stations_load(paths).get(REV) or {}).get("status") == "retired", err[-300:])
+ck("the batch Copilot never got is taken out of its inbox, and is not noted as delivered",
+   not any(p.name.endswith(f"-{delivery9}.json") for p in cs.pending(paths, REV)) and not got(paths, REV, M9)
+   and not paths.station_file(REV, box.HANDING).exists()
+   and (mail._last(paths, REV, delivery9).get("state"), mail._last(paths, REV, delivery9).get("by")) == ("interrupted", "withdrawn"),
+   (cs.pending(paths, REV), mail._last(paths, REV, delivery9)))
+ck("and its sender is told that it was not delivered",
+   any(f"Your message {msg9['id']} to {REV} was not delivered: it was retired" in m["text"] and m["from"] == box.FACTORY
+       for m in box.waiting(paths, ORCH)), [m["text"][:90] for m in box.waiting(paths, ORCH)])
 ck("what it sent in the turn the retire cut off was taken from its record",
    [m["text"] for m in box.waiting(paths, ORCH) if m["from"] == REV] == [M6], box.waiting(paths, ORCH))
 ck("and what waited for it goes back to its sender, as a note", not box.waiting(paths, REV)

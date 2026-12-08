@@ -55,7 +55,8 @@ takes the same line).
 For the tests: SIGUSR1 closes every connection and leaves the server running (a controller's connection that
 is lost while both processes live).
 
-Environment: FAKE_COPILOT_VERSION is the version `--version` prints (1.0.119 when unset). FAKE_COPILOT_QUOTA names
+Environment: FAKE_COPILOT_MCP_LIST names a file; while it is there `mcp_list` fails with its text (a Copilot
+that does not say how its MCP servers are). FAKE_COPILOT_VERSION is the version `--version` prints (1.0.119 when unset). FAKE_COPILOT_QUOTA names
 a file with what `account.getQuota` answers ({"quotaSnapshots": {...}}), read at every call, so a test changes the
 account's quota under a running server; unset, or no such file, nobody is signed in. FAKE_COPILOT_USAGE is JSON
 with the tokens every model reply reports (inputTokens, outputTokens, cacheReadTokens, ...). Standard library only.
@@ -674,6 +675,11 @@ class Conn(socketserver.StreamRequestHandler):
             s.settle(str(doc.get("request_id") or ""), str(doc.get("verdict") or ""), str(doc.get("why") or ""))
             return {"success": True}
         if op == "mcp_list":
+            try:   # the file FAKE_COPILOT_MCP_LIST names, while it is there: Copilot does not say (its text is why)
+                with open(os.environ.get("FAKE_COPILOT_MCP_LIST") or "", encoding="utf-8") as f:
+                    raise RuntimeError(f.read().strip() or "Request session.mcp.list failed")
+            except OSError:
+                pass
             return {"servers": [{"name": n, **{k: v for k, v in st.items() if v}} for n, st in s.mcp_servers().items()]}
         if op == "mcp_reload":
             s.mcp_reload()
