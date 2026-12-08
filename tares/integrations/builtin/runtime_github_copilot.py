@@ -22,8 +22,10 @@ the `{PLACEHOLDER}`s only its machine knows and starts the process (`tares.crew.
               guard        the guard as two locks with the same rules: the file hook's command, and what
                            the controller's own callback needs to decide the same (the rules' file, the
                            MCP servers whose tool names are mapped, the tools refused outright);
-              permissions  how a permission request is answered. `manual` with no route to the desk yet:
-                           every request is refused until approvals reach the desk (TR-1884);
+              permissions  how a permission request is answered. `manual`: Copilot asks the station's
+                           controller before every call, which answers by the guard's rules and by what a
+                           station may do without asking, and takes the rest to the desk (TR-1884,
+                           `tares.crew.copilot_asks`);
               mcp_auth     the server whose calls carry the crew's key, and the file that holds it: the
                            controller reads the file when it creates the session, so the key is in no spec;
               rules        {allow, soft_deny}: the rule sentences of the station's work role;
@@ -164,7 +166,7 @@ class RuntimeGithubCopilot(Runtime):
             "session": session,
             "guard": {"hook": GUARD_HOOK, "rules": GUARD_RULES, "timeout": GUARD_TIMEOUT, "deadline": GUARD_DEADLINE,
                       "mcp_servers": [MCP_SERVER], "deny_tools": list(NOT_FOR_STATIONS)},
-            # no route to the desk yet (TR-1884): a request is refused, never left to run
+            # every call is asked about, and the controller answers (TR-1884): nothing runs unasked
             "permissions": {"mode": PERMISSION_MODE},
             "rules": {"allow": [fill(s, values) for s in allow], "soft_deny": [fill(s, values) for s in soft_deny]},
             "autonomy": level,

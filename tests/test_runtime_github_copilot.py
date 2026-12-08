@@ -5,7 +5,7 @@
  b. the spec: the headless server on the station's port, the same FACTORY_* and TARES_* variables a Claude Code
     station gets (and a HOME and COPILOT_HOME of the station's own), the session's options (identity, the
     tools left out, the hooks folder, no repository hooks, no config discovery, the Tares MCP server with the
-    station's identity), the guard as two locks, permissions refused until they reach the desk, the rules
+    station's identity), the guard as two locks, permissions asked about one call at a time, the rules
     filled, the placeholders it uses and no other, and no secret; nothing of Claude Code's or Codex's is in it;
  c. it refuses what the other runtimes refuse: a role that is not one, a blank station, a helper without its
     parent's role, a level that is not one, no rules, no MCP address;
@@ -145,7 +145,7 @@ ck("the guard is two locks with the same rules: the file hook with a deadline in
                               "mcp_servers": ["tares"], "deny_tools": ["run_dynamic_workflow", "dynamic_workflows_manage"]}
    and GUARD_HOOK == "tares hook copilot-guard --plugin-root {PLUGIN_DIR_SHELL}"
    and spec.settings["guard"]["deadline"] < spec.settings["guard"]["timeout"], spec.settings["guard"])
-ck("a permission request is not left to run: the mode is manual until approvals reach the desk (TR-1884)",
+ck("no call runs unasked: the mode is manual, and the station's controller answers each request (TR-1884)",
    spec.settings["permissions"] == {"mode": "manual"}, spec.settings["permissions"])
 ck("the rules are filled on the cell, with the machine's words left as placeholders, and blank ones dropped",
    spec.settings["rules"] == {

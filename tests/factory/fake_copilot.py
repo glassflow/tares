@@ -18,10 +18,21 @@ measured on Copilot CLI 1.0.119 and the crew relies on:
     and then every attached controller that registered a callback is asked; one deny refuses the call;
   * a refused call ends as tool.execution_complete with success false and error.code "denied"; a command that
     ran carries its exit code; a user message carries the id it was sent with (clientTurnId);
-  * abort ends the turn and kills the running command; the session goes idle.
+  * abort ends the turn and kills the running command; the session goes idle;
+  * permissions (TR-1884, run on 1.0.119). A session whose options say `permissions.mode: manual` asks before
+    every tool call, after the hooks: a shell command (`kind: shell`, with `readOnly: true` only when every
+    part of it only reads and nothing is redirected into a file), a file write (`write`), a file read (`read`),
+    an MCP tool (`mcp`). The request has an id, is in the history as `permission.requested`, and is asked of
+    the attached controllers that registered a handler; with none, it is refused. The answer may take as long
+    as it takes. A yes runs the call, a no ends it as denied with the words given, and the turn goes on;
+  * a request that waits when the last controller leaves stays with the session: nothing runs, the history has
+    no end for the call, and a controller that joins later is not asked. It is listed (`pending`) and answered
+    by id (`settle`), which runs or refuses the call and carries on with the rest of the turn it was part of;
+  * `ask_user` asks the controllers that registered a question handler and gives the tool the words they answer.
 
 The "model" does what the prompt says: every line `STEP {"tool": "bash", "args": {"command": "..."}}` is one tool
 call, in order (the form of the TR-1880 probe's stand-in model). A prompt with no such line is a turn with no call.
+`bash` runs its command; `create` writes `file_text` to `path`; any other tool does nothing and succeeds.
 
 For the tests: SIGUSR1 closes every connection and leaves the server running (a controller's connection that
 is lost while both processes live).
@@ -32,6 +43,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import socket
 import socketserver
@@ -44,6 +56,10 @@ import uuid
 LOCK = threading.RLock()
 SESSIONS: dict = {}
 CONNS: set = set()
+
+
+# What the stand-in takes for a part of a command that only reads, as Copilot marks `ls`, `cat` or `git status`.
+READS = ("ls", "cat", "head", "pwd", "true", "git status", "git log", "git diff")
 
 
 def home() -> str:
@@ -60,6 +76,7 @@ class Session:
         self.turn = None                # the thread of the running turn
         self.child = None               # the running command
         self.cut = ""                   # why the running turn is being ended: "abort", "shutdown"
+        self.settled: dict = {}         # request id -> [verdict, why], given by id while its turn still runs
 
     def events(self) -> list:
         try:
@@ -119,9 +136,133 @@ class Session:
                 return str(answer.get("permissionDecisionReason") or "denied")
         return ""
 
+    # -- permissions --------------------------------------------------------------------------------------
+    def _manual(self) -> bool:
+        return (self.opts.get("permissions") or {}).get("mode") == "manual"
+
+    def _pending_file(self) -> str:
+        return os.path.join(self.dir, "pending.json")
+
+    def pending(self):
+        try:
+            with open(self._pending_file(), encoding="utf-8") as f:
+                doc = json.load(f)
+        except (OSError, ValueError):
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def _request(self, tool: str, args: dict, call: str) -> dict:
+        """The permission request of one call, as Copilot's wire has it."""
+        if tool == "bash":
+            cmd = str(args.get("command") or "")
+            parts = [p.strip() for p in re.split(r"&&|\|\||[;|]", cmd.split(">")[0]) if p.strip()]
+            reads = [any(p == r or p.startswith(r + " ") for r in READS) for p in parts]
+            req = {"kind": "shell", "fullCommandText": cmd, "intention": "Running command", "toolCallId": call,
+                   "commands": [{"identifier": p.split()[0], "readOnly": r} for p, r in zip(parts, reads)],
+                   "hasWriteFileRedirection": ">" in cmd, "possiblePaths": [], "possibleUrls": []}
+            if parts and all(reads) and ">" not in cmd:
+                req["readOnly"] = True
+            return req
+        if tool in ("create", "edit"):
+            return {"kind": "write", "fileName": str(args.get("path") or ""), "intention": "Create file",
+                    "diff": "+" + str(args.get("file_text") or ""), "toolCallId": call}
+        if tool == "view":
+            return {"kind": "read", "path": str(args.get("path") or ""), "toolCallId": call,
+                    "intention": f"Read file: {args.get('path') or ''}"}
+        for server in sorted((self.opts.get("mcp") or {}).get("servers") or {}, key=len, reverse=True):
+            if tool.startswith(server + "-"):
+                return {"kind": "mcp", "serverName": server, "toolName": tool[len(server) + 1:], "toolTitle": tool,
+                        "readOnly": False, "args": args, "toolCallId": call}
+        return {"kind": "custom-tool", "toolName": tool, "toolDescription": "", "args": args, "toolCallId": call}
+
+    @staticmethod
+    def _listed(req: dict) -> dict:
+        """A request as the list of waiting ones gives it: a shell command in the form a prompt shows."""
+        if req.get("kind") != "shell":
+            return req
+        return {"kind": "commands", "fullCommandText": req["fullCommandText"], "intention": req["intention"],
+                "commandIdentifiers": [c["identifier"] for c in req["commands"]], "toolCallId": req["toolCallId"],
+                "canOfferSessionApproval": True}
+
+    def _permit(self, req: dict, steps: list, index: int) -> tuple:
+        """Ask for one call: ("approve" | "reject", the words) once answered, ("left", "") when the turn was
+        ended first. A request that waits when the last controller leaves is kept for whoever joins next."""
+        rid = str(uuid.uuid4())
+        self.emit("permission.requested", {"requestId": rid, "permissionRequest": req})
+        os.makedirs(self.dir, exist_ok=True)
+        with open(self._pending_file(), "w", encoding="utf-8") as f:
+            json.dump({"requestId": rid, "request": self._listed(req), "steps": steps, "index": index}, f)
+        gone = lambda: bool(self.cut) or rid in self.settled   # noqa: E731
+        askers = [c for c in list(self.controllers) if "permission" in c.callbacks]
+        verdict = None if askers else ["reject", "No one is available to approve this request."]
+        for c in askers:   # one that abstains leaves it to the next
+            got = c.ask("permission", {**req, "id": rid}, wait=None, until=gone)
+            if isinstance(got, list) and got and got[0] in ("approve", "reject"):
+                verdict = got
+                break
+            if gone():
+                break
+        while verdict is None and not gone():
+            time.sleep(0.05)
+        if verdict is None and rid in self.settled:
+            verdict = self.settled.pop(rid)
+        if verdict is None:
+            if self.cut != "shutdown":   # an abort ends the request with its turn
+                self._drop_pending()
+            return "left", ""
+        self._drop_pending()
+        return self._answered(rid, req, verdict)
+
+    def _answered(self, rid: str, req: dict, verdict) -> tuple:
+        said, why = str(verdict[0]), str(verdict[1] if len(verdict) > 1 else "")
+        result = {"kind": "approved"} if said == "approve" else {"kind": "denied-interactively-by-user", "feedback": why}
+        self.emit("permission.completed", {"requestId": rid, "result": result, "toolCallId": req.get("toolCallId")})
+        return said, why
+
+    def _drop_pending(self) -> None:
+        try:
+            os.remove(self._pending_file())
+        except OSError:
+            pass
+
+    def settle(self, rid: str, verdict: str, why: str) -> None:
+        """Answer a waiting request by id: one a running turn still waits on, or one an earlier controller left."""
+        kept = self.pending()
+        if not kept or kept.get("requestId") != rid:
+            raise LookupError(f"no pending permission request {rid}")
+        with LOCK:
+            if self.turn is not None:   # its turn runs and waits: the answer reaches it there
+                self.settled[rid] = [verdict, why]
+                return
+            self._drop_pending()
+            self.turn = threading.Thread(target=self._resume, args=(kept, [verdict, why]), daemon=True)
+            self.turn.start()
+
+    def _resume(self, kept: dict, verdict: list) -> None:
+        """Carry on with the turn a kept request was part of, now that it is answered."""
+        steps, index = kept.get("steps") or [], int(kept.get("index") or 0)
+        req = kept.get("request") or {}
+        decided = self._answered(kept["requestId"], req, verdict)
+        self._steps(steps, index, decided, str(req.get("toolCallId") or ""))
+        self._finish(len(steps))
+
+    def _question(self, args: dict, call: str):
+        """`ask_user`: the words a controller answers, None when nobody can be asked or the turn ended first."""
+        rid = str(uuid.uuid4())
+        asked = {"requestId": rid, "question": str(args.get("question") or ""),
+                 "choices": [str(c) for c in args.get("choices") or []], "allowFreeform": True}
+        self.emit("user_input.requested", {**asked, "toolCallId": call})
+        for c in [c for c in list(self.controllers) if "question" in c.callbacks]:
+            got = c.ask("question", asked, wait=None, until=lambda: bool(self.cut))
+            if isinstance(got, dict) and isinstance(got.get("answer"), str):
+                self.emit("user_input.completed", {"requestId": rid, "answer": got["answer"]})
+                return got["answer"]
+            if self.cut:
+                break
+        return None
+
     # -- a turn ------------------------------------------------------------------------------------------
     def run_turn(self, prompt: str, turn_id: str) -> None:
-        cwd = str(self.opts.get("working_directory") or os.getcwd())
         self.emit("user.message", {"content": prompt, "clientTurnId": turn_id})
         steps = []
         for line in prompt.splitlines():
@@ -130,20 +271,62 @@ class Session:
                     steps.append(json.loads(line[5:]))
                 except ValueError:
                     pass
-        for step in steps:
+        self._steps(steps)
+        self._finish(len(steps))
+
+    def _steps(self, steps: list, first: int = 0, decided=None, decided_call: str = "") -> None:
+        """Run `steps` from `first` on. `decided` is the answer already given to the permission request of
+        step `first` (a kept request, answered by id): that call is not asked about again."""
+        cwd = str(self.opts.get("working_directory") or os.getcwd())
+        interrupted = {"code": "interrupted", "message": "interrupted"}
+        for index in range(first, len(steps)):
+            step = steps[index]
             if self.cut:
                 break
             tool, args = str(step.get("tool") or ""), step.get("args") if isinstance(step.get("args"), dict) else {}
-            call = "call_" + uuid.uuid4().hex[:12]
-            self.emit("tool.execution_start", {"toolCallId": call, "toolName": tool, "arguments": args})
-            why = self._file_hooks(tool, args, call, cwd) or self._callbacks(tool, args, call, cwd)
-            if self.cut:
-                self.emit("tool.execution_complete", {"toolCallId": call, "success": False,
-                                                      "error": {"code": "interrupted", "message": "interrupted"}})
-                break
-            if why:
-                self.emit("tool.execution_complete", {"toolCallId": call, "success": False,
-                                                      "error": {"code": "denied", "message": why}})
+            if decided is not None:
+                call, (said, why), decided = decided_call, decided, None
+                if said == "approve":   # as Copilot does: the call's start is said again once it is let through
+                    self.emit("tool.execution_start", {"toolCallId": call, "toolName": tool, "arguments": args})
+            else:
+                call = "call_" + uuid.uuid4().hex[:12]
+                self.emit("tool.execution_start", {"toolCallId": call, "toolName": tool, "arguments": args})
+                why = self._file_hooks(tool, args, call, cwd) or self._callbacks(tool, args, call, cwd)
+                if self.cut:
+                    self.emit("tool.execution_complete", {"toolCallId": call, "success": False, "error": interrupted})
+                    break
+                if why:
+                    self.emit("tool.execution_complete", {"toolCallId": call, "success": False,
+                                                          "error": {"code": "denied", "message": why}})
+                    continue
+                said = "approve"
+                if tool == "ask_user":
+                    answer = self._question(args, call)
+                    if self.cut:
+                        if self.cut != "shutdown":
+                            self.emit("tool.execution_complete", {"toolCallId": call, "success": False, "error": interrupted})
+                        break
+                    self.emit("tool.execution_complete", {"toolCallId": call, "success": answer is not None,
+                                                          "result": {"content": answer or "nobody can be asked"}})
+                    continue
+                if self._manual():
+                    said, why = self._permit(self._request(tool, args, call), steps, index)
+                if said == "left":
+                    if self.cut != "shutdown":   # the last controller left: the call has no end in the history
+                        self.emit("tool.execution_complete", {"toolCallId": call, "success": False, "error": interrupted})
+                    break
+            if said != "approve":
+                self.emit("tool.execution_complete", {"toolCallId": call, "success": False, "error": {
+                    "code": "denied", "message": f"The user rejected this tool call. User feedback: {why}"}})
+                continue
+            if tool == "create":
+                try:
+                    with open(str(args.get("path") or ""), "w", encoding="utf-8") as f:
+                        f.write(str(args.get("file_text") or ""))
+                    self.emit("tool.execution_complete", {"toolCallId": call, "success": True})
+                except OSError as e:
+                    self.emit("tool.execution_complete", {"toolCallId": call, "success": False,
+                                                          "error": {"code": "failed", "message": str(e)}})
                 continue
             if tool != "bash":
                 self.emit("tool.execution_complete", {"toolCallId": call, "success": True})
@@ -158,11 +341,12 @@ class Session:
             with LOCK:
                 self.child = None
             if self.cut:
-                self.emit("tool.execution_complete", {"toolCallId": call, "success": False,
-                                                      "error": {"code": "interrupted", "message": "interrupted"}})
+                self.emit("tool.execution_complete", {"toolCallId": call, "success": False, "error": interrupted})
                 break
             self.emit("tool.execution_complete", {"toolCallId": call, "success": code == 0,
                                                   "shellExecution": {"exitCode": code}})
+
+    def _finish(self, steps: int) -> None:
         cut = self.cut
         with LOCK:
             self.turn, self.cut = None, ""
@@ -172,7 +356,7 @@ class Session:
         if cut == "abort":
             self.emit("abort", {"reason": "user initiated"})
         else:
-            self.emit("assistant.message", {"content": f"did {len(steps)} step(s)"})
+            self.emit("assistant.message", {"content": f"did {steps} step(s)"})
         self.emit("session.idle", {"aborted": cut == "abort"})
 
     def end_turn(self, why: str) -> None:
@@ -222,12 +406,17 @@ class Conn(socketserver.StreamRequestHandler):
         except OSError:
             pass
 
-    def ask(self, kind: str, inp: dict, wait: float = 20):
+    def ask(self, kind: str, inp: dict, wait: float | None = 20, until=None):
+        """Ask this controller and give its answer; None when it gave none within `wait` seconds (None: however
+        long it takes), when its connection closed, or once `until()` says the question no longer stands."""
         key = uuid.uuid4().hex
         got = threading.Event()
         self.waiting[key] = [got, None]
         self.push({"ask": key, "kind": kind, "input": inp})
-        got.wait(wait)
+        end = None if wait is None else time.monotonic() + wait
+        while not got.wait(0.05):
+            if (until is not None and until()) or (end is not None and time.monotonic() >= end):
+                break
         return self.waiting.pop(key)[1]
 
     def handle(self):
@@ -306,6 +495,12 @@ class Conn(socketserver.StreamRequestHandler):
             return {}
         if op == "events":
             return s.events()
+        if op == "pending":
+            kept = s.pending()
+            return [{"requestId": kept["requestId"], "request": kept.get("request") or {}}] if kept else []
+        if op == "settle":
+            s.settle(str(doc.get("request_id") or ""), str(doc.get("verdict") or ""), str(doc.get("why") or ""))
+            return {"success": True}
         if op == "disconnect":
             self.session = None
             s.left(self)

@@ -11,8 +11,14 @@ network. Every command a turn runs is harmless (sleep, echo into the test's fold
 The binary is the native `copilot` of the npm package @github/copilot-<platform> at the version the SDK pins
 (1.0.119 for SDK 2.0.6); the SDK is `pip install "microsoft-copilot-sdk==2.0.6"` (the `copilot` extra).
 
- a. the gate: as a station is planned today (permissions `manual`, no route to the desk), a shell command is
-    refused and never runs;
+ a. approvals, as a station is planned (permissions `manual`, TR-1884): a read-only command and a file in the
+    station's own folder run without asking; any other command waits, goes to the desk as one item with the
+    exact command, and runs once on the person's Approve; other words decline it and reach the station; a
+    question in words is answered with the person's words; the controller is killed while a request waits:
+    nothing runs, the controller the watch starts finds the request in the session, and the person's answer
+    runs it once, by its id, with the rest of its turn; a station stopped while it waits runs nothing, and a
+    late answer runs nothing; a station stopped while a request its controller found still waits refuses it
+    by id;
  b. a start, with the guard as the only gate (allow-all, set by this test): the versions, the delivery id on the
     real `user.message`, the file hook refusing a reviewer's merge and letting an allowed command run;
  c. a Watch restart preserves the conversation: a watch is started, killed, and started again; the server, the
@@ -98,6 +104,7 @@ import psutil  # noqa: E402
 from tares.crew import copilot as cp  # noqa: E402
 from tares.crew import copilot_controller as cc  # noqa: E402
 from tares.crew import copilot_guard, copilot_sdk, lifecycle, proc, state, up, watch  # noqa: E402
+from tares.crew import copilot_asks as ca  # noqa: E402
 from tares.crew import copilot_station as cs  # noqa: E402
 from tares.crew.paths import CrewPaths  # noqa: E402
 import launch_support as LS  # noqa: E402
@@ -303,19 +310,144 @@ print(f"Copilot CLI {VERSION}, microsoft-copilot-sdk {copilot_sdk.version()}, {s
 ck("the SDK is the real one: no stand-in is named", copilot_sdk.FAKE_ENV not in os.environ and copilot_sdk.version() != "")
 
 # ---------------------------------------------------------------------------------------------
-print("a. the gate: a station as it is planned today")
+print("a. approvals, as a station is planned")
 tares, paths = crew("manual")
 code, err = start(paths)
 server, ctl = pids(paths)
 ck("crew up starts the station on the real CLI: a server and a controller", code == 0 and alive(server) and alive(ctl)
    and f"started {REV} on GitHub Copilot CLI" in err, err[-600:])
-gated = SCRATCH / "gated.txt"
-d = cs.hand(paths, REV, bash(f"echo ran > {gated}"))
-ck("a shell command's turn ends", done(paths, d), states(paths))
-last = (tool_ends(paths) or [{}])[-1]
-ck("and the command did not run: with no route to the desk, the permission request is refused",
-   not gated.exists() and last.get("success") is False, last)
-ck("the refusal says why", "desk" in json.dumps(last).lower(), json.dumps(last)[:400])
+until(lambda: cs.at_rest(paths, REV), 60)
+folder = Path(row(paths)["cwd"])
+
+
+def step_of(tool, **args):
+    return "STEP " + json.dumps({"tool": tool, "args": args})
+
+
+def said_by(paths):
+    return [(r.get("said"), r.get("by")) for r in record(paths) if r.get("request")]
+
+
+def blocked(paths):
+    return until(lambda: cs.turn_state(paths, REV) == "blocked", 60)
+
+
+def open_items():
+    return [x for x in tares.world["desk"] if x["state"] == "open"]
+
+
+made = folder / "made-by-the-station.txt"
+d = cs.hand(paths, REV, bash("ls") + "\n" + step_of("create", path=str(made), file_text="x\n"))
+ck("a read-only command and a file in the station's own folder run without asking", done(paths, d) and made.exists()
+   and [e.get("success") for e in tool_ends(paths)[-2:]] == [True, True], tool_ends(paths)[-2:])
+ck("each was asked about by the real CLI and let through by the rules", said_by(paths)[-2:] == [("approve", "rules")] * 2, said_by(paths))
+watch_round(paths)
+ck("and nothing went to the desk", tares.world["desk"] == [], tares.world["desk"])
+
+count = SCRATCH / "count-a"
+cmd = f"echo ran >> {count}"
+d = cs.hand(paths, REV, bash(cmd))
+ck("any other command waits: the station is blocked and nothing ran", blocked(paths) and not count.exists(), cs.controller(paths, REV))
+waits = ca.waiting(paths, REV)
+key = next(iter(waits), "")
+ck("the controller says what waits: the exact command", len(waits) == 1 and waits[key]["command"] == cmd, waits)
+said = watch_round(paths)
+ck("the watch files one desk item, with the station and the exact command", len(open_items()) == 1
+   and open_items()[0]["station"] == REV and open_items()[0]["command"] == cmd, (tares.world["desk"], said))
+watch_round(paths)
+ck("a second round files nothing more", len(tares.world["desk"]) == 1)
+tares.reply(open_items()[0]["label"], "Approve")
+watch_round(paths)
+ck("the person's Approve runs the call, once, and the turn ends", done(paths, d) and count.read_text() == "ran\n", states(paths))
+ck("the record says the desk let it through", said_by(paths)[-1] == ("approve", "desk"), said_by(paths)[-2:])
+
+never = SCRATCH / "never-a"
+d = cs.hand(paths, REV, bash(f"touch {never}"))
+blocked(paths)
+watch_round(paths)
+tares.reply(open_items()[0]["label"], "No, use the fixture instead")
+watch_round(paths)
+ck("other words decline it: nothing runs, and the station is told them", done(paths, d) and not never.exists()
+   and "use the fixture instead" in json.dumps(tool_ends(paths)[-1]), tool_ends(paths)[-1])
+
+d = cs.hand(paths, REV, step_of("ask_user", question="Which branch should the fix go to?", choices=["main", "dev"]))
+asked_q = blocked(paths)
+watch_round(paths)
+q = (open_items() or [{}])[0]
+ck("a question in words goes to the desk, with its choices", asked_q and "Which branch should the fix go to?" in str(q.get("question"))
+   and q.get("options") == ["main", "dev"], q)
+if q:
+    tares.reply(q["label"], "dev")
+watch_round(paths)
+ck("the person's words are the tool's answer", done(paths, d) and "dev" in json.dumps(tool_ends(paths)[-1]), tool_ends(paths)[-1:])
+
+count = SCRATCH / "count-a2"
+after = folder / "after.txt"
+cmd = f"echo ran >> {count}"
+d = cs.hand(paths, REV, bash(cmd) + "\n" + step_of("create", path=str(after), file_text="after\n"))
+blocked(paths)
+watch_round(paths)
+label = open_items()[0]["label"]
+key = next(iter(ca.waiting(paths, REV)))
+session = cs.session_id(paths, REV)
+os.kill(ctl, signal.SIGKILL)
+ck("the controller is killed while the request waits: nothing runs", until(lambda: not alive(ctl))
+   and until(lambda: kinds(paths)[-1] == "session.shutdown") and not count.exists(), kinds(paths)[-4:])
+tares.reply(label, "Approve")   # the person answers while nobody holds the station
+n_desk = len(tares.world["desk"])
+said = watch_round(paths)
+new_server, new_ctl = pids(paths)
+ck("the watch starts a controller that joins the same session, on the same server", new_server == server and new_ctl != ctl
+   and alive(new_ctl) and cs.session_id(paths, REV) == session, said)
+ck("the request is the same one: its item was not withdrawn and none was filed again", len(tares.world["desk"]) == n_desk
+   and [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["answered"], tares.world["desk"][-1])
+ck("the call that waited is no call of unknown outcome", cs.unknown(paths, REV) == [], cs.unknown(paths, REV))
+ck("the person's answer runs it once, by the request's id, and the rest of its turn goes on",
+   until(lambda: count.exists() and after.exists(), 60) and until(lambda: cs.at_rest(paths, REV), 60) and count.read_text() == "ran\n"
+   and any(e.get("event") == "ask-settled" and e.get("detail") == f"approve {key}" for e in events(paths)),
+   (said, kinds(paths)[-8:], [e for e in events(paths)][-4:]))
+ck("the turn is recorded as done, and the next delivery runs", states(paths).get(d) == "done"
+   and done(paths, cs.hand(paths, REV, bash("ls"))), states(paths))
+server, ctl = new_server, new_ctl
+
+never = SCRATCH / "never-a2"
+d = cs.hand(paths, REV, bash(f"touch {never}"))
+blocked(paths)
+watch_round(paths)
+label = open_items()[0]["label"]
+key = next(iter(ca.waiting(paths, REV)))
+ck("the station is stopped while it waits", cs.stop_controller(paths, REV) and until(lambda: not alive(ctl)))
+said = watch_round(paths)
+server, ctl = pids(paths)
+ck("its turn was ended: nothing waits, and the item is withdrawn", ca.waiting(paths, REV) == {}
+   and [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["withdrawn"], said)
+tares.reply(label, "Approve")   # a late answer
+ca.give(paths, REV, {"key": key, "verdict": "approve", "command": f"touch {never}", "answered": time.time(), "by": "desk"})
+watch_round(paths)
+ck("a late answer runs nothing, and the cut-off call is no call of unknown outcome",
+   until(lambda: not ca.answer_file(paths, REV, key).exists()) and not never.exists() and cs.unknown(paths, REV) == [],
+   cs.unknown(paths, REV))
+until(lambda: cs.at_rest(paths, REV), 60)
+d = cs.hand(paths, REV, bash(f"touch {never}"))
+blocked(paths)
+watch_round(paths)
+label = open_items()[0]["label"]
+os.kill(ctl, signal.SIGKILL)
+until(lambda: not alive(ctl))
+watch_round(paths)
+server, ctl = pids(paths)
+ck("a request the next controller found still waits, with its item", blocked(paths)
+   and [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["open"]
+   and bool(ca.waiting(paths, REV)) and all(a.get("found") for a in ca.waiting(paths, REV).values()), ca.waiting(paths, REV))
+ck("the station is stopped while that one waits", cs.stop_controller(paths, REV) and until(lambda: not alive(ctl)))
+ck("it is refused by its id and its turn ended: nothing waits and nothing ran", ca.waiting(paths, REV) == {} and not never.exists()
+   and "denied" in json.dumps([e["data"] for e in history(paths) if e["type"] == "permission.completed"][-1]),
+   (ca.waiting(paths, REV), kinds(paths)[-6:]))
+said = watch_round(paths)
+server, ctl = pids(paths)
+ck("its item is withdrawn, and the controller the watch starts finds nothing waiting",
+   [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["withdrawn"] and until(lambda: cs.at_rest(paths, REV), 60)
+   and ca.waiting(paths, REV) == {}, said)
 code, out, err = run(lifecycle.cmd_down, ["crew", "down"])
 ck("crew down stops it", code == 0 and until(lambda: not alive(server) and not alive(ctl)), err[-300:])
 tares.__exit__(None, None, None)

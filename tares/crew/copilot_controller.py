@@ -12,11 +12,16 @@ the conversation goes on. What it does, in order:
   2. Connects to the station's server with the connection token, and creates the station's session under the
      id the station recorded, or joins it again under the same id. The guard's callback is registered with the
      session every time, on a create and on every join: a controller that has not registered it is not
-     attached. A permission request is refused while approvals have no route to the desk (TR-1884).
+     attached. So are the handlers that answer what the station asks (`copilot_asks`, TR-1884): a permission
+     request is decided by the guard's rules and by what a station may do without asking, and what is left
+     waits for the person's answer on the desk; a question in words waits for it too.
   3. Reads the session's history before it sends anything. From it: the tool calls that were started and never
      reported an end are written down as calls whose outcome is not known, and every delivery the journal has
      as taken or sent is settled: in the history, it was received (done, or interrupted when its turn did not
-     end) and is never sent again; not in the history, it never arrived and goes back in line.
+     end) and is never sent again; not in the history, it never arrived and goes back in line. It then takes
+     over the permission requests an earlier controller left waiting in the session: Copilot keeps them and
+     does not ask the new controller, so they are listed and answered by id, now or when the person has
+     answered. An answer makes the turn they were part of go on; no delivery is sent before that turn ends.
   4. Says it is attached (controller.json), with a heartbeat every few seconds. Before each heartbeat it
      looks at both ends: that its server still runs, and that its own connection to it is still open (a
      probe the server answers). A connection that closed has ended the session on the server, and nothing is
@@ -48,18 +53,17 @@ import uuid
 
 import psutil
 
-from . import copilot_guard, copilot_sdk, state
+from . import copilot_asks, copilot_guard, copilot_sdk, state
 from . import copilot_station as cs
 from .errors import CrewError
 from .paths import CrewPaths
 
 OK, FAILED, SERVER_GONE, HELD, FENCED = 0, 1, 3, 4, 5
 SESSION_ENV = "TARES_FAKE_COPILOT_SESSION"
-NO_DESK = ("Nobody can approve this for a crew station yet: approvals from a station on GitHub Copilot CLI do not "
-           "reach the desk in this version of Tares. Do the work without it, or say on your ticket what you need.")
 ABORT_WAIT = 15.0
 LEAVE_WAIT = 2.5      # seconds each step of leaving may take: together less than a stop's grace (cs.STOP_GRACE)
 POLL = 0.25
+ASK_POLL = 1.0        # seconds between two looks for an answer the watch left
 LEASE_TRIES = 5
 PROBE_MISSES = 3      # probes in a row the server may leave unanswered before the connection counts as lost
 
@@ -129,13 +133,20 @@ def session_options(settings: dict, row: dict, station: str, env) -> dict:
     return opts
 
 
-def handlers(settings: dict) -> dict:
-    """What every create and every join registers: the guard's callback, with the station's environment, and
-    the answer to a permission request."""
+def station_env(settings: dict) -> dict:
+    return {k: str(v) for k, v in (settings.get("env") or {}).items()}
+
+
+def guard_rules(settings: dict) -> str:
     guard = settings.get("guard") if isinstance(settings.get("guard"), dict) else {}
-    env = {k: str(v) for k, v in (settings.get("env") or {}).items()}
-    return {"pre_tool_use": copilot_guard.callback(str(guard.get("rules") or ""), env),
-            "permission": lambda _request: ("reject", NO_DESK)}
+    return str(guard.get("rules") or "")
+
+
+def handlers(settings: dict, asked) -> dict:
+    """What every create and every join registers: the guard's callback, with the station's environment, and
+    the answers to what the station asks (`asked`, a `copilot_asks.Asked`)."""
+    return {"pre_tool_use": copilot_guard.callback(guard_rules(settings), station_env(settings)),
+            "permission": asked.permission, "question": asked.question}
 
 
 # ---------- reading the history ----------
@@ -250,6 +261,8 @@ class Controller:
         self.attached = False
         self.why = ""
         self.cut_off = False
+        self.asked = None     # what the station asks and waits on (copilot_asks.Asked), once it has settings
+        self.resumed = False  # a turn an earlier controller's request held open goes on, with no delivery of its own
         self.idle = asyncio.Event()
         self.lost = asyncio.Event()
         self.stopping = asyncio.Event()
@@ -259,8 +272,32 @@ class Controller:
         state.write_json(cs.folder(self.paths, self.station) / "controller.json", {
             "pid": os.getpid(), "born": self.born, "epoch": self.epoch, "attached": self.attached,
             "session": self.session.id if self.session else "", "server": self.server_pid, "turn": self.turn,
-            "delivery": self.delivery, "beat": round(time.time(), 3), "mono": time.monotonic(), "why": self.why},
+            "delivery": self.delivery, "asks": self.asked.count() if self.asked else 0,
+            "beat": round(time.time(), 3), "mono": time.monotonic(), "why": self.why},
             mode=0o600)
+
+    def _wrote(self) -> None:
+        try:
+            self.write()
+        except (OSError, ValueError, CrewError):   # the next heartbeat says it
+            pass
+
+    async def settle_request(self, key: str, said: str, why: str) -> bool:
+        """Answer by id a request an earlier controller left. Its turn goes on from here, so the station
+        counts as working until the session is idle again. False when the answer did not go through."""
+        self.idle.clear()
+        self.resumed, self.turn = True, "running"
+        self._wrote()
+        try:
+            await self.session.settle(key, said, why)
+        except Exception as e:  # noqa: BLE001 - the request waits on; the watch hands the answer over again
+            _say(f"the answer to request {key} did not go through ({type(e).__name__}: {e})")
+            self.resumed, self.turn = False, "idle"
+            self._wrote()
+            return False
+        _say(f"answered request {key} by id ({said}); the turn it was part of goes on")
+        state.event("ask-settled", self.station, f"{said} {key}", paths=self.paths)
+        return True
 
     def _on_event(self, loop):
         def on(event: dict) -> None:
@@ -287,7 +324,9 @@ class Controller:
         row = state.stations_load(paths).get(station) or {}
         sdk = copilot_sdk.load(self.env)
         self.link = await sdk.connect("127.0.0.1", rec["port"], token)
-        opts, hs = session_options(settings, row, station, self.env), handlers(settings)
+        self.asked = copilot_asks.Asked(paths, station, station_env(settings), guard_rules(settings),
+                                        str(row.get("cwd") or ""), settle=self.settle_request, changed=self._wrote)
+        opts, hs = session_options(settings, row, station, self.env), handlers(settings, self.asked)
         sid = str(rec.get("session") or "")
         known = sid and sid in await self.link.sessions()
         if known:
@@ -301,13 +340,26 @@ class Controller:
             state.stations_put(station, {"copilot": {**rec, "session": sid}, "sessionId": sid}, paths)
             self.session = await self.link.create(sid, opts, hs)
         self.session.on(self._on_event(asyncio.get_running_loop()))
-        found = settle(paths, station, await self.session.events(), joined=bool(known))   # before any work is sent
+        self.asked.session_id = sid
+        history = await self.session.events()
+        found = settle(paths, station, history, joined=bool(known))   # before any work is sent
         self.cut_off = bool(found["interrupted"])
+        # the turn a waiting request is part of is the last one the history holds, and it has not ended
+        got = received(history)
+        last = list(got)[-1] if got else ""
+        self.delivery = last if last and not got[last] else ""
+        answered = await self.asked.adopt(self.session) if known else 0
+        if not known:
+            self.asked.clear()   # a new conversation: nothing an earlier one asked waits in it
+        waits = self.asked.found()
+        if not answered and not waits:
+            self.delivery = ""
         self.attached = True
         self.write()
         _say(f"attached to {station}: session {sid} ({'joined again' if known else 'new'}), epoch {self.epoch}, "
              f"guard callback registered; {len(found['unknown'])} call(s) of unknown outcome, "
-             f"{len(found['interrupted'])} turn(s) cut off, {len(found['requeued'])} delivery(ies) back in line")
+             f"{len(found['interrupted'])} turn(s) cut off, {len(found['requeued'])} delivery(ies) back in line, "
+             f"{len(waits)} request(s) still waiting for an answer, {answered} answered by the rules")
         state.event("controller-attached", station, f"epoch {self.epoch}, session {sid}", paths=paths)
 
     def _lose(self, why: str) -> None:
@@ -359,6 +411,18 @@ class Controller:
                 return OK
             if self.lost.is_set():
                 return SERVER_GONE
+            if self.resumed:   # the turn of a request that was answered by id goes on: nothing is sent into it
+                await self._either(self.idle, self.lost, self.stopping)
+                if self.idle.is_set():
+                    if self.delivery:
+                        cs.journal_note(paths, station, self.delivery, "done", by="resumed", epoch=self.epoch)
+                    self.resumed, self.cut_off = False, False
+                    self.turn, self.delivery = "idle", ""
+                    self.write()
+                continue
+            if self.asked.found():   # a request an earlier controller left still waits: its turn is not over
+                await asyncio.sleep(POLL)
+                continue
             waiting = cs.pending(paths, station)
             if not waiting:
                 await asyncio.sleep(POLL)
@@ -388,17 +452,41 @@ class Controller:
                 self.turn, self.delivery = "idle", ""
                 self.write()
 
-    async def leave(self, code: int) -> None:
-        """End the running turn when asked to stop, leave the session, and say so."""
-        self.stopping.set()
-        if self.session is not None and code == OK and self.turn == "running":
+    async def answers(self) -> None:
+        """Give the answers the watch leaves to the requests that wait, for as long as the controller runs."""
+        while not self.stopping.is_set() and not self.lost.is_set():
             try:
-                await asyncio.wait_for(self.session.abort(), LEAVE_WAIT)
-                await asyncio.wait_for(self.idle.wait(), LEAVE_WAIT)
+                await self.asked.poll()
+            except Exception as e:  # noqa: BLE001 - one look that failed is not the last
+                _say(f"a look for answers failed ({type(e).__name__}: {e})")
+            await asyncio.sleep(ASK_POLL)
+
+    async def _end_turn(self) -> None:
+        """End what the session is in the middle of: a request an earlier controller left is refused by id
+        (which makes its turn go on), and the running turn is ended."""
+        for key in self.asked.found() if self.asked is not None else []:
+            await self.settle_request(key, "reject", copilot_asks.STOPPED)
+        if self.turn == "running":
+            await self.session.abort()
+            await self.idle.wait()
+
+    async def leave(self, code: int) -> None:
+        """End the running turn when asked to stop, leave the session, and say so. A station that is stopped
+        asks nothing any more: what waited for an answer ends with its turn."""
+        self.stopping.set()
+        waits = self.asked is not None and bool(self.asked.found())
+        if self.session is not None and code == OK and (self.turn == "running" or waits):
+            ended = False
+            try:
+                await asyncio.wait_for(self._end_turn(), 2 * LEAVE_WAIT)
+                ended = True
             except Exception:  # noqa: BLE001 - leaving the session ends the turn as well
                 pass
-            cs.journal_note(self.paths, self.station, self.delivery, "interrupted", by="stop", epoch=self.epoch)
+            if self.delivery:
+                cs.journal_note(self.paths, self.station, self.delivery, "interrupted", by="stop", epoch=self.epoch)
             state.event("turn-interrupted", self.station, self.delivery, paths=self.paths)
+            if ended and self.asked is not None:
+                self.asked.clear()   # the turn's requests ended with it: the watch withdraws their items
         for close in ((self.session.disconnect if self.session else None), (self.link.close if self.link else None)):
             if close is not None:
                 try:
@@ -427,11 +515,12 @@ class Controller:
             _say(f"could not attach to {self.station}: {self.why}")
             await self.leave(FAILED)
             return FAILED
-        beat = asyncio.ensure_future(self.beat())
+        beat, answers = asyncio.ensure_future(self.beat()), asyncio.ensure_future(self.answers())
         try:
             code = await self.deliver()
         finally:
             beat.cancel()
+            answers.cancel()
         await self.leave(code)
         return code
 

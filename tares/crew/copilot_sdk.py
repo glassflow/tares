@@ -14,6 +14,8 @@ tests use.
     await session.send(text, turn_id)                    one turn's prompt; does not wait for the turn
     await session.abort()                                end the running turn
     await session.events()                               the session's history, oldest first, as `on` gives it
+    await session.pending()                              [{"id", "request"}]: permission requests left waiting
+    await session.settle(request_id, verdict, why)       answer one of them by id ("approve" or "reject")
     await session.disconnect()
     await link.probe()                                   "open", "closed" or "silent": is the connection there?
     await link.close()
@@ -23,8 +25,17 @@ folders, the tools left out, the MCP servers). `handlers` is what cannot be data
 
     pre_tool_use(inp) -> None | {"permissionDecision": "deny", "permissionDecisionReason": ...}
         the guard's callback (`copilot_guard.callback`), asked before every tool call;
-    permission(request) -> ("reject", why) | ("abstain", "")
-        how a permission request is answered. "abstain" leaves it for another controller of the session.
+    permission(request) -> ("approve", "") | ("reject", why) | ("abstain", ""), or a coroutine that gives one
+        how a permission request is answered. `request` is the request as the wire has it (`kind`,
+        `fullCommandText`, `fileName`, `toolCallId`, ...) with its id as `id`. "approve" lets that one call
+        through, once; "abstain" leaves it unanswered, for another controller of the session. The answer may
+        take as long as a person takes: the turn waits (TR-1880, pending_permission);
+    question(request) -> the answer's words, or a coroutine that gives them
+        what the station asks a person in words (its `ask_user` tool): {id, question, choices, allowFreeform}.
+        A station has the tool only when this is given.
+
+A request that waited when its controller was lost stays with the session and is not asked of the next
+controller's handler (run on Copilot CLI 1.0.119): `pending` lists what is left, `settle` answers one by id.
 
 The SDK tells a session nothing when its connection to the server closes: it drops the session's listeners and
 callbacks, and no event follows. So a controller asks (`probe`), every heartbeat: a connection that closed under
@@ -98,6 +109,19 @@ def _plain(event) -> dict:
     return {"type": kind, "data": data if isinstance(data, dict) else {}}
 
 
+def _wire(thing) -> dict:
+    """An SDK object as the plain data the wire carries, {} when it has none."""
+    if isinstance(thing, dict):
+        return thing
+    if hasattr(thing, "to_dict"):
+        try:
+            data = thing.to_dict()
+        except Exception:  # noqa: BLE001 - what this SDK cannot spell out is asked about with nothing known
+            return {}
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
 class Session:
     def __init__(self, inner):
         self._inner = inner
@@ -115,6 +139,17 @@ class Session:
     async def events(self) -> list:
         return [_plain(e) for e in await self._inner.get_events()]
 
+    async def pending(self) -> list:
+        doc = _wire(await self._inner.rpc.permissions.pending_requests())
+        return [{"id": str(i.get("requestId") or ""), "request": i.get("request") if isinstance(i.get("request"), dict) else {}}
+                for i in doc.get("items") or [] if isinstance(i, dict) and i.get("requestId")]
+
+    async def settle(self, request_id: str, verdict: str, why: str = "") -> None:
+        from copilot.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject, PermissionDecisionRequest
+        result = PermissionDecisionApproveOnce() if verdict == "approve" else PermissionDecisionReject(feedback=why)
+        await self._inner.rpc.permissions.handle_pending_permission_request(
+            PermissionDecisionRequest(request_id=request_id, result=result))
+
     async def disconnect(self) -> None:
         await self._inner.disconnect()
 
@@ -127,23 +162,42 @@ class Link:
         return [s.session_id for s in await self._client.list_sessions()]
 
     def _options(self, opts: dict, handlers: dict) -> dict:
+        import inspect
+
         from copilot import PermissionNoResult
-        from copilot.rpc import PermissionDecisionReject
+        from copilot.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
         kw = dict(opts)
-        pre, perm = handlers.get("pre_tool_use"), handlers.get("permission")
+        pre, perm, question = handlers.get("pre_tool_use"), handlers.get("permission"), handlers.get("question")
         hooks = dict(kw.get("hooks") or {})
         if pre is not None:
             hooks["handlers"] = {"on_pre_tool_use": lambda inp, inv=None: pre(inp)}
         kw["hooks"] = hooks
         permissions = dict(kw.get("permissions") or {})
         if perm is not None:
-            def on_request(request, _inv=None):
-                said, why = perm(request)
+            async def on_request(request, invocation=None):
+                try:
+                    asked = {**_wire(request), "id": str((invocation or {}).get("request_id") or "")}
+                    got = perm(asked)
+                    said, why = (await got) if inspect.isawaitable(got) else got
+                except Exception as e:  # noqa: BLE001 - a handler that fails approves nothing
+                    said, why = "reject", f"The request could not be decided ({type(e).__name__}), so it is refused."
                 if said == "abstain":
                     return PermissionNoResult()
+                if said == "approve":
+                    return PermissionDecisionApproveOnce()   # this call, once: never for the session
                 return PermissionDecisionReject(feedback=why)   # anything else refuses: nothing runs unasked
             permissions["on_request"] = on_request
         kw["permissions"] = permissions
+        if question is not None:
+            async def on_input(request, _invocation=None):
+                req = dict(request) if isinstance(request, dict) else {}
+                asked = {"id": str(req.get("requestId") or ""), "question": str(req.get("question") or ""),
+                         "choices": [str(c) for c in req.get("choices") or []],
+                         "allowFreeform": req.get("allowFreeform") is not False}
+                got = question(asked)
+                words = str((await got) if inspect.isawaitable(got) else got)
+                return {"answer": words, "wasFreeform": words not in asked["choices"]}
+            kw["interaction"] = {**(kw.get("interaction") or {}), "on_user_input_request": on_input}
         return kw
 
     async def create(self, session_id: str, opts: dict, handlers: dict) -> Session:
