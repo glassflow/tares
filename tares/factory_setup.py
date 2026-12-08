@@ -470,6 +470,21 @@ def copilot_unready(env=None, platform: str | None = None) -> bool:
     return False
 
 
+def copilot_refused(env=None, platform: str | None = None) -> bool:
+    """Would `crew up` refuse a crew on GitHub Copilot CLI on this machine before it writes anything: no SDK, no
+    `copilot` a station starts on, or a Copilot that finds no sign-in when it is started as a station's is
+    (tares.crew.copilot.preflight, TR-1883)? Asked before the box is shown, so nothing is asked or saved for
+    a crew that does not start; crew up asks the same and is answered as this was (copilot.preflight), and
+    says why."""
+    from .crew import copilot
+    from .crew.errors import CrewError
+    try:
+        copilot.preflight(env, platform)
+    except CrewError:
+        return True
+    return False
+
+
 def setup(tares: str, token: str, home: Path, claude: str, env=None, platform: str | None = None) -> bool:
     """Before `crew up`: trust the crew's folder and ask the settings it lacks. False when the person
     cancelled; True to go on (also when Tares can't be reached: the factory CLI then says so). `env` is the
@@ -495,6 +510,13 @@ def setup(tares: str, token: str, home: Path, claude: str, env=None, platform: s
         return False
     missing = missing_settings(settings, codex=codex)
     if not missing:
+        return True
+    # The rest of what crew up asks of a Copilot crew before it writes anything (the SDK, the `copilot`, a
+    # sign-in): asked here only when the box would open, since Copilot is started for it. Refused: crew up
+    # says why, and no answer is saved for a crew that did not start (TR-1883). Crew up goes by this same
+    # answer when it starts (copilot.preflight asks once for the environment of one command), so nothing the
+    # box saves is saved for a start that crew up then refuses.
+    if runtime == "github_copilot" and copilot_refused(env, platform):
         return True
     print("\n Setting up your crew. Asked once, saved on Tares.\n")
     line = _team_line(tares, token, settings)

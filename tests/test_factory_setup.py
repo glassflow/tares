@@ -17,6 +17,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from tares import factory_setup as fs
+from tares.crew import copilot
+from tares.crew.errors import CrewError
 from tares.factory_setup import DOWN, ENTER, ESC, LEFT, RIGHT, TAB, UP, BACKSPACE, Form
 
 PREVIEW = "TARES_COPILOT_PREVIEW"
@@ -277,9 +279,32 @@ try:
             if saved is not None:
                 os.environ[PREVIEW] = saved
         seen.clear()
+        # What else crew up asks of this machine (the SDK, a `copilot`, a sign-in) starts Copilot: stood in for here.
+        asked = []
+        real_refused, real_preflight = fs.copilot_refused, copilot.preflight
+        fs.copilot_refused = lambda env=None, platform=None: asked.append((env, platform)) or False
         ck("with the preview on, off Windows, the box is shown (and cancelled here: nothing saved)",
            fs.setup(url, "tok", home, "claude", {PREVIEW: "1"}, "darwin") is False and len(shown) == 1
            and not [s for s in seen if s[0] != "GET"], (len(shown), seen))
+        ck("the machine and the sign-in were asked first, with the environment crew up runs in",
+           asked == [({PREVIEW: "1"}, "darwin")], asked)
+        print("== nor is a crew on Copilot that crew up refuses for its machine or its sign-in (TR-1883) ==")
+        fs.copilot_refused = lambda env=None, platform=None: True
+        seen.clear()
+        shown.clear()
+        ck("Copilot signed out: setup goes on to crew up, which refuses it, without opening the box or saving anything",
+           fs.setup(url, "tok", home, "claude", {PREVIEW: "1"}, "darwin") is True and not shown
+           and not [s for s in seen if s[0] != "GET"], (len(shown), seen))
+        fs.copilot_refused = real_refused
+
+        def refuses(env=None, platform=None, say=None, sleep=None):
+            raise CrewError("Copilot is not signed in. Nothing of the crew was written.")
+
+        copilot.preflight = refuses
+        ck("copilot_refused is what crew up's own question says: refused", fs.copilot_refused({PREVIEW: "1"}, "darwin") is True)
+        copilot.preflight = lambda env=None, platform=None, say=None, sleep=None: {"account": {}}
+        ck("and not refused, also for a Copilot that could not be asked", fs.copilot_refused({PREVIEW: "1"}, "darwin") is False)
+        copilot.preflight = real_preflight
         ck("copilot_unready says the same", fs.copilot_unready({}, "darwin") and fs.copilot_unready({PREVIEW: "1"}, "win32")
            and not fs.copilot_unready({PREVIEW: "1"}, "darwin"))
         (home / "crew.json").write_text(json.dumps({"runtime": "codex"}))

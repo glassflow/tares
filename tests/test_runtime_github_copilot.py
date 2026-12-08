@@ -308,6 +308,22 @@ async def main():
                and (row is None or (not any(a["key"] in ("make_default", "keep") for a in row["actions"])
                                     and "It cannot be chosen here" in (row.get("blocked") or {}).get("text", ""))),
                (step.get("available"), row))
+            # the make-default endpoint, with Copilot connected (the write above) and no longer the default: the
+            # case where nothing but the preview's own rule stands between the request and the workspace default
+            r = await root.put("/api/factory/integrations/runtime/default", json={"name": "github_copilot"})
+            ck("connected and not the default: making it the default without saying the preview is on is refused, and "
+               "the workspace's default stays", r.status_code == 422
+               and "preview that is off" in r.text and (await launch())[1].get("runtime") == "claude_code",
+               (r.status_code, r.text[:300]))
+            r = await root.put("/api/factory/integrations/runtime/default", json={"name": "github_copilot", "preview": "true"})
+            ck("only true says it there too", r.status_code == 422 and (await launch())[1].get("runtime") == "claude_code", r.text[:200])
+            r = await root.put("/api/factory/integrations/runtime/default", json={"name": "github_copilot", "preview": True})
+            ck("and it is made the default by a request that says so: it was connected, and only that rule stood in the way", r.status_code == 200
+               and (await launch())[1].get("runtime") == "github_copilot", (r.status_code, r.text[:300]))
+            r = await root.put("/api/factory/integrations/runtime", json={"name": "github_copilot", "settings": {}})
+            ck("with it the default, a write that does not say the preview is on is still refused",
+               r.status_code == 422 and "preview that is off" in r.text, (r.status_code, r.text[:200]))
+            await root.put("/api/factory/integrations/runtime/default", json={"name": "claude_code"})
             r = await root.put("/api/factory/integrations/runtime/default", json={"name": "codex"})
             r2 = await root.put("/api/factory/integrations/runtime/default", json={"name": "claude_code"})
             ck("a runtime that is no preview is made the default as before", r.status_code in (200, 422)

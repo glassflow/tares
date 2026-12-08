@@ -269,14 +269,44 @@ def machine(env=None, platform: str | None = None, say=None) -> tuple:
         return binary, check_version(copilot_version(binary, scratch), say)
 
 
+_ASKED: list = []   # at most one: what `preflight` found for the environment one command runs in
+
+
 def preflight(env=None, platform: str | None = None, say=None, sleep=time.sleep) -> dict:
     """What `crew up` asks of a crew on Copilot before it writes or asks anything (TR-1883): the machine
     (`machine`), and that Copilot, started as a station's is, finds a sign-in a model would answer
     (`copilot_account.probe`). Returns {binary, version, account}. Dies (CrewError) for a machine no station
     starts on and for a Copilot nobody is signed in to. A Copilot that could not be asked stops nothing: the
-    reason is said (`say`), and each station's own server is asked again when it starts."""
-    from . import copilot_account as account
+    reason is said (`say`), and each station's own server is asked again when it starts.
+
+    One command asks once. `tares factory crew up` in a terminal asks before its setup box is shown
+    (factory_setup.setup) and again when the crew's own command starts (up._crew_up), both with the environment
+    that command made for itself (the same dict): the second is answered as the first was, whatever Copilot
+    would say by then. So the answer that let the box be shown and its answers be saved on Tares is the one
+    the start goes by, and no setting is saved for a start that is then refused here; a refusal is said the
+    same way both times, and Copilot is started once for it. An account that is signed out after that is found
+    by each station's own server, as one that could not be asked is. Another environment (another command,
+    a test's next case) is asked anew, and so is the process's own (`env` None)."""
     env = os.environ if env is None else env
+    kept = _ASKED[0] if _ASKED and env is not os.environ and _ASKED[0]["env"] is env \
+        and _ASKED[0]["platform"] == platform else None
+    if kept is None:
+        kept = {"env": env, "platform": platform, "notes": [], "found": None, "refused": None}
+        try:
+            kept["found"] = _preflight(env, platform, kept["notes"].append, sleep)
+        except CrewError as e:
+            kept["refused"] = e
+        _ASKED[:] = [kept]
+    for text in kept["notes"] if say is not None else ():
+        say(text)
+    if kept["refused"] is not None:
+        raise kept["refused"]
+    return kept["found"]
+
+
+def _preflight(env, platform: str | None, say, sleep) -> dict:
+    """`preflight`, asked of this machine and of Copilot now."""
+    from . import copilot_account as account
     binary, version = machine(env, platform, say)
     found = account.probe(binary, env, sleep)
     how = account.verdict(found)
@@ -284,7 +314,7 @@ def preflight(env=None, platform: str | None = None, say=None, sleep=time.sleep)
         fix = account.SIGN_IN_FIX
         raise CrewError(f"{account.signed_out_text(found)}. {fix[:1].upper()}{fix[1:]}. Nothing of the crew was "
                         "written.")
-    if how == account.UNKNOWN and say is not None:
+    if how == account.UNKNOWN:
         say(f"Copilot could not be asked whether it is signed in ({found.get('error') or 'no answer'}); each "
             "station's own server is asked when it starts")
     return {"binary": binary, "version": version, "account": found}

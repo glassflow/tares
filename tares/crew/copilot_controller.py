@@ -675,19 +675,24 @@ class Controller:
             every = float(self.env.get(ACCOUNT_ENV) or copilot_account.EVERY)
         except ValueError:
             every = copilot_account.EVERY
-        was = ""
+        said = ""   # what Copilot itself last answered: signed in (OK) or not. A read that failed changes nothing
         while not self.stopping.is_set() and not self.lost.is_set():
             try:
-                found = copilot_account.write(self.paths, self.station,
-                                              await copilot_account.read(self.link, self.session, self.env))
+                found = await copilot_account.read(self.link, self.session, self.env)
                 now = copilot_account.verdict(found)
-                if now != was and copilot_account.SIGNED_OUT in (now, was):
+                copilot_account.keep(self.paths, self.station, found)
+                if now == copilot_account.UNKNOWN:
+                    # no answer (a timeout, a connection that went): nothing is known of the sign-in, so
+                    # nothing is said of it. Taken for an answer, it read as "signed in again" after a sign-out
+                    pass
+                elif now != said and copilot_account.SIGNED_OUT in (now, said):
                     out = now == copilot_account.SIGNED_OUT
                     _say(f"Copilot says {'nobody is signed in' if out else 'it is signed in again'}"
                          + (f" ({found.get('message')})" if out and found.get("message") else ""))
                     state.event("signed-out" if out else "signed-in", self.station, str(found.get("message") or ""),
                                 paths=self.paths)
-                was = now
+                if now != copilot_account.UNKNOWN:
+                    said = now
             except Exception as e:  # noqa: BLE001 - a reading that cannot be kept is not the controller's end
                 _say(f"the sign-in could not be read ({type(e).__name__}: {e})")
             await asyncio.sleep(max(every, 0.2))

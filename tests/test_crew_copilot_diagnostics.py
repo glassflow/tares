@@ -238,6 +238,102 @@ ck("the version was asked with a home that is gone again, never the person's",
 del os.environ["FAKE_COPILOT_VERSION"]
 
 ACCOUNT.write_text(json.dumps(SIGNED_OUT))
+
+
+def interactive_up(tares_, world_settings, on_form=None):
+    """`tares factory crew up --no-watch reviewer` as a person types it in a terminal, through the command line's
+    own entry (tares.cli._factory: the setup box, then the crew's command). The box, were it opened, is filled in
+    and saved; `on_form` runs while the person is at it. Answers {opened, saved, code, err, asked}: was the box
+    opened, what was saved on Tares, how the command ended, what it said, and how often Copilot was started to be
+    asked for a sign-in."""
+    from tares import cli, factory_setup as box
+    opened, asked = [], []
+
+    def fill(form):
+        opened.append(form)
+        if on_form:
+            on_form()
+        for key in [box.ENTER] * 12:
+            if form.result:
+                break
+            form.key(key)
+        return form
+
+    def probe(*a, **kw):
+        asked.append(1)
+        return real_probe(*a, **kw)
+
+    kept = tares_.world["settings"]
+    tares_.world["settings"] = dict(world_settings)
+    real_form, real_probe, real_in, real_out, real_err = box.run_form, account.probe, sys.stdin, sys.stdout, sys.stderr
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    box.run_form, account.probe = fill, probe
+    sys.stdin, sys.stdout, sys.stderr = Tty(), Tty(), io.StringIO()
+    os.environ["TARES_AUTH_TOKEN"] = FAKE_TOKEN   # the key a person's terminal has; the crew's own is in its home
+    code = None
+    try:
+        try:
+            cli._factory(["crew", "up", "--no-watch", "reviewer"])
+        except SystemExit as e:
+            code = e.code
+    finally:
+        err = sys.stderr.getvalue()
+        del os.environ["TARES_AUTH_TOKEN"]
+        box.run_form, account.probe, sys.stdin, sys.stdout, sys.stderr = real_form, real_probe, real_in, real_out, real_err
+        saved, tares_.world["settings"] = tares_.world["settings"], kept
+    return {"opened": bool(opened), "saved": {k: v for k, v in saved.items() if k not in world_settings},
+            "code": code, "err": err, "asked": len(asked)}
+
+
+got = interactive_up(tares, {})
+ck("typed in a terminal, signed out: the setup box is not opened, no answer is saved on Tares, and nothing is written",
+   not got["opened"] and not got["saved"] and not written(paths, tares, before), (got["opened"], got["saved"], written(paths, tares, before)))
+ck("the start is refused with why, and Copilot was started once to be asked: the start goes by what the box was decided on",
+   got["code"] == 1 and "finds no sign-in as a station runs it" in got["err"] and "Nothing of the crew was written" in got["err"]
+   and got["asked"] == 1, (got["code"], got["asked"], got["err"][-300:]))
+ACCOUNT.unlink()   # signed in, so that what stops the start below is the machine
+copilot_sdk.installed = lambda env=None: False
+got = interactive_up(tares, {})
+ck("typed in a terminal without the SDK: no box, nothing saved, nothing written, and what to install",
+   not got["opened"] and not got["saved"] and not written(paths, tares, before) and got["code"] == 1
+   and "pip install" in got["err"] and got["asked"] == 0, (got["opened"], got["saved"], got["code"], got["err"][-300:]))
+copilot_sdk.installed = real_installed
+COPILOT.rename(BIN / "copilot.away")
+got = interactive_up(tares, {})
+(BIN / "copilot.away").rename(COPILOT)
+ck("typed in a terminal without a copilot: no box, nothing saved, nothing written, and what is missing",
+   not got["opened"] and not got["saved"] and not written(paths, tares, before) and got["code"] == 1
+   and "copilot" in got["err"].lower() and got["asked"] == 0, (got["opened"], got["saved"], got["code"], got["err"][-300:]))
+
+# A crew of its own for the starts that go through: the one above stays untouched for what follows.
+mine = {k: os.environ.get(k) for k in ("FACTORY_CREW_HOME", "FACTORY_HOME", "TARESD_URL", "TARES_FACTORY_URL",
+                                         "TARES_FACTORY_MCP_URL")}
+tares2, paths2 = crew()
+got = interactive_up(tares2, {})
+pids(paths2)
+ck("signed in: the box opens, its answers are saved, and the crew starts", got["opened"] and "autonomy" in got["saved"]
+   and got["code"] == 0 and (state.stations_load(paths2).get(REV) or {}).get("status") == "active" and got["asked"] == 1,
+   (got["opened"], got["saved"], got["code"], got["asked"], got["err"][-400:]))
+run(lifecycle.cmd_down, ["crew", "down"])
+tares2.__exit__(None, None, None)
+tares3, paths3 = crew()
+got = interactive_up(tares3, {}, on_form=lambda: ACCOUNT.write_text(json.dumps(SIGNED_OUT)))
+pids(paths3)
+ck("signed in when the box was decided on, signed out while the person answered it: Copilot is not asked a second time",
+   got["opened"] and "autonomy" in got["saved"] and got["asked"] == 1, (got["opened"], got["saved"], got["asked"]))
+ck("so no start is refused after the answers were saved: the crew starts, and nothing says that nothing was written",
+   got["code"] == 0 and "Nothing of the crew was written" not in got["err"]
+   and (state.stations_load(paths3).get(REV) or {}).get("status") == "active", (got["code"], got["err"][-400:]))
+ck("the station's own server is what finds the account signed out", until(lambda: account.verdict(account.load(paths3, REV)) == account.SIGNED_OUT, 30),
+   account.load(paths3, REV))
+run(lifecycle.cmd_down, ["crew", "down"])
+tares3.__exit__(None, None, None)
+os.environ.update({k: v for k, v in mine.items() if v is not None})
+
 code, err = start(paths)
 ck("with a Copilot that finds no sign-in when it is started as a station's server is, it is refused in Copilot's "
    "own words", code == 1 and "finds no sign-in as a station runs it" in err and "Not authenticated" in err, err[-500:])
@@ -384,11 +480,25 @@ ck("the doctor says it of the station, as a FIX that names the two ways and the 
    rows.get(f"copilot_login_{REV}"))
 ck("and of the machine, asked as a station runs it", rows.get("copilot_login", {}).get("ok") is False
    and "finds no sign-in as a station runs it" in rows["copilot_login"]["message"], rows.get("copilot_login"))
+ACCOUNT.write_text(json.dumps({**SIGNED_OUT, "about_error": "timed out"}))
+ck("a read that fails after that (a timeout) is kept next to what Copilot last said, not in its place",
+   until(lambda: "timed out" in str((account.load(paths, REV).get("unread") or {}).get("error")))
+   and account.verdict(account.load(paths, REV)) == account.SIGNED_OUT, account.load(paths, REV))
+time.sleep(1.0)   # three more reads fail
+ck("it is not taken for a sign-in: no event says the station is signed in again, and status still says it is not",
+   not events(paths, "signed-in") and len(events(paths, "signed-out")) == 1
+   and station_of(status(paths)).get("detail", "").startswith("NOT SIGNED IN"), (events(paths, "signed-in"), station_of(status(paths))))
 ACCOUNT.unlink()
 ck("signed in again, the station says so, once", until(lambda: len(events(paths, "signed-in")) == 1)
    and account.verdict(account.load(paths, REV)) == account.OK and len(events(paths, "signed-out")) == 1,
    (events(paths, "signed-in"), account.load(paths, REV)))
 ck("and status says nothing of it any more", station_of(status(paths)).get("detail") == "", station_of(status(paths)))
+ck("and the failed read is not kept next to a newer answer", "unread" not in account.load(paths, REV), account.load(paths, REV))
+ACCOUNT.write_text(json.dumps({"about_error": "timed out"}))
+ck("a read that fails while it is signed in changes nothing either",
+   until(lambda: "unread" in account.load(paths, REV)) and account.verdict(account.load(paths, REV)) == account.OK
+   and len(events(paths, "signed-out")) == 1 and len(events(paths, "signed-in")) == 1, account.load(paths, REV))
+ACCOUNT.unlink()
 
 tares.world["mcp"] = False
 waiting = cs.hand(paths, REV, "look at the queue")

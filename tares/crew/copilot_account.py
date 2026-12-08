@@ -161,6 +161,20 @@ def write(paths: CrewPaths, station: str, doc: dict) -> dict:
     return doc
 
 
+def keep(paths: CrewPaths, station: str, doc: dict) -> dict:
+    """Keep a reading a station's controller just took, and give back what is kept. A read that failed (the
+    server did not answer in time, the connection went: `error`) says nothing of the sign-in, so it does not
+    take the place of an answer Copilot gave: that answer stays, with the failed read next to it (`unread`:
+    {at, error}), and the status and the doctor go on saying what Copilot last said, with its age. With no
+    answer kept yet, the failed read is what there is."""
+    if verdict(doc) == UNKNOWN:
+        last = load(paths, station)
+        if verdict(last) != UNKNOWN:
+            return write(paths, station, {**{k: v for k, v in last.items() if k != "unread"},
+                                          "unread": {"at": doc.get("at"), "error": str(doc.get("error") or "")}})
+    return write(paths, station, doc)
+
+
 def load(paths: CrewPaths, station: str) -> dict:
     """What the station's server last said of the sign-in, {} when it never did."""
     doc = state.read_json(_file(paths, station), None)

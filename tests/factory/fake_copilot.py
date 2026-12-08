@@ -65,8 +65,9 @@ has for a signed-in account's Copilot 1.0.122 ("... session construction failed:
 Unset, every model is given but Claude Code's short names (opus, sonnet, haiku, also `opus[1m]`), which are no
 model of Copilot's. FAKE_COPILOT_ACCOUNT names a file with the sign-in the server reports (TR-1883), read at
 every call: {"auth": what `auth.getStatus` answers, "models": what `models.list` lists, or "models_error": why
-it does not}. Unset, or no such file, the stand-in's own account is signed in (ACCOUNT below), so a test that
-asks nothing of the sign-in has one. Standard library only.
+it does not}. With "about_error" the server does not say at all (the read fails with that text). Unset, or no
+such file, the stand-in's own account is signed in (ACCOUNT below), so a test that asks nothing of the sign-in
+has one. Standard library only.
 """
 from __future__ import annotations
 
@@ -664,6 +665,8 @@ class Conn(socketserver.StreamRequestHandler):
                                       "Please authenticate first.")
             return found
         if op == "about":
+            if account().get("about_error"):   # a server that does not say: a timeout, as the SDK raises it
+                raise TimeoutError(str(account()["about_error"]))
             return {"status": {"version": version(), "protocolVersion": 4},
                     "auth": account().get("auth") or {"isAuthenticated": False, "statusMessage": "Not authenticated"}}
         if op == "models":

@@ -166,6 +166,13 @@ ck("and it says what a station would start on here: no copilot on this machine",
    "copilot: (copilot not found on PATH" in out, out)
 code, out, err = run(runtime_cmd.cmd_runtime, ["runtime", "copilot"], env)
 ck("and the refusal of a word that is no runtime lists it", "one of claude_code, codex, github_copilot" in err, err)
+code, out, err = run(runtime_cmd.cmd_runtime, ["runtime", "codex"], env)
+ck("with the preview on, a runtime that is no preview is still set by a request that says nothing of one",
+   code == 0 and json.loads(puts(tares)[-1]["body"]) == {"name": "codex"} and tares.world["runtime"] == "codex", (code, puts(tares)[-1:]))
+code, out, err = run(runtime_cmd.cmd_runtime, ["runtime", COPILOT], {k: v for k, v in env.items() if k != PREVIEW})
+ck("and with the switch off again nothing is sent for Copilot: the factory's runtime stays what it was",
+   code == 1 and json.loads(puts(tares)[-1]["body"]) == {"name": "codex"} and tares.world["runtime"] == "codex", (code, err))
+code, out, err = run(runtime_cmd.cmd_runtime, ["runtime", COPILOT], env)
 code, out, err = run(runtime_cmd.cmd_runtime, ["runtime"], env)
 ck("a crew that has started nothing is said to start on it",
    code == 0 and "no station started yet; it starts on GitHub Copilot CLI" in out, out)
