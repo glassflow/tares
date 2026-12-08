@@ -642,6 +642,100 @@ ck("and says the sign-in that follows, once", until(lambda: len(events(paths, "s
    and (time.sleep(1.0), len(events(paths, "signed-in")))[1] == n_in + 2 and len(events(paths, "signed-out")) == n_out + 2,
    (events(paths, "signed-in"), events(paths, "signed-out")))
 
+# A controller that stops in the middle of saying a change (review of #1137, third round). What was said is
+# kept in the station's file with what Copilot answered, so the controller that takes its place says a change
+# that was kept and not said, and does not say again one that was said and not yet kept as said. The stop is
+# made at the very step, in this process, with the controller killed first; a real controller takes over.
+class Stop(BaseException):
+    """The controller ends here."""
+
+
+def stopped_at(reading, after_event):
+    """Take `reading` as the station's controller does, and stop where a kill would: before the event is
+    written, or right after it. Returns whether it stopped there."""
+    real = state.event
+
+    def event(*a, **k):
+        if after_event:
+            real(*a, **k)
+        raise Stop()
+    state.event = event
+    try:
+        account.note(paths, REV, reading)
+    except Stop:
+        return True
+    finally:
+        state.event = real
+    return False
+
+
+def reading_of(signed_in):
+    doc = {k: v for k, v in account.load(paths, REV).items() if k not in ("said", "saying", "unread", "message")}
+    return {**doc, "at": round(time.time(), 3), "authenticated": signed_in,
+            **({} if signed_in else {"message": "Not authenticated"})}
+
+
+def kill_controller():
+    server, ctl = pids(paths)
+    os.kill(ctl, signal.SIGKILL)
+    return until(lambda: not cs.lease_held(paths, REV))
+
+
+n_out, n_in = len(events(paths, "signed-out")), len(events(paths, "signed-in"))
+ck("the station is signed in, and its file says what was said of it",
+   account.verdict(account.load(paths, REV)) == account.OK and account.load(paths, REV).get("said") == account.OK
+   and "saying" not in account.load(paths, REV), account.load(paths, REV))
+# (1) the event is written, and the controller stops before it keeps that it was said
+ck("the controller dies", kill_controller())
+ACCOUNT.write_text(json.dumps(SIGNED_OUT))
+ck("a controller that reads the sign-out stops right after the event", stopped_at(reading_of(False), after_event=True)
+   and len(events(paths, "signed-out")) == n_out + 1 and account.load(paths, REV).get("said") == account.OK
+   and (account.load(paths, REV).get("saying") or {}).get("to") == account.SIGNED_OUT, account.load(paths, REV))
+cs.start_controller(paths, REV, dict(os.environ))
+pids(paths)
+ck("its replacement finds the event and keeps that it was said",
+   until(lambda: account.load(paths, REV).get("said") == account.SIGNED_OUT and "saying" not in account.load(paths, REV)),
+   account.load(paths, REV))
+time.sleep(1.5)   # and reads the same answer a few times
+ck("the sign-out is in the events once, not twice",
+   len(events(paths, "signed-out")) == n_out + 1 and len(events(paths, "signed-in")) == n_in,
+   (events(paths, "signed-out")[n_out:], events(paths, "signed-in")[n_in:]))
+# (2) the new answer is kept, and the controller stops before the event is written
+ck("that controller dies too", kill_controller())
+ACCOUNT.unlink()
+ck("a controller that reads the sign-in stops after it kept the answer, before the event",
+   stopped_at(reading_of(True), after_event=False) and len(events(paths, "signed-in")) == n_in
+   and account.verdict(account.load(paths, REV)) == account.OK and account.load(paths, REV).get("said") == account.SIGNED_OUT
+   and (account.load(paths, REV).get("saying") or {}).get("to") == account.OK, account.load(paths, REV))
+cs.start_controller(paths, REV, dict(os.environ))
+pids(paths)
+ck("its replacement says the sign-in the first one kept and never said",
+   until(lambda: len(events(paths, "signed-in")) == n_in + 1) and events(paths, "signed-in")[-1].get("station") == REV
+   and until(lambda: account.load(paths, REV).get("said") == account.OK and "saying" not in account.load(paths, REV)),
+   (events(paths, "signed-in")[n_in:], account.load(paths, REV)))
+time.sleep(1.5)
+ck("once: the reads that follow say nothing more",
+   len(events(paths, "signed-in")) == n_in + 1 and len(events(paths, "signed-out")) == n_out + 1,
+   (events(paths, "signed-in")[n_in:], events(paths, "signed-out")[n_out:]))
+# the same two stops with no controller after them: finishing is one step that can be taken twice
+ck("that controller dies as well", kill_controller())
+stopped_at(reading_of(False), after_event=False)
+first, again = account.settle(paths, REV), account.settle(paths, REV)
+ck("finishing a change that was kept says it, and finishing again says nothing",
+   (first, again) == ("signed-out", "") and len(events(paths, "signed-out")) == n_out + 2
+   and account.load(paths, REV).get("said") == account.SIGNED_OUT, (first, again, account.load(paths, REV)))
+stopped_at(reading_of(True), after_event=True)
+ck("and one that was said already is not said by finishing it",
+   account.settle(paths, REV) == "" and len(events(paths, "signed-in")) == n_in + 2
+   and account.load(paths, REV).get("said") == account.OK and "saying" not in account.load(paths, REV), account.load(paths, REV))
+failed = {**reading_of(True), "error": "TimeoutError: timed out"}
+ck("a read that failed says nothing and leaves what was said", account.note(paths, REV, failed) == ""
+   and account.load(paths, REV).get("said") == account.OK and "timed out" in str(account.load(paths, REV).get("unread"))
+   and len(events(paths, "signed-in")) == n_in + 2 and len(events(paths, "signed-out")) == n_out + 2, account.load(paths, REV))
+cs.start_controller(paths, REV, dict(os.environ))
+pids(paths)
+ck("a controller holds the station again", until(lambda: cs.lease_held(paths, REV)))
+
 server, ctl = pids(paths)
 os.kill(ctl, signal.SIGKILL)
 ck("a station whose controller is gone", until(lambda: not cs.lease_held(paths, REV)) and not cs.is_alive(paths, REV))

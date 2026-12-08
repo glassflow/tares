@@ -10,8 +10,9 @@ model (`copilot_sdk.Link.about`, `.models`):
     it. Nothing of the crew's is written, and nothing of the person's own Copilot folder is read or changed.
     It takes about three seconds, nearly all of it the server's start;
   * a station's controller, when it attaches and every few minutes after (`read`, kept as the station's
-    `copilot.account` by `write`): what the status and the doctor say of a running station is that station's
-    own server's word, never another one's.
+    `copilot.account` by `note`): what the status and the doctor say of a running station is that station's
+    own server's word, never another one's. A sign-in that went or came back is said in the crew's events
+    once, also when the controller is replaced in the middle of saying it (`note`, `settle`).
 
 What was measured on Copilot CLI 1.0.119 with nobody signed in: `auth.getStatus` answers
 `{"isAuthenticated": false, "statusMessage": "Not authenticated"}` and `models.list` fails with "Not
@@ -186,6 +187,112 @@ def forget(paths: CrewPaths, station: str) -> None:
         _file(paths, station).unlink()
     except OSError:
         pass
+
+
+# ---------- saying that a sign-in went, or came back ----------
+#
+# A sign-in that went or came back is one event of the crew's (`signed-out`, `signed-in`), said by the station's
+# controller. The controller may end at any step (a kill, a machine that stops), and the one that takes its
+# place knows only what is in the station's file, so what was said is kept there, next to what Copilot said:
+#
+#   said     the sign-in as the crew's events last have it: OK or SIGNED_OUT ("" when nothing was said yet)
+#   saying   a change that is kept and may not be said yet: {to, at, detail, after}
+#
+# A change is three steps, each one whole write: (1) the new answer is kept WITH `saying`, in the one write
+# that replaces the file; (2) the event is appended, with `saying.at` as its time; (3) `said` becomes the new
+# verdict and `saying` goes. A controller that stops after (1) leaves `saying` and no event: the next one says
+# it. One that stops after (2) leaves `saying` and the event: the next one finds the event (the station's own,
+# of that name and time, after the place in the events the file names) and only does (3). Either way the
+# events have the change once.
+
+
+def said(doc: dict | None) -> str:
+    """The sign-in as the crew's events last have it for the station whose file `doc` is: OK, SIGNED_OUT or
+    "" (nothing said). A file kept before `said` was (an earlier controller's) says what Copilot last
+    answered, which that controller said when it kept it."""
+    if isinstance(doc, dict) and doc.get("said") in (OK, SIGNED_OUT, ""):
+        return doc["said"]
+    now = verdict(doc)
+    return "" if now == UNKNOWN else now
+
+
+def _event_name(to: str) -> str:
+    return "signed-out" if to == SIGNED_OUT else "signed-in"
+
+
+def _events_size(paths: CrewPaths) -> int:
+    try:
+        return paths.events.stat().st_size
+    except OSError:
+        return 0
+
+
+def _is_said(paths: CrewPaths, station: str, todo: dict) -> bool:
+    """Do the crew's events have the change `todo` (a file's `saying`) already? The station's own event of
+    that name and time, among the lines written since the change was kept (all of them, when the file is
+    shorter than it was then)."""
+    name, at = _event_name(str(todo.get("to"))), str(todo.get("at") or "")
+    try:
+        after = max(0, int(todo.get("after") or 0))
+    except (TypeError, ValueError):
+        after = 0
+    try:
+        with open(paths.events, "rb") as f:
+            if f.seek(0, os.SEEK_END) >= after:
+                f.seek(after)
+            else:
+                f.seek(0)
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        try:
+            row = state.loads_json(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and (row.get("station"), row.get("event"), row.get("at")) == (station, name, at):
+            return True
+    return False
+
+
+def settle(paths: CrewPaths, station: str, say=None) -> str:
+    """Finish a change of the sign-in that is kept and may not be said yet (`saying` in the station's file):
+    say it unless the events have it, then keep that it was said. Returns the event's name when it was said
+    here, "" otherwise. A controller calls this when it attaches, before it asks its server anything."""
+    doc = load(paths, station)
+    todo = doc.get("saying")
+    if not isinstance(todo, dict):
+        return ""
+    to = todo.get("to")
+    name = ""
+    if to in (OK, SIGNED_OUT) and not _is_said(paths, station, todo):
+        name, detail = _event_name(to), str(todo.get("detail") or "")
+        if say:
+            say(f"Copilot says {'nobody is signed in' if to == SIGNED_OUT else 'it is signed in again'}"
+                + (f" ({detail})" if to == SIGNED_OUT and detail else ""))
+        state.event(name, station, detail, paths=paths, at=str(todo.get("at") or "") or None)
+    rest = {k: v for k, v in doc.items() if k != "saying"}
+    write(paths, station, {**rest, "said": to if to in (OK, SIGNED_OUT) else said(rest)})
+    return name
+
+
+def note(paths: CrewPaths, station: str, found: dict, say=None) -> str:
+    """Keep a reading a station's controller just took (`keep`), and say in the crew's events a sign-in that
+    went or came back: once, whatever step the controller stops at (see above). A read that failed says
+    nothing of the sign-in: nothing is said, and what was said stays. Returns the name of the event said,
+    "" when none was."""
+    name = settle(paths, station, say)   # what a controller before this one kept and did not finish
+    now = verdict(found)
+    if now == UNKNOWN:
+        keep(paths, station, found)   # the answer kept stays, and with it what was said
+        return name
+    was = said(load(paths, station))
+    if now == was or SIGNED_OUT not in (now, was):
+        write(paths, station, {**found, "said": now})
+        return name
+    write(paths, station, {**found, "said": was, "saying": {
+        "to": now, "at": state.utc_stamp(), "detail": str(found.get("message") or ""), "after": _events_size(paths)}})
+    return settle(paths, station, say) or name
 
 
 def age(doc: dict, now: float | None = None) -> float | None:

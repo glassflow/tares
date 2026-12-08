@@ -675,29 +675,20 @@ class Controller:
             every = float(self.env.get(ACCOUNT_ENV) or copilot_account.EVERY)
         except ValueError:
             every = copilot_account.EVERY
-        # What Copilot itself last answered: signed in (OK) or not. A read that failed changes nothing. A
-        # controller that joins a server again starts from what the one before it kept of that server (the file
-        # is the last answer, whatever failed since; a new server's start removes it): a sign-out the earlier
-        # controller said is not said again, and the sign-in that follows it is.
-        said = copilot_account.verdict(copilot_account.load(self.paths, self.station))
-        said = "" if said == copilot_account.UNKNOWN else said
+        # What was last said of the sign-in is kept in the station's file, with what Copilot last answered
+        # (`copilot_account.note`): a controller that joins a server again starts from what the one before it
+        # kept (a new server's start removes the file). A sign-out that controller said is not said again,
+        # the sign-in that follows it is, and a change it kept and did not get to say is said now, once. A
+        # read that failed (a timeout, a connection that went) says nothing: taken for an answer, it read as
+        # "signed in again" after a sign-out.
+        try:
+            copilot_account.settle(self.paths, self.station, _say)
+        except Exception as e:  # noqa: BLE001 - said with the first reading instead
+            _say(f"the sign-in kept could not be read ({type(e).__name__}: {e})")
         while not self.stopping.is_set() and not self.lost.is_set():
             try:
                 found = await copilot_account.read(self.link, self.session, self.env)
-                now = copilot_account.verdict(found)
-                copilot_account.keep(self.paths, self.station, found)
-                if now == copilot_account.UNKNOWN:
-                    # no answer (a timeout, a connection that went): nothing is known of the sign-in, so
-                    # nothing is said of it. Taken for an answer, it read as "signed in again" after a sign-out
-                    pass
-                elif now != said and copilot_account.SIGNED_OUT in (now, said):
-                    out = now == copilot_account.SIGNED_OUT
-                    _say(f"Copilot says {'nobody is signed in' if out else 'it is signed in again'}"
-                         + (f" ({found.get('message')})" if out and found.get("message") else ""))
-                    state.event("signed-out" if out else "signed-in", self.station, str(found.get("message") or ""),
-                                paths=self.paths)
-                if now != copilot_account.UNKNOWN:
-                    said = now
+                copilot_account.note(self.paths, self.station, found, _say)
             except Exception as e:  # noqa: BLE001 - a reading that cannot be kept is not the controller's end
                 _say(f"the sign-in could not be read ({type(e).__name__}: {e})")
             await asyncio.sleep(max(every, 0.2))
