@@ -414,7 +414,7 @@ def retire(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str
         from . import copilot_mail
         try:
             copilot_mail.final(paths, station)
-            copilot_mail.bounce(paths, station, "it was retired")
+            copilot_mail.bounce(paths, station, "it was retired", close=True)   # nothing is queued for it after
         except (CrewError, OSError, ValueError) as e:   # it is stopped: its mail never keeps it from being retired
             client.say(f"the messages of {station} could not be settled ({e}); what it sent stays in its record")
     elif on_codex:   # its own app-server: a running turn is interrupted, then the process is ended

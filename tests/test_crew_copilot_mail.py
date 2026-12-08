@@ -19,18 +19,25 @@ tests/test_crew_copilot_live.py, run by hand; the real endpoint and cell are tes
  h. a message to nobody, and to itself, comes back to its sender as a note;
  i. once, also after a restart: a round that died before the turn was handed over, one that died after, the
     recipient's controller killed, the sender's server and controller killed, the notes of what was read lost;
- j. a retired station: what it sent is still delivered, and what waited for it goes back to its sender.
+ j. a retired station: what it sent is still delivered, and what waited for it goes back to its sender;
+ k. the recipient is retired between the watch's look at it and the queueing: the message is not left in the
+    retired station's mailbox, and its sender is told once; the other order sends it back once; a late arrival
+    in a retired station's mailbox is sent back by a round; two retires with mail from each other end, with
+    no mailbox held while another is taken.
 
 Run: python tests/test_crew_copilot_mail.py
 """
 import asyncio
+import contextlib
 import io
 import json
 import os
 import signal
 import socket
 import sys
+import subprocess
 import tempfile
+import threading
 import time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -746,6 +753,111 @@ rest(paths, ORCH)
 d = cs.hand(paths, ORCH, send("reviewer", "[TF:FYI] are you still there"))
 done(paths, d, ORCH)
 ck("a message to a retired station comes back", rounds(paths, lambda: len(got(paths, ORCH, f"{REV} was retired")) == 1))
+rest(paths, ORCH)
+
+# ---------------------------------------------------------------------------------------------
+print("k. the recipient is retired between the watch's look at it and the queueing")
+REL = "crew-releaser"
+state.stations_put(REL, {"role": "releaser", "runtime": "github_copilot", "status": "active", "cwd": str(paths.home)}, paths)
+M10 = "[TF:RELEASE] for a releaser that is retired while this is on its way"
+d = cs.hand(paths, ORCH, send("releaser", M10))
+done(paths, d, ORCH)
+real_recipient, retired_under = mail._recipient, []
+
+
+def then_retired(paths_, word):
+    """The watch's look says the releaser is active; before the message is put in its mailbox, it is retired."""
+    found = real_recipient(paths_, word)
+    if found == (REL, "") and not retired_under:
+        retired_under.append(run(lifecycle.cmd_retire, ["retire", REL]))
+    return found
+
+
+held = threading.local()   # the mailboxes one thread of work holds at once
+real_mailbox = mail._mailbox
+
+
+@contextlib.contextmanager
+def counted(paths_, station):
+    with real_mailbox(paths_, station):
+        held.n = getattr(held, "n", 0) + 1
+        most[0] = max(most[0], held.n)
+        try:
+            yield
+        finally:
+            held.n -= 1
+
+
+most = [0]
+mail._recipient, mail._mailbox = then_retired, counted
+n_notes = len([m for m in box.inbox(paths, ORCH) if m["from"] == box.FACTORY])
+with locks.held_station_lock(ORCH, paths):
+    mail.collect(paths, ORCH)   # the watch's round reads what the orchestrator sent, under the orchestrator's lock
+mail._recipient = real_recipient
+ck("the look found it active, and the retire ran before the message was queued",
+   len(retired_under) == 1 and retired_under[0][0] == 0 and (state.stations_load(paths).get(REL) or {}).get("status") == "retired",
+   retired_under)
+ck("the message is not left in the retired station's mailbox", not [m for m in box.inbox(paths, REL) if m["text"] == M10]
+   and not box.waiting(paths, REL) and mail.late(paths) == [], box.inbox(paths, REL))
+back = [m for m in box.inbox(paths, ORCH) if m["from"] == box.FACTORY and f"{REL} was retired" in m["text"]]
+ck("its sender is told that it was not delivered, once", len(back) == 1
+   and len([m for m in box.inbox(paths, ORCH) if m["from"] == box.FACTORY]) == n_notes + 1, [m["text"][:100] for m in back])
+ck("more rounds tell it nothing more, and it is handed the note as one turn",
+   rounds(paths, lambda: len(got(paths, ORCH, f"{REL} was retired")) == 1) and (watch_round(paths), watch_round(paths))
+   and len([m for m in box.inbox(paths, ORCH) if m["from"] == box.FACTORY and f"{REL} was retired" in m["text"]]) == 1
+   and len(got(paths, ORCH, f"{REL} was retired")) == 1, got(paths, ORCH, f"{REL} was retired"))
+rest(paths, ORCH)
+# the other order: the message is in the mailbox when the station is retired
+REL2 = "crew-releaser-two"
+state.stations_put(REL2, {"role": "releaser", "runtime": "github_copilot", "status": "active", "cwd": str(paths.home)}, paths)
+early = {"id": "cm-test-early", "from": ORCH, "at": state.utc_stamp(), "text": "[TF:RELEASE] queued before the retire"}
+ck("a message is put in an active station's mailbox", mail.post(paths, REL2, early) and [m["id"] for m in box.waiting(paths, REL2)] == ["cm-test-early"])
+code, out, err = run(lifecycle.cmd_retire, ["retire", REL2])
+ck("retired with it waiting: it goes back to its sender, once", code == 0 and not box.waiting(paths, REL2)
+   and len([m for m in box.inbox(paths, ORCH) if m["id"] == "cm-test-early-undelivered"]) == 1, err[-300:])
+ck("and nothing is put in the mailbox after: the sender of a later one is told by whoever tried",
+   mail.post(paths, REL2, {**early, "id": "cm-test-after"}) is False and not box.waiting(paths, REL2)
+   and mail.post(paths, "crew-nobody", {**early, "id": "cm-test-nobody"}) is False)
+# a message that is in a retired station's mailbox all the same (put there before this was so) is sent back by a round
+box.queue(paths, REL2, {"id": "cm-test-late", "from": ORCH, "at": state.utc_stamp(), "text": "[TF:RELEASE] it landed after the retire"})
+ck("a late arrival in a retired station's mailbox is seen", mail.late(paths) == [REL2], mail.late(paths))
+watch_round(paths)
+watch_round(paths)
+ck("and a round sends it back, once", mail.late(paths) == [] and not box.waiting(paths, REL2)
+   and len([m for m in box.inbox(paths, ORCH) if m["id"] == "cm-test-late-undelivered"]) == 1,
+   [m["id"] for m in box.inbox(paths, ORCH)][-4:])
+# two stations that are retired with mail from each other waiting, at once: neither waits on the other's mailbox
+A, B = "crew-pair-a", "crew-pair-b"
+for name in (A, B):
+    state.stations_put(name, {"role": "builder", "runtime": "github_copilot", "status": "active", "cwd": str(paths.home)}, paths)
+mail.post(paths, A, {"id": "cm-pair-b-to-a", "from": B, "at": state.utc_stamp(), "text": "to a"})
+mail.post(paths, B, {"id": "cm-pair-a-to-b", "from": A, "at": state.utc_stamp(), "text": "to b"})
+ck("no mailbox was held while another was taken, in any step above", most[0] == 1, most)
+mail._mailbox = real_mailbox
+BOUNCE = ("import sys; from tares.crew import copilot_mail as m; from tares.crew.paths import CrewPaths; "
+          "m.bounce(CrewPaths.at(sys.argv[1]), sys.argv[2], 'it was retired', close=True)")
+pair = [subprocess.Popen([sys.executable, "-c", BOUNCE, str(paths.home), name], env=dict(os.environ),
+                         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for name in (A, B)]
+ends = []
+for proc_ in pair:
+    try:
+        ends.append((proc_.wait(30), proc_.stderr.read().decode()[-300:]))
+    except subprocess.TimeoutExpired:
+        proc_.kill()
+        ends.append(("still waiting", ""))
+ck("both retires end, both mailboxes are closed and neither holds anything", [e[0] for e in ends] == [0, 0]
+   and all(paths.station_file(n, mail.CLOSED).exists() for n in (A, B))
+   and not box.waiting(paths, A) and not box.waiting(paths, B),
+   (ends, box.waiting(paths, A), box.waiting(paths, B)))
+for name in (A, B):   # the rest of a retire: its row (stations.json has no lock of its own, so one after the other)
+    state.stations_put(name, {"status": "retired"}, paths)
+ck("a closed mailbox takes nothing, whatever the station's row says, until the station is started again",
+   (state.stations_put(A, {"status": "active"}, paths), mail.post(paths, A, {**early, "id": "cm-test-shut"}))[1] is False
+   and (mail.reopen(paths, A), mail.post(paths, A, {**early, "id": "cm-test-open"}))[1] is True
+   and [m["id"] for m in box.waiting(paths, A)] == ["cm-test-open"])
+mail.bounce(paths, A, "it was retired", close=True)
+state.stations_put(A, {"status": "retired"}, paths)
+rounds(paths, lambda: not box.waiting(paths, ORCH))
 rest(paths, ORCH)
 code, out, err = run(lifecycle.cmd_down, ["crew", "down"])
 ck("crew down ends well", code == 0, err[-300:])
