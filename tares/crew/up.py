@@ -677,6 +677,7 @@ def start_stations(client: TaresClient, env: dict, roles: list, claude: str | No
     already runs is left alone. FACTORY_PAUSE seconds (default 5) pass after the orchestrator starts.
     `platform` is for tests ("win32"): a crew on Codex is refused on Windows before anything is written."""
     from . import codex as cx
+    from . import copilot as cp
     from . import launch
     from .proc import is_alive
     from .locks import station_lock
@@ -688,8 +689,15 @@ def start_stations(client: TaresClient, env: dict, roles: list, claude: str | No
     # its reach (TR-1599: one could have forged another station's message). Its report folder is added to what it
     # may write. A station on Claude Code runs in the crew home, as before.
     cwd = paths.raw
-    if planned_runtime(client) == CODEX:
+    planned = planned_runtime(client)
+    if planned == CODEX:
         cx.refuse_windows(platform)   # before its folder and its first station's lock (TR-1852)
+        paths.worktrees_dir.mkdir(parents=True, exist_ok=True)
+        cwd = str(paths.worktrees_dir)
+    if planned == cp.RUNTIME:
+        # as on Codex, a crew-wide station does not run in the crew home: what a Copilot station may write is
+        # its own folder, and the crew's records stay out of it (TR-1881)
+        cp.ready(env, platform)
         paths.worktrees_dir.mkdir(parents=True, exist_ok=True)
         cwd = str(paths.worktrees_dir)
     ordered = [r for r in roles if r == "orchestrator"][:1] + [r for r in roles if r != "orchestrator"]
@@ -749,6 +757,7 @@ def codex_ready(env: dict, platform: str | None = None) -> str:
 
 
 def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | None = None) -> int:
+    from . import copilot as cp
     from . import proc
     from .codex import RUNTIME as CODEX
     # bash looks for claude before it does anything else. A machine without it may still start a crew on
@@ -758,14 +767,23 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | Non
     except CrewError as e:
         claude, no_claude = "", e
     up = Up(env)
-    on_codex = proc.planned_runtime(up.client) == CODEX
-    if no_claude is not None and not on_codex:
+    planned = proc.planned_runtime(up.client)
+    on_codex = planned == CODEX
+    on_copilot = planned == proc.COPILOT
+    # what follows asks `on_codex` wherever a crew loads nothing of Claude Code's and runs no challenger: that
+    # holds for a crew on GitHub Copilot CLI too (TR-1881)
+    other = on_codex or on_copilot
+    if no_claude is not None and not other:
         raise no_claude
     state.crew_name(up.paths)                      # a name that is not valid stops here, not halfway
     # A crew on Codex is checked before anything is written or asked: on Windows, or with no codex or no login,
     # no crew home, key, settings or station file is made and no setup question is put (TR-1852).
     if on_codex:
         codex_ready(env, platform)
+    # A crew on GitHub Copilot CLI the same way: without the preview switched on, or on Windows, nothing is
+    # written or asked (TR-1881).
+    if on_copilot:
+        cp.ready(env, platform)
     c = up.client
     c.prime()
     roles: list = []
@@ -780,10 +798,14 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | Non
     c.need_capability("integrations")
     c.need_capability("merge_queue")
     c.require_mcp()
-    up.codex = on_codex
+    up.codex = other
     # No challenger runs on a Codex crew (TR-1853): a team that requires one stops the crew here, before a
     # question is asked or a station started; a person's own setting is said once, before the stations start.
-    challenger_note = codex_challenger.check(c, c.settings_raw()) if on_codex else ""
+    # None runs on a Copilot crew either.
+    challenger_note = ""
+    if other:
+        challenger_note = codex_challenger.check(c, c.settings_raw(),
+                                                 "Codex" if on_codex else cp.TITLE)
     if json_mode:
         ids = [q["id"] for q in up.outstanding()]
         if ids:
@@ -792,20 +814,26 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | Non
                                    f"then run crew up --json --yes again")
     # What follows of Claude Code's (a plugin of the same name installed for it, its trust of the crew home,
     # its language servers) is not asked of a crew on Codex, which loads nothing of Claude Code's.
-    if not on_codex:
+    if not other:
         my_version = kit_version(up.kit)
         clash = installed_tares(env, my_version)
         if clash:
             up.say(f"warning: {clash_text(clash, up.kit, my_version)}")
     state.ensure_crew_home(up.paths)
-    if not on_codex:
+    if on_copilot:
+        # the crew's choice, on the crew itself, before its first station: from here on this crew home is a
+        # Copilot crew's whatever the factory's runtime becomes (TR-1881). A Codex crew gets the same record
+        # once its first station runs (launch.launch); a crew on Claude Code names no runtime.
+        from . import launch
+        launch.record_crew_runtime(up.paths, planned)
+    if not other:
         up.ensure_home_trusted(claude)
     c.keep_token()
     up.setup_crew_name()
     up.report_machine()
     up.ensure_settings()
     c.prime()
-    if not on_codex:
+    if not other:
         up.lsp_offer(claude)
     if not roles:
         roles = c.crew_roles()
@@ -823,8 +851,8 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | Non
     elif idle_wake_on(c):
         _err(f"idle_wake is on and the watch is off: nothing wakes the stations and they hold no tick. "
              f"Run {ME} crew watch.\n")
-    # nobody attaches to a Codex station: what it asks is on the desk
-    answer = (f"  Answer its questions  {ME} desk\n" if on_codex else
+    # nobody attaches to a Codex or a Copilot station: what it asks is on the desk
+    answer = (f"  Answer its questions  {ME} desk\n" if other else
               f"  Answer its questions  {ME} crew attach orchestrator   (← to leave it running)\n")
     _err(f"\nThe crew takes a few minutes to check in. Next:\n"
          f"  Watch it              {c.tares}/crew\n"

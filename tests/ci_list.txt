@@ -45,6 +45,7 @@ test_crew_codex_windows
 test_crew_context
 test_crew_contract
 test_crew_conversation
+test_crew_copilot_planning
 test_crew_dispatch
 test_crew_docker_cleanup
 test_crew_doctor
@@ -77,6 +78,7 @@ test_crew_regrant
 test_crew_report
 test_crew_rules
 test_crew_runtime_cmd
+test_crew_runtime_record
 test_crew_scratch_home
 test_crew_session
 test_crew_session_brain
@@ -259,6 +261,7 @@ test_revision_imports
 test_revisions_frozen
 test_role_text
 test_runtime_codex
+test_runtime_github_copilot
 test_runtime_launch
 test_schema_compat
 test_schema_compat_guards

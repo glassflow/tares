@@ -458,18 +458,38 @@ def ask_trust(home: Path, claude: str) -> bool:
     return True
 
 
-def setup(tares: str, token: str, home: Path, claude: str) -> bool:
+def copilot_unready(env=None, platform: str | None = None) -> bool:
+    """Can no crew on GitHub Copilot CLI start on this machine (the preview is off, or it is Windows)? What
+    `crew up` asks before it asks or writes anything (tares.crew.copilot.ready)."""
+    from .crew import copilot
+    from .crew.errors import CrewError
+    try:
+        copilot.ready(env, platform)
+    except CrewError:
+        return True
+    return False
+
+
+def setup(tares: str, token: str, home: Path, claude: str, env=None, platform: str | None = None) -> bool:
     """Before `crew up`: trust the crew's folder and ask the settings it lacks. False when the person
-    cancelled; True to go on (also when Tares can't be reached: the factory CLI then says so)."""
+    cancelled; True to go on (also when Tares can't be reached: the factory CLI then says so). `env` is the
+    environment crew up runs in (this process's when None); `platform` is for tests ("win32")."""
     try:
         settings = _req(f"{tares}/api/crew/settings", token)
     except (urllib.error.URLError, OSError, ValueError):
         return True
     # A crew on Codex loads nothing of Claude Code's, so Claude Code is not asked to trust its folder, and it is
     # not asked for the challenger, which no Codex station runs (TR-1853). When its team requires one, crew up
-    # refuses the crew before it asks anything and says why: nothing is asked here either.
-    codex = crew_runtime(tares, token, home) == "codex"
+    # refuses the crew before it asks anything and says why: nothing is asked here either. A crew on GitHub
+    # Copilot CLI is the same in both (TR-1881).
+    runtime = crew_runtime(tares, token, home)
+    codex = runtime in ("codex", "github_copilot")
     if codex and "challenger" in (settings.get("team_requires") or []):
+        return True
+    # A crew on GitHub Copilot CLI that this machine cannot start (the preview is off, or it is Windows) is
+    # refused by crew up before it asks or writes anything, and crew up says why: nothing is asked or saved
+    # here either (TR-1881).
+    if runtime == "github_copilot" and copilot_unready(env, platform):
         return True
     if not codex and not ask_trust(home, claude):
         return False

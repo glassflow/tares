@@ -85,8 +85,10 @@ HIDE_WITHOUT_CHOICE = ("memory", "guardrails")
 # nothing towards setup's progress.
 HIDDEN_STEPS = ("monitoring",)
 # Installed, and not offered in setup. Codex is offered since a Codex crew works end to end (TR-1600); a crew
-# that runs keeps its runtime whatever the step says (the description below).
-NOT_OFFERED: set = set()
+# that runs keeps its runtime whatever the step says (the description below). GitHub Copilot CLI is a preview
+# that is off until its guard and lifecycle checks pass (TR-1881): `tares factory runtime github_copilot` sets
+# it, on a machine with TARES_COPILOT_PREVIEW=1.
+NOT_OFFERED: set = {("runtime", "github_copilot")}
 # Fields that only make sense for one project, never for the whole cell: set at the factory, "This
 # repository has no CI" would switch CI off for every repo. A repo with no workflow files is found
 # to have no CI without it (ci_github.py).
@@ -125,6 +127,9 @@ DESCRIPTIONS = {
     ("runtime", "claude_code"): "Crew members start as Claude Code background sessions.",
     ("runtime", "codex"): ("Crew members start as Codex app-servers (Codex 0.171.0 or newer, signed in). A crew "
                            "that already runs keeps the runtime it started on; a new crew starts on this one."),
+    ("runtime", "github_copilot"): ("Crew members start as GitHub Copilot CLI servers. A preview: a crew starts on "
+                                    "it only on a machine where the preview is switched on. A crew that already "
+                                    "runs keeps the runtime it started on."),
 }
 
 # The words the schema does not carry: a label, help, placeholder and the line shown for a blank

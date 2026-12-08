@@ -186,7 +186,7 @@ def spawn(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin=None,
     on Windows before anything is written: no row, lock, launch, settings or worktrees folder (TR-1852).
     `platform` is for tests ("win32")."""
     state.require_crew(paths)
-    launch.refuse_codex_on_windows(client, platform)
+    launch.refuse_unready(client, platform)
     client.require_mcp()
     if state.halted(paths):
         # bash prints the whole HALT file here (`$(cat HALT)`), not only its reason

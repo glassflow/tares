@@ -36,8 +36,11 @@ Another runtime
   The cell says which runtime a launch is for (`runtime` next to the spec; none said is Claude Code). A spec of
   the Codex runtime (TR-1592) is not started here: launch_plan fills it and adds nothing of Claude Code's, and
   launch hands it to tares.crew.codex, which starts a `codex app-server` of the station's own. Everything else
-  in this note is about Claude Code. A crew stays on the runtime its first station was started on
-  (check_runtime).
+  in this note is about Claude Code. A spec of the GitHub Copilot CLI runtime (TR-1881) goes to
+  tares.crew.copilot the same way. A crew stays on the runtime it recorded (check_runtime): its stations' rows
+  say it (`runtime`; none is Claude Code), and so does crew.json (`runtime`, written for a runtime other than
+  Claude Code). Every launch asks the cell for that runtime's spec (`runtime=` in the request), so a restart or
+  a resume is the recorded runtime's whatever the factory's runtime is by then.
 
 Notes written at a start
   The idle-wake file is written by iw_launch_note (TR-961), the pace file by pace.launch_note (TR-962).
@@ -70,6 +73,7 @@ from urllib.parse import unquote
 
 from . import claude as cl
 from . import codex as cx
+from . import copilot as cp
 from . import role_text
 from . import github_access, pace, state
 from .client import TaresClient, TaresHTTPError, cksum, uri
@@ -468,6 +472,15 @@ def saved_spec(paths: CrewPaths, station: str):
 def _with_model(spec: dict, model: str, effort: str) -> dict:
     """The kept launch with the model and effort this start asks for (`crew settings` may have changed them
     since the copy was made)."""
+    if spec_runtime(spec) == cp.RUNTIME:   # no flags: the model is the session's, the effort next to it
+        settings = dict(spec["settings"])
+        session = dict(settings["session"]) if isinstance(settings.get("session"), dict) else {}
+        for key, value, holder in (("model", model, session), ("effort", effort, settings)):
+            if value:
+                holder[key] = value
+            else:
+                holder.pop(key, None)
+        return {**spec, "settings": {**settings, "session": session}}
     if spec_runtime(spec) == cx.RUNTIME:   # no flags: the model is the thread's, the effort a turn's
         settings = dict(spec["settings"])
         thread = dict(settings["thread"]) if isinstance(settings.get("thread"), dict) else {}
@@ -515,6 +528,9 @@ def _spec_query(client: TaresClient, station: str, role: str, parent: str, proje
         "cluster": _ccfg_or("factory", "release", "cluster", paths=paths), "model": model, "effort": effort,
         "autocompact": compact_window(paths, client.say), "tares_url": client.tares or client.tares_url(),
         "mcp_url": client.mcp_url(), "token_file": "true" if has_key else "",
+        # the runtime this crew recorded (TR-1881): the cell builds that runtime's spec, whatever the factory's
+        # runtime is now. A crew that has recorded none says nothing, and gets the factory's.
+        "runtime": crew_runtime(paths),
     }
     return {k: v for k, v in query.items() if v}
 
@@ -535,7 +551,9 @@ def _ask(client: TaresClient, station: str, role: str, query: dict) -> dict:
 
 
 RUNTIME_DEFAULT = "claude_code"   # a spec or a recorded station that names no runtime is Claude Code's
-RUNTIME_TITLES = {"claude_code": "Claude Code", "codex": "Codex"}
+RUNTIME_TITLES = {"claude_code": "Claude Code", "codex": "Codex", cp.RUNTIME: cp.TITLE}
+CREW_RUNTIME_KEY = "runtime"      # in crew.json: the runtime the crew recorded for itself (TR-1881)
+_RUNTIME_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
 
 
 def spec_runtime(spec: dict) -> str:
@@ -543,8 +561,9 @@ def spec_runtime(spec: dict) -> str:
     return str(spec.get("runtime") or RUNTIME_DEFAULT)
 
 
-def crew_runtime(paths: CrewPaths) -> str:
-    """The runtime this crew's stations were started on, "" for a crew that has recorded none yet."""
+def stations_runtime(paths: CrewPaths) -> str:
+    """The runtime this crew's stations were started on, "" for a crew that has recorded no station yet. A
+    station recorded before runtimes were (its row names none) is Claude Code's."""
     try:
         data = state.stations_load(paths)
     except CrewError:
@@ -553,6 +572,36 @@ def crew_runtime(paths: CrewPaths) -> str:
         if isinstance(row, dict) and row.get("role"):
             return str(row.get("runtime") or RUNTIME_DEFAULT)
     return ""
+
+
+def recorded_crew_runtime(paths: CrewPaths) -> str:
+    """The runtime crew.json records for the crew (`runtime`), "" when it records none (every crew on Claude
+    Code, and a crew recorded before TR-1881) or what it holds is not a runtime's name."""
+    name = state.ccfg(CREW_RUNTIME_KEY, paths=paths)
+    return name if _RUNTIME_NAME.fullmatch(name) else ""
+
+
+def crew_runtime(paths: CrewPaths) -> str:
+    """The runtime this crew runs on, "" for a crew that has recorded none yet: the one its stations were
+    started on, else the one crew.json records (a crew that chose its runtime and has no station yet, or one
+    whose stations.json was lost)."""
+    return stations_runtime(paths) or recorded_crew_runtime(paths)
+
+
+def record_crew_runtime(paths: CrewPaths, runtime: str) -> None:
+    """Write the crew's runtime on the crew itself (crew.json's `runtime`), once. Claude Code is not written:
+    a crew that names no runtime is on Claude Code, as a station's row that names none is, so an existing
+    crew's files stay as they are. Nothing is changed for a crew that has a runtime recorded already, on the
+    crew or on its stations, and nothing is written before the crew home exists."""
+    if not runtime or runtime == RUNTIME_DEFAULT or not _RUNTIME_NAME.fullmatch(runtime):
+        return
+    if recorded_crew_runtime(paths) or stations_runtime(paths) not in ("", runtime):
+        return
+    cfg = state.read_json(paths.crew_cfg, None)
+    if not isinstance(cfg, dict):
+        return
+    state.write_json(paths.crew_cfg, {**cfg, CREW_RUNTIME_KEY: runtime})
+    state.event("runtime", "", runtime, paths=paths)
 
 
 RUNTIME_SLOT = "/api/factory/integrations/effective"
@@ -585,15 +634,29 @@ def refuse_codex_on_windows(client: TaresClient, platform: str | None = None) ->
         cx.refuse_windows(platform)
 
 
+def refuse_unready(client: TaresClient, platform: str | None = None) -> None:
+    """Dies for a start the crew's runtime cannot make on this machine, before anything of a station is written:
+    a crew on Codex on Windows (TR-1852), and a crew recorded on GitHub Copilot CLI without the preview switched
+    on, or on Windows (TR-1881, copilot.ready). A crew that has recorded no runtime yet is told by `crew up`,
+    which asks first, and by `_spec`, before the launch it was given is kept."""
+    refuse_codex_on_windows(client, platform)
+    if crew_runtime(client.paths) == cp.RUNTIME:
+        cp.ready(client.env, platform)
+
+
 def check_runtime(paths: CrewPaths, station: str, spec: dict) -> None:
     """A crew stays on the runtime it was started on: a conversation of one cannot be carried on by another,
     and its stations would be half one and half the other. Dies when the spec is for another runtime."""
     have, given = crew_runtime(paths), spec_runtime(spec)
     if have and have != given:
         was, now = RUNTIME_TITLES.get(have, have), RUNTIME_TITLES.get(given, given)
-        raise CrewError(f"this crew runs on {was}, and Tares now gives {station} a launch for {now}. A crew is never "
-                        f"moved to another runtime. Set the factory's runtime back to {was}, or start a new crew "
-                        f"for {now} in a crew home of its own.")
+        text = (f"this crew runs on {was}, and Tares now gives {station} a launch for {now}. A crew is never "
+                f"moved to another runtime. Set the factory's runtime back to {was}, or start a new crew "
+                f"for {now} in a crew home of its own.")
+        if not stations_runtime(paths):   # chosen at a crew up that started no station: only crew.json says it
+            text += (f" No station of this crew has started yet: to start it on {now} after all, remove "
+                     f"\"{CREW_RUNTIME_KEY}\" from {paths.shown('crew.json')}.")
+        raise CrewError(text)
 
 
 def _spec(client: TaresClient, station: str, role: str, parent: str, project: str, repo: str,
@@ -619,6 +682,8 @@ def _spec(client: TaresClient, station: str, role: str, parent: str, project: st
             why = f"Tares could not give it ({e})"
     if spec is not None:
         check_runtime(paths, station, spec)   # before the copy is replaced: a refused launch leaves it as it was
+        if spec_runtime(spec) == cp.RUNTIME:
+            cp.require_preview(client.env)    # a preview that is off keeps no launch either (TR-1881)
         paths.launch_dir.mkdir(parents=True, exist_ok=True)
         state.write_json(paths.launch_file(station), without_otel(spec))
         return spec
@@ -898,6 +963,22 @@ def launch_plan(client: TaresClient, station: str, role: str, parent: str, proje
         if machine:
             plan["env"]["FACTORY_MACHINE"] = machine
         return plan
+    if spec_runtime(spec) == cp.RUNTIME:
+        # nothing of Claude Code's or of Codex's is added; the kit has no manual for a Copilot station yet
+        # (role_manual gives "" for a runtime it has no rendering for)
+        values = {**values, **cp.machine_values(paths, station),
+                  "ROLE_MANUAL": role_manual(client, parent_role(parent, paths) if role == "helper" else role,
+                                             cp.RUNTIME)}
+        plan = cp.plan(spec, values, _forward(tares_bin) if tares_bin else "")
+        plan["env"].update(_github_env(client, station, repo, tares_bin, claude=False))
+        if machine:
+            plan["env"]["FACTORY_MACHINE"] = machine
+        return plan
+    if spec_runtime(spec) != RUNTIME_DEFAULT:
+        name = spec_runtime(spec)
+        raise CrewError(f"Tares gives {station} a launch for the runtime {name!r}, which this version of the crew "
+                        "does not start. Update Tares on this machine, or set the factory's runtime to one it has "
+                        f"({', '.join(RUNTIME_TITLES)}).")
     env = fill_placeholders(spec["env"], values)
     if tares_bin:
         env["FACTORY_TARES"] = _forward(tares_bin)
@@ -949,7 +1030,7 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
     (codex.check_login)."""
     paths = client.paths
     check_model(model, station)
-    refuse_codex_on_windows(client, platform)
+    refuse_unready(client, platform)
     # The grants it starts with, read before its settings are written: one that lands in between costs
     # an extra restart from the watch, never a missed grant. Unreadable: no fingerprint, nothing to compare.
     grants = gsum = ""
@@ -961,7 +1042,19 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
     plan = launch_plan(client, station, role, parent, project, repo, model, effort)
     if plan.get("runtime") == cx.RUNTIME:
         cx.check_login(client.env)   # a login no station runs on stops here, before any file of the station is written
+    if plan.get("runtime") == cp.RUNTIME:
+        cp.check(client, station, platform)   # what stops a Copilot start, before any file of the station is written
     settings = write_settings(client, station, role, parent, project, repo, plan)
+    if plan.get("runtime") == cp.RUNTIME:
+        kd = kit_dir(client)
+        cp.start(client, station, plan, cwd, prompt, {
+            "role": role, "parent": parent, "project": project, "repo": repo, "cwd": cwd, "sessionId": resume,
+            "model": model, "effort": effort, "settings": settings, "kit": kit_version(kd), "plugin": kd,
+            "grants": gsum, "grants_tried": None}, drop_env=KEPT_FROM_CHILDREN, platform=platform)
+        record_crew_runtime(paths, cp.RUNTIME)   # on the crew too, now that a station of it runs
+        if gsum:
+            state.atomic_write_text(paths.station_file(station, "grants"), grants + "\n")
+        return
     if plan.get("runtime") == cx.RUNTIME:
         kd = kit_dir(client)
         # what the station really starts on: a Claude model's name in crew.json is not handed to Codex
@@ -975,6 +1068,7 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
             "role": role, "parent": parent, "project": project, "repo": repo, "cwd": cwd, "sessionId": resume,
             "model": model, "effort": effort, "settings": settings, "kit": kit_version(kd), "plugin": kd,
             "grants": gsum, "grants_tried": None}, drop_env=KEPT_FROM_CHILDREN)
+        record_crew_runtime(paths, cx.RUNTIME)   # on the crew too, now that a station of it runs (TR-1881)
         if gsum:
             state.atomic_write_text(paths.station_file(station, "grants"), grants + "\n")
         return

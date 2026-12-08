@@ -2769,9 +2769,15 @@ def _setup_spec(tmp: Path, env: dict) -> None:
     _git(tmp, "init", "-q", cwd=tmp / "fresh")
 
 
+# Python reads the cell's runtime slot before it opens a planning session for a crew that has recorded no runtime:
+# on a factory set to GitHub Copilot CLI planning is refused, never opened in Claude Code (TR-1881). Bash knew one
+# runtime and never read it.
+PLANNING_READS = ("GET /api/factory/integrations/effective",)
+
+
 def _spec_scenario(name: str, about: str, routes: dict, steps: list, checks: list, covers: list) -> None:
     scenario(Scenario(name=name, suite="spec", about=about, tares={**MCP_ROUTE, **routes}, setup=_setup_spec,
-                      steps=steps, checks=checks, covers=covers))
+                      steps=steps, checks=checks, covers=covers, ignore_asked=PLANNING_READS))
 
 
 def _sstep(*argv, cwd: str = "{tmp}/shop/src", env: dict | None = None, stdin: str = "") -> Step:
@@ -2949,7 +2955,7 @@ def _setup_session(tmp: Path, env: dict) -> None:
 
 def _session_scenario(name: str, about: str, routes: dict, steps: list, checks: list, covers: list) -> None:
     scenario(Scenario(name=name, suite="session", about=about, tares={**MCP_ROUTE, **routes}, setup=_setup_session,
-                      steps=steps, checks=checks, covers=covers))
+                      steps=steps, checks=checks, covers=covers, ignore_asked=PLANNING_READS))
 
 
 def _ss(*argv, cwd: str = "{tmp}/elsewhere", env: dict | None = None, stdin: str = "") -> Step:
@@ -9052,6 +9058,7 @@ def _session_keep_mark(r: Run) -> None:
 scenario(Scenario(
     name="session_crew_state",
     suite="session",
+    ignore_asked=PLANNING_READS,
     about="Enter leaves the project on the crew's list and records nothing; yes takes it off the list and into releasing",
     tares={**MCP_ROUTE, **LISTED, **HELD, **SHOP_REPO, "POST /api/projects/p_shop/takeover": (200, {"ok": True})},
     setup=_setup_session,

@@ -3,13 +3,17 @@
     tares factory runtime                  says both, and for Codex the version found
     tares factory runtime codex            new crews start on Codex
     tares factory runtime claude_code      new crews start on Claude Code
+    tares factory runtime github_copilot   new crews start on GitHub Copilot CLI (a preview: TARES_COPILOT_PREVIEW=1)
 
 The factory's runtime is the cell's runtime slot (`PUT /api/factory/integrations/runtime`, which needs the
 admin scope a person's own crew key carries; the console's Setup page sets the same). It decides what a crew
 that has started no station yet starts on. A crew keeps the runtime it was started on: its stations record
-it, a crew whose stations recorded none is on Claude Code, and a launch for another runtime is refused
-(`launch.check_runtime`). So setting the factory's runtime moves no crew; this command says what it means for
-the crew of this crew home.
+it and so does its crew.json, a crew that recorded none is on Claude Code, and every launch asks the cell for
+the recorded runtime's spec (`launch.check_runtime` refuses any other). So setting the factory's runtime
+moves no crew; this command says what it means for the crew of this crew home.
+
+GitHub Copilot CLI (TR-1881) is a preview that is off: it is set only with TARES_COPILOT_PREVIEW=1 on this
+machine, and it is left out of the usage line until it is on.
 
 Text only: `tares factory status --json` and `tares factory doctor --json` carry the runtime for a program.
 """
@@ -17,13 +21,18 @@ from __future__ import annotations
 
 import sys
 
-from . import launch, proc, state
+from . import copilot, launch, proc, state
 from .client import TaresClient
 from .errors import CrewError
 from .paths import ME, CrewPaths
 
 TITLES = launch.RUNTIME_TITLES
 USAGE = f"usage: {ME} runtime [claude_code|codex]"
+
+
+def offered(env: dict) -> list:
+    """The runtimes this command sets on this machine: every one but a preview that is off."""
+    return [name for name in TITLES if name != copilot.RUNTIME or copilot.preview_on(env)]
 
 
 def factory_runtime(client: TaresClient) -> str:
@@ -40,7 +49,8 @@ def _crew_line(paths: CrewPaths, factory: str) -> str:
     name = state.crew_name(paths)
     if not have:
         return f"this crew ({name}): no station started yet; it starts on {TITLES.get(factory, factory)}"
-    line = f"this crew ({name}): {TITLES.get(have, have)}, as its stations were started"
+    how = "as its stations were started" if launch.stations_runtime(paths) else "as it was set up (no station started yet)"
+    line = f"this crew ({name}): {TITLES.get(have, have)}, {how}"
     if have != factory:
         line += (f". A crew never moves to another runtime: it stays on {TITLES.get(have, have)}. A crew for "
                  f"{TITLES.get(factory, factory)} starts in a crew home of its own (FACTORY_CREW_HOME)")
@@ -63,8 +73,10 @@ def cmd_runtime(argv: list, env: dict) -> int:
         client.prime()
         if args:
             want = args[0]
+            if want == copilot.RUNTIME:
+                copilot.require_preview(env)   # before the cell is asked: a preview that is off sets nothing
             if want not in TITLES:
-                raise CrewError(f"{want} is not a runtime: one of {', '.join(TITLES)}")
+                raise CrewError(f"{want} is not a runtime: one of {', '.join(offered(env))}")
             try:
                 client.tares_http("PUT", "/api/factory/integrations/runtime", state.dumps_compact({"name": want}))
             except CrewError as e:

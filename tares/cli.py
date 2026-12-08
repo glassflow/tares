@@ -264,7 +264,8 @@ def _factory_env(argv: list[str]) -> dict:
         env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
     # The first `crew up` in a terminal asks its questions in a box like Claude Code's; the factory
     # CLI then finds them answered. Scripts and --yes get its plain prompts. A crew on Codex on Windows gets
-    # no box: its crew up is refused before it asks anything (TR-1852).
+    # no box: its crew up is refused before it asks anything (TR-1852). Nor does a crew on GitHub Copilot CLI
+    # that this machine cannot start, which `setup` finds out with the runtime it asks for anyway (TR-1881).
     if (argv[:2] == ["crew", "up"] and not {"--yes", "-y"} & set(argv)
             and sys.stdin.isatty() and sys.stdout.isatty()):
         import shutil
@@ -273,7 +274,7 @@ def _factory_env(argv: list[str]) -> dict:
         home = Path(env.get("FACTORY_CREW_HOME") or Path.home() / "factory").expanduser()
         claude = env.get("CLAUDE_BIN") or shutil.which("claude", path=env.get("PATH")) or "claude"
         if (not codex_on_windows(env, home)
-                and not setup(env["TARES_FACTORY_URL"].rstrip("/"), env.get("TARES_AUTH_TOKEN", ""), home, claude)):
+                and not setup(env["TARES_FACTORY_URL"].rstrip("/"), env.get("TARES_AUTH_TOKEN", ""), home, claude, env)):
             raise SystemExit(1)
     return env
 

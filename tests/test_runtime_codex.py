@@ -88,7 +88,7 @@ proj = {**ctx0, "project": "alpha", "project_id": "uc_alpha", "repo": "/work/alp
 print("a. the slot")
 registry.load(refresh=True)
 ck("codex is installed for the runtime slot, next to claude_code",
-   registry.get("runtime", "codex") is RuntimeCodex and [c.name for c in registry.available("runtime")] == ["claude_code", "codex"],
+   registry.get("runtime", "codex") is RuntimeCodex and [c.name for c in registry.available("runtime")][:2] == ["claude_code", "codex"],
    [c.name for c in registry.available("runtime")])
 ck("claude_code stays the default", resolve.DEFAULTS["runtime"] == "claude_code")
 ck("it is named Codex and is not an ee integration", RuntimeCodex.title == "Codex" and RuntimeCodex.slot == "runtime" and not RuntimeCodex.ee)

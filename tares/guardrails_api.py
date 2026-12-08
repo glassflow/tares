@@ -24,6 +24,8 @@ How a station starts (TR-867): the cell builds the launch spec through the runti
 placeholders}. The `tares factory` command line fills the placeholders (`{CREW_HOME}`, `{PLUGIN_DIR}`,
 `{PLUGIN_DIR_SHELL}`, `{WT_REPOS}`, `{REPOS}`, `{TOKEN_FILE}`, `{SETTINGS_FILE}`: what only its machine knows),
 adds the boot prompt, `--resume` and the `claude` binary, and starts the session. No answer holds a secret.
+A crew that has recorded its runtime names it (`runtime=`), and the spec is that runtime's whatever the
+factory's is now (TR-1881): the slot decides what a new crew starts on, never what a running one is restarted on.
 An admin key, or the station's own (X-Tares-Station: <station>), may ask; a key that names another station is
 403. The station's role, parent and project come from the cell's record of it when it has one; the query
 parameters give what only the command line knows, and win over the record:
@@ -252,10 +254,15 @@ def register(app, h: Deps):
                    project: str = "", repo: str = "", crew: str = "", orchestrator: str = "", human: str = "",
                    authorized_at: str = "", autonomy: str = "", cluster: str = "", model: str = "",
                    effort: str = "", autocompact: str = "", tares_url: str = "", mcp_url: str = "",
-                   token_file: bool = False):
+                   token_file: bool = False, runtime: str = ""):
         """The launch spec of `station` (see the module's note): the runtime's command, env and settings
         with placeholders for the command line's own machine. An admin, or a key that carries the station's
-        name. A name that is not a station name (see `crew.state.station_name_ok`) is a 422 that says the rule."""
+        name. A name that is not a station name (see `crew.state.station_name_ok`) is a 422 that says the rule.
+
+        `runtime` (TR-1881) is the runtime the asking crew recorded for itself: the spec is that runtime's,
+        whatever the factory's runtime is now, so a crew is restarted and resumed on what it was started on. A
+        crew that has recorded none leaves it out and gets the factory's runtime, as a new crew does. A name
+        that is not an installed runtime is a 422. The answer names the runtime the spec is for."""
         station = station.strip()
         me = caller(request)
         if me["station"]:
@@ -290,10 +297,10 @@ def register(app, h: Deps):
                 refuse(422, "a helper works under its parent's role: add parent_role="
                             "orchestrator|reviewer|releaser|builder")
         rules = rendered(request, station, project_id, work_role)
-        eff = resolve.effective("runtime", None, store=store)
-        cls = registry.get("runtime", eff.integration)
+        wanted = runtime.strip() or resolve.effective("runtime", None, store=store).integration
+        cls = registry.get("runtime", wanted)
         if cls is None:
-            refuse(422, f"the runtime {eff.integration!r} is not installed")
+            refuse(422, f"the runtime {wanted!r} is not installed")
         mon = resolve.effective("monitoring", None, store=store)
         mon_cls = registry.get("monitoring", mon.integration)
         base = str(request.base_url).rstrip("/")
@@ -313,7 +320,7 @@ def register(app, h: Deps):
             spec = cls().launch_spec(role, station, ctx)
         except ValueError as e:
             refuse(422, str(e))
-        return {"runtime": eff.integration, "station": station, "role": role, "command": spec.command,
+        return {"runtime": wanted, "station": station, "role": role, "command": spec.command,
                 "env": spec.env, "settings": spec.settings, "placeholders": spec.placeholders}
 
     # ── guardrail pairs (TR-863) ──
