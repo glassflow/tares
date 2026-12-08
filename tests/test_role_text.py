@@ -397,7 +397,8 @@ ck("and one is made after Codex's, on the text they left: nothing wakes a Copilo
    and "woken" not in cp_manual and "liveness wake" not in cp_manual and "the factory wakes" not in cp_manual
    and "write under `## Waiting on` in your report what you wait on and from whom" in cp_manual)
 ck("a review: the call is the record, a crew reviewer in the roster is sent REVIEW, else a person reviews on GitHub",
-   "With no crew reviewer in the roster a person reviews the PR on GitHub, and the call is the whole request." in cp_manual
+   "With no reviewer in the crew a person reviews the PR on GitHub, and the call is the whole request." in cp_manual
+   and "`list_crew` shows a crew reviewer" in cp_manual
    and "send it `REVIEW` with the project" in cp_manual and "you look again on your next turn" in cp_manual)
 ck("after a turn that was cut off it looks at the remote and at the pull requests, and opens no second one",
    "`gh pr list --head <branch> --state all`" in cp_manual and "Never open a second pull request for a branch that has one" in cp_manual

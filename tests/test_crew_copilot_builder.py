@@ -262,7 +262,7 @@ session = cs.session_id(paths, BUILDER)
 
 # ---------------------------------------------------------------------------------------------
 print("b. what it ran is the evidence for what it claims")
-TEST = "python3 test_parse.py"
+TEST = f"{sys.executable} test_parse.py"   # the interpreter by its path: the station's PATH need not hold one
 OLD = "echo 5 passed"
 FAILS = "echo 1 failed; exit 1"
 NEVER = "python3 -m pytest -q"
