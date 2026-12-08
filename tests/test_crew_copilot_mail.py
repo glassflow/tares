@@ -684,6 +684,29 @@ ck("the record read again from its start is no second message: the calls taken a
    len(prompts(paths, ORCH)) == n_turns and len(box.inbox(paths, ORCH)) == n_mail
    and state.read_json(paths.station_file(REV, mail.READ), {}).get("offset", 0) > 0, len(prompts(paths, ORCH)) - n_turns)
 
+# a station that is going away, with a batch its controller was sending when it died: the record says who has it
+msg, prompt, delivery = note(ORCH, "[TF:FYI] being sent when its controller died, and Copilot had it", 6)
+for said, more in (("queued", {"kind": mail.KIND}), ("taken", {}), ("sent", {})):
+    cs.journal_note(paths, ORCH, delivery, said, **more)
+with open(rec.record_file(paths, ORCH), "a", encoding="utf-8") as f:
+    f.write(json.dumps({"id": "00000000-0000-4000-8000-00000000c0df", "at": "2026-12-08T00:00:01.000Z",
+                        "s": cs.session_id(paths, ORCH), "type": "user.message",
+                        "data": {"content": prompt, "messageId": "m-test-6", "clientTurnId": delivery}}) + "\n")
+n_notes = len(box.inbox(paths, REV))
+ck("a batch that was being sent, and that the record shows Copilot took, is delivered and not sent back",
+   mail.standing(paths, ORCH, delivery) == mail.COMING and mail.bounce(paths, ORCH, "a test") == 0
+   and msg["id"] in box.delivered(paths, ORCH) and len(box.inbox(paths, REV)) == n_notes
+   and not paths.station_file(ORCH, box.HANDING).exists())
+msg, prompt, delivery = note(ORCH, "[TF:FYI] being sent when its controller died, and nothing says Copilot had it", 7)
+for said, more in (("queued", {"kind": mail.KIND}), ("taken", {}), ("sent", {})):
+    cs.journal_note(paths, ORCH, delivery, said, **more)
+ck("one the record does not hold goes back to its sender",
+   mail.bounce(paths, ORCH, "a test") == 1 and len(box.inbox(paths, REV)) == n_notes + 1
+   and f"Your message {msg['id']} to {ORCH} was not delivered: a test" in box.inbox(paths, REV)[-1]["text"]
+   and not paths.station_file(ORCH, box.HANDING).exists() and not box.waiting(paths, ORCH), box.inbox(paths, REV)[-1:])
+rounds(paths, lambda: not box.waiting(paths, REV))   # the reviewer is handed that note
+rest(paths)
+
 # ---------------------------------------------------------------------------------------------
 print("j. a retired station")
 began = SCRATCH / "began-j"

@@ -297,7 +297,9 @@ def bounce(paths: CrewPaths, station: str, why: str) -> int:
     Copilot never got is taken out of the station's inbox (nothing sends it any more) and goes back with the
     rest. The number sent back."""
     h = _handing(paths, station)
-    if h and standing(paths, station, h["delivery"]) == GOT:
+    # the station is stopped for good: a turn its controller was sending is settled by nobody any more, so the
+    # record is asked here too (a turn Copilot took is in it, whatever the journal's last word)
+    if h and (standing(paths, station, h["delivery"]) == GOT or _in_record(paths, station, h["delivery"])):
         _delivered(paths, station, h)
     elif h:
         for p in cs.pending(paths, station):
