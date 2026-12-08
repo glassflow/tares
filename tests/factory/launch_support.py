@@ -92,7 +92,8 @@ DEFAULT_WORLD = {
     "copilot_limits": [],    # every reading a Copilot crew sent (PUT /api/crew/copilot-limits), in order; the pace
                              # GET /api/crew/pace?runtime=github_copilot answers is the cell's own, worked out from
                              # the last one (tares/copilot_usage.py), unless `routes` answers that path
-    "copilot_plan": None,    # that last reading as the cell keeps it, with when it arrived (a test may age it)
+    "copilot_plan": None,    # the reading the cell keeps of them (the one read last), with when it was read (a
+                             # test may age it)
     "settings_status": 200,  # the status of GET /api/crew/settings
     "grants_status": 200,    # the status of GET /api/grants
     "capabilities": ["integrations", "merge_queue", "guardrail_rules", "launch_spec"],   # what /health lists
@@ -117,6 +118,13 @@ class _Settings:
         self.world["copilot_plan"] = value
 
     def get_setting(self, _key: str):
+        return self.world.get("copilot_plan")
+
+    def change_setting(self, _key: str, decide):
+        """As the cell's store: what `decide` answers is written, None leaves the value (one thread serves a request)."""
+        new = decide(self.world.get("copilot_plan"))
+        if new is not None:
+            self.world["copilot_plan"] = new
         return self.world.get("copilot_plan")
 
 
@@ -168,8 +176,8 @@ class FakeTares:
                     if not isinstance(body.get("quota"), dict):
                         return self._send(400, {"detail": "quota must be an object"})
                     w["copilot_limits"].append(body)
-                    kept = copilot_usage.save(_Settings(w), body, "local", datetime.now(timezone.utc))
-                    return self._send(200, {"quotas": len(kept["quotas"])})
+                    reading, kept = copilot_usage.keep(_Settings(w), body, "local", datetime.now(timezone.utc))
+                    return self._send(200, {"quotas": len(reading["quotas"]), "kept": kept})
                 return self._send(404, {"detail": "no"})
 
             def do_POST(self):

@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 
-PLAN_SETTING = "copilot_plan"        # `copilot_plan:<person>`: the last reading a crew of that person's sent
+PLAN_SETTING = "copilot_plan"        # `copilot_plan:<person>`: the reading of that person's crews that was read last
 SOURCE = "copilot account.getQuota"
 PACES = "premium_interactions"       # the quota an agent's turns are counted against
 KIND = "copilot_premium"             # the limit it is, as `tares.factory.PACE_SLOW` names it
@@ -153,27 +153,50 @@ def _key(person_id) -> str:
     return f"{PLAN_SETTING}:{person_id or 'local'}"
 
 
-def save(store, doc: dict, person_id, now: datetime) -> dict:
-    """Keep what a crew sent, as its person's reading (another person's is not touched), with when it was read
-    by the cell's own clock: now, less the `age_s` the crew
-    says the reading has (a crew sends its last reading again each round; how long ago it read it is a
-    difference on its own clock, so a clock that is wrong does not matter). A crew's own time of day is not
-    trusted, and an age that is not a number of seconds from 0 to a day is taken as 0."""
-    reading = compact_reading(doc)
-    age = _num(doc.get("age_s"))
-    at = now - timedelta(seconds=age) if age is not None and 0 <= age <= 86400 else now
-    store.set_setting(_key(person_id), json.dumps({"at": _iso(at), "reading": reading, "person_id": person_id or "local"}))
-    return reading
-
-
-def saved(store, person_id) -> dict | None:
-    """The last reading `person_id`'s crews sent, or None."""
-    raw = store.get_setting(_key(person_id))
+def _doc(raw) -> dict | None:
     try:
         doc = json.loads(raw) if raw else None
     except ValueError:
         doc = None
     return doc if isinstance(doc, dict) else None
+
+
+def keep(store, doc: dict, person_id, now: datetime) -> tuple[dict, bool]:
+    """Take what a crew sent as its person's reading (another person's is not touched): (the reading, was it
+    kept). When it was read is said by the cell's own clock: now, less the `age_s` the crew says the reading
+    has (a crew sends its last reading again each round; how long ago it read it is a difference on its own
+    clock, so a clock that is wrong does not matter). A crew's own time of day is not trusted, and an age that
+    is not a number of seconds from 0 to a day is taken as 0.
+
+    A person may have several crews, each sending the same account's quota as it last read it, so readings
+    arrive in any order. The one that was read last is the account's: a reading read before the one that is
+    kept is not kept, whenever it arrives, or an account one crew found used up would be opened again by what
+    another crew read before that. The comparison and the write are one step (`store.change_setting`), so two
+    readings that arrive together cannot both find the older one and the earlier of them be written last. A
+    kept reading dated after `now` (the cell's clock was set back) is not newer than anything read now."""
+    reading = compact_reading(doc)
+    age = _num(doc.get("age_s"))
+    at = now - timedelta(seconds=age) if age is not None and 0 <= age <= 86400 else now
+    new = json.dumps({"at": _iso(at), "reading": reading, "person_id": person_id or "local"})
+    kept = []
+
+    def newest(raw):
+        have = _when((_doc(raw) or {}).get("at"))
+        kept[:] = [have is None or not at < have <= now]
+        return new if kept[0] else None
+
+    store.change_setting(_key(person_id), newest)
+    return reading, bool(kept and kept[0])
+
+
+def save(store, doc: dict, person_id, now: datetime) -> dict:
+    """`keep`, for a caller that asks only what was read: the reading as it would be kept."""
+    return keep(store, doc, person_id, now)[0]
+
+
+def saved(store, person_id) -> dict | None:
+    """The last reading `person_id`'s crews sent, or None."""
+    return _doc(store.get_setting(_key(person_id)))
 
 
 def _note(reading: str, saved_doc: dict | None, max_age: timedelta) -> str:

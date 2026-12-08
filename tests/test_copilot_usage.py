@@ -82,7 +82,8 @@ async def main():
                 **quota(5.0, resets)["premium_interactions"], "login": "pat", "email": "pat@example.com"}},
                     "taken_at": now.isoformat()}
             r = await root.put("/api/crew/copilot-limits", json=body)
-            ck("a reading is taken, and the answer says how many quotas were kept", r.status_code == 200 and r.json() == {"quotas": 2}, r.text[:300])
+            ck("a reading is taken, and the answer says how many quotas it holds and that it is kept",
+               r.status_code == 200 and r.json() == {"quotas": 2, "kept": True}, r.text[:300])
             raw = store.get_setting(f"{cu.PLAN_SETTING}:local") or ""
             ck("what the cell keeps names nobody", "pat" not in raw and "example.com" not in raw and "premium_interactions" in raw, raw[:300])
             got = (await root.get("/api/crew/pace", params=PACE)).json()
@@ -118,6 +119,106 @@ async def main():
                 a, b = await pace_of(ana), await pace_of(ben)
                 ck("each person's newer reading replaces their own alone",
                    has(a, {"known": True, "level": 0, "at_limit": False}) and has(b, {"known": True, "at_limit": True}), (a, b))
+                # Two crews of one person's send the same account's quota, each as it last read it and each with how
+                # long ago that was (`age_s`). The reading that was read last is the account's, whichever arrives
+                # last (review of #1135).
+                put = lambda who, left, age, when=resets: people.put(  # noqa: E731
+                    "/api/crew/copilot-limits", json={"quota": quota(left, when), "age_s": age}, headers=keys[who["id"]])
+                r1 = await put(ana, 0.0, 0)
+                fresh_at = (await pace_of(ana))["read_at"]
+                r2 = await put(ana, 70.0, 600)
+                a = await pace_of(ana)
+                ck("an older reading from another crew of the same person's does not reopen an account a newer one showed used up",
+                   r1.status_code == 200 and r2.status_code == 200
+                   and has(a, {"known": True, "at_limit": True, "state": "limit", "reading": "ok"}) and a["read_at"] == fresh_at, a)
+                ck("the answer says whether the reading was kept", r1.json() == {"quotas": 2, "kept": True}
+                   and r2.json() == {"quotas": 2, "kept": False}, (r1.text, r2.text))
+                cy = store.create_person("Cy Example", email="cy@example.test", via="admin")
+                made = await root.post("/api/keys", json={"name": "Cy", "scopes": ["read", "ingest"], "person_id": cy["id"]})
+                keys[cy["id"]] = {"Authorization": f"Bearer {made.json()['secret']}"}
+                kept = [(await put(cy, left, age)).json()["kept"]   # out of order: the one read 20 s ago is the newest
+                        for left, age in ((40.0, 300), (0.0, 20), (10.0, 120), (55.0, 900))]
+                c = await pace_of(cy)
+                ck("readings that arrive out of order: the one that was read last is kept, wherever it came in the line",
+                   kept == [True, True, False, False] and has(c, {"known": True, "at_limit": True, "state": "limit"})
+                   and [x["percent"] for x in c["limits"]] == [100.0], (kept, c))
+                await put(ben, 0.0, 0)
+                await put(ben, 70.0, 5)
+                b, a = await pace_of(ben), await pace_of(ana)
+                ck("a few seconds are enough: the reading read 5 s ago does not replace the one read now",
+                   has(b, {"known": True, "at_limit": True, "state": "limit"}), b)
+                ck("one person's readings, old or new, never touch another person's",
+                   has(a, {"known": True, "at_limit": True}) and a["read_at"] == fresh_at, a)
+                after = now + timedelta(days=42)   # the quota was reset: the account reports all of the next period
+                r = await put(ana, 100.0, 0, after)
+                a = await pace_of(ana)
+                ck("a reading that really is newer clears the limit after the reset",
+                   r.json() == {"quotas": 2, "kept": True} and has(a, {"known": True, "level": 0, "state": "ok", "at_limit": False})
+                   and a["read_at"] > fresh_at and [x["percent"] for x in a["limits"]] == [0.0], a)
+            # Two readings that arrive together. The comparison and the write are one step: while one writer is
+            # between the two, the other waits, and then compares with what the first one wrote.
+            import threading
+
+            def together(first, second):
+                """`first` is held between its comparison and its write while `second` arrives; both are {left,
+                age_s}. Returns (what the second writer found kept when it compared, had it compared while the first
+                was held, the pace afterwards, [was each kept])."""
+                _race[0] += 1
+                who = f"race-{_race[0]}"
+                inside, go, compared = threading.Event(), threading.Event(), threading.Event()
+                found, kept = [], [None, None]
+                real = store.change_setting
+
+                class Held:   # the store, with a stop between the first writer's comparison and its write
+                    def change_setting(self, key, decide):
+                        def held(current):
+                            new = decide(current)
+                            inside.set()
+                            go.wait(30)
+                            return new
+                        return real(key, held)
+
+                class Seen:   # the store, saying when the second writer compares and with what
+                    def change_setting(self, key, decide):
+                        def seen(current):
+                            found.append(current)
+                            compared.set()
+                            return decide(current)
+                        return real(key, seen)
+
+                def send(i, st, r):
+                    kept[i] = cu.keep(st, {"quota": quota(r["left"], resets), "age_s": r["age_s"]}, who, datetime.now(timezone.utc))[1]
+
+                one = threading.Thread(target=send, args=(0, Held(), first))
+                two = threading.Thread(target=send, args=(1, Seen(), second))
+                one.start()
+                inside.wait(30)
+                two.start()
+                early = compared.wait(0.5)   # the second writer does not get to compare while the first is held
+                go.set()
+                one.join(30)
+                two.join(30)
+                got = cu.pace(store, {"pace": True}, datetime.now(timezone.utc), factory.pace_now, who)
+                return (json.loads(found[0]) if found and found[0] else None), early, got, kept
+
+            _race = [0]
+            saw, early, got, kept = await asyncio.to_thread(together, {"left": 70.0, "age_s": 600}, {"left": 0.0, "age_s": 0})
+            ck("overlapping writes, the older reading first: the newer one waits for its write, compares with it, and is kept",
+               not early and saw is not None and saw["reading"]["quotas"][1]["remaining"] == 70.0 and kept == [True, True]
+               and has(got, {"known": True, "at_limit": True, "state": "limit"}), (early, saw, kept, got))
+            saw, early, got, kept = await asyncio.to_thread(together, {"left": 0.0, "age_s": 0}, {"left": 70.0, "age_s": 600})
+            ck("the newer reading first: the older one waits, finds it, and is not kept; the account stays at its limit",
+               not early and saw is not None and saw["reading"]["quotas"][1]["remaining"] == 0.0 and kept == [True, False]
+               and has(got, {"known": True, "at_limit": True, "state": "limit"}), (early, saw, kept, got))
+            ck("the store's step answers what the key holds afterwards, and leaves it when the answer is None",
+               store.change_setting("copilot-usage-test", lambda cur: "a" if cur is None else None) == "a"
+               and store.change_setting("copilot-usage-test", lambda cur: None) == "a"
+               and store.change_setting("copilot-usage-test", lambda cur: cur + "b") == "ab"
+               and store.get_setting("copilot-usage-test") == "ab")
+            back = cu.keep(store, {"quota": quota(70.0, resets)}, "clock", now + timedelta(hours=3))[1]   # kept with a later clock
+            ck("a kept reading dated after the cell's clock (it was set back) does not hold off what is read now",
+               back and cu.keep(store, {"quota": quota(0.0, resets)}, "clock", now)[1]
+               and cu.plan_now(cu.saved(store, "clock"), now)[0]["limits"][0]["percent"] == 100.0)
             got = (await root.get("/api/crew/pace", params=PACE)).json()
             ck("none of it changed the reading of the person who sent the first one",
                has(got, {"known": True, "level": 1, "state": "slow"})

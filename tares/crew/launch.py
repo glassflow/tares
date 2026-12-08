@@ -1075,6 +1075,8 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
                   f"on the model and effort the account gives by default. Set stations.{role}.model in crew.json "
                   "to a model Copilot offers the account to choose one.", file=sys.stderr)
             model, effort = "", str(plan["settings"].get("effort") or "")
+        from . import copilot_mail   # here: copilot_mail imports proc, which imports this module
+        copilot_mail.reopen(paths, station)   # a name that was retired takes messages again (TR-1886)
         cp.start(client, station, plan, cwd, prompt, {
             "role": role, "parent": parent, "project": project, "repo": repo, "cwd": cwd, "sessionId": resume,
             "model": model, "effort": effort, "settings": settings, "kit": kit_version(kd), "plugin": kd,

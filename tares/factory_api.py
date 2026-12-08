@@ -1699,16 +1699,20 @@ def register(app, h: Deps) -> SimpleNamespace:
         snapshot per quota type; `age_s` is how many seconds ago the crew read it (0 when absent). Each
         snapshot's counts, its reset date and whether the account stops when it is used up are kept,
         with when it was read by the cell's own clock; nothing that names the account is. It is kept
-        as the reading of the caller's person and replaces that person's last one; another person's
-        reading is not touched. GET /api/crew/pace?runtime=github_copilot is worked out from the
-        caller's person's reading alone; a reading read more than 30 minutes ago is not used. The
-        factory watch sends this once a round."""
+        as the reading of the caller's person and replaces that person's last one, unless that one
+        was read later: a person's crews each send the account's quota as they last read it, and the
+        reading that was read last is the account's, whichever arrives last (the comparison and the
+        write are one step). Another person's reading is not touched. The answer is {quotas, kept}:
+        how many quotas the reading holds, and whether it is now the person's reading.
+        GET /api/crew/pace?runtime=github_copilot is worked out from the caller's person's reading
+        alone; a reading read more than 30 minutes ago is not used. The factory watch sends this
+        once a round."""
         if not isinstance(body.get("quota"), dict):
             h.err(ValueError("quota must be the quotaSnapshots of account.getQuota, an object"))
         if len(json.dumps(body)) > 200_000:
             h.err(ValueError("the reading is too large"))
-        kept = copilot_usage.save(store, body, caller_person_id(request), now_utc())
-        return {"quotas": len(kept["quotas"])}
+        reading, kept = copilot_usage.keep(store, body, caller_person_id(request), now_utc())
+        return {"quotas": len(reading["quotas"]), "kept": kept}
 
     @app.put("/api/crew/codex-limits")
     def put_codex_limits(request: Request, body: dict = Body(...)):
