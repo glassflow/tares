@@ -296,10 +296,11 @@ tares, paths = crew()
 ACCOUNT.unlink()
 code, err = start(paths)
 ck("signed in, the crew starts", code == 0 and cs.is_alive(paths, REV), err[-400:])
-set_to = state.stations_get(REV, "model", paths=paths)
+set_to = state.ccfg("stations", "reviewer", "model", paths=paths)
 settings = json.loads(paths.station_file(REV, "settings.json").read_text())
-ck("the crew's template sets the reviewer to one of Claude Code's names, which is not handed to Copilot",
-   set_to == "opus" and cp.claude_code_name(set_to) and "model" not in settings["session"], (set_to, settings["session"].get("model")))
+ck("the crew's template sets the reviewer to one of Claude Code's names, which is not handed to Copilot or put on its row",
+   set_to == "opus" and cp.claude_code_name(set_to) and "model" not in settings["session"] and "effort" not in settings
+   and state.stations_get(REV, "model", paths=paths) == "", (set_to, settings["session"].get("model")))
 for name, is_one in (("opus", True), ("sonnet[1m]", True), ("Haiku", True), ("opusplan", True), ("claude-sonnet-4.5", False),
                      ("gpt-5.5", False), ("", False), (None, False), ("opus-next", False)):
     ck(f"{name!r} is {'one of' if is_one else 'none of'} Claude Code's names", cp.claude_code_name(name) is is_one)
@@ -329,13 +330,13 @@ ck("status needs no claude, and names what the crew runs on with its version",
    code == 0 and "claude not found" not in err and "runtime: GitHub Copilot CLI 1.0.119\n" in out, (code, out[-600:], err[-300:]))
 line = next((ln for ln in out.splitlines() if ln.startswith(REV)), "")
 ck("the station's row has the model its session asks, not the name it is set to, and its state from its controller",
-   "reviewer" in line and "fake/high" in line and "opus" not in line and "Idle" in line, line)
+   "reviewer" in line and " fake " in line and "opus" not in line and "Idle" in line, line)
 doc = status(paths)
 ck("as JSON the crew's runtime is github_copilot, and so is the station's",
    doc.get("runtime") == RUNTIME and station_of(doc).get("runtime") == RUNTIME, doc.get("runtime"))
-ck("with its state, the model it is set to and the one its session asks",
+ck("with its state, no model of its own (the name it was set to is none of Copilot's) and the one its session asks",
    station_of(doc).get("state") == "done" and station_of(doc).get("shown") == "Idle"
-   and station_of(doc).get("model") == "opus" and station_of(doc).get("runs_model") == "fake"
+   and station_of(doc).get("model") == "" and station_of(doc).get("runs_model") == "fake"
    and station_of(doc).get("detail") == "", station_of(doc))
 os.environ["FAKE_COPILOT_VERSION"] = "1.0.130"
 code, out, err = run(views.cmd_status, ["status"])
