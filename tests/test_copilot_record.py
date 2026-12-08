@@ -434,6 +434,11 @@ class Kept:
     def get_setting(self, _key):
         return self.value
 
+    def change_setting(self, _key, decide):   # the cell's store does the two as one step (tests/test_copilot_usage.py)
+        new = decide(self.value)
+        self.value = self.value if new is None else new
+        return self.value
+
 
 def paced(quota, at=NOW, now=NOW, settings=None):
     kept = Kept()
