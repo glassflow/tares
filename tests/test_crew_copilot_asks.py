@@ -869,7 +869,10 @@ ck("with a note of the request, a closed item counts only when it was filed afte
    filed([item(3, "answered"), item(5, "answered")], {"number": 3, "label": "D3"})[0] == "D5"
    and filed([item(3, "answered")], {"number": 3, "label": "D3"})[0] is None
    and filed([item(2, "withdrawn")], {"number": 3, "label": "D3"})[0] is None
-   and filed([item(5, "answered")], {"label": "D3"})[0] is None      # a note from before the number was kept
+   # a note from before the number was kept has its label, which says the same
+   and filed([item(5, "answered")], {"label": "D3"})[0] == "D5" and filed([item(3, "answered")], {"label": "D3"})[0] is None
+   and filed([item(2, "withdrawn"), item(3, "answered")], {"label": "D3"})[0] is None
+   and filed([item(5, "answered")], {"label": "no number"})[0] is None
    and filed([item(3, "open")], {"number": 3, "label": "D3"})[0] == "D3")
 ck("a desk that cannot be read is never taken for a desk with no such item, whichever of its lists fails",
    [filed([item(3, "answered")], down=(how,))[0] for how in ("open", "answered", "withdrawn")] == ["cannot say", "cannot say", "D3"]
@@ -877,6 +880,48 @@ ck("a desk that cannot be read is never taken for a desk with no such item, whic
 ck("the closed items are asked for the station's project alone, the open ones as before",
    filed([], project="p 1")[1] == ["/api/desk?state=open", "/api/desk?state=answered&project=p%201",
                                    "/api/desk?state=withdrawn&project=p%201"], filed([], project="p 1")[1])
+
+# A crew that was running before this: its note of a request has the item's label and no number (review of #1138).
+# A yes through a session makes the watch file the request again; the watch ends before it writes that down, and
+# the person answers the new item on the desk before a watch is back.
+until(lambda: cs.at_rest(paths, REV))
+count2 = SCRATCH / "count-m2"
+cmd2 = f"echo ran >> {count2}"
+d = cs.hand(paths, REV, bash(cmd2))
+blocked(paths)
+watch_round(paths)
+key = next(iter(ca.waiting(paths, REV)))
+rows = ca.kept(paths, REV)
+first = rows[key]["label"]
+rows[key].pop("number")
+ca._keep(paths, REV, rows)   # as the watch before this kept it
+tares.reply(first, "Approve", via="session")
+n_desk = len(tares.world["desk"])
+real_keep, ca._keep = ca._keep, ends_here
+try:
+    watch_round(paths)
+    ended = False
+except WatchEnded:
+    ended = True
+finally:
+    ca._keep = real_keep
+again = [x for x in tares.world["desk"] if ca.marker(key) in x["context"]]
+ck("the request is filed again after the yes through a session, and the watch ends before it notes the new item",
+   ended and len(tares.world["desk"]) == n_desk + 1 and [x["label"] for x in again][0] == first and len(again) == 2
+   and ca.kept(paths, REV)[key]["label"] == first and "number" not in ca.kept(paths, REV)[key], (ended, again))
+second = again[-1]["label"]
+tares.reply(second, "Approve")   # on the desk, before a watch runs again
+said = watch_round(paths)
+ck("the watch that is back finds the answered item, though its note has a label and no number: no third item",
+   len(tares.world["desk"]) == n_desk + 1 and ca.kept(paths, REV)[key]["label"] == second
+   and ca.kept(paths, REV)[key]["number"] == again[-1]["number"], (said, [x["label"] for x in tares.world["desk"][n_desk - 1:]]))
+said += watch_round(paths)
+ck("and the person's answer on the desk is given to the request: the call runs", f"{REV} was given the answer to {second} (approve)" in said
+   and done(paths, d) and count2.read_text() == "ran\n", (said, states(paths).get(d)))
+said = watch_round(paths) + watch_round(paths)
+ck("once: one answer, one run, and nothing more on the desk",
+   [e.get("detail") for e in events(paths) if e.get("event") == "ask-answered"].count(f"{second} approve {key}") == 1
+   and count2.read_text() == "ran\n" and len(tares.world["desk"]) == n_desk + 1, (said, tares.world["desk"][n_desk:]))
 
 # ---------------------------------------------------------------------------------------------
 print("n. crew down while a request waits")

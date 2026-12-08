@@ -586,8 +586,16 @@ def _desk(client, how: str, project: str = "") -> list:
 
 
 def _number(item) -> int | None:
-    n = item.get("number") if isinstance(item, dict) else None
-    return n if isinstance(n, int) and not isinstance(n, bool) else None
+    """The number of a desk item, or of the item a kept row names: its `number`, or the one in its label (the
+    cell's labels are `D<number>`). A row kept before the number was kept has its label alone, and is as much
+    a note of which item it was."""
+    if not isinstance(item, dict):
+        return None
+    n = item.get("number")
+    if isinstance(n, int) and not isinstance(n, bool):
+        return n
+    named = re.fullmatch(r"D(\d+)", str(item.get("label") or ""))
+    return int(named.group(1)) if named else None
 
 
 def _filed(client, key: str, row: dict | None = None, project: str = ""):
