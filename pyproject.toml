@@ -61,6 +61,10 @@ archive-s3 = ["boto3>=1.34"]
 # The enterprise code's optional deps (ee/tares_ee): pypdf reads an uploaded PDF decision in the brain
 # (brain/decisions_hand.py). Without it a PDF upload answers 501 and pasting text still works.
 ee = ["pypdf>=4"]
+# A crew on GitHub Copilot CLI (a preview, TARES_COPILOT_PREVIEW): a station's controller holds its session
+# through GitHub's SDK (tares/crew/copilot_sdk.py). The pin is the pair the station contract was measured on:
+# the SDK names the Copilot CLI it speaks to (2.0.6 with CLI 1.0.119). No other crew needs it.
+copilot = ["microsoft-copilot-sdk==2.0.6"]
 
 # The enterprise code is loaded through the `tares.ee` entry point group (tares/team.py). Core
 # never imports it; with no valid licence the cell uses SingleTeam instead.

@@ -586,8 +586,13 @@ def _outcome(argv: list, env: dict) -> int:
         raise CrewError("name the station: tares factory outcome --station <name> ...")
     home = env.get("FACTORY_CREW_HOME") or env.get("FACTORY_HOME")
     paths = CrewPaths.at(home) if home else CrewPaths.from_env()
+    if state.stations_get(station, "runtime", paths=paths) == "github_copilot":   # its own list (TR-1882)
+        from . import copilot_station
+        unknown_rows, settle = copilot_station.unknown, copilot_station.reconcile
+    else:
+        unknown_rows, settle = unknown, reconcile
     if not args:
-        rows = unknown(paths, station)
+        rows = unknown_rows(paths, station)
         for r in rows:
             print(f"{r.get('call')}  {r.get('command') or r.get('tool') or ''}" + (f"  (in {r['cwd']})" if r.get("cwd") else ""))
         if not rows:
@@ -595,7 +600,7 @@ def _outcome(argv: list, env: dict) -> int:
         return 0
     if len(args) < 3:
         raise CrewError("usage: tares factory outcome <call> done|not-done \"<what you found>\"")
-    row = reconcile(paths, station, args[0], args[1], " ".join(args[2:]))
+    row = settle(paths, station, args[0], args[1], " ".join(args[2:]))
     print(f"recorded: {args[1]} for {row.get('command') or row.get('tool') or row.get('call')}")
     return 0
 

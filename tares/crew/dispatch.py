@@ -162,6 +162,14 @@ def _outcome(argv: list[str], env: dict) -> int:
 PORTED[("outcome",)] = _outcome  # new in Python (TR-1593): what a call cut off by a crash was found to have done
 
 
+def _copilot_controller(argv: list[str], env: dict) -> int:
+    from .copilot_controller import main  # imported when used (TR-1882)
+    return main(argv, env)
+
+
+PORTED[("_copilot-controller",)] = _copilot_controller   # the process that holds a Copilot station's session
+
+
 def _second_look(argv: list[str], env: dict) -> int:
     from .second_look import cmd_second_look  # imported when used (TR-1599)
     return cmd_second_look(argv, env)

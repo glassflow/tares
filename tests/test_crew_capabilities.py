@@ -74,6 +74,7 @@ MACHINE = {
 
 # The rest of PORTED, each with why it is not a machine command.
 NOT_MACHINE = {
+    ("_copilot-controller",): "internal: the process that holds a Copilot station's session, started by the crew itself (TR-1882)",
     ("watch",): "the same command as crew watch (the machine name is factory.crew.watch)",
     ("down",): "the same command as crew down (the machine name is factory.crew.down)",
     ("halt",): "the same command as crew halt (the machine name is factory.crew.halt)",

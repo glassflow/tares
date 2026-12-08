@@ -108,10 +108,12 @@ ck("the command is the headless server on the station's port, never updating its
    and tuple(spec.command) == COMMAND, spec.command)
 claude_env = RuntimeClaudeCode().launch_spec("builder", "shop-build-api", proj).env
 ck("the environment is a Claude Code station's, without --autocompact's, with a HOME and COPILOT_HOME of its own, the "
-   "login shell's variables kept out, no self-update, and its runtime",
+   "login shell's variables kept out, no self-update, its runtime, and what the guard's file hook reads (TR-1882)",
    spec.env == {**{k: v for k, v in claude_env.items() if k != "FACTORY_AUTOCOMPACT"}, "HOME": "{STATION_HOME}",
                 "COPILOT_HOME": "{COPILOT_HOME}", "COPILOT_DISABLE_LOGIN_SHELL_ENV": "1", "COPILOT_AUTO_UPDATE": "false",
-                "FACTORY_RUNTIME": "github_copilot"}, sorted(set(spec.env) ^ set(claude_env)))
+                "FACTORY_RUNTIME": "github_copilot", "FACTORY_COPILOT_MCP_SERVERS": "tares",
+                "FACTORY_COPILOT_DENY_TOOLS": "run_dynamic_workflow,dynamic_workflows_manage",
+                "FACTORY_COPILOT_GUARD_DEADLINE": "10"}, sorted(set(spec.env) ^ set(claude_env)))
 ck("the token is the crew's file, never a value, and the connection token is named only to keep it out of "
    "the station's shell: the spec holds no value for it",
    spec.env["TARES_AUTH_TOKEN"] == "" and spec.env["TARES_FACTORY_TOKEN_FILE"] == "{TOKEN_FILE}"
@@ -138,9 +140,9 @@ ck("the one MCP server is the crew's Tares endpoint, with the station's identity
 ck("the crew's key reaches it from its file, read by the controller: the spec holds the file's place, not the key",
    spec.settings["mcp_auth"] == {"server": "tares", "file": "{TOKEN_FILE}"}, spec.settings.get("mcp_auth"))
 ck("the guard is two locks with the same rules: the file hook with a deadline inside its timeout, and what the "
-   "controller's callback needs (the MCP servers whose tool names are mapped, the tools refused)",
-   spec.settings["guard"] == {"hook": GUARD_HOOK, "timeout": 30, "deadline": 10, "mcp_servers": ["tares"],
-                              "deny_tools": ["run_dynamic_workflow", "dynamic_workflows_manage"]}
+   "controller's callback needs (the rules' file, the MCP servers whose tool names are mapped, the tools refused)",
+   spec.settings["guard"] == {"hook": GUARD_HOOK, "rules": "{PLUGIN_DIR}/hooks/guard.py", "timeout": 30, "deadline": 10,
+                              "mcp_servers": ["tares"], "deny_tools": ["run_dynamic_workflow", "dynamic_workflows_manage"]}
    and GUARD_HOOK == "tares hook copilot-guard --plugin-root {PLUGIN_DIR_SHELL}"
    and spec.settings["guard"]["deadline"] < spec.settings["guard"]["timeout"], spec.settings["guard"])
 ck("a permission request is not left to run: the mode is manual until approvals reach the desk (TR-1884)",
@@ -153,7 +155,7 @@ ck("the level is the crew's", spec.settings["autonomy"] == "L3-review")
 used = set(NAME.findall(json.dumps([spec.command, spec.env, spec.settings])))
 ck("the placeholders are the ones the spec uses, each with what it stands for",
    set(spec.placeholders) == used == {"STATION_PORT", "STATION_HOME", "COPILOT_HOME", "COPILOT_HOOKS", "CREW_HOME",
-                                      "TOKEN_FILE", "PLUGIN_DIR_SHELL", "WT_REPOS", "ROLE_MANUAL"}
+                                      "TOKEN_FILE", "PLUGIN_DIR", "PLUGIN_DIR_SHELL", "WT_REPOS", "ROLE_MANUAL"}
    and all(spec.placeholders[k] == PLACEHOLDERS[k] for k in used), (sorted(spec.placeholders), sorted(used)))
 filled = fill_placeholders([spec.command, spec.env, spec.settings], {k: f"/fixed/{k.lower()}" for k in PLACEHOLDERS})
 ck("filled, no placeholder is left", not NAME.search(json.dumps(filled)), NAME.findall(json.dumps(filled)))

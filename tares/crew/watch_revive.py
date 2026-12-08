@@ -27,7 +27,7 @@ import os
 import re
 import sys
 
-from . import claude, codex_station, locks, proc, state
+from . import claude, codex_station, copilot_station, locks, proc, state
 from .errors import CrewError, SessionListUnreadableError
 from .paths import ME, CrewPaths
 
@@ -99,8 +99,8 @@ _guard_told: set = set()   # Codex stations this watch already said it leaves do
 
 def stuck_on_context(paths: CrewPaths, binary: str, station: str, agents=None) -> bool:
     """True when Claude Code's thrashing notice is the last thing said and nothing new runs. Never for a station
-    on Codex, which compacts by itself and has no such notice."""
-    if proc.on_codex(station, paths):
+    on Codex or on GitHub Copilot CLI, which compact by themselves and have no such notice."""
+    if proc.on_codex(station, paths) or proc.on_copilot(station, paths):
         return False
     try:
         transcript = claude.transcript_of(station, binary, paths, agents)
@@ -182,6 +182,8 @@ def step(paths: CrewPaths, env: dict | None = None) -> None:
             this.handled.add(s)
             continue
         if up:
+            if proc.on_copilot(s, paths):   # what runs under its server now, for the day it dies mid-command
+                copilot_station.note_children(paths, s)
             if proc.on_codex(s, paths):   # what runs under it now, for the day it dies with a command running
                 codex_station.note_children(paths, s)
                 why = codex_station.check_guard(paths, s)   # what its last turn ran, against the guard's record
@@ -241,6 +243,13 @@ def step(paths: CrewPaths, env: dict | None = None) -> None:
                      f"not started in a new conversation; `tares factory revive {s} --fresh` does that")
             continue
         _guard_told.discard(s)
+        if proc.on_copilot(s, paths):   # which half is missing (TR-1882): the watch looks at both
+            half = copilot_station.health(paths, s)
+            if half["server"] and not half["controller"]:
+                told = (f"{s} has no controller attached: its server runs, and its session ended when the last "
+                        "controller left; starting a controller that joins the same session")
+            elif not half["server"]:
+                told = f"the Copilot server of {s} is not running; reviving it under the same name, in its conversation"
         _say(told)
         argv = ["revive", s, *([fresh] if fresh else []), pprompt]
         if _run(lifecycle.cmd_revive, argv, env) == 0:

@@ -7,7 +7,7 @@ A Python script runs in this process with `runpy`, with stdin and stdout passed 
 exit code kept. A bash script (none is left; the kind stays for a later hook) runs
 through the `bash` found on PATH, which on Windows is Git Bash. `codex-guard` is the guard as a Codex
 station runs it (`tares.crew.codex_guard`, TR-1594): the same guard.py of the plugin, asked from inside the
-package.
+package. `copilot-guard` is the same for a GitHub Copilot CLI station (`tares.crew.copilot_guard`, TR-1882).
 
 Standard library only, and nothing from the rest of the package: a hook starts at every tool call,
 so this must stay light (tests/test_hook_start.py holds the limit).
@@ -32,6 +32,7 @@ HOOKS = {
     "statusline": ("py", "scripts/statusline.py"),
     "guard": ("py", "hooks/guard.py"),
     "codex-guard": ("codex", "hooks/guard.py"),
+    "copilot-guard": ("copilot", "hooks/guard.py"),
     "session-start": ("py", "hooks/session_start.py"),
     "mcp-headers": ("py", "scripts/mcp_headers.py"),
     "otel-headers": ("py", "scripts/otel_headers.py"),
@@ -98,10 +99,13 @@ def run(argv: list[str]) -> int:
         return 0 if script.is_file() else 1
     if not script.is_file():
         print(f"tares hook: {name} has no script at {script.as_posix()}", file=sys.stderr)
-        return 2 if kind == "codex" else 1   # on Codex 1 lets the call through and 2 blocks it
+        return 2 if kind in ("codex", "copilot") else 1   # there 1 lets the call through and 2 blocks it
     if kind == "codex":
         from . import codex_guard
         return codex_guard.main(script)
+    if kind == "copilot":
+        from . import copilot_guard
+        return copilot_guard.main(script)
     if kind == "sh":
         return subprocess.call([find_bash(), script.as_posix(), *rest])
     return _run_py(script, rest)

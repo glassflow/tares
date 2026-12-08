@@ -353,18 +353,34 @@ def stop(paths: CrewPaths, say, timeout: float | None = None, env: dict | None =
 # ---------- the loop ----------
 
 
+# What a round does for a crew on GitHub Copilot CLI (TR-1882): it looks at each station's server and controller
+# and brings back what is missing, and it cleans up as for any crew. The other steps read Claude Code's or
+# Codex's own state (the pace, idle wake, regrants, mail, updates, the readings of a tick) and are not run until
+# Copilot has each (TR-1883 to TR-1886).
+COPILOT_STEPS = ("revive", "docker", "strays")
+
+
+def _on_copilot(paths: CrewPaths) -> bool:
+    from . import proc   # here, not at the top: proc imports launch, which imports the pace, which imports this
+    try:
+        return proc.crew_on_copilot(paths)
+    except Exception:   # a crew home that cannot be read is no Copilot crew's
+        return False
+
+
 def run_steps(paths: CrewPaths) -> None:
     """One round: each registered step in order. A step that raises is reported and the round goes on, so one
-    broken step does not end the watch."""
+    broken step does not end the watch. A crew on GitHub Copilot CLI runs COPILOT_STEPS only."""
+    only = COPILOT_STEPS if _on_copilot(paths) else None
     start = _STEPS.get(ROUND_NAME)
-    if start is not None:
+    if start is not None and only is None:
         try:
             start(paths)
         except Exception as e:
             _say(f"the {ROUND_NAME} step failed: {type(e).__name__}: {e}")
     for name in STEP_NAMES:
         fn = _STEPS.get(name)
-        if fn is None:
+        if fn is None or (only is not None and name not in only):
             continue
         try:
             fn(paths)
@@ -376,9 +392,13 @@ def nap(paths: CrewPaths, seconds: float, poll: float = DEFAULT_POLL, *, sleep=t
     """Wait `seconds` out, serving readings and looking for the stop file on every tick. True when asked to stop."""
     poll = max(poll, MIN_POLL)
     end = time.monotonic() + seconds
+    ticks = not _on_copilot(paths)   # the ticks read Claude Code's sessions: none on a Copilot crew (COPILOT_STEPS)
     while time.monotonic() < end:
         if stop_requested(paths):
             return True
+        if not ticks:
+            sleep(min(poll, max(0.0, end - time.monotonic())))
+            continue
         fn = _STEPS.get(TICK_NAME)
         if fn is not None:
             try:
