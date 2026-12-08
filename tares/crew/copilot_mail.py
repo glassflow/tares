@@ -37,11 +37,27 @@ notes, the same words around a message). What is Copilot's own:
 A message to a station that is not one of the crew, is retired or is not on Copilot is not delivered, and its
 sender is told so by the same route. A station retired with mail waiting sends each sender a note that its
 message was not delivered.
+
+  retiring   a message is put in a station's mailbox, and a retired station's mailbox is closed, under the
+             mailbox's own lock (`_mailbox`, a flock held for those file operations only): a retire writes
+             the `closed` note there before it takes what waits (`bounce`), and `post` looks for the note
+             there. (The station's row is not what closes it: stations.json is read and written whole, with
+             no lock of its own, so a row written by another command at that moment could say it is active
+             again.) So a message that is on its way while its recipient is retired is either in the mailbox
+             when it is emptied, and goes back to its sender, or it finds the mailbox closed, and its
+             sender is told so: once either way, and never left in a retired station's mailbox. A start of
+             the station under its name opens the mailbox again (`reopen`). No mailbox
+             lock is held while another is taken (a note to a sender is posted after the retired station's
+             mailbox is let go), so two stations that message each other, or are retired at once, cannot
+             wait on one another. A message that is in a retired station's mailbox all the same (one that
+             arrived before this was so, a retire that died half way) is sent back by the next round.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 
 from . import codex_mail as box
 from . import copilot_record, locks, proc, state
@@ -104,6 +120,45 @@ def calls(lines: list, open_calls: dict) -> list:
     return out
 
 
+LOCK = "copilot.mail.lock"   # the mailbox's lock file, next to the mailbox
+CLOSED = "copilot.mail.closed"   # {at, why}: the station was retired, and nothing more is put in its mailbox
+
+
+@contextlib.contextmanager
+def _mailbox(paths: CrewPaths, station: str):
+    """The station's mailbox, held for one look at it and one change of it (flock, waited for: it is held for
+    file operations only). Never taken while another mailbox is held."""
+    import fcntl
+    paths.stations_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(paths.station_file(station, LOCK), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def post(paths: CrewPaths, to: str, msg: dict) -> bool:
+    """Put `msg` in the mailbox of `to`, unless that station is retired or no station of the crew: asked under
+    the mailbox's lock, where a retire closes it (`bounce`). True when the message is in the mailbox (now, or
+    since an earlier look), False when the mailbox is closed and nothing was put there."""
+    with _mailbox(paths, to):
+        row = state.stations_load(paths).get(to)
+        if not isinstance(row, dict) or row.get("status") == "retired" or paths.station_file(to, CLOSED).exists():
+            return False
+        box.queue(paths, to, msg)
+        return True
+
+
+def reopen(paths: CrewPaths, station: str) -> None:
+    """A station that is started (again, under a name that was retired) takes messages again."""
+    with _mailbox(paths, station):
+        box._drop(paths.station_file(station, CLOSED))
+
+
 def _recipient(paths: CrewPaths, word: str) -> tuple:
     """(the station's name, "") or ("", why the message cannot go to it)."""
     from . import stations
@@ -141,13 +196,17 @@ def collect(paths: CrewPaths, station: str) -> int:
     new = [c for c in calls(lines, read["open"]) if c["id"] not in taken]
     for c in new:
         to, why = _recipient(paths, c["to"])
-        if to and to != station:
-            box.queue(paths, to, {"id": c["id"], "from": station, "at": state.utc_stamp(), "text": c["text"]})
-        else:
+        if to and to != station and not post(paths, to, {"id": c["id"], "from": station, "at": state.utc_stamp(),
+                                                         "text": c["text"]}):
+            to, why = "", f"{to} was retired"   # between the look above and the mailbox: it took nothing
+        if not to or to == station:
             why = why or "a station does not send itself a message; write it to your report"
-            box.queue(paths, station, {"id": c["id"] + "-undelivered", "from": box.FACTORY, "at": state.utc_stamp(),
-                                       "text": f"Your message {c['id']} was not delivered: {why}. "
-                                               f"`{ME} roster` lists the stations of your crew."})
+            # the sender's own mailbox, whatever its row says: a station that is being retired is told nothing
+            # more, and `bounce` takes a note of the factory's out of what it sends back
+            with _mailbox(paths, station):
+                box.queue(paths, station, {"id": c["id"] + "-undelivered", "from": box.FACTORY, "at": state.utc_stamp(),
+                                           "text": f"Your message {c['id']} was not delivered: {why}. "
+                                                   f"`{ME} roster` lists the stations of your crew."})
         box._note_ids(paths, station, box.TAKEN, [c["id"]])
     # a call whose end never comes (its turn was cut off) is not kept for good: the newest OPEN_KEPT are
     still_open = dict(list(read["open"].items())[-OPEN_KEPT:])
@@ -291,11 +350,12 @@ def final(paths: CrewPaths, station: str) -> int:
     return collect(paths, station)
 
 
-def bounce(paths: CrewPaths, station: str, why: str) -> int:
+def bounce(paths: CrewPaths, station: str, why: str, close: bool = False) -> int:
     """Send each message still waiting for `station` back to its sender, as a note that it was not delivered.
     A batch that was handed to it is settled first: one Copilot has is delivered, and is not sent back; one
     Copilot never got is taken out of the station's inbox (nothing sends it any more) and goes back with the
-    rest. The number sent back."""
+    rest. The number sent back. `close` (a retire) closes the mailbox first, under its lock, so nothing is put
+    in it after what waits has been read (`post`)."""
     h = _handing(paths, station)
     # the station is stopped for good: a turn its controller was sending is settled by nobody any more, so the
     # record is asked here too (a turn Copilot took is in it, whatever the journal's last word)
@@ -308,7 +368,36 @@ def bounce(paths: CrewPaths, station: str, why: str) -> int:
         if _last(paths, station, h["delivery"]):
             cs.journal_note(paths, station, h["delivery"], "interrupted", by="withdrawn")
     box._drop(paths.station_file(station, box.HANDING))
-    return box.bounce(paths, station, why)
+    # What waits is read under the mailbox's lock, the same one a message is put in it under (`post`). For a
+    # retire the mailbox is closed there first: a message on its way is in `back`, or finds it closed.
+    with _mailbox(paths, station):
+        if close:
+            state.write_json(paths.station_file(station, CLOSED), {"at": state.utc_stamp(), "why": why}, mode=0o600)
+        back = box.waiting(paths, station)
+    # The notes go out with this mailbox let go (no two mailboxes are held at once), and before the messages
+    # are noted as settled: a bounce that dies in between is made again by the next round (`step`), and a note
+    # that is in its sender's mailbox already is not put there twice (its id is the message's).
+    rows = state.stations_load(paths)
+    n = 0
+    for m in back:
+        sender = str(m.get("from") or "")
+        if sender == box.FACTORY or not isinstance(rows.get(sender), dict):
+            continue
+        post(paths, sender, {"id": f"{m['id']}-undelivered", "from": box.FACTORY, "at": state.utc_stamp(),
+                             "text": f"Your message {m['id']} to {station} was not delivered: {why}."})
+        n += 1
+    with _mailbox(paths, station):
+        done = set(box.delivered(paths, station))
+        box._note_ids(paths, station, box.DONE, [m["id"] for m in back if m["id"] not in done])
+    return n
+
+
+def late(paths: CrewPaths, rows: dict | None = None) -> list:
+    """The retired Copilot stations of the crew with a message still waiting in their mailbox: it is sent back
+    by the next round."""
+    rows = state.stations_load(paths) if rows is None else rows
+    return [s for s, r in rows.items() if isinstance(r, dict) and r.get("status") == "retired"
+            and paths.station_file(s, box.MAIL).exists() and proc.on_copilot(s, paths) and box.waiting(paths, s)]
 
 
 def step(client, paths: CrewPaths, say=None) -> int:
@@ -328,6 +417,16 @@ def step(client, paths: CrewPaths, say=None) -> int:
             continue
         except (CrewError, OSError, ValueError) as e:
             say(f"could not read the messages {s} sent: {e}; will look again next round")
+    for s in late(paths, rows):
+        try:
+            with locks.held_station_lock(s, paths):
+                back = bounce(paths, s, "it was retired")
+        except StationLockedError:
+            continue
+        except (CrewError, OSError, ValueError) as e:
+            say(f"could not send back the messages that waited for {s}: {e}; will try again next round")
+            continue
+        state.event("mail-returned", s, str(back), paths=paths)
     n = 0
     for s in mine:
         if not (box.waiting(paths, s) or paths.station_file(s, box.HANDING).exists()):
