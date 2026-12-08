@@ -31,7 +31,9 @@ the conversation goes on. What it does, in order:
      told to this side: only the probe finds it. It then stops saying it is attached and ends (exit 3).
   5. Delivers what waits in the inbox, one turn at a time: takes the file (one rename), checks it still holds
      the station (the epoch), writes `sent` in the journal, sends, waits for the turn to end, writes `done`.
-     A station with calls of unknown outcome is told of them at the head of its next turn.
+     A station with calls of unknown outcome is told of them at the head of its next turn. So is one whose
+     last turn was cut off, whoever cut it: a controller that found it so in the history, or the one before
+     it that ended the turn itself on being stopped (the journal's `interrupted`, `copilot_station.cut_off`).
   6. Ends when asked (SIGTERM: the running turn is ended first, then it leaves the session), when its server
      or its connection to it is gone (exit 3), or when another controller holds the station (exit 5). The
      watch starts a new one.
@@ -349,7 +351,9 @@ class Controller:
         self.asked.session_id = sid
         history = await self.session.events()
         found = settle(paths, station, history, joined=bool(known))   # before any work is sent
-        self.cut_off = bool(found["interrupted"])
+        # every turn that was cut off and that no prompt has told the station of: the ones found just now, and
+        # the one an earlier controller ended itself when it was stopped (it wrote that down as it left)
+        self.cut_off = cs.cut_off(cs.journal(paths, station))
         # the turn a waiting request is part of is the last one the history holds, and it has not ended
         got = received(history)
         last = list(got)[-1] if got else ""
