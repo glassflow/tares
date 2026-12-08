@@ -8,11 +8,14 @@ from .types import Field
 class Integration:
     """`slot` is one of the seven slots, `name` the integration's key inside it, `title` the
     words a person sees. `ee` is True for an integration that needs a licence.
-    `settings_schema` lists the fields its settings take."""
+    `settings_schema` lists the fields its settings take. `preview` is a sentence for a person when the
+    integration is a preview that is off: it is then listed everywhere and chosen only by a request that
+    says the preview is on (`"preview": true`, TR-1883); "" for any other integration."""
     slot: str = ""
     name: str = ""
     title: str = ""
     ee: bool = False
+    preview: str = ""
     settings_schema: list[Field] = []
 
     async def check_connection(self, settings: dict) -> tuple[bool, str]:

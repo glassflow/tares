@@ -2,9 +2,10 @@
 
  a. choosing it: `tares factory runtime github_copilot` is refused while the preview is off and sets nothing; with
     TARES_COPILOT_PREVIEW it sets the cell's slot; the refusal of a word that is no runtime lists Copilot only then;
- b. `crew up` of a new crew on Copilot: with the preview off, or on Windows, nothing is written; with it on, the
-    crew records its runtime in crew.json and stops at its first station for the `copilot` this machine lacks,
-    before any file of the station is written (a start that goes through is tests/test_crew_copilot_station.py);
+ b. `crew up` of a new crew on Copilot: with the preview off, on Windows, or on a machine without a `copilot`,
+    nothing is written (TR-1883: what a station needs of the machine is asked before the crew's first file); with
+    all of it there, the crew records its runtime in crew.json before its first station, and keeps the record when
+    that station does not start (a start that goes through is tests/test_crew_copilot_station.py);
  c. the record holds: with the factory set to another runtime afterwards the crew still plans Copilot, asks the
     cell for Copilot's launch by name, and says so; a cell from before TR-1881 gives another runtime's launch,
     which is refused, with how to undo a choice no station was started on;
@@ -68,6 +69,7 @@ PREVIEW = "TARES_COPILOT_PREVIEW"
 UNFILLED = re.compile(r"\{[A-Z_]+\}")
 _n = [0]
 KIT = LS.make_kit(SCRATCH)
+COPILOT_BIN = BIN / "copilot"   # the stand-in Copilot CLI, while a case puts it there
 
 
 def ck(label, cond, detail=""):
@@ -157,10 +159,20 @@ ck("and any other value is on", cp.preview_on({PREVIEW: "1"}) and cp.preview_on(
 env = {**env, PREVIEW: "1"}
 code, out, err = run(runtime_cmd.cmd_runtime, ["runtime", COPILOT], env)
 ck("with the preview on it sets the cell's slot, and says what new crews start on",
-   code == 0 and tares.world["runtime"] == COPILOT and json.loads(puts(tares)[-1]["body"]) == {"name": COPILOT}
+   code == 0 and tares.world["runtime"] == COPILOT
+   and json.loads(puts(tares)[-1]["body"]) == {"name": COPILOT, "preview": True}   # the cell takes it only so (TR-1883)
    and "factory: new crews now start on GitHub Copilot CLI" in out, (code, out, err))
+ck("and it says what a station would start on here: no copilot on this machine",
+   "copilot: (copilot not found on PATH" in out, out)
 code, out, err = run(runtime_cmd.cmd_runtime, ["runtime", "copilot"], env)
 ck("and the refusal of a word that is no runtime lists it", "one of claude_code, codex, github_copilot" in err, err)
+code, out, err = run(runtime_cmd.cmd_runtime, ["runtime", "codex"], env)
+ck("with the preview on, a runtime that is no preview is still set by a request that says nothing of one",
+   code == 0 and json.loads(puts(tares)[-1]["body"]) == {"name": "codex"} and tares.world["runtime"] == "codex", (code, puts(tares)[-1:]))
+code, out, err = run(runtime_cmd.cmd_runtime, ["runtime", COPILOT], {k: v for k, v in env.items() if k != PREVIEW})
+ck("and with the switch off again nothing is sent for Copilot: the factory's runtime stays what it was",
+   code == 1 and json.loads(puts(tares)[-1]["body"]) == {"name": "codex"} and tares.world["runtime"] == "codex", (code, err))
+code, out, err = run(runtime_cmd.cmd_runtime, ["runtime", COPILOT], env)
 code, out, err = run(runtime_cmd.cmd_runtime, ["runtime"], env)
 ck("a crew that has started nothing is said to start on it",
    code == 0 and "no station started yet; it starts on GitHub Copilot CLI" in out, out)
@@ -182,16 +194,25 @@ ck("on Windows it is refused before anything is written, the preview on or not",
    code == 1 and "does not run on Windows" in err and paths.crew_cfg.read_bytes() == before
    and not station_files(paths), err[-400:])
 code, out, err = run(up.cmd_crew_up, ["crew", "up", "--yes", "--no-watch"])
-ck("with the preview on the crew records its runtime on itself: crew.json's `runtime`",
-   crew_cfg(paths).get("runtime") == COPILOT and L.recorded_crew_runtime(paths) == COPILOT, crew_cfg(paths).get("runtime"))
-ck("and it stops at its first station for the copilot this machine lacks, with nothing about claude or a trust",
+ck("with the preview on and no copilot on this machine it is refused by name, with nothing about claude or a trust",
    code == 1 and "copilot not found on PATH" in err and "COPILOT_BIN" in err
    and "claude not found" not in err and "trust" not in err.lower(), err[-500:])
-ck("no station is recorded and none has a settings file, a lock left or a folder of Copilot's",
-   not state.stations_load(paths) and not [f for f in station_files(paths) if not f.startswith("launch/")],
-   station_files(paths))
-ck("the launch the cell gave is kept, and it is Copilot's",
-   paths.launch_file(ORCH).exists() and json.loads(paths.launch_file(ORCH).read_text())["runtime"] == COPILOT)
+ck("and nothing is written (TR-1883): crew.json as it was, no station, no station file, no launch kept, no event, "
+   "and the cell was asked for no launch",
+   paths.crew_cfg.read_bytes() == before and not state.stations_load(paths) and not station_files(paths)
+   and not paths.events.exists() and not launches(tares), (station_files(paths), launches(tares)))
+# the machine gets a copilot, signed in (the stand-in's own account), and the cell gives no launch: the crew's
+# runtime is recorded before its first station, and stays when that station does not start
+COPILOT_BIN.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "factory" / "fake_copilot.py"}" "$@"\n')
+COPILOT_BIN.chmod(0o755)
+tares.world["launch_status"], tares.world["launch_detail"] = 503, "the cell is starting"
+code, out, err = run(up.cmd_crew_up, ["crew", "up", "--yes", "--no-watch"])
+ck("with a copilot that is signed in, the crew records its runtime on itself: crew.json's `runtime`",
+   crew_cfg(paths).get("runtime") == COPILOT and L.recorded_crew_runtime(paths) == COPILOT, (crew_cfg(paths).get("runtime"), err[-300:]))
+ck("and it stops at its first station, here for a cell that gives no launch, with nothing about claude or a trust",
+   code == 1 and "claude not found" not in err and "trust" not in err.lower(), err[-500:])
+ck("no station is recorded and none has a settings file, a lock left, a launch or a folder of Copilot's",
+   not state.stations_load(paths) and not station_files(paths), station_files(paths))
 ck("the rest of crew.json is as it was",
    {k: v for k, v in crew_cfg(paths).items() if k != "runtime"} == json.loads(before), "")
 events = paths.events.read_text(encoding="utf-8") if paths.events.exists() else ""
@@ -200,6 +221,8 @@ code2, out2, err2 = run(up.cmd_crew_up, ["crew", "up", "--yes", "--no-watch"])
 events2 = paths.events.read_text(encoding="utf-8")
 ck("a second crew up records nothing again", code2 == 1 and events2.count(COPILOT) == 1
    and crew_cfg(paths).get("runtime") == COPILOT, events2[-300:])
+tares.world["launch_status"] = 200
+COPILOT_BIN.unlink()   # from here on the machine has no copilot again
 
 # ---------------------------------------------------------------------------------------------
 print("c. the record holds when the factory's runtime changes")

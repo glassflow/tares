@@ -389,8 +389,8 @@ from tares.crew import doctor  # noqa: E402
 doc = doctor.Doctor(dict(os.environ), paths, str(KIT))
 doc.copilot = True
 doc.check_crew_offline()
-ck("the doctor does not fail a Copilot crew for it", not [c for c in doc.checks if str(c.id).startswith("model_")],
-   doc.checks)
+ck("the doctor does not fail a Copilot crew for it", not [c for c in doc.checks if str(c.id).startswith("model_") and not c.ok]
+   and "model_reviewer" not in [c.id for c in doc.checks], doc.checks)
 doc = doctor.Doctor(dict(os.environ), paths, str(KIT))
 doc.check_crew_offline()
 ck("as it does a crew on Claude Code", [c.id for c in doc.checks if not c.ok] == ["model_reviewer"], doc.checks)

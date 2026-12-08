@@ -1,7 +1,10 @@
 """The GitHub Copilot CLI runtime on the cell (tares/integrations/builtin/runtime_github_copilot.py, TR-1881).
 
  a. the slot: `github_copilot` is installed next to `claude_code` and `codex`; `claude_code` stays the default;
-    setup does not offer it (a preview that is off), and still names it when it is the factory's runtime;
+    it is a preview that is off, under one rule for every way the runtime is set (TR-1883): the integrations
+    API lists it marked `preview` and takes it, as a choice or as the default, only from a request that says
+    `"preview": true`; setup lists it with why it is not chosen there and gives no way to choose it, and still
+    names it when it is the factory's runtime;
  b. the spec: the headless server on the station's port, the same FACTORY_* and TARES_* variables a Claude Code
     station gets (and a HOME and COPILOT_HOME of the station's own), the session's options (identity, the
     tools left out, the hooks folder, no repository hooks, no config discovery, the Tares MCP server with the
@@ -94,9 +97,12 @@ ck("github_copilot is installed for the runtime slot, after claude_code and code
    [c.name for c in registry.available("runtime")])
 ck("claude_code stays the default", resolve.DEFAULTS["runtime"] == "claude_code")
 ck("it is named GitHub Copilot CLI and is not an ee integration", RT.title == "GitHub Copilot CLI" and RT.slot == "runtime" and not RT.ee)
-ck("setup does not offer it, and its description says it is a preview and that a running crew keeps its runtime",
-   ("runtime", "github_copilot") in factory_setup.NOT_OFFERED and ("runtime", "codex") not in factory_setup.NOT_OFFERED
-   and "preview" in factory_setup.DESCRIPTIONS[("runtime", "github_copilot")]
+ck("it is a preview that is off, in a sentence that names the switch and the command; no other runtime is",
+   "preview that is off" in RT.preview and "TARES_COPILOT_PREVIEW=1" in RT.preview
+   and "tares factory runtime github_copilot" in RT.preview and '"preview": true' in RT.preview
+   and [c.name for c in registry.available("runtime") if c.preview] == ["github_copilot"])
+ck("setup hides no runtime, and Copilot's description says it is a preview and that a running crew keeps its runtime",
+   not factory_setup.NOT_OFFERED and "preview" in factory_setup.DESCRIPTIONS[("runtime", "github_copilot")]
    and "keeps the runtime it started on" in factory_setup.DESCRIPTIONS[("runtime", "github_copilot")])
 
 # ---------------------------------------------------------------------------------------------
@@ -250,8 +256,32 @@ async def main():
             ck("a name that is not an installed runtime is a 422 that says so", r.status_code == 422
                and "the runtime 'tabby' is not installed" in r.text, (r.status_code, r.text[:200]))
 
+            listed = (await root.get("/api/factory/integrations")).json()["slots"]
+            runtimes = next(s for s in listed if s["slot"] == "runtime")["available"]
+            ck("the integrations API lists the three runtimes and marks the preview (TR-1883)",
+               [(a["name"], a["preview"]) for a in runtimes]
+               == [("claude_code", False), ("codex", False), ("github_copilot", True)], runtimes)
+            setup = (await root.get("/api/factory/setup")).json()
+            step = next((s for s in setup.get("steps", []) if s.get("slot") == "runtime"), {})
+            cop = next((a for a in step.get("available", []) if a["id"] == "github_copilot"), {})
+            ck("setup lists it too, as a preview with no way to choose it there and with how it is chosen",
+               cop.get("preview") is True and cop.get("form") is None
+               and "It cannot be chosen here" in cop.get("description", "")
+               and "tares factory runtime github_copilot" in cop.get("description", ""), step.get("available"))
             r = await root.put("/api/factory/integrations/runtime", json={"name": "github_copilot", "settings": {}})
-            ck("the factory's runtime can be set to github_copilot through the integrations API", r.status_code == 200, r.text[:300])
+            ck("a request that does not say the preview is on does not set it: 422 with the switch and the command",
+               r.status_code == 422 and "preview that is off" in r.text and "TARES_COPILOT_PREVIEW=1" in r.text
+               and (await launch())[1].get("runtime") == "claude_code", (r.status_code, r.text[:300]))
+            r = await root.put("/api/factory/integrations/runtime/default", json={"name": "github_copilot"})
+            ck("nor does a request that makes it the default", r.status_code == 422 and "preview that is off" in r.text
+               and (await launch())[1].get("runtime") == "claude_code", (r.status_code, r.text[:300]))
+            r = await root.put("/api/factory/integrations/runtime", json={"name": "github_copilot", "settings": {},
+                                                                         "preview": "yes"})
+            ck("only true says it", r.status_code == 422, (r.status_code, r.text[:200]))
+            r = await root.put("/api/factory/integrations/runtime", json={"name": "github_copilot", "settings": {},
+                                                                         "preview": True})
+            ck("the factory's runtime is set to github_copilot by a request that says the preview is on",
+               r.status_code == 200, r.text[:300])
             r, body = await launch()
             ck("a crew that names no runtime (a new one) then gets the Copilot spec", body.get("runtime") == "github_copilot", r.text[:200])
             r, body = await launch(runtime="claude_code")
@@ -263,14 +293,41 @@ async def main():
             ck("a blank name is no name: the factory's runtime", body.get("runtime") == "github_copilot", r.text[:200])
             setup = await root.get("/api/factory/setup")
             step = next((s for s in (setup.json().get("steps", []) if setup.status_code == 200 else []) if s.get("slot") == "runtime"), {})
-            ck("setup still renders with a runtime it does not offer in use, and names it",
+            ck("setup renders with the preview in use, and names it",
                setup.status_code == 200 and step.get("line") == "GitHub Copilot CLI"
                and "github_copilot" not in [a["id"] for a in step.get("available", [])], (setup.status_code, step.get("line"), step.get("available")))
             r = await root.put("/api/factory/integrations/runtime", json={"name": "claude_code", "settings": {}})
             setup = (await root.get("/api/factory/setup")).json()
             step = next((s for s in setup.get("steps", []) if s.get("slot") == "runtime"), {})
-            ck("set back to Claude Code, setup offers Codex and not Copilot",
-               r.status_code == 200 and [a["id"] for a in step.get("available", [])] == ["codex"], step.get("available"))
+            row = next((c for c in step.get("connected", []) if c["id"] == "github_copilot"), None)
+            cop = next((a for a in step.get("available", []) if a["id"] == "github_copilot"), None)
+            ck("set back to Claude Code, setup offers Codex, and Copilot stays listed with no way to choose it",
+               r.status_code == 200 and [a["id"] for a in step.get("available", []) if a.get("form")] == ["codex"]
+               and (cop is not None or row is not None)
+               and (cop is None or cop["form"] is None)
+               and (row is None or (not any(a["key"] in ("make_default", "keep") for a in row["actions"])
+                                    and "It cannot be chosen here" in (row.get("blocked") or {}).get("text", ""))),
+               (step.get("available"), row))
+            # the make-default endpoint, with Copilot connected (the write above) and no longer the default: the
+            # case where nothing but the preview's own rule stands between the request and the workspace default
+            r = await root.put("/api/factory/integrations/runtime/default", json={"name": "github_copilot"})
+            ck("connected and not the default: making it the default without saying the preview is on is refused, and "
+               "the workspace's default stays", r.status_code == 422
+               and "preview that is off" in r.text and (await launch())[1].get("runtime") == "claude_code",
+               (r.status_code, r.text[:300]))
+            r = await root.put("/api/factory/integrations/runtime/default", json={"name": "github_copilot", "preview": "true"})
+            ck("only true says it there too", r.status_code == 422 and (await launch())[1].get("runtime") == "claude_code", r.text[:200])
+            r = await root.put("/api/factory/integrations/runtime/default", json={"name": "github_copilot", "preview": True})
+            ck("and it is made the default by a request that says so: it was connected, and only that rule stood in the way", r.status_code == 200
+               and (await launch())[1].get("runtime") == "github_copilot", (r.status_code, r.text[:300]))
+            r = await root.put("/api/factory/integrations/runtime", json={"name": "github_copilot", "settings": {}})
+            ck("with it the default, a write that does not say the preview is on is still refused",
+               r.status_code == 422 and "preview that is off" in r.text, (r.status_code, r.text[:200]))
+            await root.put("/api/factory/integrations/runtime/default", json={"name": "claude_code"})
+            r = await root.put("/api/factory/integrations/runtime/default", json={"name": "codex"})
+            r2 = await root.put("/api/factory/integrations/runtime/default", json={"name": "claude_code"})
+            ck("a runtime that is no preview is made the default as before", r.status_code in (200, 422)
+               and r2.status_code == 200 and (await launch())[1].get("runtime") == "claude_code", (r.status_code, r.text[:200]))
 
 
 asyncio.run(main())

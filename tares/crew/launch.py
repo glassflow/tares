@@ -1047,6 +1047,10 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
     paths = client.paths
     check_station_model(client, model, station)
     refuse_unready(client, platform)
+    # A crew recorded on GitHub Copilot CLI: what a station needs of this machine (the SDK, a `copilot`, its
+    # version) is asked here, before the launch Tares gives is kept (TR-1883). Nothing of the station is left
+    # behind by a start this machine cannot make.
+    copilot_checked = cp.check(client, station, platform) if crew_runtime(paths) == cp.RUNTIME else None
     # The grants it starts with, read before its settings are written: one that lands in between costs
     # an extra restart from the watch, never a missed grant. Unreadable: no fingerprint, nothing to compare.
     grants = gsum = ""
@@ -1058,8 +1062,8 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
     plan = launch_plan(client, station, role, parent, project, repo, model, effort)
     if plan.get("runtime") == cx.RUNTIME:
         cx.check_login(client.env)   # a login no station runs on stops here, before any file of the station is written
-    if plan.get("runtime") == cp.RUNTIME:
-        cp.check(client, station, platform)   # what stops a Copilot start, before any file of the station is written
+    if plan.get("runtime") == cp.RUNTIME and copilot_checked is None:   # a crew that had recorded no runtime yet
+        copilot_checked = cp.check(client, station, platform)   # before any file of the station is written
     settings = write_settings(client, station, role, parent, project, repo, plan)
     if plan.get("runtime") == cp.RUNTIME:
         kd = kit_dir(client)
@@ -1076,7 +1080,8 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
         cp.start(client, station, plan, cwd, prompt, {
             "role": role, "parent": parent, "project": project, "repo": repo, "cwd": cwd, "sessionId": resume,
             "model": model, "effort": effort, "settings": settings, "kit": kit_version(kd), "plugin": kd,
-            "grants": gsum, "grants_tried": None}, drop_env=KEPT_FROM_CHILDREN, platform=platform)
+            "grants": gsum, "grants_tried": None}, drop_env=KEPT_FROM_CHILDREN, platform=platform,
+            checked=copilot_checked)
         record_crew_runtime(paths, cp.RUNTIME)   # on the crew too, now that a station of it runs
         if gsum:
             state.atomic_write_text(paths.station_file(station, "grants"), grants + "\n")

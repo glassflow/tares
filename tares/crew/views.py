@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 
 from .. import status_words  # standard library only, so the dispatcher stays light
-from . import claude, codex_station, contract, launch, proc, state
+from . import claude, codex_station, contract, copilot_station, launch, proc, state
 from .cc_update import cc_behind, cc_retry_in, station_cc  # moved there by TR-963, TR-964; status and roster read them
 from .client import TaresClient, TaresHTTPError, cksum
 from .errors import ClaudeNotFoundError, CrewError, SessionListUnreadableError
@@ -333,19 +333,25 @@ def adopt_unrecorded(paths: CrewPaths, client: TaresClient, binary: str) -> list
     return live
 
 
+OTHER = (proc.CODEX, proc.COPILOT)   # the runtimes whose crews ask nothing of Claude Code
+
+
 def _codex_or_claude(paths: CrewPaths, client: TaresClient, env: dict) -> tuple:
-    """(is the crew on Codex, the `claude` program for a crew that is not). A crew with stations recorded for
-    Codex needs no `claude`. Neither does one that has recorded nothing on a machine without `claude`, when the
-    cell's runtime slot holds Codex: it is about to start on it. Any other crew without `claude` is told so
-    (ClaudeNotFoundError), as before."""
-    if proc.crew_on_codex(paths):
-        return True, ""
+    """(the runtime of a crew that is not on Claude Code, "" for one that is; the `claude` program for a crew
+    on Claude Code). A crew recorded on Codex or on GitHub Copilot CLI (TR-1883) needs no `claude`. Neither
+    does one that has recorded nothing on a machine without `claude`, when the cell's runtime slot holds one
+    of the two: it is about to start on it. Any other crew without `claude` is told so (ClaudeNotFoundError),
+    as before."""
+    have = launch.crew_runtime(paths)
+    if have in OTHER:
+        return have, ""
     try:
-        return False, claude.claude_bin(env)
+        return "", claude.claude_bin(env)
     except ClaudeNotFoundError:
-        if proc.planned_runtime(client) != proc.CODEX:
+        planned = proc.planned_runtime(client)
+        if planned not in OTHER:
             raise
-        return True, ""
+        return planned, ""
 
 
 # ---------- status ----------
@@ -361,6 +367,48 @@ def _codex_line(env) -> str:
     except CrewError as e:
         return f"runtime: Codex ({e})"
     return f"runtime: Codex {found}" + ("" if found == tested else f" (tested on {tested})")
+
+
+def _copilot_line(env) -> str:
+    """`runtime: GitHub Copilot CLI <version>`, with the version the station contract was measured on when
+    this one differs, or why a station would not start here (TR-1883): the preview, the platform, the SDK,
+    the program, its version. The sign-in is each station's own word (its row), and the doctor's."""
+    from . import copilot as cp
+    tested = ".".join(str(n) for n in cp.TESTED_CLI)
+    try:
+        _binary, found = cp.machine(env)
+    except CrewError as e:
+        return f"runtime: {cp.TITLE} ({e})"
+    return f"runtime: {cp.TITLE} {found}" + ("" if found == tested else f" (tested on {tested})")
+
+
+def _copilot_station(paths: CrewPaths, s: str) -> tuple:
+    """(turn, state, model, detail) of a station on GitHub Copilot CLI (TR-1883). `turn` is what the station's
+    words are chosen by (working, done, blocked; "" when it does not run). `state` is the station's own word
+    (copilot_station.turn_state: also held, by the account's limit, and blind, while Tares does not take it;
+    gone when it does not run). `model` is the one its session asks now, as its own server says. `detail` is
+    why it does no work, when something other than a person's answer keeps it from it."""
+    from . import copilot_account as account
+    from . import copilot_pace
+    said = copilot_station.turn_state(paths, s)
+    if said == "down":
+        return "", "gone", "", ""
+    found = account.load(paths, s)
+    model = str(found.get("model") or "")
+    detail = ""
+    if account.verdict(found) == account.SIGNED_OUT:
+        detail = (f"NOT SIGNED IN: Copilot says {str(found.get('message') or 'Not authenticated').rstrip('.')}; "
+                  f"{ME} doctor says how to mend it")
+    elif said == "blind":
+        detail = f"CANNOT REACH TARES: {copilot_station.blind(paths, s)}"
+    elif said == "held":
+        detail = "HELD: " + (copilot_pace.held(paths, s) or "the account's limit holds it")
+    else:
+        why = account.model_problem(found, state.stations_get(s, "model", paths=paths))
+        if why:
+            detail = f"MODEL: {why}"
+    turn = {"working": "working", "done": "done"}.get(said, "blocked")   # held and blind wait, on no person
+    return turn, said, model, detail
 
 
 def _stopped_codex(paths: CrewPaths) -> list:
@@ -417,7 +465,7 @@ def cmd_status(argv: list, env: dict) -> int:
     asks: dict = {}
     for i in items:
         asks.setdefault(_text(i.get("station")), i)
-    stopped = _stopped_codex(paths) if on_codex else []
+    stopped = _stopped_codex(paths) if on_codex == proc.CODEX else []
     stopped_why = {row["station"]: row["why"] for row in stopped}
     if running > 0:
         out.write(ROW % ("STATION", "ROLE", "MODEL", "STATE", "TEMPO", "DOING / NEEDS"))
@@ -430,8 +478,12 @@ def cmd_status(argv: list, env: dict) -> int:
         sid = state.stations_get(s, "id", paths=paths)
         model = state.stations_get(s, "model", paths=paths)
         effort = state.stations_get(s, "effort", paths=paths)
+        own_state = runs_model = own_detail = ""
         if proc.on_codex(s, paths):   # no job file of Claude Code's: its app-server says working, done or blocked
             st, job = codex_station.turn_state(paths, s), {}
+        elif proc.on_copilot(s, paths):   # nor here: its controller says, with the model its session asks (TR-1883)
+            st, own_state, runs_model, own_detail = _copilot_station(paths, s)
+            job = {}
         else:
             turn = _turn_of(agents, sid)
             st = "" if turn is _NO_ROW else state.jq_raw(turn)
@@ -447,6 +499,8 @@ def cmd_status(argv: list, env: dict) -> int:
             when = _ago(job.get("updatedAt"))
             detail = f"Its note: {needs}" + (f" ({when})" if when else "")
         shown = status_words.station_state(st, _background(job), bool(ask))
+        if own_detail and not ask:   # what keeps a Copilot station from its work, when it is not a person's answer
+            detail = own_detail
         if s in stopped_why:   # the crew stopped it (TR-1600)
             detail = f"STOPPED by the crew: {stopped_why[s]}"
         if stuck_on_context(paths, binary, s, agents):
@@ -460,11 +514,17 @@ def cmd_status(argv: list, env: dict) -> int:
         runs = f"{model}/{effort}"
         if not model and proc.on_codex(s, paths):   # no model named for it: the one Codex gives the account
             runs = f"default/{effort}" if effort else "default"
+        if proc.on_copilot(s, paths):   # the model its session asks, as Copilot says; else the one it is set to
+            named = runs_model or ("" if launch.cp.claude_code_name(model) else model) or "default"
+            runs = f"{named}/{effort}" if effort else named
         out.write(ROW % (s, role, runs, shown, tempo, detail[:70]))
-        doc["stations"].append({"station": s, "runtime": proc.runtime(s, paths), "role": role, "model": model,
-                                "effort": effort,
-                                "state": st or "gone", "shown": shown, "asked": ask.get("label") if ask else None,
-                                "tempo": "" if tempo == "-" else tempo, "detail": detail})
+        row = {"station": s, "runtime": proc.runtime(s, paths), "role": role, "model": model,
+               "effort": effort,
+               "state": own_state or st or "gone", "shown": shown, "asked": ask.get("label") if ask else None,
+               "tempo": "" if tempo == "-" else tempo, "detail": detail}
+        if proc.on_copilot(s, paths):
+            row["runs_model"] = runs_model
+        doc["stations"].append(row)
     # two live sessions under one station name
     pattern = re.compile("^" + re.escape(state.crew_name(paths)) + "-|-build-")
     groups: dict = {}
@@ -478,8 +538,10 @@ def cmd_status(argv: list, env: dict) -> int:
         if len(groups[name]) > 1:
             out.write(f"TWO SESSIONS named {name}: {', '.join(groups[name])}; "
                       "stop the one stations.json does not list (tares factory roster)\n")
-    doc["runtime"] = proc.CODEX if on_codex else launch.RUNTIME_DEFAULT
-    if on_codex:   # what the crew runs on, and the stations it stopped (TR-1600); a Claude Code crew's text is as before
+    doc["runtime"] = on_codex or launch.RUNTIME_DEFAULT
+    if on_codex == proc.COPILOT:   # what the crew runs on, and whether a station starts on this machine (TR-1883)
+        out.write(_copilot_line(env) + "\n")
+    elif on_codex:   # what the crew runs on, and the stations it stopped (TR-1600); a Claude Code crew's text is as before
         out.write(_codex_line(env) + "\n")
         doc["stopped"] = stopped
         for row in stopped:
@@ -590,7 +652,7 @@ def cmd_roster(argv: list, env: dict) -> int:
     state.require_crew(paths)
     on_codex, binary = _codex_or_claude(paths, client, env)
     if on_codex:
-        return _roster_codex(paths, js)
+        return _roster_codex(paths, js, on_codex)
     listed = adopt_unrecorded(paths, client, binary)
     doc = {"crew": state.crew_name(paths), "orchestrator": state.crew_orchestrator(paths), "stations": []}
     if not paths.stations.is_file():
@@ -644,12 +706,16 @@ def cmd_roster(argv: list, env: dict) -> int:
     return 0
 
 
-def _roster_codex(paths: CrewPaths, js: bool) -> int:
+def _roster_codex(paths: CrewPaths, js: bool, runtime: str = proc.CODEX) -> int:
     """The roster of a crew on Codex (TR-1593): the same lines, with no Claude Code to ask. Each station's
     app-server says where it is in its turn (done, working, blocked; gone when it does not run), and the
     fifth column is the Codex it was started on. A station is messaged by its name in stations.json, so
     there is no session title to compare. As JSON `claude_code` is "", and `runtime` and `codex` say what
-    it runs."""
+    it runs.
+
+    A crew on GitHub Copilot CLI the same way (TR-1883): a station's controller says where it is (also held,
+    by the account's limit, and blind, while Tares does not take it), the fifth column is the Copilot CLI it
+    was started on, and as JSON `runtime` and `copilot` say what it runs."""
     doc = {"crew": state.crew_name(paths), "orchestrator": state.crew_orchestrator(paths), "stations": []}
     if not paths.stations.is_file():
         if js:
@@ -661,14 +727,20 @@ def _roster_codex(paths: CrewPaths, js: bool) -> int:
     for s, row in state.stations_load(paths).items():
         if not isinstance(row, dict) or row.get("status") != "active":
             continue
-        st = codex_station.turn_state(paths, s) or "gone"
-        rec = row.get("codex")
+        on = proc.runtime(s, paths)   # the station's own, which is its crew's
+        key = "copilot" if on == proc.COPILOT else "codex"
+        if on == proc.COPILOT:
+            st = copilot_station.turn_state(paths, s)
+            st = "gone" if st == "down" else st
+        else:
+            st = codex_station.turn_state(paths, s) or "gone"
+        rec = row.get(key)
         version = _text(rec.get("version")) if isinstance(rec, dict) else ""
         project = _field(row, "project")
-        lines.append(f"{s}\t{_field(row, 'role', 'null')}\t{project}\t{st}\tcodex {version or '?'}\n")
+        lines.append(f"{s}\t{_field(row, 'role', 'null')}\t{project}\t{st}\t{key} {version or '?'}\n")
         doc["stations"].append({"station": s, "role": row.get("role") if isinstance(row.get("role"), str) else None,
                                 "project": project, "turn": st, "claude_code": "",
-                                "runtime": proc.CODEX, "codex": version})
+                                "runtime": on, key: version})
     if js:
         contract.emit(doc, "roster")
     else:
@@ -692,6 +764,11 @@ def _through(verb: str, argv: list, env: dict) -> int:
         log = state.jq_get(state.stations_load(paths).get(station), ("codex", "log"))
         raise CrewError(f"{station} runs on Codex, as an app-server with no session to open: what it asks is on the "
                         f"desk ({ME} desk), and what its app-server wrote is in {log or paths.station_file(station, 'codex.log')}")
+    if state.stations_get(station, "role", paths=paths) and proc.on_copilot(station, paths):
+        log = state.jq_get(state.stations_load(paths).get(station), ("copilot", "log"))
+        raise CrewError(f"{station} runs on GitHub Copilot CLI, as a server with no session to open: what it asks is "
+                        f"on the desk ({ME} desk), and what its server wrote is in "
+                        f"{log or copilot_station.folder(paths, station) / 'server.log'}")
     sid = state.stations_get(station, "id", paths=paths)
     if not sid:
         raise CrewError(f"unknown station {word}")

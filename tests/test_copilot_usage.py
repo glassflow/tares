@@ -380,7 +380,8 @@ async def main():
             ck("one the account may run over is nothing to pace by: unknown, said as unsupported",
                has(got, {"known": False, "level": 0, "at_limit": False, "reading": "unsupported"})
                and got["quotas"] and "nothing to pace by" in got["note"], got)
-            r = await root.put("/api/factory/integrations/runtime", json={"name": "github_copilot", "settings": {}})
+            r = await root.put("/api/factory/integrations/runtime",
+                               json={"name": "github_copilot", "settings": {}, "preview": True})   # a preview: said so (TR-1883)
             await root.put("/api/crew/copilot-limits", json={"quota": quota(5.0, resets)})
             got = (await root.get("/api/crew/pace")).json()
             on_crew = (await root.get("/api/crew")).json()["pace"]

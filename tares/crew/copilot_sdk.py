@@ -20,6 +20,9 @@ tests use.
     await session.disconnect()
     await link.probe()                                   "open", "closed" or "silent": is the connection there?
     await link.quota()                                   the account's quota snapshots, by quota type (TR-1885)
+    await link.about()                                   the server's version and whether it is signed in (TR-1883)
+    await link.models()                                  [{"id", "name", "policy"}]: the models the account may ask
+    await session.model()                                the model the session asks now, "" when Copilot names none
     await link.close()
 
 `opts` is the `session` part of the station's settings (plain data: the model, the system message, the hook
@@ -52,6 +55,7 @@ Test hook: TARES_FAKE_COPILOT_SDK names a Python file with the same `connect` an
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 
@@ -82,6 +86,21 @@ def load(env=None):
         raise CrewError(MISSING)
     import sys
     return sys.modules[__name__]
+
+
+@contextlib.contextmanager
+def quiet():
+    """The SDK logs every request that fails, with its traceback, through `logging`: on a controller that is a
+    line in its own log, on a command a person runs it is a screen of noise for an answer that was expected
+    (a server nobody is signed in to fails `models.list`). What is asked under this is not logged."""
+    import logging
+    log = logging.getLogger("copilot")
+    was = log.level
+    log.setLevel(logging.CRITICAL + 1)
+    try:
+        yield
+    finally:
+        log.setLevel(was)
 
 
 def installed(env=None) -> bool:
@@ -167,6 +186,11 @@ class Session:
         return {str(x["name"]): {"status": str(x.get("status") or ""), "error": str(x.get("error") or "")}
                 for x in doc.get("servers") or [] if isinstance(x, dict) and x.get("name")}
 
+    async def model(self) -> str:
+        """The model the session asks now, as Copilot says it (`session.model.getCurrent`): the one it was
+        created with, or the one Copilot chose for a session that named none. "" when it names none."""
+        return str(_wire(await self._inner.rpc.model.get_current()).get("modelId") or "")
+
     async def mcp_reload(self) -> None:
         """Make Copilot connect to the session's MCP servers anew (`session.mcp.reload`). Run on 1.0.119: a
         server whose connection failed stays failed, also once it answers again, until this is asked."""
@@ -241,6 +265,33 @@ class Link:
         got = _wire(await self._client.rpc.account.get_quota(AccountGetQuotaRequest()))
         snaps = got.get("quotaSnapshots")
         return {str(k): v for k, v in snaps.items() if isinstance(v, dict)} if isinstance(snaps, dict) else {}
+
+    async def about(self) -> dict:
+        """What the server says of itself and of the sign-in it would ask a model with (`status.get` and
+        `auth.getStatus`, neither of which asks a model or GitHub): {version, protocol, authenticated,
+        auth_type, host, login, message}. Run on Copilot CLI 1.0.119 with nobody signed in: `authenticated`
+        is False and `message` is "Not authenticated", also for a server that runs offline on a provider of
+        its own (COPILOT_OFFLINE), which needs no sign-in."""
+        status = _wire(await self._client.get_status())
+        auth = _wire(await self._client.get_auth_status())
+        return {"version": str(status.get("version") or ""), "protocol": status.get("protocolVersion"),
+                "authenticated": auth.get("isAuthenticated") is True, "auth_type": str(auth.get("authType") or ""),
+                "host": str(auth.get("host") or ""), "login": str(auth.get("login") or ""),
+                "message": str(auth.get("statusMessage") or "")}
+
+    async def models(self) -> list:
+        """The models the signed-in account may ask (`models.list`): [{id, name, policy}], `policy` the state
+        the account's organisation gives the model ("enabled", "disabled", "unconfigured"; "" when Copilot
+        names none). Raises what the SDK raises when the account cannot be asked: run on 1.0.119 with
+        nobody signed in it is "Not authenticated. Please authenticate first."."""
+        out = []
+        for m in await self._client.list_models():
+            doc = _wire(m)
+            policy = doc.get("policy") if isinstance(doc.get("policy"), dict) else {}
+            if doc.get("id"):
+                out.append({"id": str(doc["id"]), "name": str(doc.get("name") or ""),
+                            "policy": str(policy.get("state") or "")})
+        return out
 
     async def probe(self) -> str:
         """Is the connection to the server there? "open": the server answered; "closed": the connection is

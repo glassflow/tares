@@ -780,10 +780,11 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | Non
     # no crew home, key, settings or station file is made and no setup question is put (TR-1852).
     if on_codex:
         codex_ready(env, platform)
-    # A crew on GitHub Copilot CLI the same way: without the preview switched on, or on Windows, nothing is
-    # written or asked (TR-1881).
+    # A crew on GitHub Copilot CLI the same way (TR-1881, TR-1883): without the preview switched on, on Windows,
+    # without the SDK or a `copilot` a station starts on, or with a Copilot that finds no sign-in when it is
+    # started as a station's is, nothing is written or asked.
     if on_copilot:
-        cp.ready(env, platform)
+        cp.preflight(env, platform, lambda text: _err(f"  note: {text}\n"))
     c = up.client
     c.prime()
     roles: list = []
