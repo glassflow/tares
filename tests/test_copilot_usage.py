@@ -204,6 +204,79 @@ async def main():
                 r3 = await parts(gus, 70.0, {"premium_interactions": 10, "chat": 600})
                 ck("and a reading with nothing newer in it is not kept at all", r3.json()["kept"] is False, r3.text)
                 ck("the reading is dated by the quota that paces", g["read_at"] == kept_now["premium_interactions"]["at"], g)
+                # Review of #1135, third round. A watch from before each quota had its own age sends `age_s` and
+                # no `ages`: what it sends is one whole reading of the account. A kept quota that such a reading
+                # does not name, and that was read before it, is not the account's any more.
+                chat = {"chat": quota(100.0, resets)["chat"]}
+                whole = lambda who, body, age: people.put(  # noqa: E731
+                    "/api/crew/copilot-limits", headers=keys[who["id"]], json={"quota": body, "age_s": age})
+                names = lambda who: sorted(q["name"] for q in cu.saved(store, who["id"])["reading"]["quotas"])  # noqa: E731
+                part = lambda who, body, ages: people.put(  # noqa: E731
+                    "/api/crew/copilot-limits", headers=keys[who["id"]],
+                    json={"quota": body, "ages": ages, "age_s": max(ages.values())})
+                hal = await person("Hal")
+                r1 = await whole(hal, quota(0.0, resets), 10)
+                h1 = await pace_of(hal)
+                r2 = await whole(hal, chat, 0)
+                h2 = await pace_of(hal)
+                ck("an older watch's newer reading, with the chat quota alone, after one that found the premium requests "
+                   "used up: no quota paces any more, as before quotas were kept one by one",
+                   has(h1, {"known": True, "at_limit": True, "state": "limit"}) and r2.json() == {"quotas": 1, "kept": True}
+                   and has(h2, {"known": False, "level": 0, "at_limit": False, "reading": "unsupported"})
+                   and names(hal) == ["chat"], (r1.text, r2.text, h2))
+                r3 = await whole(hal, quota(0.0, resets), 10)   # the first crew sends its reading again, a round later
+                h3 = await pace_of(hal)
+                ck("and the reading it replaced, sent again, does not bring the quota back",
+                   r3.json()["kept"] is False and h3["reading"] == "unsupported" and names(hal) == ["chat"], (r3.text, h3))
+                r4 = await part(hal, {"premium_interactions": quota(0.0, resets)["premium_interactions"]},
+                                {"premium_interactions": 10})
+                ck("nor does a newer watch that read it before that whole reading",
+                   r4.json()["kept"] is False and names(hal) == ["chat"], r4.text)
+                r5 = await whole(hal, quota(70.0, resets), 0)
+                h5 = await pace_of(hal)
+                ck("a reading read after it, with the premium requests in it again, is taken",
+                   r5.json() == {"quotas": 2, "kept": True} and has(h5, {"known": True, "at_limit": False, "state": "ok"}), (r5.text, h5))
+                ida = await person("Ida")
+                r1 = await whole(ida, quota(0.0, resets), 0)
+                r2 = await whole(ida, chat, 600)   # read ten minutes before the other, and arriving after it
+                i = await pace_of(ida)
+                ck("the other order: an older watch's reading that arrives late erases no quota read after it",
+                   r1.json()["kept"] is True and r2.json()["kept"] is False and names(ida) == ["chat", "premium_interactions"]
+                   and has(i, {"known": True, "at_limit": True, "state": "limit", "reading": "ok"})
+                   and [x["percent"] for x in i["limits"]] == [100.0], (r2.text, i))
+                jo = await person("Jo")
+                await parts(jo, 0.0, {"premium_interactions": 0.5, "chat": 0.5})
+                r2 = await whole(jo, chat, 600)   # the same, after a watch that dates each quota
+                j = await pace_of(jo)
+                ck("nor one that a newer watch read after it", r2.json()["kept"] is False
+                   and has(j, {"known": True, "at_limit": True, "state": "limit"}), (r2.text, j))
+                r3 = await whole(jo, {}, 0)
+                j = await pace_of(jo)
+                ck("a whole reading with no quota in it, read last, leaves none", r3.json() == {"quotas": 0, "kept": True}
+                   and names(jo) == [] and has(j, {"known": False, "reading": "unsupported"}), (r3.text, j))
+                # A watch that dates each quota (`ages`) names the quotas it has a fresh reading of, and says
+                # nothing of the others: a part of the account's quota takes nothing away.
+                kai = await person("Kai")
+                await parts(kai, 0.0, {"premium_interactions": 10, "chat": 10})
+                r2 = await part(kai, chat, {"chat": 0})
+                k = await pace_of(kai)
+                at = {q["name"]: cu._when(q["at"]) for q in cu.saved(store, kai["id"])["reading"]["quotas"]}
+                ck("a newer watch's reading of the chat quota alone leaves the premium requests as they were read",
+                   r2.json() == {"quotas": 1, "kept": True} and names(kai) == ["chat", "premium_interactions"]
+                   and has(k, {"known": True, "at_limit": True, "state": "limit", "reading": "ok"})
+                   and at["chat"] - at["premium_interactions"] > timedelta(seconds=8), (r2.text, k, at))
+                r3 = await part(kai, {"premium_interactions": quota(70.0, resets)["premium_interactions"]},
+                                {"premium_interactions": 0})
+                k = await pace_of(kai)
+                ck("and one of the premium requests alone, read last, replaces them and leaves the chat quota",
+                   r3.json() == {"quotas": 1, "kept": True} and names(kai) == ["chat", "premium_interactions"]
+                   and has(k, {"known": True, "at_limit": False, "state": "ok"}), (r3.text, k))
+                r4 = await part(kai, {"premium_interactions": quota(0.0, resets)["premium_interactions"]},
+                                {"premium_interactions": 30})
+                ck("while a part read before what is kept changes nothing", r4.json()["kept"] is False
+                   and (await pace_of(kai))["at_limit"] is False, r4.text)
+                ck("none of it touched another person's reading",
+                   has(await pace_of(gus), {"known": True, "at_limit": True}) and names(gus) == ["chat", "premium_interactions"])
                 # A reading kept before each quota had its own time is as old as the whole of it was.
                 store.set_setting(f"{cu.PLAN_SETTING}:before", json.dumps({
                     "at": cu._iso(datetime.now(timezone.utc)), "person_id": "before",

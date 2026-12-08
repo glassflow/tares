@@ -1703,9 +1703,12 @@ def register(app, h: Deps) -> SimpleNamespace:
         as the reading of the caller's person, quota by quota: a quota replaces the person's last
         reading of it unless that one was read later. A person's crews each send the account's quota
         as they last read it, and a quota's newest reading is the account's, whichever arrives last
-        and whatever else came with it (the comparison and the write are one step). Another
-        person's reading is not touched. The answer is {quotas, kept}: how many quotas the reading
-        holds, and whether any of them is now the person's.
+        and whatever else came with it (the comparison and the write are one step). A request with
+        `ages` says nothing of the quotas it does not name: they stay as they were read. One without
+        `ages` (a watch from before quotas had their own age) is one whole reading of the account: a
+        kept quota it does not name, and that was read before it, is dropped, and one read after it
+        stays. Another person's reading is not touched. The answer is {quotas, kept}: how many quotas
+        the reading holds, and whether it changed what is kept for the person.
         GET /api/crew/pace?runtime=github_copilot is worked out from the caller's person's reading
         alone; a quota read more than 30 minutes ago is not used. The factory watch sends this
         once a round."""
