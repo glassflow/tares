@@ -91,9 +91,18 @@ START_TIMEOUT = 300  # seconds `claude --bg` may take to print its line; it norm
 # ---------- small rules ----------
 
 
-def check_model(model: str, station: str) -> None:
-    """Auto mode does not run on Haiku: refuse it before anything is written or started."""
-    if "haiku" in model or "Haiku" in model:
+def haiku(model) -> bool:
+    return "haiku" in str(model or "").lower()
+
+
+def check_model(model: str, station: str, runtime: str = "") -> None:
+    """Auto mode does not run on Haiku: refuse it before anything is written or started. Auto mode is Claude
+    Code's permission mode, so the rule is Claude Code's: a station on another runtime (`runtime`; "" is
+    Claude Code, as on a row that names none) is not held to it. There a Haiku model's id is a model like any
+    other (Copilot offers claude-haiku-4.5), and Claude Code's own short name is not handed over at all."""
+    if runtime not in ("", RUNTIME_DEFAULT):
+        return
+    if haiku(model):
         raise CrewError(f"station '{station}' is set to {model}. Auto mode does not run on Haiku, so the "
                         "station would stop on every permission prompt. Use sonnet or opus in crew.json.")
 
@@ -627,6 +636,13 @@ def planned_runtime(client: TaresClient) -> str:
     return ""
 
 
+def check_station_model(client: TaresClient, model: str, station: str) -> None:
+    """`check_model` by the runtime the crew runs on, or will (`planned_runtime`). Tares is asked only for a
+    Haiku model on a crew that has recorded no runtime yet: every other start is told from what is here."""
+    if haiku(model):
+        check_model(model, station, planned_runtime(client))
+
+
 def refuse_codex_on_windows(client: TaresClient, platform: str | None = None) -> None:
     """Dies on Windows for a crew on Codex (planned_runtime), before anything of a station is written (TR-1852).
     Asks Tares nothing off Windows. `platform` is for tests ("win32")."""
@@ -937,7 +953,7 @@ def launch_plan(client: TaresClient, station: str, role: str, parent: str, proje
         m, e = model_effort(paths, role, parent)
         model = m if model is None else model
         effort = e if effort is None else effort
-    check_model(model, station)
+    check_station_model(client, model, station)
     if not state.station_name_ok(station):
         raise CrewError(f"'{station}' cannot name a station: {state.STATION_NAME_RULE}")
     if role == "helper" and not parent_role(parent, paths):
@@ -1029,7 +1045,7 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
     Codex login that is not a ChatGPT sign-in stops it before any file of the station is written
     (codex.check_login)."""
     paths = client.paths
-    check_model(model, station)
+    check_station_model(client, model, station)
     refuse_unready(client, platform)
     # The grants it starts with, read before its settings are written: one that lands in between costs
     # an extra restart from the watch, never a missed grant. Unreadable: no fingerprint, nothing to compare.

@@ -13,7 +13,10 @@ signed-in Copilot does, and any model that FAKE_COPILOT_MODELS does not list.
     restart each start it, and each puts the record right;
  d. a model that was chosen for Copilot is handed to it as it is, with its effort;
  e. a chosen model the account does not have: the start fails with the model, where it is set and how the
-    station starts on the change, and nothing is left running or recorded.
+    station starts on the change, and nothing is left running or recorded;
+ f. a Haiku model's id that Copilot offers (claude-haiku-4.5): "auto mode does not run on Haiku" is Claude
+    Code's rule, so a Copilot station starts on it, a revive keeps it, and the doctor does not fail it. A
+    crew on Claude Code is still refused the same id.
 
 Run: python tests/test_crew_copilot_model.py
 """
@@ -358,9 +361,75 @@ ck("a helper is told whose model it starts on",
 ck("a failure that is not about a model, or with no model asked for, is not taken for one",
    cp.model_refused(REV, {"role": "reviewer"}, "gpt-9", "ECONNREFUSED") == ""
    and cp.model_refused(REV, {"role": "reviewer"}, "", 'Model "x" is not available') == "")
-del os.environ["FAKE_COPILOT_MODELS"]
 run(lifecycle.cmd_down, ["crew", "down"])
 tares.__exit__(None, None, None)
+
+# ---------------------------------------------------------------------------------------------
+print("f. a Haiku model's id that Copilot offers")
+HAIKU = "claude-haiku-4.5"
+os.environ["FAKE_COPILOT_MODELS"] = f"gpt-5.5,claude-sonnet-4.5,{HAIKU}"
+tares, paths = crew({"stations": {"reviewer": {"model": HAIKU, "effort": "low"}}})
+ck("the crew has started no station: what it runs on is the cell's to say", L.crew_runtime(paths) == "")
+code, err = start(paths)
+ck("crew up starts the station: the Haiku rule is not asked of a Copilot crew", code == 0 and "Auto mode" not in err
+   and cs.health(paths, REV) == {"server": True, "controller": True}, err[-600:])
+ck("its session is opened with that id, and the effort is next to it", asked(paths) == (HAIKU, "low"), asked(paths))
+ck("its record names both", recorded(paths) == (HAIKU, "low") and f"({HAIKU}, low)" in err, (recorded(paths), err[-300:]))
+ck("its first turn runs to its end", until(lambda: list(states(paths).values()) == ["done"]), states(paths))
+kill(paths)
+code, out, err = run(lifecycle.cmd_revive, ["revive", REV])
+pids(paths)
+ck("a revive keeps the id", code == 0 and up_and_resting(paths) and asked(paths) == (HAIKU, "low")
+   and recorded(paths) == (HAIKU, "low"), (err[-300:], asked(paths), recorded(paths)))
+with TaresClient(paths, dict(os.environ), say=lambda _m: None) as client:
+    plan = L.launch_plan(client, REV, "reviewer", "", "", "")
+ck("and so does the plan made from crew.json", plan["settings"]["session"].get("model") == HAIKU
+   and plan["settings"].get("effort") == "low", plan["settings"]["session"].get("model"))
+from tares.crew import doctor  # noqa: E402
+doc = doctor.Doctor(dict(os.environ), paths, str(KIT))
+doc.copilot = True
+doc.check_crew_offline()
+ck("the doctor does not fail a Copilot crew for it", not [c for c in doc.checks if str(c.id).startswith("model_")],
+   doc.checks)
+doc = doctor.Doctor(dict(os.environ), paths, str(KIT))
+doc.check_crew_offline()
+ck("as it does a crew on Claude Code", [c.id for c in doc.checks if not c.ok] == ["model_reviewer"], doc.checks)
+
+
+def refused(*args):
+    try:
+        L.check_model(*args)
+    except CrewError as e:
+        return str(e)
+    return ""
+
+
+ck("a station on Claude Code is still refused the same id, and its short name",
+   "Auto mode does not run on Haiku" in refused(HAIKU, REV, "claude_code") and "Auto mode" in refused(HAIKU, REV)
+   and "Auto mode" in refused("haiku", REV, "claude_code"))
+ck("a station on Copilot or on Codex is not", refused(HAIKU, REV, "github_copilot") == "" and refused("haiku", REV, "codex") == "")
+run(lifecycle.cmd_down, ["crew", "down"])
+tares.__exit__(None, None, None)
+os.environ["TARES_COPILOT_PREVIEW"] = "1"
+claude_world = LS.FakeTares({"token": FAKE_TOKEN, "runtime": "claude_code"})
+claude_world.__enter__()
+_n[0] += 1
+tmp = SCRATCH / f"t{_n[0]}"
+tmp.mkdir()
+LS.make_crew(tmp, {"token": FAKE_TOKEN})
+cpaths = CrewPaths.at(tmp / "crew")
+os.environ.update(FACTORY_CREW_HOME=str(cpaths.home), FACTORY_HOME=str(cpaths.home), TARESD_URL=claude_world.url,
+                  TARES_FACTORY_URL=claude_world.url)
+why = ""
+try:
+    with TaresClient(cpaths, dict(os.environ), say=lambda _m: None) as client:
+        L.launch_plan(client, REV, "reviewer", "", "", "", HAIKU, "low")
+except CrewError as e:
+    why = str(e)
+ck("a new crew whose cell is on Claude Code is refused it before its launch is kept",
+   "Auto mode does not run on Haiku" in why and not cpaths.launch_file(REV).exists(), why)
+claude_world.__exit__(None, None, None)
+del os.environ["FAKE_COPILOT_MODELS"]
 
 for pid in STARTED:
     try:
