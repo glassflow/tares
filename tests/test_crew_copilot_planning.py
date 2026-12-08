@@ -312,6 +312,11 @@ with TaresClient(paths, {k: v for k, v in env.items() if k != "TARES_PLANNING_EX
        and "Nobody answers" not in (flag(argv, "-i") or "") and (flag(argv, "-i") or "").startswith("Plan a project with me"),
        argv[:12])
 n = len(sessions())
+code, out, err = run(person.cmd_spec, ["spec", "Port the Codex importer"], env, REPO)
+first = flag((sessions()[n:] or [{}])[0].get("argv") or [], "-p") or ""
+ck("the person's own words reach Copilot as they were typed, a runtime's name in them too",
+   code == 0 and first.startswith("Plan a project with me, as your spec manual says. Port the Codex importer\n"), first[:120])
+n = len(sessions())
 code, out, err = run(person.cmd_spec, SPEC, {**env, "FAKE_PERSON_EXIT": "3"}, REPO)
 ck("Copilot's own exit code is the command's, and the folder is gone then too",
    code == 3 and len(sessions()) == n + 1 and not list(TMP.glob("tares-copilot-*")), (code, list(TMP.iterdir())))

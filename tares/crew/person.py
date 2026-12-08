@@ -1296,8 +1296,8 @@ COPILOT_NOBODY = ("\n\nNobody answers questions in this run: take this prompt as
 def copilot_prompt(prompt: str, manual_file: str) -> str:
     """A person's session's first prompt as a Copilot session takes it: in words, as for Codex (it has its
     manual in its instructions and no slash commands of the plugin), and with where the manual is as a file,
-    for a session whose instructions do not hold it."""
-    return (codex_prompt(prompt).replace("Codex", "Copilot")
+    for a session whose instructions do not hold it. The person's own words are passed as they typed them."""
+    return (codex_prompt(prompt)
             + f"\n\nYour manual for this session is part of your instructions (it opens with \"You run on GitHub "
               f"Copilot CLI\"). If you do not find it there, read the file {manual_file} first and follow it.")
 

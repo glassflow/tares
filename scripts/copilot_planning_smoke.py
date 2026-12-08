@@ -33,8 +33,9 @@ project back from the crew. It checks the plumbing, spends nothing, and exits 10
 What a real run needs, and says when it is missing:
   - `copilot` signed in as you: the planning session is your own Copilot, with your own home;
   - `gh` signed in, for the clone;
-  - for the scratch crew's orchestrator, a sign-in a station finds (a token in the environment, or the
-    system keychain). Planning does not wait for it: without one the orchestrator is up and says so.
+  - a sign-in the scratch crew's orchestrator finds: a station runs with a home of its own, so a sign-in kept
+    only in your home's files is not found there, and `crew up` refuses to start it (a GitHub token in this
+    terminal's environment is found, e.g. `export GH_TOKEN="$(gh auth token)"`, or the system keychain).
 
 Isolation is scripts/crew_smoke.py's (TR-1164), as for scripts/copilot_builder_smoke.py, which this script
 builds on and does not change. It reads no token and prints none.
