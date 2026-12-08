@@ -34,7 +34,14 @@ The binary is the native `copilot` of the npm package @github/copilot-<platform>
     controller nothing, its probe finds it, the controller ends, the watch starts one that joins the same
     session, the cut-off call is written down and not run again, and the guard's callback holds again;
  h. the server is lost: the watch starts a new server and a controller, the conversation is the same one;
- i. crew down interrupts the running turn and leaves no child process.
+ i. what the station did reaches Tares (TR-1885): the watch's rounds posted the record of everything above; a
+    command has its real exit code and output, the refused merge was declined, the call the controller was
+    killed under is unknown; a reply's tokens are what the real CLI reported for the model's own counts;
+ j. the account's limit (TR-1885): nobody is signed in, so the real `account.getQuota` fails and the pace is
+    unknown; the model answers 402 and the real CLI ends the turn with an error: the station is held, what is
+    handed to it waits, nothing carries it on while no reading says there is room; with a reading (a fixture:
+    no account is signed in here) it is carried on once, ahead of what waited;
+ k. crew down interrupts the running turn and leaves no child process.
 """
 import io
 import json
@@ -664,7 +671,118 @@ ck("and the guard holds on it: the merge is refused, the allowed command runs",
 server, ctl = new_server, new_ctl
 
 # ---------------------------------------------------------------------------------------------
-print("i. crew down")
+print("i. what the station did reaches Tares")
+from datetime import datetime, timezone  # noqa: E402
+
+from tares import copilot_usage, factory  # noqa: E402
+from tares import session_copilot as cell  # noqa: E402
+from tares.crew import copilot_pace  # noqa: E402
+
+until(lambda: cs.at_rest(paths, REV))
+MODEL.usage = {"prompt_tokens": 100, "completion_tokens": 7, "total_tokens": 107, "prompt_tokens_details": {"cached_tokens": 40}}
+FAILS = "echo out-line; echo err-line >&2; exit 3"
+d = cs.hand(paths, REV, bash(FAILS))
+done(paths, d)
+MODEL.usage = dict(StandIn.USAGE)
+said = watch_round(paths)
+posted = tares.world["ingested"]
+made = cell.session_lines(posted)
+
+
+def how(command):
+    """The outcomes the cell keeps for the calls of `command`, in order."""
+    calls = [x["message"]["content"][0]["id"] for x in made if x["type"] == "assistant"
+             and x["message"]["content"][0].get("type") == "tool_use"
+             and str(x["message"]["content"][0]["input"].get("command") or "").startswith(command)]
+    return [(x["copilot"].get("outcome"), x["copilot"].get("exit_code")) for x in made
+            if x["type"] == "user" and isinstance(x["message"]["content"], list)
+            and x["message"]["content"][0]["tool_use_id"] in calls]
+
+
+ck("the watch's rounds posted the station's record, all of this session", posted and "not recorded" not in said
+   and {f["sessionId"] for f in posted} == {session} and {f["factory_station"] for f in posted} == {REV}, said[-300:])
+fails_calls = {f["call"] for f in posted if f["kind"] == "start" and f.get("command") == FAILS}
+end = next((f for f in posted if f["kind"] == "end" and f.get("call") in fails_calls), {})
+ck("a command has the exit code the real CLI gave, what it printed and the folder it ran in",
+   (end.get("outcome"), end.get("exit_code"), end.get("failed")) == ("ended", 3, True) and "out-line" in end.get("output", "")
+   and "err-line" in end.get("output", "") and end.get("command_cwd") == row(paths)["cwd"], end)
+ck("the cell keeps it as ended with 3", how(FAILS) == [("ended", 3)], how(FAILS))
+ck("the merge the guard refused was declined: it never ran", set(how("gh pr merge")) == {("declined", None)}, how("gh pr merge"))
+ck("the call the controller was killed under is unknown, and so is the one cut off with the connection",
+   ("unknown", None) in how("sleep 41.5") and ("ended", 0) not in how("sleep 41.5"), how("sleep 41.5"))
+used = [f for f in posted if f["kind"] == "usage"]
+big = [f["usage"] for f in used if f["usage"].get("input_tokens") == 100]
+ck("a reply's tokens are what the real CLI reported: 100 in, of which 40 cached, 7 out",
+   big and all(u.get("cache_read_tokens") == 40 and u.get("output_tokens") == 7 for u in big), [f["usage"] for f in used][-3:])
+lines_used = [x["usage"] for x in made if x["type"] == "session_usage" and x["usage"].get("cache_read_input_tokens") == 40]
+ck("the cell keeps the cached tokens apart from the rest of the input", lines_used
+   and all(u["input_tokens"] == 60 and u["output_tokens"] == 7 for u in lines_used), lines_used[:2])
+ck("every reply's usage has an id of its own", len({f["id"] for f in used}) == len(used) and len(used) >= 2, len(used))
+ck("the prompts and the replies are messages", {f["role"] for f in posted if f["kind"] == "message"} == {"user", "assistant"})
+n_posted = len(posted)
+watch_round(paths)
+ck("a round with nothing new posts nothing", len(tares.world["ingested"]) == n_posted, tares.world["ingested"][n_posted:])
+
+# ---------------------------------------------------------------------------------------------
+print("j. the account's limit")
+
+
+def cell_pace():
+    return copilot_usage.pace(LS._Settings(tares.world), {"pace": True, **tares.world["settings"]},
+                              datetime.now(timezone.utc), factory.pace_now)
+
+
+quota = copilot_pace.quota_read(paths, REV)
+ck("nobody is signed in: the real account.getQuota fails, and the station keeps no snapshot",
+   until(lambda: bool(copilot_pace.quota_read(paths, REV).get("error")), 30) and not copilot_pace.quota_read(paths, REV).get("snapshots"),
+   copilot_pace.quota_read(paths, REV))
+print(f"       what Copilot answered: {copilot_pace.quota_read(paths, REV).get('error')}")
+ck("so nothing was sent, and the pace is unknown: not room",
+   tares.world["copilot_limits"] == [] and (cell_pace()["reading"], cell_pace()["known"], cell_pace()["level"]) == ("none", False, 0), cell_pace())
+n_turns = len(turns(paths))
+refuse = ('FAIL {"status": 402, "body": {"error": {"message": "You have exceeded your premium request allowance.", '
+          '"code": "quota_exceeded", "type": "insufficient_quota"}}}')
+d1 = cs.hand(paths, REV, "Do the work.\n" + refuse)
+ck("the model answers 402 and the real CLI ends the turn with an error: the controller marks the limit",
+   until(lambda: copilot_pace.mark_read(paths, REV) is not None, 60) and copilot_pace.mark_read(paths, REV)["kind"] == "quota"
+   and copilot_pace.mark_read(paths, REV)["delivery"] == d1, (copilot_pace.mark_read(paths, REV), kinds(paths)[-4:]))
+error = next((e["data"] for e in reversed(history(paths)) if e["type"] == "session.error"), {})
+ck("the real error says 402 and the provider's code", error.get("statusCode") == 402 and error.get("providerErrorCode") == "quota_exceeded", error)
+ck("the station is held: up, and not at rest", until(lambda: cs.turn_state(paths, REV) == "held") and not cs.at_rest(paths, REV)
+   and cs.health(paths, REV) == {"server": True, "controller": True}, cs.turn_state(paths, REV))
+waited = SCRATCH / "waited-j"
+d2 = cs.hand(paths, REV, bash(f"echo ran >> {waited}"))
+said = watch_round(paths)
+ck("the watch says the limit ended its turn, and that no reading says there is room",
+   "the account's limit ended a turn of" in said and "is not carried on yet" in said, said[-500:])
+mark = copilot_pace.mark_read(paths, REV)
+mark["at"] -= 2000
+state.write_json(copilot_pace.mark_file(paths, REV), mark, compact=True)
+said = watch_round(paths)
+ck("with no reading nothing carries it on, however long it waits: what was handed to it has not run",
+   copilot_pace.mark_read(paths, REV) is not None and d2 not in turns(paths) and not waited.exists()
+   and len(turns(paths)) == n_turns + 1, (said[-300:], turns(paths)[n_turns:]))
+# a reading with room, as a signed-in station would have sent it (a fixture: nobody is signed in here)
+copilot_usage.save(LS._Settings(tares.world), {"quota": {"premium_interactions": {
+    "entitlementRequests": 300, "usedRequests": 120, "remainingPercentage": 60.0, "isUnlimitedEntitlement": False,
+    "resetDate": "2099-01-01T00:00:00Z"}}}, "local", datetime.now(timezone.utc))
+said = watch_round(paths)
+ck("with a reading that has room the watch carries it on", "carrying" in said and copilot_pace.mark_read(paths, REV) is None, said[-400:])
+ck("once, ahead of what waited: the real CLI ran the resume prompt, then the work",
+   done(paths, d2) and turns(paths)[n_turns:] == [d1, turns(paths)[-2], d2] and waited.read_text() == "ran\n", turns(paths)[n_turns:])
+told = next((e["data"].get("content", "") for e in history(paths)
+             if e["type"] == "user.message" and e["data"].get("clientTurnId") == turns(paths)[-2]), "")
+ck("the prompt says the limit ended its last turn", "ended by the account's limit" in told, told[-300:])
+until(lambda: cs.at_rest(paths, REV))
+n_turns = len(turns(paths))
+said = watch_round(paths) + watch_round(paths)
+ck("later rounds hand it nothing more", len(turns(paths)) == n_turns and "carrying" not in said, said[-300:])
+states_said = [(f["state"], f.get("reason", "")) for f in tares.world["ingested"] if f["kind"] == "state"]
+ck("Tares was told the session waited on the limit, then went on",
+   ("waiting", "the account's limit ended its last turn (quota)") in states_said and states_said[-1][0] == "idle", states_said[-4:])
+
+# ---------------------------------------------------------------------------------------------
+print("k. crew down")
 until(lambda: cs.at_rest(paths, REV))
 sleeper = ["sleep", "43.25"]
 going = cs.hand(paths, REV, bash("(sleep 43.25 &) ; sleep 43.25"))

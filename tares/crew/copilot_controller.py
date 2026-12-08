@@ -29,6 +29,12 @@ the conversation goes on. What it does, in order:
   5. Delivers what waits in the inbox, one turn at a time: takes the file (one rename), checks it still holds
      the station (the epoch), writes `sent` in the journal, sends, waits for the turn to end, writes `done`.
      A station with calls of unknown outcome is told of them at the head of its next turn.
+     Every event Copilot tells it is written to the station's record as it comes, and what the history holds
+     that no controller wrote is written when it attaches (`copilot_record`, TR-1885): the watch sends that
+     record to Tares. It also reads the account's quota when it attaches and every few minutes
+     (`copilot_pace`). A turn the account's limit ended is marked the moment Copilot says so, and no work is
+     taken for the station while the mark is there: the watch's pace step lifts it and carries the station
+     on, once.
   6. Ends when asked (SIGTERM: the running turn is ended first, then it leaves the session), when its server
      or its connection to it is gone (exit 3), or when another controller holds the station (exit 5). The
      watch starts a new one.
@@ -38,8 +44,8 @@ It never repeats work on its own: nothing in here sends a delivery twice or runs
 Exit codes: 0 asked to stop, 1 could not attach (controller.json's `why` says), 3 the server, the session or
 the connection to it is gone, 4 another controller holds the station, 5 it lost the station to another controller.
 
-Test hook: TARES_FAKE_COPILOT_SESSION is JSON merged into the session's options (the by-hand probe points a
-station at a stand-in model with it).
+Test hooks: TARES_FAKE_COPILOT_SESSION is JSON merged into the session's options (the by-hand probe points a
+station at a stand-in model with it); TARES_COPILOT_QUOTA_EVERY is the seconds between two reads of the quota.
 """
 from __future__ import annotations
 
@@ -53,13 +59,14 @@ import uuid
 
 import psutil
 
-from . import copilot_asks, copilot_guard, copilot_sdk, state
+from . import copilot_asks, copilot_guard, copilot_pace, copilot_record, copilot_sdk, state
 from . import copilot_station as cs
 from .errors import CrewError
 from .paths import CrewPaths
 
 OK, FAILED, SERVER_GONE, HELD, FENCED = 0, 1, 3, 4, 5
 SESSION_ENV = "TARES_FAKE_COPILOT_SESSION"
+QUOTA_ENV = "TARES_COPILOT_QUOTA_EVERY"
 ABORT_WAIT = 15.0
 LEAVE_WAIT = 2.5      # seconds each step of leaving may take: together less than a stop's grace (cs.STOP_GRACE)
 POLL = 0.25
@@ -262,6 +269,7 @@ class Controller:
         self.why = ""
         self.cut_off = False
         self.asked = None     # what the station asks and waits on (copilot_asks.Asked), once it has settings
+        self.recorder = copilot_record.Recorder(paths, station, _say)   # what the session does, written down (TR-1885)
         self.resumed = False  # a turn an earlier controller's request held open goes on, with no delivery of its own
         self.idle = asyncio.Event()
         self.lost = asyncio.Event()
@@ -299,9 +307,28 @@ class Controller:
         state.event("ask-settled", self.station, f"{said} {key}", paths=self.paths)
         return True
 
+    def _note(self, event: dict) -> None:
+        """Write one event down, and what it says of the account: a limit that ended the turn, and the quota
+        Copilot adds to a reply's usage. Never raises: an event that cannot be written is not the turn's end."""
+        try:
+            self.recorder.take(event)
+            kind = event.get("type")
+            if kind == "session.error":
+                hit = copilot_pace.limit_of(event)
+                if copilot_pace.limit_note(self.paths, self.station, hit, self.delivery):
+                    _say(f"the account's limit ended the turn ({hit['kind']}): {hit['message']}; no work is taken "
+                         "until the watch carries the station on")
+            elif kind == "assistant.usage":
+                snaps = copilot_pace.snapshots((event.get("data") or {}).get("quotaSnapshots"))
+                if snaps:
+                    copilot_pace.quota_write(self.paths, self.station, snaps)
+        except Exception as e:  # noqa: BLE001
+            _say(f"an event could not be noted ({type(e).__name__}: {e})")
+
     def _on_event(self, loop):
         def on(event: dict) -> None:
             kind = event.get("type")
+            self._note(event)   # before the session's idle is acted on: a limit's mark is there by then
             if kind == "session.idle":
                 loop.call_soon_threadsafe(self.idle.set)
             elif kind == "session.shutdown":
@@ -341,8 +368,14 @@ class Controller:
             self.session = await self.link.create(sid, opts, hs)
         self.session.on(self._on_event(asyncio.get_running_loop()))
         self.asked.session_id = sid
+        self.recorder.session = sid
         history = await self.session.events()
         found = settle(paths, station, history, joined=bool(known))   # before any work is sent
+        missed = self.recorder.attached(history, self.epoch)   # what an earlier controller did not write down
+        if known:   # a limit that ended the last turn while no controller could mark it
+            copilot_pace.limit_note(paths, station, copilot_pace.last_limit(history))
+        else:       # a new conversation: the turn a limit ended is not part of it, and nothing is there to carry on
+            copilot_pace.release(paths, station, "a new conversation")
         self.cut_off = bool(found["interrupted"])
         # the turn a waiting request is part of is the last one the history holds, and it has not ended
         got = received(history)
@@ -359,7 +392,8 @@ class Controller:
         _say(f"attached to {station}: session {sid} ({'joined again' if known else 'new'}), epoch {self.epoch}, "
              f"guard callback registered; {len(found['unknown'])} call(s) of unknown outcome, "
              f"{len(found['interrupted'])} turn(s) cut off, {len(found['requeued'])} delivery(ies) back in line, "
-             f"{len(waits)} request(s) still waiting for an answer, {answered} answered by the rules")
+             f"{len(waits)} request(s) still waiting for an answer, {answered} answered by the rules, "
+             f"{missed} event(s) of the history added to the record")
         state.event("controller-attached", station, f"epoch {self.epoch}, session {sid}", paths=paths)
 
     def _lose(self, why: str) -> None:
@@ -423,14 +457,25 @@ class Controller:
             if self.asked.found():   # a request an earlier controller left still waits: its turn is not over
                 await asyncio.sleep(POLL)
                 continue
+            if copilot_pace.mark_read(paths, station):   # the account's limit ended its last turn (TR-1885): what
+                await asyncio.sleep(POLL)                # waits would fail the same way, so it waits on
+                continue
             waiting = cs.pending(paths, station)
             if not waiting:
                 await asyncio.sleep(POLL)
                 continue
             if not holds(paths, station, self.epoch):
                 return FENCED
+            # said before the claim: between the claim (the file leaves the inbox) and the send the station
+            # would else look at rest, with nothing waiting and no turn running, and whoever asks whether it
+            # is between turns (the watch's pace, a hand-over, a test) would be told yes
+            self.turn = "running"
+            self.idle.clear()
+            self.write()
             doc = cs.take(paths, station, waiting[0])
             if doc is None:
+                self.turn = "idle"
+                self.write()
                 continue
             delivery = doc["id"]
             cs.journal_note(paths, station, delivery, "taken", epoch=self.epoch)   # right after the claim
@@ -448,9 +493,21 @@ class Controller:
             self.cut_off = False
             await self._either(self.idle, self.lost, self.stopping)
             if self.idle.is_set():
-                cs.journal_note(paths, station, delivery, "done", epoch=self.epoch)
+                limit = copilot_pace.mark_read(paths, station) or {}
+                cs.journal_note(paths, station, delivery, "done", epoch=self.epoch,
+                                **({"by": "limit"} if limit.get("delivery") == delivery else {}))
                 self.turn, self.delivery = "idle", ""
                 self.write()
+
+    async def quota(self) -> None:
+        """Read the account's quota now and every few minutes, for the watch's pace step (`copilot_pace`)."""
+        try:
+            every = float(self.env.get(QUOTA_ENV) or copilot_pace.QUOTA_EVERY)
+        except ValueError:
+            every = copilot_pace.QUOTA_EVERY
+        while not self.stopping.is_set() and not self.lost.is_set():
+            await copilot_pace.read_quota(self.paths, self.station, self.link)
+            await asyncio.sleep(max(every, 1.0))
 
     async def answers(self) -> None:
         """Give the answers the watch leaves to the requests that wait, for as long as the controller runs."""
@@ -516,11 +573,13 @@ class Controller:
             await self.leave(FAILED)
             return FAILED
         beat, answers = asyncio.ensure_future(self.beat()), asyncio.ensure_future(self.answers())
+        quota = asyncio.ensure_future(self.quota())
         try:
             code = await self.deliver()
         finally:
             beat.cancel()
             answers.cancel()
+            quota.cancel()
         await self.leave(code)
         return code
 

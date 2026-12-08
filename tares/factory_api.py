@@ -23,7 +23,7 @@ from fastapi.encoders import jsonable_encoder
 
 from . import answers as answers_mod
 from . import claude_usage
-from . import codex_usage
+from . import codex_usage, copilot_usage
 from . import crew_conversation
 from . import crew_onboarding
 from . import docs as docs_mod
@@ -49,6 +49,9 @@ from .factory_store import MapChanged
 from .deps import Deps
 
 CREW_SETTING = "crew_settings"
+# the runtimes whose stations a crew's recorder sends (TR-1595, TR-1885): a station's model is the one it was
+# started on, and its tokens are the ones the recorder posted, since it has no status line to read them from
+RECORDED_RUNTIMES = ("codex", "github_copilot")
 CLAUDE_RETRY_SETTING = "crew_claude_retry"   # stations the watch is retrying onto a new Claude Code
 NO_PERSON = "This key has no person. An admin binds it in Settings, Keys."
 
@@ -854,7 +857,7 @@ def blank_session(row: dict) -> None:
     row.update(session=None, started_at=None, lines=None, claude_version=None, state_reason=None)
     if row["context"]:
         row["context"] = dict.fromkeys(row["context"])
-    if row.get("runtime") != "codex":   # read from the session's status line; a Codex station's is its launch's
+    if row.get("runtime") not in RECORDED_RUNTIMES:   # read from the session's status line; a Codex or Copilot station's is its launch's
         row["model"] = None
 
 
@@ -1338,7 +1341,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             if st["context"] and st["session"] in no_cost:
                 st["context"]["cost_usd"] = None
             st["claude_version"] = claude_usage.code_version(meters.get(st["session"]))
-            if st["runtime"] != "codex":   # a Claude Code station's model is the one its status line names
+            if st["runtime"] not in RECORDED_RUNTIMES:   # a Claude Code station's model is the one its status line names
                 st["model"] = (st["context"] or {}).get("model") or None
             # set while the watch retries its move, else null: the crew's own marks, else those
             # of its person that name no crew
@@ -1379,7 +1382,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             return {p for p in (x["own_project"], *x["linked"]) if p}
         heads = [x for x in every if not (worked(x) and worked(x) <= hidden)] if hidden else every
         own = bool(own_crew_ids(h, [crew])) if hidden else True
-        codex = {x["session"] for x in heads if x.get("runtime") == "codex"}
+        codex = {x["session"] for x in heads if x.get("runtime") in RECORDED_RUNTIMES}
         # which project each reply of the current sessions counts for, from their own rows: what the
         # caller may read of a session and of its cost (TR-1696, TR-1704), and a Codex station's tokens
         used = store.heads_usage([x["session"] for x in heads if hidden or x["session"] in codex])
@@ -1427,7 +1430,7 @@ def register(app, h: Deps) -> SimpleNamespace:
             row["claude_version"] = claude_usage.code_version(x["meters"])
             if meters:
                 row["meters"] = x["meters"] or {}
-            if row["runtime"] != "codex":
+            if row["runtime"] not in RECORDED_RUNTIMES:
                 row["model"] = (row["context"] or {}).get("model") or None
             out.append(row)
         for row in out:
@@ -1478,6 +1481,8 @@ def register(app, h: Deps) -> SimpleNamespace:
             mine, who = crew_settings(store, {"id": person}), person
         if crew_runtime(runtime) == "codex":
             return codex_usage.pace(store, mine, now_utc(), factory_mod.pace_now)
+        if crew_runtime(runtime) == "github_copilot":   # from that person's Copilot account alone (TR-1885)
+            return copilot_usage.pace(store, mine, now_utc(), factory_mod.pace_now, who)
         return factory_mod.pace_now(mine, claude_usage.plan_for(store, who), now_utc())
 
     def caller_person_id(request: Request) -> str:
@@ -1675,10 +1680,44 @@ def register(app, h: Deps) -> SimpleNamespace:
         and the answer also has `source` ("codex"), `reading` (ok, none, stale or unsupported; `known`
         is true only for ok), `read_at`, `limits` (every window Codex reported, each {kind, label,
         percent, resets_at, reset, paces}; one with `paces` false is shown and never slows the crew),
-        `account` ({type, plan}) and `reached`. Claude's plan is never used for it."""
-        if runtime not in ("", "claude_code", "codex"):
-            h.err(ValueError("runtime is claude_code or codex"))
+        `account` ({type, plan}) and `reached`. Claude's plan is never used for it.
+
+        For `github_copilot` the pace comes from the quota of the caller's person's Copilot account,
+        as their own crews last sent it (TR-1885; another person's reading never paces this crew): `source` is
+        "github_copilot", `reading` and `read_at` are as for codex, `limits` holds the quotas that can
+        stop the account, and `quotas` every quota Copilot reported (each {name, kind, label, percent,
+        used, entitlement, resets_at, unlimited, usable_when_used_up, paces}; `percent` is null when
+        Copilot gave no measure, never 0). Only the premium requests quota paces the crew."""
+        if runtime not in ("", "claude_code", "codex", "github_copilot"):
+            h.err(ValueError("runtime is claude_code, codex or github_copilot"))
         return pace(request, runtime)
+
+    @app.put("/api/crew/copilot-limits")
+    def put_copilot_limits(request: Request, body: dict = Body(...)):
+        """The Copilot account's quota as a crew on GitHub Copilot CLI last read it (TR-1885): {quota,
+        taken_at, age_s, ages}. `quota` is the `quotaSnapshots` Copilot answered to `account.getQuota`,
+        one snapshot per quota type; `ages` says for each how many seconds ago the crew read it (a
+        fraction counts), `age_s` the same for every quota `ages` does not name (0 when absent). Each
+        snapshot's counts, its reset date and whether the account stops when it is used up are kept,
+        with when it was read by the cell's own clock; nothing that names the account is. It is kept
+        as the reading of the caller's person, quota by quota: a quota replaces the person's last
+        reading of it unless that one was read later. A person's crews each send the account's quota
+        as they last read it, and a quota's newest reading is the account's, whichever arrives last
+        and whatever else came with it (the comparison and the write are one step). A request with
+        `ages` says nothing of the quotas it does not name: they stay as they were read. One without
+        `ages` (a watch from before quotas had their own age) is one whole reading of the account: a
+        kept quota it does not name, and that was read before it, is dropped, and one read after it
+        stays. Another person's reading is not touched. The answer is {quotas, kept}: how many quotas
+        the reading holds, and whether it changed what is kept for the person.
+        GET /api/crew/pace?runtime=github_copilot is worked out from the caller's person's reading
+        alone; a quota read more than 30 minutes ago is not used. The factory watch sends this
+        once a round."""
+        if not isinstance(body.get("quota"), dict):
+            h.err(ValueError("quota must be the quotaSnapshots of account.getQuota, an object"))
+        if len(json.dumps(body)) > 200_000:
+            h.err(ValueError("the reading is too large"))
+        reading, kept = copilot_usage.keep(store, body, caller_person_id(request), now_utc())
+        return {"quotas": len(reading["quotas"]), "kept": kept}
 
     @app.put("/api/crew/codex-limits")
     def put_codex_limits(request: Request, body: dict = Body(...)):

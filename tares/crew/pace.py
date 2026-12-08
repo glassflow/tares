@@ -26,6 +26,15 @@ A crew on Codex (TR-1597)
   outlives the turn), so the revive step never sees it: this step holds it and carries it on once after the
   reset (codex_pace.limit_step).
 
+A crew on GitHub Copilot CLI (TR-1885)
+  The limit is the Copilot account's quota (tares.crew.copilot_pace). Each station's controller reads it; at
+  the top of this step the newest reading is sent to Tares and the pace is read from that reading alone
+  (GET /api/crew/pace?runtime=github_copilot). The thresholds, the pace file and what a station is told are
+  the same, worded without Cron tools as on Codex. A station whose turn the account's limit ended takes no
+  work until this step carries it on, once, when the reading says the account has room
+  (copilot_pace.limit_step). A reading that is missing or too old is "unknown": it slows nothing and carries
+  nothing on.
+
 Differences from bash
   * Bash reads the pace at the top of the round, so every branch of the round sees the same reading. Here the
     steps are separate passes and the watch has no hook at the start of a round: the pace step reads the pace
@@ -48,7 +57,7 @@ import os
 import sys
 import time
 
-from . import claude, codex_pace, locks, proc, state, watch_revive
+from . import claude, codex_pace, copilot_pace, locks, proc, state, watch_revive
 from .client import TaresClient, TaresHTTPError
 from .errors import CrewError, NotBetweenTurnsError, SessionListUnreadableError
 from .paths import ME, CrewPaths
@@ -138,6 +147,8 @@ def _read(client: TaresClient) -> Reading:
 def pace_path(paths: CrewPaths) -> str:
     """Where this crew asks for its pace. A crew on Codex says so: its pace is worked out from the Codex
     account's limits, whatever runtime the cell would start a new crew on, and never from Claude's plan."""
+    if proc.crew_on_copilot(paths):   # from the Copilot account's quota alone (TR-1885)
+        return copilot_pace.PACE_PATH
     return codex_pace.PACE_PATH if proc.crew_on_codex(paths) else "/api/crew/pace"
 
 
@@ -146,6 +157,8 @@ def take_codex(client: TaresClient) -> None:
     next is of now. Nothing for a Claude Code crew, whose reading its sessions send themselves."""
     if proc.crew_on_codex(client.paths):
         codex_pace.refresh(client, client.paths)
+    elif proc.crew_on_copilot(client.paths):   # what its stations' controllers last read of the quota (TR-1885)
+        copilot_pace.refresh(client, client.paths)
 
 
 def _read_doc(p) -> Reading:
@@ -286,7 +299,7 @@ def hold_down(paths: CrewPaths, station: str, reading: Reading) -> None:
         pass
     if said is not True:
         until = f" until {reading.until}" if reading.until else ""
-        whose = "the account's" if proc.on_codex(station, paths) else "the plan's"
+        whose = "the account's" if proc.on_codex(station, paths) or proc.on_copilot(station, paths) else "the plan's"
         _say(f"{whose} limit is full{until}, so a stopped station is not revived now ({station} is the "
              "first); the watch revives each one in its own conversation after the reset")
 
@@ -342,8 +355,8 @@ def tidy(paths: CrewPaths, reading: Reading) -> None:
 def resume_prompt(client: TaresClient) -> str:
     """A short one: the conversation is its own, so it needs no reload of the skills."""
     from . import lifecycle
-    if proc.crew_on_codex(client.paths):
-        return codex_pace.resume_prompt(client)
+    if proc.crew_on_codex(client.paths) or proc.crew_on_copilot(client.paths):
+        return codex_pace.resume_prompt(client)   # no Cron tools on either
     return ("The plan's limit was reset. Carry on from where you stopped: "
             f"{lifecycle.REPORT_READ} and your work on Tares, {lifecycle.rearm_text(client)}, then continue.")
 
@@ -351,7 +364,7 @@ def resume_prompt(client: TaresClient) -> str:
 def fresh_prompt(client: TaresClient, paths: CrewPaths, station: str) -> str:
     """Its conversation could not be resumed."""
     from . import lifecycle
-    if proc.on_codex(station, paths):
+    if proc.on_codex(station, paths) or proc.on_copilot(station, paths):
         return codex_pace.fresh_prompt(client, paths, station)
     role = state.stations_get(station, "role", paths=paths)
     return ("The plan's limit was reset, but your last conversation could not be resumed, so this is a new one "
@@ -420,7 +433,8 @@ def plan(client: TaresClient, paths: CrewPaths, s: str, reading: Reading, *, cla
         return None
 
     note = reading.note
-    codex = proc.on_codex(s, paths)   # a Codex station has no Cron tools: the same steps, in its own words
+    # a Codex station has no Cron tools, and neither has one on Copilot: the same steps, in those words
+    codex = proc.on_codex(s, paths) or proc.on_copilot(s, paths)
     stretch = codex_pace.STRETCH_TEXT if codex else STRETCH_TEXT
     new_stretched, new_held = True, False
     if want == "stretch":
@@ -551,22 +565,28 @@ def step(paths: CrewPaths, *, env=None, claude_bin=None) -> None:
                  if isinstance(v, dict) and v.get("status") == "active"]
         # A reading that is missing changes nothing. On Codex one thing is still looked at then: a turn the
         # account's limit ended is recorded whether or not the limits can be read (codex_pace.limit_step).
-        if not names or (reading.state == "unknown" and not proc.crew_on_codex(paths)):
+        # The same on Copilot: a station a limit holds is looked at whatever the reading (copilot_pace.limit_step).
+        if not names or (reading.state == "unknown" and not proc.crew_on_codex(paths)
+                         and not proc.crew_on_copilot(paths)):
             return
         if claude_bin is None:
             claude_bin = proc.binary(env, paths)
         for s in names:
             role = state.stations_get(s, "role", paths=paths)
-            if role == "helper":
-                continue
-            if role == "builder" and paths.station_file(s, "done").is_file():
+            # a helper and a builder that is done are told nothing of the pace. On Copilot one of them may
+            # still be held by a limit that ended its turn (its controller marks any station): that is lifted
+            # or carried on for it as for the others, and nothing else is said to it (TR-1885)
+            untold = role == "helper" or (role == "builder" and paths.station_file(s, "done").is_file())
+            if untold and not (proc.on_copilot(s, paths) and copilot_pace.mark_read(paths, s)):
                 continue
             try:
                 if not proc.is_alive(s, "", claude_bin, paths):
                     continue
                 if proc.on_codex(s, paths) and codex_pace.limit_step(client, paths, s, reading, claude_bin=claude_bin):
                     continue   # the limit ended its turn: it is held, or was just carried on
-                if reading.state == "unknown":
+                if proc.on_copilot(s, paths) and copilot_pace.limit_step(client, paths, s, reading):
+                    continue   # the same on Copilot (TR-1885)
+                if untold or reading.state == "unknown":
                     continue
                 p = plan(client, paths, s, reading, claude_bin=claude_bin)
                 if p is not None:

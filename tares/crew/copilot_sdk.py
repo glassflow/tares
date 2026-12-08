@@ -10,7 +10,8 @@ tests use.
     await link.sessions()                                the ids of the sessions the server keeps
     session = await link.create(session_id, opts, handlers)
     session = await link.resume(session_id, opts, handlers)
-    session.on(fn)                                       fn({"type": "tool.execution_start", "data": {...}})
+    session.on(fn)                                       fn({"type": "tool.execution_start", "data": {...},
+                                                             "id": the event's own id, "at": its time})
     await session.send(text, turn_id)                    one turn's prompt; does not wait for the turn
     await session.abort()                                end the running turn
     await session.events()                               the session's history, oldest first, as `on` gives it
@@ -18,6 +19,7 @@ tests use.
     await session.settle(request_id, verdict, why)       answer one of them by id ("approve" or "reject")
     await session.disconnect()
     await link.probe()                                   "open", "closed" or "silent": is the connection there?
+    await link.quota()                                   the account's quota snapshots, by quota type (TR-1885)
     await link.close()
 
 `opts` is the `session` part of the station's settings (plain data: the model, the system message, the hook
@@ -98,7 +100,8 @@ def version() -> str:
 
 
 def _plain(event) -> dict:
-    """An SDK event as {"type", "data"} with the wire's own key names."""
+    """An SDK event as {"type", "data", "id", "at"} with the wire's own key names. `id` is the event's own
+    (the same in the history as when it was told), `at` its time as ISO text; "" when the SDK gave none."""
     kind = getattr(event.type, "value", None) or str(event.type)
     data = event.data
     if hasattr(data, "to_dict"):
@@ -106,7 +109,13 @@ def _plain(event) -> dict:
             data = data.to_dict()
         except Exception:  # noqa: BLE001 - an event this SDK cannot spell out is still an event
             data = {}
-    return {"type": kind, "data": data if isinstance(data, dict) else {}}
+    at = getattr(event, "timestamp", None)
+    try:
+        at = at.isoformat().replace("+00:00", "Z") if hasattr(at, "isoformat") else str(at or "")
+    except Exception:  # noqa: BLE001
+        at = ""
+    return {"type": kind, "data": data if isinstance(data, dict) else {}, "id": str(getattr(event, "id", "") or ""),
+            "at": at}
 
 
 def _wire(thing) -> dict:
@@ -210,6 +219,15 @@ class Link:
         # continue_pending_work: a permission request that waited is handed to this controller again; a call
         # that was cut off is not run again (TR-1880, controller_killed)
         return Session(await self._client.resume_session(session_id, **kw, continue_pending_work=True))
+
+    async def quota(self) -> dict:
+        """The account's quota as Copilot gives it now (`account.getQuota`, which asks no model): the
+        snapshots by quota type, each with the wire's own key names. Raises what the SDK raises when the
+        account cannot be asked (not signed in, no network)."""
+        from copilot.rpc import AccountGetQuotaRequest
+        got = _wire(await self._client.rpc.account.get_quota(AccountGetQuotaRequest()))
+        snaps = got.get("quotaSnapshots")
+        return {str(k): v for k, v in snaps.items() if isinstance(v, dict)} if isinstance(snaps, dict) else {}
 
     async def probe(self) -> str:
         """Is the connection to the server there? "open": the server answered; "closed": the connection is

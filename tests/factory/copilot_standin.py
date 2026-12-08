@@ -12,6 +12,10 @@ A prompt holds one or more lines `STEP {"tool": "<name>", "args": {...}}`. The s
 model request with the first step as a tool call, the request that carries that call's result with the second
 step, and so on; after the last step it answers `done`. Any request without steps (a title, a summary) also gets
 `done`. Every request is kept (`requests`): the tools the CLI offered the model, and the tool results it sent back.
+
+A prompt with a line `FAIL {"status": 402, "body": {...}}` is refused instead: every model request that carries it
+gets that HTTP status and body, the way an account's API answers when a quota or a rate limit is reached (TR-1885).
+`usage` is what every reply says it used, for a test to set and see what the CLI makes of it.
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STEP = re.compile(r"^STEP (\{.*\})\s*$", re.M)
+FAIL = re.compile(r"^FAIL (\{.*\})\s*$", re.M)
 
 
 def _text(content) -> str:
@@ -33,8 +38,11 @@ def _text(content) -> str:
 
 
 class StandIn:
+    USAGE = {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+
     def __init__(self):
         self.requests: list = []      # every chat request body, as sent
+        self.usage = dict(self.USAGE)   # what every reply says it used; a test sets it to see what the CLI makes of it
         self.lock = threading.Lock()
         outer = self
 
@@ -65,6 +73,10 @@ class StandIn:
                     doc = {}
                 with outer.lock:
                     outer.requests.append(doc)
+                refused = outer.refusal(doc)
+                if refused:
+                    return self._send(int(refused.get("status") or 500),
+                                      json.dumps(refused.get("body") or {}).encode(), "application/json")
                 msg = outer.answer(doc)
                 if doc.get("stream"):
                     self._send(200, outer.sse(msg), "text/event-stream")
@@ -73,7 +85,7 @@ class StandIn:
                             "created": int(time.time()), "model": doc.get("model", "standin"),
                             "choices": [{"index": 0, "message": msg,
                                          "finish_reason": "tool_calls" if msg.get("tool_calls") else "stop"}],
-                            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}}
+                            "usage": outer.usage}
                     self._send(200, json.dumps(body).encode(), "application/json")
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -86,6 +98,17 @@ class StandIn:
         self.server.server_close()
 
     # -- the answer --------------------------------------------------------------------------------------------
+    @staticmethod
+    def refusal(doc: dict) -> dict:
+        """{status, body} when the newest prompt of the request asks to be refused, {} when it does not."""
+        messages = doc.get("messages") if isinstance(doc.get("messages"), list) else []
+        users = [m for m in messages if isinstance(m, dict) and m.get("role") == "user"]
+        found = FAIL.search(_text(users[-1].get("content"))) if users else None
+        try:
+            return json.loads(found.group(1)) if found else {}
+        except ValueError:
+            return {}
+
     @staticmethod
     def answer(doc: dict) -> dict:
         messages = doc.get("messages") if isinstance(doc.get("messages"), list) else []
@@ -103,8 +126,7 @@ class StandIn:
             "id": call, "type": "function",
             "function": {"name": step["tool"], "arguments": json.dumps(step.get("args") or {})}}]}
 
-    @staticmethod
-    def sse(msg: dict) -> bytes:
+    def sse(self, msg: dict) -> bytes:
         base = {"id": f"chatcmpl-{int(time.time() * 1000)}", "object": "chat.completion.chunk",
                 "created": int(time.time()), "model": "standin"}
         chunks = []
@@ -118,7 +140,7 @@ class StandIn:
                                                 "finish_reason": None}]})
             finish = "stop"
         chunks.append({**base, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}],
-                       "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
+                       "usage": self.usage})
         return ("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode()
 
     # -- what a probe reads back -------------------------------------------------------------------------------

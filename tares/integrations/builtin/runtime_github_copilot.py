@@ -81,6 +81,48 @@ PERMISSION_MODE = "manual"
 _FILLED = re.compile(r"\{([A-Z_]+)\}")
 
 
+NOT_ROWS = ("session_usage",)   # the line types the cell keeps no row of in `session_lines`: keyed where they are kept
+
+
+def not_stored(store, lines: list) -> list:
+    """`lines` without the ones the cell has already (TR-1885). The cell keeps a line that is sent twice
+    twice, and a crew's recorder does send again: a post whose answer was lost, a record read again from its
+    start. Every line of a Copilot station has a `uuid` made of its session and what it is about (the event,
+    the call, the state and its time, the station and what is said of it), so one that is stored is known by
+    it and left out; so is a repeat inside `lines`. What a line makes besides its row (a command's row, the
+    session's state, its station) was written with it the first time. The first line stored for a call's end
+    stays: a later one for the same call changes nothing. A reply's tokens are no row there and are passed
+    on: they are kept once, by the reply's id."""
+    db = getattr(store, "sessions_db", None)
+
+    def keyed(x) -> bool:
+        return isinstance(x, dict) and x.get("type") not in NOT_ROWS and bool(x.get("uuid")) and bool(x.get("sessionId"))
+    asked: dict = {}
+    for x in lines:
+        if keyed(x):
+            asked.setdefault(str(x["sessionId"]), set()).add(str(x["uuid"]))
+    have: set = set()
+    if db is not None and asked:
+        from sqlalchemy import select
+
+        from ...session_store.tables import session_lines as t
+        with db.begin() as conn:
+            for sid, keys in asked.items():
+                keys = sorted(keys)
+                for i in range(0, len(keys), 500):
+                    found = conn.execute(select(t.c.line_key).where(t.c.session == sid, t.c.line_key.in_(keys[i:i + 500])))
+                    have.update((sid, row[0]) for row in found)
+    out = []
+    for x in lines:
+        if keyed(x):
+            key = (str(x["sessionId"]), str(x["uuid"]))
+            if key in have:
+                continue
+            have.add(key)
+        out.append(x)
+    return out
+
+
 class RuntimeGithubCopilot(Runtime):
     """Starts a station as a Copilot CLI server of its own (`copilot --headless --port ...`).
 
@@ -93,6 +135,14 @@ class RuntimeGithubCopilot(Runtime):
     the spec uses, with what it stands for)."""
     name = NAME
     title = "GitHub Copilot CLI"
+
+    def push_lines(self, payload, *, store=None, person_id: str | None = None) -> list:
+        """A push to /ingest/github_copilot (TR-1885): what a crew's recorder read of its Copilot stations,
+        made into session lines and stored with the Claude Code ones, where every session reader looks."""
+        from ...session_copilot import session_lines
+        from ...session_map import ClaudeCodeLines
+        lines = not_stored(store, session_lines(payload))
+        return self._stamp(ClaudeCodeLines(store, person_id=person_id).map_payload(lines), person_id)
     ee = False
     settings_schema: list = []
 

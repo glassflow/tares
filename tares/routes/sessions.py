@@ -93,6 +93,11 @@ def router(deps: Deps) -> APIRouter:
         """What a crew's recorder read of its Codex stations (TR-1595)."""
         return await _ingest_runtime("codex", request)
 
+    @r.post("/ingest/github_copilot", status_code=202)
+    async def ingest_github_copilot(request: Request):
+        """What a crew's recorder read of its stations on GitHub Copilot CLI (TR-1885)."""
+        return await _ingest_runtime("github_copilot", request)
+
     async def _ingest_github(row: dict, request: Request):
         """A GitHub App webhook delivery on its key (TR-1807): the ci_github integration's. Checked
         with the App credential's webhook secret on the raw body, mapped, stored, its pull
