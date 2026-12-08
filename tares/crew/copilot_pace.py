@@ -5,8 +5,8 @@ A crew on Copilot has no Claude plan and no Codex windows. Its limit is the Copi
 Copilot answers for it without asking a model (`account.getQuota`). A station's controller is connected all
 the time, so it asks: when it attaches, every QUOTA_EVERY seconds, and it takes the snapshots Copilot adds to
 a reply's usage. What it read last is in the station's folder (quota.json: `read_quota`, `quota_write`), with
-when. Once a round the pace step (`tares.crew.pace`) takes the newest reading of the crew's stations and sends
-it to Tares (PUT /api/crew/copilot-limits). Tares keeps it and answers GET /api/crew/pace?runtime=github_copilot
+when each quota was read. Once a round the pace step (`tares.crew.pace`) takes the newest reading of each quota
+that the crew's stations have and sends them to Tares, each with its age (PUT /api/crew/copilot-limits). Tares keeps it and answers GET /api/crew/pace?runtime=github_copilot
 from it and from nothing else (tares/copilot_usage.py): a Copilot crew is never paced from a Claude or a Codex
 reading.
 
@@ -128,22 +128,32 @@ def _copilot_stations(paths: CrewPaths) -> list:
 
 
 def take(paths: CrewPaths, now: float | None = None) -> dict | None:
-    """The account's quota as the crew's stations last read it: {quota, taken_at, station, age_s}, the newest
-    reading that is younger than MAX_AGE. `age_s` is how long ago it was read, which Tares takes off its own
-    clock: a reading sent again is as old as it is, not as new as its arrival. None when no station has one: nothing is then sent, and Tares says the
-    reading is missing or old, never that the account has room."""
+    """The account's quota as the crew's stations last read it: {quota, ages, age_s, taken_at, station}. Each
+    quota is the newest reading of it that any station has and that is younger than MAX_AGE, whatever else that
+    station holds: a station that just read the premium requests may still hold a chat quota it read minutes
+    ago, and that does not make its premium reading old. `ages` says how long ago each quota was read, in
+    seconds with their fraction, which Tares takes off its own clock: a reading sent again is as old as it is,
+    not as new as its arrival, and two crews' readings a moment apart stay in their order. `age_s` is the oldest
+    of them (what a Tares that knows no `ages` dates the whole reading by) and `station` the one that read
+    last. None when no station has one: nothing is then sent, and Tares says the reading is missing or old,
+    never that the account has room."""
     now = time.time() if now is None else now
-    best = None
+    best: dict = {}   # quota -> (when it was read, the snapshot, the station)
     for s in _copilot_stations(paths):
         doc = quota_read(paths, s)
-        at = doc.get("at")
-        if not isinstance(at, (int, float)) or isinstance(at, bool) or not snapshots(doc.get("snapshots")):
-            continue
-        if now - at > MAX_AGE or (best is not None and at <= best[0]):
-            continue
-        best = (at, {"quota": snapshots(doc["snapshots"]), "taken_at": str(doc.get("taken_at") or ""), "station": s,
-                     "age_s": max(int(now - at), 0)})
-    return best[1] if best else None
+        read = doc.get("read") if isinstance(doc.get("read"), dict) else {}
+        for name, snap in snapshots(doc.get("snapshots")).items():
+            at = read.get(name, doc.get("at"))
+            if not isinstance(at, (int, float)) or isinstance(at, bool) or now - at > MAX_AGE:
+                continue
+            if name not in best or at > best[name][0]:
+                best[name] = (at, snap, s)
+    if not best:
+        return None
+    ages = {name: round(max(now - at, 0.0), 3) for name, (at, _, _) in best.items()}
+    return {"quota": {name: snap for name, (_, snap, _) in best.items()}, "ages": ages, "age_s": max(ages.values()),
+            "taken_at": state.utc_stamp(min(at for at, _, _ in best.values())),
+            "station": max(best.values(), key=lambda b: b[0])[2]}
 
 
 _QUIET: dict = {}   # crew home -> what was said last about a reading that could not be taken or sent
@@ -167,7 +177,7 @@ def refresh(client: TaresClient, paths: CrewPaths) -> str:
                          "last one until it is 30 minutes old, and is unknown after that")
         return "no reading"
     try:
-        client.tares_http("PUT", LIMITS_PATH, {k: reading[k] for k in ("quota", "taken_at", "age_s")})
+        client.tares_http("PUT", LIMITS_PATH, {k: reading[k] for k in ("quota", "taken_at", "age_s", "ages")})
     except TaresHTTPError:
         _once(paths, "could not send the Copilot account's quota to Tares; trying again next round")
         return "not sent"
