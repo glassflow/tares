@@ -1,0 +1,29 @@
+# The builder's manual as a Copilot station reads it: what it is told differently from a Codex builder
+# (../../codex/station-builder/SKILL.md.toml, which these edits start from; see ../manual.toml).
+
+# After Codex's edits: the builder does the work in its own turns, so that a check it claims is a command of
+# its own session's record (tares/copilot_record.py).
+[[edit]]
+find = '''You implement and verify yourself: a Copilot station has nobody to hand the work to, so keep what you read small.'''
+with = '''You implement and verify yourself, in your own turns: a check counts only when its command is in your own session's record. Keep what you read small.'''
+
+# In place of Codex's edit of step 8: nothing wakes a reviewer from the review queue on Copilot, so a crew
+# reviewer is sent the request, and without one the review is a person's.
+[[edit]]
+find = '''8. **Ask for review only when your challenger layer is clean**: no open P1 or P2 without a waiver. Then `set_stage(ticket, "review", pr=<PR URL>, checks=[...])`, so Tares links the PR and records the checks you have not yet recorded in the same call, and, when the project's review gate is the Tares reviewer, send `$FACTORY_CREW-reviewer` `REVIEW` with project, repo path (`$FACTORY_REPO`), PR URL, head SHA, ticket, and how you tested. Put the assumption numbers (`A<n>`) and anything for the orchestrator to note in this message and in `DONE`, not in extra messages.
+   Check the gate first: `get_integrations(project)` names the `review` slot's integration. Send the `REVIEW` only when it is `tares` or `tares+input`. With any other review tool (CodeRabbit, Qodo) the crew reviewer is skipped: `set_stage(ticket, "review", pr=..., checks=[...])` is all you do, and no `REVIEW` goes out. Tares reads that tool's verdict on the current head by itself, records it on the ticket, and moves the ticket to `changes` when it asks for changes; the tick finds that and you carry on at step 9.'''
+with = '''8. **Ask for review**: `set_stage(ticket, "review", pr=<PR URL>, checks=[...])`, so Tares links the PR and records the checks you have not yet recorded in the same call. Put how you tested, the assumption numbers (`A<n>`) and anything for the orchestrator to note in the PR body. That call is the record of the request. Nothing hands a reviewer a turn for it on Copilot yet, so who reviews decides what else you do: when the project's review gate is the Tares reviewer (`get_integrations(project)` names the `review` slot's integration: `tares` or `tares+input`) and `tares factory roster` shows a crew reviewer, send it `REVIEW` with the project, the repo path (`$FACTORY_REPO`), the PR URL, the head SHA and the ticket. With no crew reviewer in the roster a person reviews the PR on GitHub, and the call is the whole request.
+   With another review tool in the project's `review` slot (CodeRabbit, Qodo) the crew reviewer is skipped, and the call is the same. Tares reads that tool's verdict on the current head by itself, records it on the ticket, and moves the ticket to `changes` when it asks for changes; you find that on your next turn and carry on at step 9.'''
+
+# In place of Codex's two edits of the passage on the builder's schedule: nothing wakes a Copilot builder.
+[[edit]]
+find = '''   From your first PR until your last one is merged, keep a schedule armed: `CronCreate` every 30 minutes, prompt `Builder tick: for each of your open tickets, get_ticket, and act once per head on its stage and stage_reason (steps 9 and 10); otherwise end the turn.` On each tick, read a ticket with'''
+with = '''   You hold no schedule, and nothing hands you a turn when a ticket of yours moves on Tares or a review lands on GitHub (protocol, "Liveness"). On every turn you are handed, for each of your open tickets, act once per head on its stage and `stage_reason` (steps 9 and 10); otherwise end the turn. Read a ticket with'''
+
+[[edit]]
+find = ''' Check `CronList` first so you never hold two. Without it Claude Code stops you after about an hour idle, and a `VERDICT` or `RELAY` sent while you are stopped is lost; the verdict on GitHub is not. Unless `get_crew_settings` shows `idle_wake` false, arm no tick: the factory wakes you (`idle_wake` is on unless it is false).'''
+with = ''' Before you end a turn with a PR open, write under `## Waiting on` in your report which PR waits on whose review or on which CI run: your next turn starts from there.'''
+
+[[edit]]
+find = '''wait; the tick looks again.'''
+with = '''wait; you look again on your next turn.'''

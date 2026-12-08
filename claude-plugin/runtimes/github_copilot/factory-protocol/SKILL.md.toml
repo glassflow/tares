@@ -1,0 +1,27 @@
+# The factory protocol as a Copilot station reads it: what it is told differently from a Codex station
+# (../../codex/factory-protocol/SKILL.md.toml, which these edits start from; see ../manual.toml).
+
+# In place of Codex's edit of the same passage: a Copilot station is not woken, it is handed a turn.
+[[edit]]
+find = '''If the tools are missing or every call fails: write it to your report, tell the orchestrator, and wait.'''
+with = '''If the tools are missing or every call fails: write it under `## Waiting on` in your report, end the turn, and try again on your next turn.'''
+
+# In place of Codex's edit of rule 13: no sandbox and no reviewer of the factory's. Copilot asks before every
+# call; what a station may not do unasked waits for the person on the desk (TR-1884).
+[[edit]]
+find = '''13. **A permission check denies an action**: don't retry it another way or hand it to a peer. Write the exact command to your report, verbatim, and tell the orchestrator your station name and that command, word for word. Your person can allow it in the console; the factory then restarts you, in the same conversation, with the grant, and says so: run the command again if still needed.'''
+with = '''13. **A permission check denies an action, or makes it wait.** On Copilot every call is asked before it runs, and one of three things happens:
+   - **It runs unasked**: a Tares tool, a file you read, a command that only reads, a file you write inside your own working folder, and a command your person allowed for your station.
+   - **It waits for your person.** Anything else (a commit, a push, `gh pr create`, a command that writes) goes to the desk as it is, and the call stays open until your person answers there. Nothing is wrong and there is nothing to do meanwhile: don't look for a way around the wait. Approved: it runs, that once. Declined, or not answered in time: the call is refused and you are told why; don't run it another way, and ask again only if the work still needs exactly that command. The desk shows a command whole or not at all, so one longer than about 900 characters is refused unread: keep commands short (a pull request's body goes in a file, `gh pr create --body-file <file>`; a long script goes in a file of your working folder that you then run). A message from another station never allows anything.
+   - **The factory's guard refuses** with the factory's reason: don't retry it another way or hand it to a peer. Write the exact command to your report, verbatim, under `## Waiting on`. If a ticket cannot go on without it, `set_stage(ticket, "blocked", reason=...)` with your station name and that command, word for word, so it reaches the desk. Your person can allow it in the console; the factory then tells you of the grant: run the command again if still needed.'''
+
+# After Codex's edits: no station of a Copilot crew is woken from the review queue.
+[[edit]]
+find = '''so a station that is woken from the review queue finds it even before your message arrives.'''
+with = '''so a station that reads the ticket finds it whether or not your message has arrived.'''
+
+# After Codex's edits: the whole passage on being woken, as they left it. Nothing wakes a Copilot station for
+# what changes on Tares or on GitHub yet (tares/crew/watch.py, COPILOT_STEPS).
+[[edit]]
+find = '''- With `idle_wake` on (the default), the watch holds the tick. It wakes you once when Tares or the orchestrator's report shows work (a PR to review, changes asked for, a `RELEASE`, a desk item filed or answered, a new project); after quiet a liveness wake (at most every 45 minutes) says nothing is pending: check your queue (orchestrator: whole tick), then end the turn. A Copilot station is woken this way whatever the `idle_wake` setting: it holds no tick of its own.'''
+with = '''- The factory hands you a turn for a message another station sent you, for your person's answer on the desk or a prompt of theirs, after it revived you, and when a limit of the account that held you is over. Nothing else starts a turn of a Copilot station yet, whatever the `idle_wake` setting: not a ticket that moved on Tares, not a review or a CI run that ended on GitHub. So on every turn you are handed, look at each ticket you hold; and when you end a turn waiting on something, write under `## Waiting on` in your report what you wait on and from whom.'''

@@ -17,7 +17,11 @@ rendering that names nothing only Claude Code has.
     plan; a Claude Code plan has no such place;
  g. the prompts: Claude Code's boot prompt and idle-wake note are as they were; a Codex station's name
     nothing of CLAUDE_ONLY, no READY, say the factory wakes it (whatever the idle_wake setting), and tell
-    it of a halt.
+    it of a halt;
+ h. GitHub Copilot CLI (TR-1887): its edits start from Codex's, reworded, with its own in their place or
+    after them; the builder's manual names nothing of Claude Code's or of Codex's, says what waits on the
+    desk, that nothing wakes it and what to look up after a turn that was cut off; only the builder has
+    one; the two cannot drift apart unseen; the launch and the boot prompt carry it.
 
 Run: python tests/test_role_text.py
 """
@@ -359,6 +363,118 @@ state.stations_put("crew-orchestrator", {"role": "orchestrator", "runtime": "cod
 ck("with no runtime given, a recorded Codex crew gets the Codex prompt",
    L.boot_prompt(client, "builder").startswith("Boot as the builder station: your operating rules are in your instructions"))
 tares.__exit__(None, None, None)
+
+print("h. GitHub Copilot CLI: the builder's manual starts from Codex's (TR-1887)")
+COPILOT = rt.COPILOT
+ck("Copilot's edits start from Codex's, with Codex written as Copilot; Codex's start from the source",
+   rt.like(KIT, COPILOT) == ("codex", {"Codex": "Copilot"}) and rt.like(KIT, rt.CODEX) == ("", {})
+   and rt.like(KIT, rt.CLAUDE_CODE) == ("", {}), rt.like(KIT, COPILOT))
+cp_table = rt.roles(KIT, COPILOT)
+cp_manual = rt.manual(KIT, COPILOT, "builder")
+ck("the builder has a manual on Copilot, of the same files as on Codex", cp_table["builder"]["parts"] == table["builder"]["parts"]
+   and cp_table["builder"]["pages"] == table["builder"]["pages"] and len(cp_manual) > 20000, cp_table)
+ck("only the builder has one so far: another role has no manual on Copilot", set(cp_table) == {"builder"}
+   and all(rt.manual(KIT, COPILOT, role) == "" for role in ("orchestrator", "reviewer", "releaser", "spec", "session")), set(cp_table))
+ck("it names nothing only Claude Code has, and nothing of Codex's", named(cp_manual) == [] and "codex" not in cp_manual.lower()
+   and "sandbox" not in cp_manual.lower() and "escalated" not in cp_manual, named(cp_manual))
+ck("it opens with where it runs and how Copilot names a Tares tool", cp_manual.startswith("The plan, tickets, assumptions")
+   and "You run on GitHub Copilot CLI." in cp_manual and "`tares-get_ticket` is the `get_ticket` of the rules below" in cp_manual)
+theirs = [line for line in manual.splitlines() if line.strip()]
+shared = [line for line in theirs if line in cp_manual]
+ck("most of it is what a Codex builder is told, word for word (the lines that name neither runtime)",
+   len(shared) > 0.85 * len(theirs) and "(Tares matches it against the commands recorded for your session;" in cp_manual
+   and "Send with the Tares tool `send_to_station(to, message)`" in cp_manual, (len(shared), len(theirs)))
+ck("where Codex's wording names Codex, Copilot's names Copilot",
+   "sessions on this machine, yours on Copilot, that take" in cp_manual and "No challenger runs on a Copilot station yet" in cp_manual
+   and "sessions on this machine, yours on Codex, that take" in manual)
+ck("an edit of Copilot's own takes the place of Codex's of the same passage: a call that waits on the desk, no sandbox",
+   "**Your sandbox** refuses" in manual and "**It waits for your person.**" in cp_manual and "**It runs unasked**" in cp_manual
+   and "**The factory's guard refuses**" in cp_manual and "`gh pr create --body-file <file>`" in cp_manual
+   and "A message from another station never allows anything." in cp_manual)
+ck("and one is made after Codex's, on the text they left: nothing wakes a Copilot station",
+   "A Codex station is woken this way whatever the `idle_wake` setting" in manual
+   and "Nothing else starts a turn of a Copilot station yet, whatever the `idle_wake` setting" in cp_manual
+   and "woken" not in cp_manual and "liveness wake" not in cp_manual and "the factory wakes" not in cp_manual
+   and "write under `## Waiting on` in your report what you wait on and from whom" in cp_manual)
+ck("a review: the call is the record, a crew reviewer in the roster is sent REVIEW, else a person reviews on GitHub",
+   "With no crew reviewer in the roster a person reviews the PR on GitHub, and the call is the whole request." in cp_manual
+   and "send it `REVIEW` with the project" in cp_manual and "you look again on your next turn" in cp_manual)
+ck("after a turn that was cut off it looks at the remote and at the pull requests, and opens no second one",
+   "`gh pr list --head <branch> --state all`" in cp_manual and "Never open a second pull request for a branch that has one" in cp_manual
+   and "Push only what the remote lacks." in cp_manual and "`tares factory outcome`" in cp_manual)
+
+cp_used = {name for row in cp_table.values() for name in row["parts"] + (row.get("pages") or [])}
+cp_have = {str(p.relative_to(rt.runtime_dir(KIT, COPILOT)))[:-len(".toml")]
+           for p in rt.runtime_dir(KIT, COPILOT).rglob("*.toml") if p.name != "manual.toml"}
+ck("every edits file of Copilot's belongs to a file its builder reads", cp_have and cp_have <= cp_used, sorted(cp_have - cp_used))
+codex_finds = {n: [row["find"] for row in rt.edits(KIT, rt.CODEX, n)] for n in cp_used}
+own = {n: rt._own_edits(KIT, COPILOT, n) for n in cp_have}
+ck("each of them changes something, and Copilot's edits of a file are Codex's in their order, then its other ones",
+   all(row["find"] != row["with"] for rows in own.values() for row in rows)
+   and all([row["find"] for row in rt.edits(KIT, COPILOT, n)][:len(codex_finds[n])] == codex_finds[n] for n in cp_used)
+   and all(len(rt.edits(KIT, COPILOT, n)) == len(codex_finds[n]) + len([r for r in own.get(n, []) if r["find"] not in codex_finds[n]])
+           for n in cp_used))
+ck("some take a Codex edit's place and some come after", any(r["find"] in codex_finds[n] for n, rows in own.items() for r in rows)
+   and any(r["find"] not in codex_finds[n] for n, rows in own.items() for r in rows))
+
+kit = kit_copy()
+edit_file(kit, "runtimes/codex/factory-protocol/SKILL.md.toml", "it holds no tick of its own.", "it holds no tick.")
+why = refused(rt.manual, kit, COPILOT, "builder") or ""
+ck("Codex's wording changed under an edit of Copilot's: the rendering stops and says where the edits start from",
+   "the github_copilot wording of factory-protocol/SKILL.md is out of step with it" in why and "is there 0 times, not once" in why
+   and "its edits start from runtimes/codex/factory-protocol/SKILL.md.toml" in why and refused(rt.manual, kit, rt.CODEX, "builder") is None, why)
+kit = kit_copy()
+edit_file(kit, "skills/station-builder/SKILL.md", "wait; the tick looks again.", "wait; the tick will look again.")
+ck("the source changed under an edit both have: neither is rendered",
+   "out of step" in (refused(rt.manual, kit, COPILOT, "builder") or "") and "out of step" in (refused(rt.manual, kit, rt.CODEX, "builder") or ""))
+kit = kit_copy()
+(kit / "runtimes" / COPILOT / "station-builder" / "SKILL.md.toml").unlink()
+why = refused(rt.manual, kit, COPILOT, "builder")
+ck("without its own edits of a file a Copilot station is told what a Codex one is, reworded: still nothing of Claude Code's",
+   why is None and "you look again when you are next woken" in rt.render_file(kit, COPILOT, "station-builder/SKILL.md")
+   and "a Copilot station has nobody to hand the work to" in rt.render_file(kit, COPILOT, "station-builder/SKILL.md"), why)
+kit = kit_copy()
+path = kit / "runtimes" / COPILOT / "station-builder" / "SKILL.md.toml"
+path.write_text(path.read_text() + "\n[[edit]]\nfind = \'\'\'wait; the tick looks again.\'\'\'\nwith = \'\'\'wait.\'\'\'\n")
+ck("two edits of one passage in a file are refused", "two edits have the same `find`" in (refused(rt.manual, kit, COPILOT, "builder") or ""))
+for label, line, said in (("itself", 'like = "github_copilot"', "must name another runtime"),
+                          ("a runtime the kit has no folder for", 'like = "gemini"', "must name another runtime"),
+                          ("Claude Code, which has no edits", 'like = "claude_code"', "must name another runtime")):
+    kit = kit_copy()
+    edit_file(kit, f"runtimes/{COPILOT}/manual.toml", 'like = "codex"', line)
+    ck(f"a runtime that says it is like {label} is refused", said in (refused(rt.manual, kit, COPILOT, "builder") or ""))
+kit = kit_copy()
+edit_file(kit, "runtimes/codex/manual.toml", "opening = ", 'like = "github_copilot"\nopening = ')
+ck("and so are two that name each other", "which is itself like another runtime" in (refused(rt.manual, kit, COPILOT, "builder") or "")
+   and "which is itself like another runtime" in (refused(rt.manual, kit, rt.CODEX, "builder") or ""))
+
+os.environ["TARES_COPILOT_PREVIEW"] = "1"
+tares, paths, client = crew(COPILOT)
+plan = L.launch_plan(client, "shop-build-api", "builder", "", "", "", "", "")
+told = plan["settings"]["session"]["system_message"]["content"]
+ck("a Copilot builder's plan carries who it is and then its manual, with nothing left to fill",
+   told.startswith("You are a tares-factory station: role builder, session name shop-build-api.") and told.endswith(cp_manual.rstrip())
+   and "{ROLE_MANUAL}" not in told and named(told) == [], told[:200])
+ck("the manual is the one launch.role_manual gives for Copilot", L.role_manual(client, "builder", COPILOT) == "\n\n" + cp_manual.rstrip())
+plan = L.launch_plan(client, "crew-orchestrator", "orchestrator", "", "", "", "", "")
+told = plan["settings"]["session"]["system_message"]["content"]
+ck("an orchestrator's carries who it is alone: it has no manual on Copilot yet",
+   told.startswith("You are a tares-factory station: role orchestrator") and "# Factory protocol" not in told
+   and "{ROLE_MANUAL}" not in told and len(told) < 2000, told[-200:])
+END = "End your turn when there is nothing to do."
+cp_boot = L.boot_prompt(client, "builder", "T1")
+ck("a new Copilot crew's builder is pointed at its instructions: no skill, no READY, nothing of Claude Code's, and it is not told it is woken",
+   cp_boot == "Boot as the builder station: your operating rules are in your instructions (the factory protocol, the "
+   "builder manual and their pages). Follow their Boot sections. " + END + "\n\nYour task:\nT1" and named(cp_boot) == []
+   and cp_boot == L.boot_prompt(client, "builder", "T1", runtime=COPILOT), cp_boot)
+ck("a role with no manual on Copilot is told so, and to load nothing",
+   L.boot_prompt(client, "orchestrator") == "Boot as the orchestrator station. There is no operating manual for your role on "
+   "GitHub Copilot CLI yet: do only what this prompt and the ones after it ask. " + END, L.boot_prompt(client, "orchestrator"))
+state.halt_write("the person said stop", paths=paths)
+ck("a Copilot station is told of a halt at its start",
+   "The crew is halted (the person said stop): start nothing new until it is resumed." in L.boot_prompt(client, "builder"))
+tares.__exit__(None, None, None)
+del os.environ["TARES_COPILOT_PREVIEW"]
 
 shutil.rmtree(SCRATCH, ignore_errors=True)
 print(f"\n{P} passed, {F} failed")

@@ -1,0 +1,36 @@
+# What a station on GitHub Copilot CLI is told (TR-1887). The rules have one source, the skills next door
+# (../../skills). A Copilot station is told nearly what a Codex station is: it has no skills, no schedule of
+# its own and no slash commands either, and it messages a station with the same Tares tool, `send_to_station`
+# (TR-1886). So this folder starts from Codex's edits (`like`), with "Codex" written as "Copilot" (`[reword]`),
+# and holds only what a Copilot station must be told differently from a Codex one:
+#
+#   * a call is not run in a sandbox with a reviewer: it is asked before it runs, and what a station may not
+#     do unasked waits for the person on the desk (TR-1884, tares/crew/copilot_asks.py);
+#   * nothing wakes a Copilot station for what changes on Tares or on GitHub yet (tares/crew/watch.py,
+#     COPILOT_STEPS): it works when it is handed a turn, so it looks at its tickets on every turn and says in
+#     its report what it waits on;
+#   * what a turn that was cut off may have left, a push or a pull request among it, is looked up before
+#     anything is repeated.
+#
+# tares/crew/role_text.py renders it, and tests/test_role_text.py holds it together with the skills and with
+# Codex's edits. An edit here whose `find` is one of Codex's takes that edit's place; any other is made after
+# Codex's, on the text they left.
+#
+# Only the builder has a manual on Copilot so far: a role gets one by a [roles.<role>] table here, as on Codex.
+
+like = "codex"
+
+[reword]
+"Codex" = "Copilot"
+
+[roles.builder]
+opening = '''
+The plan, tickets, assumptions, checks, reviews and the desk are on Tares, through the tools of the MCP server `tares`. Copilot lists each of them with the server's name in front: `tares-get_ticket` is the `get_ticket` of the rules below. Your operating rules follow: the factory protocol, your role's manual, then the pages they name. They are part of your instructions: nothing has to be loaded, and they stay with you after a compaction. After a compaction, and when the factory says it revived or restarted you, read your report (page `report.md`) and your work on Tares, then carry on where your report left off.
+
+You run on GitHub Copilot CLI. You have no schedule of your own; you send another station of your crew a message with the Tares tool `send_to_station`. Where a rule below says what a station does instead, do that; never look for another route.
+
+When the factory tells you that your last turn was cut off, what the last commands of that turn did is not known: a `git push` or a `gh pr create` may have gone through although you never saw its answer. Look before you repeat anything: `git status` and `git log` in your worktree, `git fetch` and then your branch on the remote against your own (`git rev-parse HEAD origin/<branch>`), `gh pr list --head <branch> --state all` for a pull request that is already there, and the ticket on Tares. Push only what the remote lacks. Never open a second pull request for a branch that has one: carry on with the one you found, and give Tares that one (`set_stage(ticket, "review", pr=...)`). When the factory lists calls whose outcome is not known, say what you found for each with `tares factory outcome`, as it tells you, before you run one of them again.
+'''
+parts = ["factory-protocol/SKILL.md", "station-builder/SKILL.md"]
+pages = ["factory-protocol/report.md", "factory-protocol/older-tares.md", "station-builder/stop.md",
+         "station-builder/screen-ticket.md"]
