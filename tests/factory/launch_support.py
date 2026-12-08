@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -44,8 +45,33 @@ sys.path.insert(0, str(HERE))
 from fake_launch import launch_answer  # noqa: E402
 
 IDENTITY_HEADERS = ("X-Tares-Station", "X-Tares-Role", "X-Tares-Parent", "X-Tares-Crew", "X-Tares-Machine",
-                    "X-Tares-Project")
+                    "X-Tares-Project", "X-Tares-Runtime")
 from fake_rules import RULES_PATH, grants_answer, rules_answer  # noqa: E402
+
+# What the fake's /mcp lists as its tools: the two a station's crew code relies on (the check before a prompt,
+# and a message to another station), with the shapes the real server gives them.
+MCP_TOOLS = [
+    {"name": "list_crew", "description": "The stations of your crew.",
+     "inputSchema": {"type": "object", "properties": {"mine": {"type": "boolean"}}}},
+    {"name": "send_to_station", "description": "Send another station of your crew a message.",
+     "inputSchema": {"type": "object", "properties": {"to": {"type": "string"}, "message": {"type": "string"}},
+                     "required": ["to", "message"]}},
+]
+
+
+def send_to_station_answer(headers, arguments) -> str:
+    """What the real `send_to_station` answers (tares/mcp_factory.py), from the caller's identity headers."""
+    args = arguments if isinstance(arguments, dict) else {}
+    me, runtime = headers.get("X-Tares-Station") or "", headers.get("X-Tares-Runtime") or ""
+    to, message = str(args.get("to") or "").strip(), str(args.get("message") or "").strip()
+    if not me:
+        return json.dumps({"error": "only a factory station sends a station a message; a person answers on the desk"})
+    if runtime not in ("codex", "github_copilot"):
+        return json.dumps({"error": "send_to_station is for a station on Codex or GitHub Copilot CLI"})
+    if not to or not message:
+        return json.dumps({"error": "name the station (`to`) and give the message"})
+    return json.dumps({"queued": True, "from": me, "to": to,
+                       "delivery": "between that station's turns, once; kept while it is stopped"})
 PLUGIN = ROOT / "claude-plugin"
 
 DEFAULT_WORLD = {
@@ -58,10 +84,16 @@ DEFAULT_WORLD = {
     "mcp": True,             # does POST /mcp answer `initialize` like an MCP server (the spawn command wants one)
     "mcp_tool": "[]",        # the text a tool call at /mcp answers with, for a key the cell takes
     "mcp_key": None,         # the key the cell takes from a tool call at /mcp, when it is another than `token`
+    "mcp_wait": 0.0,         # seconds POST /mcp takes before it answers (an endpoint that hangs)
     "desk": [],              # the desk's items, as POST /api/desk files them (FakeTares.reply answers one as a person)
     "answers": [],           # the cell's record of answers people gave (GET /api/answers)
-    "ingested": [],          # every fact a Codex station's recorder posted to /ingest/codex, in order
-    "ingest_fail": 0,        # how many posts to /ingest/codex to take and then answer 500, as if the answer was lost
+    "ingested": [],          # every fact a station's recorder posted to /ingest/codex or /ingest/github_copilot, in order
+    "ingest_fail": 0,        # how many of those posts to take and then answer 500, as if the answer was lost
+    "copilot_limits": [],    # every reading a Copilot crew sent (PUT /api/crew/copilot-limits), in order; the pace
+                             # GET /api/crew/pace?runtime=github_copilot answers is the cell's own, worked out from
+                             # the last one (tares/copilot_usage.py), unless `routes` answers that path
+    "copilot_plan": None,    # the reading the cell keeps of them (the one read last), with when it was read (a
+                             # test may age it)
     "settings_status": 200,  # the status of GET /api/crew/settings
     "grants_status": 200,    # the status of GET /api/grants
     "capabilities": ["integrations", "merge_queue", "guardrail_rules", "launch_spec"],   # what /health lists
@@ -74,6 +106,26 @@ DEFAULT_WORLD = {
     "runtime_param": True,   # the launch route builds the runtime a crew names (TR-1881); False: a cell from before it
     "routes": {},            # any other GET: "<path>[?query]" -> [status, body] (the full path with its query wins over the path)
 }
+
+
+class _Settings:
+    """The one cell setting the fake keeps, for the cell's own code to save and read a Copilot crew's quota."""
+
+    def __init__(self, world: dict):
+        self.world = world
+
+    def set_setting(self, _key: str, value: str) -> None:
+        self.world["copilot_plan"] = value
+
+    def get_setting(self, _key: str):
+        return self.world.get("copilot_plan")
+
+    def change_setting(self, _key: str, decide):
+        """As the cell's store: what `decide` answers is written, None leaves the value (one thread serves a request)."""
+        new = decide(self.world.get("copilot_plan"))
+        if new is not None:
+            self.world["copilot_plan"] = new
+        return self.world.get("copilot_plan")
 
 
 class FakeTares:
@@ -92,11 +144,14 @@ class FakeTares:
 
             def _send(self, code, body):
                 raw = (body if isinstance(body, str) else json.dumps(body)).encode()
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(raw)))
-                self.end_headers()
-                self.wfile.write(raw)
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True   # the client left before the answer (`mcp_wait`): nothing to say
 
             def do_PUT(self):
                 # the factory's runtime slot (tares factory runtime, TR-1600): an admin key sets it
@@ -113,6 +168,16 @@ class FakeTares:
                 if urlparse(self.path).path == "/api/crew/settings":   # the setup's answers (TR-1853)
                     w["settings"].update(json.loads(raw or b"{}"))
                     return self._send(200, w["settings"])
+                if urlparse(self.path).path == "/api/crew/copilot-limits":   # a Copilot crew's quota (TR-1885)
+                    from datetime import datetime, timezone
+
+                    from tares import copilot_usage
+                    body = json.loads(raw or b"{}")
+                    if not isinstance(body.get("quota"), dict):
+                        return self._send(400, {"detail": "quota must be an object"})
+                    w["copilot_limits"].append(body)
+                    reading, kept = copilot_usage.keep(_Settings(w), body, "local", datetime.now(timezone.utc))
+                    return self._send(200, {"quotas": len(reading["quotas"]), "kept": kept})
                 return self._send(404, {"detail": "no"})
 
             def do_POST(self):
@@ -121,6 +186,8 @@ class FakeTares:
                 # cell refuses comes back as the tool's text, "error 401: ...", with no error flag
                 auth = self.headers.get("Authorization")
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                if self.path == "/mcp" and outer.world.get("mcp_wait"):
+                    time.sleep(float(outer.world["mcp_wait"]))
                 try:
                     asked = json.loads(raw.decode() or "{}")
                 except ValueError:
@@ -135,19 +202,30 @@ class FakeTares:
                 if self.path == "/mcp" and w["mcp"]:
                     if w["token"] and not auth:
                         return self._send(401, {"detail": "unauthorized"})
-                    if asked.get("method") == "tools/call":
+                    method = str(asked.get("method") or "")
+                    if method.startswith("notifications/"):
+                        return self._send(202, "")
+                    if method == "tools/list":
+                        return self._send(200, {"jsonrpc": "2.0", "id": asked.get("id"), "result": {"tools": MCP_TOOLS}})
+                    if method == "tools/call":
                         text = w["mcp_tool"]
                         if w["token"] and auth != f"Bearer {w['mcp_key'] or w['token']}":
                             text = "error 401: authentication required"
+                        elif params.get("name") == "send_to_station":
+                            text = send_to_station_answer(self.headers, params.get("arguments"))
                         return self._send(200, {"jsonrpc": "2.0", "id": asked.get("id"),
                                                 "result": {"content": [{"type": "text", "text": text}]}})
-                    return self._send(200, {"jsonrpc": "2.0", "id": 1, "result": {"serverInfo": {"name": "fake"}}})
+                    if method == "ping":
+                        return self._send(200, {"jsonrpc": "2.0", "id": asked.get("id"), "result": {}})
+                    return self._send(200, {"jsonrpc": "2.0", "id": asked.get("id", 1), "result": {
+                        "protocolVersion": params.get("protocolVersion") or "2025-03-26",
+                        "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "0"}}})
                 # the desk, as the cell keeps it (tares/factory_api.py): a station files nothing unless it is the
                 # orchestrator, and answers nothing at all
                 u = urlparse(self.path)
                 if w["token"] and auth != f"Bearer {w['token']}":
                     return self._send(401, {"detail": "unauthorized"})
-                if u.path == "/ingest/codex":
+                if u.path in ("/ingest/codex", "/ingest/github_copilot"):
                     w["ingested"].extend(asked_list)
                     if w["ingest_fail"]:
                         w["ingest_fail"] -= 1
@@ -182,6 +260,8 @@ class FakeTares:
                 outer.log.append({"path": self.path, "auth": self.headers.get("Authorization")})
                 if u.path == "/health":
                     return self._send(200 if w["health"] else 503, {"status": "ok", "capabilities": list(w["capabilities"])})
+                if u.path == "/mcp":   # the endpoint keeps no stream open for a client (tares/mcp_server.py: stateless)
+                    return self._send(405, {"detail": "Method Not Allowed"})
                 if w["token"] and self.headers.get("Authorization") != f"Bearer {w['token']}":
                     return self._send(401, {"detail": "unauthorized"})
                 if u.path == "/api/crew/settings":
@@ -224,6 +304,12 @@ class FakeTares:
                     return self._send(200, rules_answer((q.get("station") or [""])[0], (q.get("role") or ["builder"])[0], name,
                                                         w["grants"]["all"], w["grants"]["projects"].get(name, "")))
                 hit = w["routes"].get(self.path) or w["routes"].get(u.path)
+                if hit is None and u.path == "/api/crew/pace" and parse_qs(u.query).get("runtime") == ["github_copilot"]:
+                    from datetime import datetime, timezone
+
+                    from tares import copilot_usage, factory
+                    return self._send(200, copilot_usage.pace(_Settings(w), {"pace": True, **w["settings"]},
+                                                              datetime.now(timezone.utc), factory.pace_now))
                 if hit:
                     return self._send(hit[0], hit[1])
                 if u.path == "/api/desk":

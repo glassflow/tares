@@ -612,7 +612,9 @@ watch_round(paths)
 label = desk(tares)[-1]["label"]
 server, ctl = pids(paths)
 os.kill(ctl, signal.SIGKILL)
-until(lambda: not alive(ctl))
+# gone with its lock: on Linux a killed process with a second thread is a zombie a moment before its files are
+# closed, and the watch asks the lock whether a controller is there
+until(lambda: not alive(ctl) and not cs.lease_held(paths, REV))
 watch_round(paths)
 server, ctl = pids(paths)
 ck("a request the next controller found still waits, with its item", blocked(paths) and [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["open"]

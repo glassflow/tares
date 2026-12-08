@@ -279,6 +279,13 @@ def _restart_copilot(client: TaresClient, paths: CrewPaths, station: str, rest: 
     fresh = bool(rest) and rest[0] == "--fresh"
     prompt = (rest[1:] if fresh else rest)[:1]
     prompt = prompt[0] if prompt else ""
+    from . import copilot_pace
+    if only_between_turns:
+        why = copilot_pace.held(paths, station)   # the account's limit ended its last turn (TR-1885)
+        if why:
+            raise LimitHeldError(f"{station} is held until the account has room ({why}); not handing it a prompt")
+    else:
+        copilot_pace.release(paths, station, "restarted by hand")   # a person's own restart is their decision
     alive = copilot_station.is_alive(paths, station)
     resting = alive and copilot_station.at_rest(paths, station)
     if only_between_turns and alive and not resting:
@@ -402,6 +409,14 @@ def retire(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str
         job_id = f"copilot server {copilot_station.stop(paths, station)}"
         if copilot_station.server_alive(paths, station) or copilot_station.lease_held(paths, station):
             raise CrewError(f"{station} did not stop; try again")
+        # its mail (TR-1886): what it sent is taken from its record once more, which stays on disk, and what
+        # waited for it goes back to its senders
+        from . import copilot_mail
+        try:
+            copilot_mail.final(paths, station)
+            copilot_mail.bounce(paths, station, "it was retired", close=True)   # nothing is queued for it after
+        except (CrewError, OSError, ValueError) as e:   # it is stopped: its mail never keeps it from being retired
+            client.say(f"the messages of {station} could not be settled ({e}); what it sent stays in its record")
     elif on_codex:   # its own app-server: a running turn is interrupted, then the process is ended
         # its last messages are taken once its turn is interrupted, or the retire is refused (TR-1599)
         mail = "drop" if "--drop-mail" in args[1:] else "require"

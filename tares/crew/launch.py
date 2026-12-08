@@ -91,9 +91,18 @@ START_TIMEOUT = 300  # seconds `claude --bg` may take to print its line; it norm
 # ---------- small rules ----------
 
 
-def check_model(model: str, station: str) -> None:
-    """Auto mode does not run on Haiku: refuse it before anything is written or started."""
-    if "haiku" in model or "Haiku" in model:
+def haiku(model) -> bool:
+    return "haiku" in str(model or "").lower()
+
+
+def check_model(model: str, station: str, runtime: str = "") -> None:
+    """Auto mode does not run on Haiku: refuse it before anything is written or started. Auto mode is Claude
+    Code's permission mode, so the rule is Claude Code's: a station on another runtime (`runtime`; "" is
+    Claude Code, as on a row that names none) is not held to it. There a Haiku model's id is a model like any
+    other (Copilot offers claude-haiku-4.5), and Claude Code's own short name is not handed over at all."""
+    if runtime not in ("", RUNTIME_DEFAULT):
+        return
+    if haiku(model):
         raise CrewError(f"station '{station}' is set to {model}. Auto mode does not run on Haiku, so the "
                         "station would stop on every permission prompt. Use sonnet or opus in crew.json.")
 
@@ -627,6 +636,13 @@ def planned_runtime(client: TaresClient) -> str:
     return ""
 
 
+def check_station_model(client: TaresClient, model: str, station: str) -> None:
+    """`check_model` by the runtime the crew runs on, or will (`planned_runtime`). Tares is asked only for a
+    Haiku model on a crew that has recorded no runtime yet: every other start is told from what is here."""
+    if haiku(model):
+        check_model(model, station, planned_runtime(client))
+
+
 def refuse_codex_on_windows(client: TaresClient, platform: str | None = None) -> None:
     """Dies on Windows for a crew on Codex (planned_runtime), before anything of a station is written (TR-1852).
     Asks Tares nothing off Windows. `platform` is for tests ("win32")."""
@@ -937,7 +953,7 @@ def launch_plan(client: TaresClient, station: str, role: str, parent: str, proje
         m, e = model_effort(paths, role, parent)
         model = m if model is None else model
         effort = e if effort is None else effort
-    check_model(model, station)
+    check_station_model(client, model, station)
     if not state.station_name_ok(station):
         raise CrewError(f"'{station}' cannot name a station: {state.STATION_NAME_RULE}")
     if role == "helper" and not parent_role(parent, paths):
@@ -1029,8 +1045,12 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
     Codex login that is not a ChatGPT sign-in stops it before any file of the station is written
     (codex.check_login)."""
     paths = client.paths
-    check_model(model, station)
+    check_station_model(client, model, station)
     refuse_unready(client, platform)
+    # A crew recorded on GitHub Copilot CLI: what a station needs of this machine (the SDK, a `copilot`, its
+    # version) is asked here, before the launch Tares gives is kept (TR-1883). Nothing of the station is left
+    # behind by a start this machine cannot make.
+    copilot_checked = cp.check(client, station, platform) if crew_runtime(paths) == cp.RUNTIME else None
     # The grants it starts with, read before its settings are written: one that lands in between costs
     # an extra restart from the watch, never a missed grant. Unreadable: no fingerprint, nothing to compare.
     grants = gsum = ""
@@ -1042,15 +1062,26 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
     plan = launch_plan(client, station, role, parent, project, repo, model, effort)
     if plan.get("runtime") == cx.RUNTIME:
         cx.check_login(client.env)   # a login no station runs on stops here, before any file of the station is written
-    if plan.get("runtime") == cp.RUNTIME:
-        cp.check(client, station, platform)   # what stops a Copilot start, before any file of the station is written
+    if plan.get("runtime") == cp.RUNTIME and copilot_checked is None:   # a crew that had recorded no runtime yet
+        copilot_checked = cp.check(client, station, platform)   # before any file of the station is written
     settings = write_settings(client, station, role, parent, project, repo, plan)
     if plan.get("runtime") == cp.RUNTIME:
         kd = kit_dir(client)
+        # what the station really starts on: one of Claude Code's short names is not handed to Copilot (the
+        # plan left it out), whether it came from crew.json or from the row of a station started before
+        session = plan["settings"].get("session") if isinstance(plan["settings"].get("session"), dict) else {}
+        if model and not session.get("model") and cp.claude_code_name(model):
+            print(f"  note: {station} is set to {model}, a name of Claude Code's and no model of Copilot's: it runs "
+                  f"on the model and effort the account gives by default. Set stations.{role}.model in crew.json "
+                  "to a model Copilot offers the account to choose one.", file=sys.stderr)
+            model, effort = "", str(plan["settings"].get("effort") or "")
+        from . import copilot_mail   # here: copilot_mail imports proc, which imports this module
+        copilot_mail.reopen(paths, station)   # a name that was retired takes messages again (TR-1886)
         cp.start(client, station, plan, cwd, prompt, {
             "role": role, "parent": parent, "project": project, "repo": repo, "cwd": cwd, "sessionId": resume,
             "model": model, "effort": effort, "settings": settings, "kit": kit_version(kd), "plugin": kd,
-            "grants": gsum, "grants_tried": None}, drop_env=KEPT_FROM_CHILDREN, platform=platform)
+            "grants": gsum, "grants_tried": None}, drop_env=KEPT_FROM_CHILDREN, platform=platform,
+            checked=copilot_checked)
         record_crew_runtime(paths, cp.RUNTIME)   # on the crew too, now that a station of it runs
         if gsum:
             state.atomic_write_text(paths.station_file(station, "grants"), grants + "\n")

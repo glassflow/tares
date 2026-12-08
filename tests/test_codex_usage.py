@@ -122,7 +122,10 @@ for pct, mins_slot, want in ((PACE_SLOW["session"] - 1, "primary", 0), (PACE_SLO
     r = limits(pct, 5) if mins_slot == "primary" else limits(5, pct)
     ck(f"the crew's own thresholds: {'the 5-hour window' if mins_slot == 'primary' else 'the week'} at {pct}% is level {want}",
        paced(r)["level"] == want, paced(r)["level"])
-ck("the thresholds are the ones a Claude Code crew has", (PACE_SLOW, PACE_HOLD) == ({"session": 85, "weekly_all": 90}, 95))
+ck("the thresholds are the ones a Claude Code crew has",
+   (PACE_SLOW["session"], PACE_SLOW["weekly_all"], PACE_HOLD) == (85, 90, 95))
+ck("and no threshold of another runtime's limit is one of a Codex window",
+   not [x for x in paced(limits(100, 100))["limits"] if x["kind"] not in ("session", "weekly_all")])
 swapped = {"rateLimits": {"primary": window(20, 10080, 86400), "secondary": window(96, 300)}}
 got = paced(swapped)
 ck("a window is told by its length, not by its place: the 5-hour one in the second place still holds the crew",

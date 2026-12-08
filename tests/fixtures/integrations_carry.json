@@ -6,6 +6,7 @@
           "allowed": true,
           "ee": false,
           "name": "tares",
+          "preview": false,
           "settings_schema": [],
           "title": "Tares"
         },
@@ -13,6 +14,7 @@
           "allowed": true,
           "ee": false,
           "name": "github",
+          "preview": false,
           "settings_schema": [],
           "title": "GitHub Issues"
         },
@@ -20,6 +22,7 @@
           "allowed": true,
           "ee": false,
           "name": "faketix",
+          "preview": false,
           "settings_schema": [
             {
               "help": "",
@@ -44,6 +47,7 @@
           "allowed": true,
           "ee": false,
           "name": "linear",
+          "preview": false,
           "settings_schema": [
             {
               "help": "",
@@ -74,6 +78,7 @@
           "allowed": true,
           "ee": false,
           "name": "tares",
+          "preview": false,
           "settings_schema": [],
           "title": "Tares reviewer"
         }
@@ -95,6 +100,7 @@
           "allowed": true,
           "ee": false,
           "name": "github",
+          "preview": false,
           "settings_schema": [
             {
               "help": "",
@@ -111,6 +117,7 @@
           "allowed": true,
           "ee": false,
           "name": "local",
+          "preview": false,
           "settings_schema": [],
           "title": "Local checks"
         }
@@ -132,6 +139,7 @@
           "allowed": true,
           "ee": false,
           "name": "tares",
+          "preview": false,
           "settings_schema": [],
           "title": "Tares"
         }
@@ -153,6 +161,7 @@
           "allowed": true,
           "ee": false,
           "name": "off",
+          "preview": false,
           "settings_schema": [],
           "title": "Off"
         },
@@ -160,6 +169,7 @@
           "allowed": true,
           "ee": false,
           "name": "rius",
+          "preview": false,
           "settings_schema": [
             {
               "help": "",
@@ -176,6 +186,7 @@
           "allowed": true,
           "ee": false,
           "name": "otlp",
+          "preview": false,
           "settings_schema": [
             {
               "help": "",
@@ -229,6 +240,7 @@
           "allowed": true,
           "ee": false,
           "name": "tares",
+          "preview": false,
           "settings_schema": [],
           "title": "Tares guardrails"
         }
@@ -250,6 +262,7 @@
           "allowed": true,
           "ee": false,
           "name": "claude_code",
+          "preview": false,
           "settings_schema": [],
           "title": "Claude Code"
         },
@@ -257,6 +270,7 @@
           "allowed": true,
           "ee": false,
           "name": "codex",
+          "preview": false,
           "settings_schema": [],
           "title": "Codex"
         },
@@ -264,6 +278,7 @@
           "allowed": true,
           "ee": false,
           "name": "github_copilot",
+          "preview": true,
           "settings_schema": [],
           "title": "GitHub Copilot CLI"
         }

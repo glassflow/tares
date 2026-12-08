@@ -283,7 +283,7 @@ def _idle(station: str, paths: CrewPaths) -> bool:
     try:
         if proc.attached(station, paths):
             return False
-        if proc.on_codex(station, paths):   # no session id of Claude Code's: its own app-server says
+        if proc.on_codex(station, paths) or proc.on_copilot(station, paths):   # no session id of Claude Code's: its own server says
             return not proc.is_alive(station, "", None, paths) or proc.between_turns(station, None, paths)
         sid = state.stations_get(station, "id", paths=paths)
         if not sid or claude.turn_state(sid) == "":

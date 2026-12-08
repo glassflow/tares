@@ -447,6 +447,27 @@ class Store(FactoryStore, ClaudeUsageStore):
                 index_elements=["key"],
                 set_={"value": stmt.excluded.value, "updated_at": stmt.excluded.updated_at}))
 
+    def change_setting(self, key: str, decide) -> str | None:
+        """Read `key` and write what `decide(its value now, or None)` answers, as one step: no other
+        change of the key falls between the read and the write. In this process `_swrite` holds the
+        others off; between processes the database does (SQLite: `begin()` takes the one write lock
+        before the read; Postgres: a lock on the key until the transaction ends). The read is the
+        database's own, never a request's sets. `decide` answering None leaves the value as it is.
+        Returns the value the key has afterwards. Unlike `set_setting` this takes `_swrite`: never
+        call it from inside a step that holds a transaction open."""
+        with self._swrite, self.sessions_db.begin() as conn:
+            self._lock_numbering(conn, f"setting:{key}")
+            row = conn.execute(select(settings_table.c.value).where(settings_table.c.key == key)).first()
+            current = row[0] if row else None
+            new = decide(current)
+            if new is None or new == current:
+                return current
+            stmt = self.sessions_db.upsert(settings_table).values(key=key, value=new, updated_at=now_utc())
+            conn.execute(stmt.on_conflict_do_update(
+                index_elements=["key"],
+                set_={"value": stmt.excluded.value, "updated_at": stmt.excluded.updated_at}))
+            return new
+
     def _set_setting_once(self, key: str, value: str) -> None:
         """Set `key` unless it already has a value: the marker of a one-time upgrade."""
         with self.sessions_db.begin() as conn:

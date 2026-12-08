@@ -124,10 +124,15 @@ async def get_integrations(project: str = "") -> str:
     return _out(r)
 
 
+# The runtimes whose stations have no tool of their own to message another station: the factory carries the
+# message (tares.crew.codex_mail, TR-1599; tares.crew.copilot_mail, TR-1886).
+MAIL_RUNTIMES = ("codex", "github_copilot")
+
+
 @mcp.tool()
 async def send_to_station(to: str, message: str) -> str:
-    """Send another station of your crew a message, from a station on Codex (a Claude Code
-    station uses its own SendMessage). `to` is the station's exact name (`tares factory roster`
+    """Send another station of your crew a message, from a station on Codex or on GitHub Copilot
+    CLI (a Claude Code station uses its own SendMessage). `to` is the station's exact name (`tares factory roster`
     lists them; `orchestrator`, `reviewer` and `releaser` name your crew's). Start `message` with
     its type and gist, `[TF:<TYPE>] <what, which project and ticket or PR>`. The factory hands it
     over between that station's turns, keeps it while that station is stopped, and delivers it
@@ -137,13 +142,13 @@ async def send_to_station(to: str, message: str) -> str:
     me = _caller("station")
     if not me:
         return json.dumps({"error": "only a factory station sends a station a message; a person answers on the desk"})
-    # The caller's own runtime, from its identity headers (a Codex station's app-server sends X-Tares-Runtime,
-    # set by the crew, never by the model). Not the factory's default: that may change while a crew runs, and a
+    # The caller's own runtime, from its identity headers (a Codex station's app-server and a Copilot station's
+    # session send X-Tares-Runtime, set by the crew, never by the model). Not the factory's default: that may change while a crew runs, and a
     # Codex station told "use SendMessage" could not (TR-1599).
     runtime = _caller("runtime")
-    if runtime != "codex":
-        return json.dumps({"error": "send_to_station is for a station on Codex; a station on Claude Code sends with "
-                                    "SendMessage"})
+    if runtime not in MAIL_RUNTIMES:
+        return json.dumps({"error": "send_to_station is for a station on Codex or GitHub Copilot CLI; a station on "
+                                    "Claude Code sends with SendMessage"})
     to, message = (to or "").strip(), (message or "").strip()
     if not to or not message:
         return json.dumps({"error": "name the station (`to`) and give the message"})

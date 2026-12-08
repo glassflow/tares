@@ -355,10 +355,12 @@ def stop(paths: CrewPaths, say, timeout: float | None = None, env: dict | None =
 
 # What a round does for a crew on GitHub Copilot CLI (TR-1882): it looks at each station's server and controller
 # and brings back what is missing, it takes what a station asks to the desk and the person's answer back, with
-# the station's grants kept current ("copilot", TR-1884), and it cleans up as for any crew. The other steps read
-# Claude Code's or Codex's own state (the pace, idle wake, regrants, mail, updates, the readings of a tick) and
-# are not run until Copilot has each (TR-1883 to TR-1886).
-COPILOT_STEPS = ("revive", "copilot", "docker", "strays")
+# the station's grants kept current ("copilot", TR-1884), it sends what each station did to Tares (the same step,
+# TR-1885), it carries the messages its stations send each other (the same step, TR-1886: `copilot_mail`) and
+# paces the crew by the Copilot account's quota ("pace", TR-1885), and it cleans up as for any crew.
+# The other steps read Claude Code's or Codex's own state (idle wake, regrants, Codex's mail, updates, the
+# readings of a tick) and are not run until Copilot has each (TR-1883).
+COPILOT_STEPS = ("revive", "copilot", "pace", "docker", "strays")
 
 
 def _on_copilot(paths: CrewPaths) -> bool:
@@ -648,9 +650,11 @@ from . import codex_round as _codex_round  # noqa: E402
 
 register("codex", _codex_round.step)   # TR-1593: what a Codex station needs once a round (its questions to the person)
 
-from . import copilot_asks as _copilot_asks  # noqa: E402
+from . import copilot_round as _copilot_round  # noqa: E402
 
-register("copilot", _copilot_asks.round_step)   # TR-1884: what a Copilot station asks the person, and their answer
+# what a Copilot station needs once a round: its session recorded (TR-1885), what it asks the person and their
+# answer (TR-1884)
+register("copilot", _copilot_round.step)
 
 from . import codex_mail as _codex_mail  # noqa: E402
 

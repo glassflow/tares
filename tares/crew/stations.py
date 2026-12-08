@@ -167,11 +167,11 @@ def _helper_plan(paths: CrewPaths, kind: str, args: list) -> dict:
 
 
 def helper_prompt(paths: CrewPaths, parent: str, task: str) -> str:
-    """The first prompt of a helper. On Codex (the parent's runtime) its rules are in its instructions, and it
-    tells its parent it is done with the Tares tool `send_to_station` (TR-1599); where that tool is missing, the
-    DONE line of its report says it."""
+    """The first prompt of a helper. On Codex or GitHub Copilot CLI (the parent's runtime) its rules are in its
+    instructions, and it tells its parent it is done with the Tares tool `send_to_station` (TR-1599, TR-1886);
+    where that tool is missing, the DONE line of its report says it."""
     from . import proc   # here: proc imports launch, which imports this module
-    if proc.on_codex(parent, paths):
+    if proc.on_codex(parent, paths) or proc.on_copilot(parent, paths):
         return (f"Boot as a helper of the station {parent}: your rules are in your instructions (the rules of "
                 f"{parent}'s role). Do only the task below, write the results to your report, and when it is "
                 f"finished send {parent} DONE with the Tares tool `send_to_station` (with no such tool, end your "

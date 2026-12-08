@@ -843,20 +843,3 @@ def step(client, paths: CrewPaths, say=None) -> list:
     for line in did if say else []:
         say(line)
     return did
-
-
-def round_step(paths: CrewPaths, env=None) -> None:
-    """The watch's step for a crew on GitHub Copilot CLI: `step`, with this round's Tares."""
-    import sys
-
-    from . import proc
-    from .client import TaresClient
-    from .paths import ME
-    if not proc.crew_on_copilot(paths):
-        return
-    client = TaresClient(paths, dict(os.environ if env is None else env))
-    try:
-        client.tares_on()   # this round's Tares, asked once
-    except CrewError:
-        pass
-    step(client, paths, lambda msg: print(f"{ME}: {msg}", file=sys.stderr, flush=True))

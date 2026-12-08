@@ -27,6 +27,8 @@ test_codex_reviews
 test_codex_round_marks
 test_codex_usage
 test_commit_as
+test_copilot_record
+test_copilot_usage
 test_core_single_person
 test_crew_adopt
 test_crew_capabilities
@@ -46,6 +48,10 @@ test_crew_context
 test_crew_contract
 test_crew_conversation
 test_crew_copilot_asks
+test_crew_copilot_diagnostics
+test_crew_copilot_evidence
+test_crew_copilot_mail
+test_crew_copilot_model
 test_crew_copilot_planning
 test_crew_copilot_station
 test_crew_dispatch
@@ -194,6 +200,7 @@ test_login
 test_login_json
 test_login_keyring
 test_mcp_auth
+test_mcp_copilot_station
 test_mcp_ee_tools
 test_mcp_factory_tools
 test_mcp_outcome_tools

@@ -24,6 +24,12 @@ def version() -> str:
     return "fake"
 
 
+def _plain(e: dict) -> dict:
+    """An event as `copilot_sdk` gives it: its type and data, its own id and its time."""
+    return {"type": e.get("type"), "data": e.get("data") or {}, "id": str(e.get("id") or ""),
+            "at": str(e.get("timestamp") or "")}
+
+
 class Session:
     def __init__(self, link, session_id: str):
         self._link = link
@@ -40,7 +46,7 @@ class Session:
         await self._link.call("abort")
 
     async def events(self) -> list:
-        return [{"type": e.get("type"), "data": e.get("data") or {}} for e in await self._link.call("events")]
+        return [_plain(e) for e in await self._link.call("events")]
 
     async def pending(self) -> list:
         try:
@@ -53,6 +59,16 @@ class Session:
 
     async def settle(self, request_id: str, verdict: str, why: str = "") -> None:
         await self._link.call("settle", request_id=request_id, verdict=verdict, why=why)
+
+    async def mcp_servers(self) -> dict:
+        return {str(x["name"]): {"status": str(x.get("status") or ""), "error": str(x.get("error") or "")}
+                for x in (await self._link.call("mcp_list")).get("servers") or []}
+
+    async def model(self) -> str:
+        return str((await self._link.call("model")).get("modelId") or "")
+
+    async def mcp_reload(self) -> None:
+        await self._link.call("mcp_reload")
 
     async def disconnect(self) -> None:
         await self._link.call("disconnect")
@@ -81,7 +97,7 @@ class Link:
                 if "event" in doc:
                     e = doc["event"]
                     for fn in list(self.listeners):
-                        fn({"type": e.get("type"), "data": e.get("data") or {}})
+                        fn(_plain(e))
                 elif "ask" in doc:
                     asyncio.ensure_future(self._answer(doc))   # an answer may wait for a person: the pump goes on
                 elif doc.get("id") in self.pending:
@@ -150,6 +166,23 @@ class Link:
     async def resume(self, session_id: str, opts: dict, handlers: dict) -> Session:
         return await self._open("resume", session_id, opts, handlers)
 
+    async def quota(self) -> dict:
+        snaps = (await self.call("quota")).get("quotaSnapshots")
+        return {str(k): v for k, v in snaps.items() if isinstance(v, dict)} if isinstance(snaps, dict) else {}
+
+    async def about(self) -> dict:
+        got = await self.call("about")
+        status, auth = got.get("status") or {}, got.get("auth") or {}
+        return {"version": str(status.get("version") or ""), "protocol": status.get("protocolVersion"),
+                "authenticated": auth.get("isAuthenticated") is True, "auth_type": str(auth.get("authType") or ""),
+                "host": str(auth.get("host") or ""), "login": str(auth.get("login") or ""),
+                "message": str(auth.get("statusMessage") or "")}
+
+    async def models(self) -> list:
+        return [{"id": str(m["id"]), "name": str(m.get("name") or ""),
+                 "policy": str((m.get("policy") or {}).get("state") or "")}
+                for m in (await self.call("models")).get("models") or [] if m.get("id")]
+
     async def probe(self) -> str:
         try:
             await self.call("ping", wait=PROBE_WAIT)
@@ -171,7 +204,9 @@ class Link:
 
 
 async def connect(host: str, port: int, token: str) -> Link:
-    reader, writer = await asyncio.open_connection(host, port)
+    # an answer is one line, and a session's whole history is one answer: asyncio's own limit of 64 KB a line
+    # would end the connection at the history of a longer test
+    reader, writer = await asyncio.open_connection(host, port, limit=64 * 1024 * 1024)
     link = Link(reader, writer)
     await link.call("hello", token=token)
     return link

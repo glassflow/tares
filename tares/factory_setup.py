@@ -470,6 +470,21 @@ def copilot_unready(env=None, platform: str | None = None) -> bool:
     return False
 
 
+def copilot_refused(env=None, platform: str | None = None, again: bool = False) -> bool:
+    """Would `crew up` refuse a crew on GitHub Copilot CLI on this machine before it writes anything: no SDK, no
+    `copilot` a station starts on, or a Copilot that finds no sign-in when it is started as a station's is
+    (tares.crew.copilot.preflight, TR-1883)? Asked before the box is shown, so nothing is asked for a crew that
+    does not start, and again (`again`) when the box is answered, before its answers are saved, so nothing is
+    saved for one; crew up is answered as the last of these was (copilot.preflight), and says why."""
+    from .crew import copilot
+    from .crew.errors import CrewError
+    try:
+        copilot.preflight(env, platform, again=again)
+    except CrewError:
+        return True
+    return False
+
+
 def setup(tares: str, token: str, home: Path, claude: str, env=None, platform: str | None = None) -> bool:
     """Before `crew up`: trust the crew's folder and ask the settings it lacks. False when the person
     cancelled; True to go on (also when Tares can't be reached: the factory CLI then says so). `env` is the
@@ -496,6 +511,12 @@ def setup(tares: str, token: str, home: Path, claude: str, env=None, platform: s
     missing = missing_settings(settings, codex=codex)
     if not missing:
         return True
+    # The rest of what crew up asks of a Copilot crew before it writes anything (the SDK, the `copilot`, a
+    # sign-in): asked here only when the box would open, since Copilot is started for it. Refused: crew up
+    # says why, and no box is shown for a crew that does not start (TR-1883). It is asked again below, when the
+    # box is answered and before anything is saved.
+    if runtime == "github_copilot" and copilot_refused(env, platform):
+        return True
     print("\n Setting up your crew. Asked once, saved on Tares.\n")
     line = _team_line(tares, token, settings)
     if line:
@@ -521,6 +542,12 @@ def setup(tares: str, token: str, home: Path, claude: str, env=None, platform: s
             body["prod_pattern"] = PROD_PATTERN
     try:
         while True:
+            # A person may be at the box for minutes. What decides the start is asked now, with the answers
+            # in hand and nothing saved yet: a sign-in that went meanwhile (or a `copilot` that did) refuses the
+            # start, crew up says why, and no answer is saved for a crew that did not start. Crew up goes by
+            # this answer (copilot.preflight), so nothing that is saved below is saved for a start it refuses.
+            if runtime == "github_copilot" and copilot_refused(env, platform, again=True):
+                return True
             try:
                 _req(f"{tares}/api/crew/settings", token, "PUT", body)
                 break

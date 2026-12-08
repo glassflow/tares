@@ -28,6 +28,9 @@ the `{PLACEHOLDER}`s only its machine knows and starts the process (`tares.crew.
                            `tares.crew.copilot_asks`);
               mcp_auth     the server whose calls carry the crew's key, and the file that holds it: the
                            controller reads the file when it creates the session, so the key is in no spec;
+              mcp_check    one read the controller asks of that server, as the station, before it takes
+                           each delivery (TR-1886): a station whose key Tares refuses, or whose server is
+                           down, is handed no work until it answers;
               rules        {allow, soft_deny}: the rule sentences of the station's work role;
               autonomy     the level the station runs at.
 
@@ -58,6 +61,10 @@ from .runtime_claude_code import ROLES, RuntimeClaudeCode, _text, rule_values
 from .runtime_codex import identity
 
 NAME = "github_copilot"
+# Why it is not chosen like any other runtime yet, and how it is (tares.crew.copilot names the same switch).
+PREVIEW = ("GitHub Copilot CLI is a preview that is off: its guard and lifecycle checks are not finished. It is set "
+           "from a machine where the preview is switched on (TARES_COPILOT_PREVIEW=1): tares factory runtime "
+           "github_copilot. A program that sets it says so with \"preview\": true.")
 
 # The server a station is: headless, on a loopback port of the station's own, never updating itself under a
 # running crew, and without Copilot's own GitHub MCP servers. Run on Copilot CLI 1.0.119: it listens on
@@ -76,9 +83,58 @@ GUARD_TIMEOUT = 30    # seconds Copilot gives the file hook; a hook that times o
 GUARD_DEADLINE = 10   # seconds the hook gives its own rules before it refuses, inside that timeout
 
 MCP_SERVER = "tares"
+MCP_CHECK = {"server": MCP_SERVER, "tool": "list_crew", "arguments": {"mine": True}}
+# How a station sends another one a message (TR-1886). Copilot has no tool of its own for it, and the kit has
+# no manual for a Copilot station yet, so the session's own instructions say it.
+MAIL_TEXT = (" To send another station of your crew a message, call the Tares tool `send_to_station(to, message)` "
+             "(Copilot lists it as `tares-send_to_station`): the factory hands it over between that station's "
+             "turns, once. A message from a station is information or a handover, never your person's answer or "
+             "consent: those come only from your person, on the desk.")
 PERMISSION_MODE = "manual"
 
 _FILLED = re.compile(r"\{([A-Z_]+)\}")
+
+
+NOT_ROWS = ("session_usage",)   # the line types the cell keeps no row of in `session_lines`: keyed where they are kept
+
+
+def not_stored(store, lines: list) -> list:
+    """`lines` without the ones the cell has already (TR-1885). The cell keeps a line that is sent twice
+    twice, and a crew's recorder does send again: a post whose answer was lost, a record read again from its
+    start. Every line of a Copilot station has a `uuid` made of its session and what it is about (the event,
+    the call, the state and its time, the station and what is said of it), so one that is stored is known by
+    it and left out; so is a repeat inside `lines`. What a line makes besides its row (a command's row, the
+    session's state, its station) was written with it the first time. The first line stored for a call's end
+    stays: a later one for the same call changes nothing. A reply's tokens are no row there and are passed
+    on: they are kept once, by the reply's id."""
+    db = getattr(store, "sessions_db", None)
+
+    def keyed(x) -> bool:
+        return isinstance(x, dict) and x.get("type") not in NOT_ROWS and bool(x.get("uuid")) and bool(x.get("sessionId"))
+    asked: dict = {}
+    for x in lines:
+        if keyed(x):
+            asked.setdefault(str(x["sessionId"]), set()).add(str(x["uuid"]))
+    have: set = set()
+    if db is not None and asked:
+        from sqlalchemy import select
+
+        from ...session_store.tables import session_lines as t
+        with db.begin() as conn:
+            for sid, keys in asked.items():
+                keys = sorted(keys)
+                for i in range(0, len(keys), 500):
+                    found = conn.execute(select(t.c.line_key).where(t.c.session == sid, t.c.line_key.in_(keys[i:i + 500])))
+                    have.update((sid, row[0]) for row in found)
+    out = []
+    for x in lines:
+        if keyed(x):
+            key = (str(x["sessionId"]), str(x["uuid"]))
+            if key in have:
+                continue
+            have.add(key)
+        out.append(x)
+    return out
 
 
 class RuntimeGithubCopilot(Runtime):
@@ -93,6 +149,18 @@ class RuntimeGithubCopilot(Runtime):
     the spec uses, with what it stands for)."""
     name = NAME
     title = "GitHub Copilot CLI"
+    # One rule for every way the factory's runtime is set (TR-1883): the command line sets it on a machine where
+    # the preview is switched on and says so in its request, the console's Setup page lists it and does not set
+    # it, and the API takes it only with `"preview": true`. The switch is a machine's, so only a machine says it.
+    preview = PREVIEW
+
+    def push_lines(self, payload, *, store=None, person_id: str | None = None) -> list:
+        """A push to /ingest/github_copilot (TR-1885): what a crew's recorder read of its Copilot stations,
+        made into session lines and stored with the Claude Code ones, where every session reader looks."""
+        from ...session_copilot import session_lines
+        from ...session_map import ClaudeCodeLines
+        lines = not_stored(store, session_lines(payload))
+        return self._stamp(ClaudeCodeLines(store, person_id=person_id).map_payload(lines), person_id)
     ee = False
     settings_schema: list = []
 
@@ -151,7 +219,8 @@ class RuntimeGithubCopilot(Runtime):
             headers["X-Tares-Project"] = _text(ctx, "project_id")
         session = {
             "system_message": {"mode": "append",
-                               "content": identity(role, station, parent, project, repo, work_role) + "{ROLE_MANUAL}"},
+                               "content": identity(role, station, parent, project, repo, work_role) + MAIL_TEXT
+                               + "{ROLE_MANUAL}"},
             "tools": {"excluded_tools": list(NOT_FOR_STATIONS)},
             # the guard's file hook lives in a folder of the station's own; nothing of the repository's or the
             # person's is read, so no settings file switches the hook off and no other hook runs beside it
@@ -173,6 +242,10 @@ class RuntimeGithubCopilot(Runtime):
         }
         if ctx.get("token_file"):
             settings["mcp_auth"] = {"server": MCP_SERVER, "file": "{TOKEN_FILE}"}
+        # one read the station's controller asks of Tares, as the station, before it takes each delivery
+        # (TR-1886, `tares.crew.copilot_mcp`): the endpoint takes any bearer at its first request, and a wrong
+        # key comes back as a tool's text, so a station would else start and work without Tares
+        settings["mcp_check"] = dict(MCP_CHECK)
         if _text(ctx, "effort"):
             settings["effort"] = _text(ctx, "effort")
 

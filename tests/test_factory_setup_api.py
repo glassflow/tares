@@ -314,8 +314,15 @@ async def main():
             ck("monitoring: the Rius form leads with how it is replaced",
                avail(mon, "rius")["form"]["lead"].endswith("It replaces Off."), avail(mon, "rius")["form"]["lead"])
             ck("runtime: Codex can be connected, and says a crew that runs keeps its runtime (TR-1600)",
-               [a["id"] for a in step(body, "runtime")["available"]] == ["codex"]
-               and "keeps the runtime it started on" in avail(step(body, "runtime"), "codex")["description"])
+               [a["id"] for a in step(body, "runtime")["available"]] == ["codex", "github_copilot"]
+               and "keeps the runtime it started on" in avail(step(body, "runtime"), "codex")["description"]
+               and avail(step(body, "runtime"), "codex")["form"] is not None
+               and avail(step(body, "runtime"), "codex")["preview"] is False)
+            cop = avail(step(body, "runtime"), "github_copilot")
+            ck("runtime: GitHub Copilot CLI is listed as a preview that is not chosen here, with how it is (TR-1883)",
+               cop["preview"] is True and cop["form"] is None and cop["allowed"] is True and cop["reason"] is None
+               and "A preview" in cop["description"] and "It cannot be chosen here" in cop["description"]
+               and "tares factory runtime github_copilot" in cop["description"], cop)
             ck("a fresh cell has no app block", all(a["app"] is None for a in tix["available"]))
 
             print("== a filled cell ==")

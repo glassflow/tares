@@ -1425,9 +1425,11 @@ def docker_keep_ok(v) -> list:
     return out
 
 
-PACE_SLOW = {"session": 85, "weekly_all": 90}   # percent of a limit at which the crew slows
+# percent of a limit at which the crew slows; `copilot_premium` is a Copilot account's premium requests (TR-1885)
+PACE_SLOW = {"session": 85, "weekly_all": 90, "copilot_premium": 90}
 PACE_HOLD = 95                                  # percent of the 5-hour window at which builders wait
-PACE_NAME = {"session": "5-hour window", "weekly_all": "weekly limit"}
+PACE_NAME = {"session": "5-hour window", "weekly_all": "weekly limit",
+             "copilot_premium": "Copilot account's premium requests quota"}
 
 
 def _pace_when(v) -> datetime | None:

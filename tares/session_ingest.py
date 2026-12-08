@@ -204,7 +204,10 @@ def _codex(payload) -> dict:
             payload = json.loads(payload) if payload else {}
         except (TypeError, ValueError):
             return {}
-    own = payload.get("codex") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return {}
+    # a line of a station on GitHub Copilot CLI keeps the same under its own key (`tares.session_copilot`, TR-1885)
+    own = payload.get("codex") if isinstance(payload.get("codex"), dict) else payload.get("copilot")
     return own if isinstance(own, dict) else {}
 
 

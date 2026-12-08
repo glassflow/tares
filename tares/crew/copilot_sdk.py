@@ -10,7 +10,8 @@ tests use.
     await link.sessions()                                the ids of the sessions the server keeps
     session = await link.create(session_id, opts, handlers)
     session = await link.resume(session_id, opts, handlers)
-    session.on(fn)                                       fn({"type": "tool.execution_start", "data": {...}})
+    session.on(fn)                                       fn({"type": "tool.execution_start", "data": {...},
+                                                             "id": the event's own id, "at": its time})
     await session.send(text, turn_id)                    one turn's prompt; does not wait for the turn
     await session.abort()                                end the running turn
     await session.events()                               the session's history, oldest first, as `on` gives it
@@ -18,6 +19,10 @@ tests use.
     await session.settle(request_id, verdict, why)       answer one of them by id ("approve" or "reject")
     await session.disconnect()
     await link.probe()                                   "open", "closed" or "silent": is the connection there?
+    await link.quota()                                   the account's quota snapshots, by quota type (TR-1885)
+    await link.about()                                   the server's version and whether it is signed in (TR-1883)
+    await link.models()                                  [{"id", "name", "policy"}]: the models the account may ask
+    await session.model()                                the model the session asks now, "" when Copilot names none
     await link.close()
 
 `opts` is the `session` part of the station's settings (plain data: the model, the system message, the hook
@@ -50,6 +55,7 @@ Test hook: TARES_FAKE_COPILOT_SDK names a Python file with the same `connect` an
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import os
 
@@ -82,6 +88,21 @@ def load(env=None):
     return sys.modules[__name__]
 
 
+@contextlib.contextmanager
+def quiet():
+    """The SDK logs every request that fails, with its traceback, through `logging`: on a controller that is a
+    line in its own log, on a command a person runs it is a screen of noise for an answer that was expected
+    (a server nobody is signed in to fails `models.list`). What is asked under this is not logged."""
+    import logging
+    log = logging.getLogger("copilot")
+    was = log.level
+    log.setLevel(logging.CRITICAL + 1)
+    try:
+        yield
+    finally:
+        log.setLevel(was)
+
+
 def installed(env=None) -> bool:
     """Is there an SDK to talk through (or a stand-in named)?"""
     env = os.environ if env is None else env
@@ -98,7 +119,8 @@ def version() -> str:
 
 
 def _plain(event) -> dict:
-    """An SDK event as {"type", "data"} with the wire's own key names."""
+    """An SDK event as {"type", "data", "id", "at"} with the wire's own key names. `id` is the event's own
+    (the same in the history as when it was told), `at` its time as ISO text; "" when the SDK gave none."""
     kind = getattr(event.type, "value", None) or str(event.type)
     data = event.data
     if hasattr(data, "to_dict"):
@@ -106,7 +128,13 @@ def _plain(event) -> dict:
             data = data.to_dict()
         except Exception:  # noqa: BLE001 - an event this SDK cannot spell out is still an event
             data = {}
-    return {"type": kind, "data": data if isinstance(data, dict) else {}}
+    at = getattr(event, "timestamp", None)
+    try:
+        at = at.isoformat().replace("+00:00", "Z") if hasattr(at, "isoformat") else str(at or "")
+    except Exception:  # noqa: BLE001
+        at = ""
+    return {"type": kind, "data": data if isinstance(data, dict) else {}, "id": str(getattr(event, "id", "") or ""),
+            "at": at}
 
 
 def _wire(thing) -> dict:
@@ -149,6 +177,24 @@ class Session:
         result = PermissionDecisionApproveOnce() if verdict == "approve" else PermissionDecisionReject(feedback=why)
         await self._inner.rpc.permissions.handle_pending_permission_request(
             PermissionDecisionRequest(request_id=request_id, result=result))
+
+    async def mcp_servers(self) -> dict:
+        """Copilot's own word on the session's MCP servers (`session.mcp.list`): {name: {status, error}}, the
+        status one of connected, pending (not used yet: Copilot connects at the first use), failed, needs-auth,
+        disabled, stopped, not_configured."""
+        doc = _wire(await self._inner.rpc.mcp.list())
+        return {str(x["name"]): {"status": str(x.get("status") or ""), "error": str(x.get("error") or "")}
+                for x in doc.get("servers") or [] if isinstance(x, dict) and x.get("name")}
+
+    async def model(self) -> str:
+        """The model the session asks now, as Copilot says it (`session.model.getCurrent`): the one it was
+        created with, or the one Copilot chose for a session that named none. "" when it names none."""
+        return str(_wire(await self._inner.rpc.model.get_current()).get("modelId") or "")
+
+    async def mcp_reload(self) -> None:
+        """Make Copilot connect to the session's MCP servers anew (`session.mcp.reload`). Run on 1.0.119: a
+        server whose connection failed stays failed, also once it answers again, until this is asked."""
+        await self._inner.rpc.mcp.reload()
 
     async def disconnect(self) -> None:
         await self._inner.disconnect()
@@ -210,6 +256,42 @@ class Link:
         # continue_pending_work: a permission request that waited is handed to this controller again; a call
         # that was cut off is not run again (TR-1880, controller_killed)
         return Session(await self._client.resume_session(session_id, **kw, continue_pending_work=True))
+
+    async def quota(self) -> dict:
+        """The account's quota as Copilot gives it now (`account.getQuota`, which asks no model): the
+        snapshots by quota type, each with the wire's own key names. Raises what the SDK raises when the
+        account cannot be asked (not signed in, no network)."""
+        from copilot.rpc import AccountGetQuotaRequest
+        got = _wire(await self._client.rpc.account.get_quota(AccountGetQuotaRequest()))
+        snaps = got.get("quotaSnapshots")
+        return {str(k): v for k, v in snaps.items() if isinstance(v, dict)} if isinstance(snaps, dict) else {}
+
+    async def about(self) -> dict:
+        """What the server says of itself and of the sign-in it would ask a model with (`status.get` and
+        `auth.getStatus`, neither of which asks a model or GitHub): {version, protocol, authenticated,
+        auth_type, host, login, message}. Run on Copilot CLI 1.0.119 with nobody signed in: `authenticated`
+        is False and `message` is "Not authenticated", also for a server that runs offline on a provider of
+        its own (COPILOT_OFFLINE), which needs no sign-in."""
+        status = _wire(await self._client.get_status())
+        auth = _wire(await self._client.get_auth_status())
+        return {"version": str(status.get("version") or ""), "protocol": status.get("protocolVersion"),
+                "authenticated": auth.get("isAuthenticated") is True, "auth_type": str(auth.get("authType") or ""),
+                "host": str(auth.get("host") or ""), "login": str(auth.get("login") or ""),
+                "message": str(auth.get("statusMessage") or "")}
+
+    async def models(self) -> list:
+        """The models the signed-in account may ask (`models.list`): [{id, name, policy}], `policy` the state
+        the account's organisation gives the model ("enabled", "disabled", "unconfigured"; "" when Copilot
+        names none). Raises what the SDK raises when the account cannot be asked: run on 1.0.119 with
+        nobody signed in it is "Not authenticated. Please authenticate first."."""
+        out = []
+        for m in await self._client.list_models():
+            doc = _wire(m)
+            policy = doc.get("policy") if isinstance(doc.get("policy"), dict) else {}
+            if doc.get("id"):
+                out.append({"id": str(doc["id"]), "name": str(doc.get("name") or ""),
+                            "policy": str(policy.get("state") or "")})
+        return out
 
     async def probe(self) -> str:
         """Is the connection to the server there? "open": the server answered; "closed": the connection is

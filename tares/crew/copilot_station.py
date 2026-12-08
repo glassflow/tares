@@ -140,7 +140,7 @@ def lease_held(paths: CrewPaths, station: str) -> bool:
 
 def controller(paths: CrewPaths, station: str) -> dict:
     """What the station's controller last wrote of itself: {pid, born, epoch, attached, session, server, turn,
-    delivery, beat, why}; {} when none ever did."""
+    delivery, mcp, beat, why}; {} when none ever did."""
     doc = state.read_json(_file(paths, station, "controller.json"), None)
     return doc if isinstance(doc, dict) else {}
 
@@ -175,15 +175,31 @@ def is_alive(paths: CrewPaths, station: str) -> bool:
 
 def turn_state(paths: CrewPaths, station: str) -> str:
     """"blocked" while the station waits for a person's answer (`copilot_asks`), "working" while a turn runs or
-    work waits to be taken, "done" between turns, "down" when the station is not up."""
+    work waits to be taken, "held" while the account's limit holds it (TR-1885, `copilot_pace`: it takes no
+    work until the pace step carries it on), "blind" while Tares does not take it (TR-1886, `copilot_mcp`: its
+    key is refused or the crew's MCP server does not answer, and its work waits in line until it does), "done"
+    between turns, "down" when the station is not up."""
     if not is_alive(paths, station):
         return "down"
+    # the inbox is looked at before the controller's word, the order a delivery moves in: its controller says
+    # it runs before it takes the file. Read the other way round, a delivery claimed between the two looks
+    # would be in neither: not yet running in the first, no longer waiting in the second
+    waiting = bool(pending(paths, station))
     doc = controller(paths, station)
     if doc.get("asks"):
         return "blocked"
-    if doc.get("turn") == "running" or pending(paths, station):
+    if doc.get("turn") != "running" and paths.station_file(station, "copilot.limit").is_file():
+        return "held"
+    if doc.get("turn") != "running" and doc.get("mcp"):
+        return "blind"
+    if doc.get("turn") == "running" or waiting:
         return "working"
     return "done"
+
+
+def blind(paths: CrewPaths, station: str) -> str:
+    """Why the station would work without Tares now, as its controller last said; "" when it reaches it."""
+    return str(controller(paths, station).get("mcp") or "") if is_alive(paths, station) else ""
 
 
 def at_rest(paths: CrewPaths, station: str) -> bool:
@@ -259,10 +275,12 @@ def pending(paths: CrewPaths, station: str) -> list:
     return [_file(paths, station, "inbox") / n for n in names]
 
 
-def hand(paths: CrewPaths, station: str, text: str, kind: str = "") -> str:
+def hand(paths: CrewPaths, station: str, text: str, kind: str = "", *, delivery: str = "", first: bool = False) -> str:
     """Leave `text` for the station as its next turn, after whatever waits already; returns the delivery's id.
     The file appears whole (written beside the inbox, then renamed in), so a controller never takes half of
-    one. Dies when the station has no folder yet (it was never started on Copilot)."""
+    one. Dies when the station has no folder yet (it was never started on Copilot). `delivery` is an id the
+    caller chose (so it can tell later whether this very delivery was handed over); `first` puts it ahead of
+    what waits (TR-1885: the one prompt that carries a station on after a limit)."""
     if not str(text or "").strip():
         raise CrewError(f"nothing to hand to {station}")
     base = folder(paths, station)
@@ -270,8 +288,8 @@ def hand(paths: CrewPaths, station: str, text: str, kind: str = "") -> str:
         raise CrewError(f"{station} was never started on {cp.TITLE}: there is nowhere to leave its work")
     inbox = base / "inbox"
     inbox.mkdir(exist_ok=True)
-    delivery = uuid.uuid4().hex[:16]
-    seq = time.time_ns()
+    delivery = delivery or uuid.uuid4().hex[:16]
+    seq = 0 if first else time.time_ns()
     name = f"{seq:020d}-{delivery}.json"
     tmp = base / f".{name}.tmp"
     state.write_json(tmp, {"id": delivery, "text": text, "kind": kind, "at": state.utc_stamp(), "seq": seq}, mode=0o600)
@@ -630,6 +648,25 @@ def end_started(paths: CrewPaths, station: str, pid, born, *, grace: float = STO
     return ran
 
 
+def _record_now(paths: CrewPaths, station: str) -> None:
+    """Send the station's record to Tares now (TR-1885): one look. Never fails: what Tares does not take is
+    sent again by the watch's next round."""
+    from . import copilot_record   # here: it imports this module
+    from .client import TaresClient
+    client = None
+    try:
+        client = TaresClient(paths, dict(os.environ))
+        copilot_record.record_station(client, paths, station)
+    except Exception:   # noqa: BLE001 - a stop is never kept from ending a station by its recording
+        pass
+    finally:
+        try:
+            if client is not None:
+                client.close()
+        except Exception:   # noqa: BLE001
+            pass
+
+
 def stop(paths: CrewPaths, station: str, *, grace: float = STOP_GRACE, sleep=time.sleep) -> str:
     """Stop the station: the running turn is ended (the controller is asked to, and leaves the session), then
     the server is ended, then whatever the station had started and left running. The conversation stays in
@@ -641,5 +678,6 @@ def stop(paths: CrewPaths, station: str, *, grace: float = STOP_GRACE, sleep=tim
     left = end_leftovers(paths, station, grace=grace)
     if not had_controller and not had_server:
         return "not running"
+    _record_now(paths, station)   # what its last turn did, while the watch may be stopping too (TR-1885)
     what = f"pid {rec.get('pid')}" if had_server else "its controller"
     return what + (f", {len(left)} program(s) it left ended" if left else "")
