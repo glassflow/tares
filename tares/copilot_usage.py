@@ -63,24 +63,41 @@ def _iso(t: datetime) -> str:
     return t.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def compact_reading(doc: dict) -> dict:
+def _age(v) -> float | None:
+    """A number of seconds from 0 to a day, or None: what a crew says of how long ago it read something."""
+    v = _num(v)
+    return float(v) if v is not None and 0 <= v <= 86400 else None
+
+
+def compact_reading(doc: dict, now: datetime | None = None) -> dict:
     """What a crew sent, as it is kept: {quotas: [{name, entitlement, used, remaining, overage, unlimited,
     usable_when_used_up, resets_at}], taken_at}. `doc` is {quota, taken_at}: `quota` is the `quotaSnapshots`
-    of `account.getQuota`. Nothing that names the account is in a snapshot, and nothing else is kept."""
+    of `account.getQuota`. Nothing that names the account is in a snapshot, and nothing else is kept.
+
+    With `now` (the cell's clock) each quota also says when it was read (`at`): now, less the age the crew gives
+    for that quota (`ages`: {name: seconds}), or for the whole reading (`age_s`), or nothing. The quotas of one
+    reading are not all read at once: a reply's usage carries some of them, so one may be minutes older than
+    another, and each is as old as it is."""
     quota = doc.get("quota") if isinstance(doc.get("quota"), dict) else {}
+    ages = doc.get("ages") if isinstance(doc.get("ages"), dict) else {}
+    whole = _age(doc.get("age_s")) or 0.0
     out = []
     for name in sorted(quota):
         snap = quota[name]
         if not isinstance(name, str) or not isinstance(snap, dict):
             continue
         t = _when(snap.get("resetDate"))
-        out.append({"name": name[:60], "entitlement": _num(snap.get("entitlementRequests")),
-                    "used": _num(snap.get("usedRequests")), "remaining": _num(snap.get("remainingPercentage")),
-                    "overage": _num(snap.get("overage")),
-                    "unlimited": snap.get("isUnlimitedEntitlement") is True or snap.get("entitlementRequests") == -1,
-                    "usable_when_used_up": snap.get("usageAllowedWithExhaustedQuota") is True
-                    or snap.get("overageAllowedWithExhaustedQuota") is True,
-                    "resets_at": _iso(t) if t else None})
+        q = {"name": name[:60], "entitlement": _num(snap.get("entitlementRequests")),
+             "used": _num(snap.get("usedRequests")), "remaining": _num(snap.get("remainingPercentage")),
+             "overage": _num(snap.get("overage")),
+             "unlimited": snap.get("isUnlimitedEntitlement") is True or snap.get("entitlementRequests") == -1,
+             "usable_when_used_up": snap.get("usageAllowedWithExhaustedQuota") is True
+             or snap.get("overageAllowedWithExhaustedQuota") is True,
+             "resets_at": _iso(t) if t else None}
+        if now is not None:
+            age = _age(ages.get(name))
+            q["at"] = _iso(now - timedelta(seconds=whole if age is None else age))
+        out.append(q)
     taken = doc.get("taken_at")
     return {"quotas": out[:MAX_QUOTAS], "taken_at": str(taken)[:40] if isinstance(taken, str) and taken else None}
 
@@ -117,11 +134,25 @@ def quota_label(q: dict) -> str:
     return known.get(name) or name.replace("_", " ").capitalize() or "A quota"
 
 
+def _read_at(q: dict, whole: datetime | None) -> datetime | None:
+    """When a kept quota was read: its own time, or the reading's (one kept before each quota had its own)."""
+    return _when(q.get("at")) or whole
+
+
+def _dated(quotas: list, whole: datetime | None) -> datetime | None:
+    """When a reading was read, for what it is used for: when the quota that paces was read, or, in a reading
+    without it, when the quota read last was."""
+    times = {q.get("name"): _read_at(q, whole) for q in quotas if isinstance(q, dict)}
+    times = {k: t for k, t in times.items() if t is not None}
+    return times.get(PACES) or max(times.values(), default=whole)
+
+
 def plan_now(saved: dict | None, now: datetime, max_age: timedelta = MAX_AGE) -> tuple[dict | None, str]:
     """(the plan `pace_now` takes, what the reading is: one of READINGS). The plan is None for every reading
     but `ok`. `saved` is what `save` stored: {at, reading, person_id}. Each limit carries `kind`, `label`,
     `percent`, `resets_at`, `reset` (its reset time has passed), `at`, `from` and `person`; `paces` says whether
-    the pace step knows it."""
+    the pace step knows it. Each quota is as old as its own reading (`at` in it): one read more than `max_age`
+    ago is no limit, and the reading is `stale` when the quota that paces is that old."""
     reading = saved.get("reading") if isinstance(saved, dict) else None
     at = _when(saved.get("at")) if isinstance(saved, dict) else None
     if not isinstance(reading, dict) or at is None:
@@ -135,10 +166,13 @@ def plan_now(saved: dict | None, now: datetime, max_age: timedelta = MAX_AGE) ->
         percent = percent_used(q)
         if percent is None or not stops(q):
             continue   # shown by `pace` below, and no limit: Copilot gave no measure, or nothing stops there
+        read = _read_at(q, at)
+        if now - read > max_age:
+            continue   # read too long ago to say anything of the account now
         t = _when(q.get("resets_at"))
         kind = quota_kind(q)
         limits.append({"kind": kind, "label": quota_label(q), "percent": percent, "resets_at": q.get("resets_at"),
-                       "reset": bool(t and t <= now), "at": at, "from": SOURCE, "person": saved.get("person_id"),
+                       "reset": bool(t and t <= now), "at": read, "from": SOURCE, "person": saved.get("person_id"),
                        "paces": kind == KIND})
     if not any(x["paces"] for x in limits):
         return None, "unsupported"
@@ -161,29 +195,54 @@ def _doc(raw) -> dict | None:
     return doc if isinstance(doc, dict) else None
 
 
+def _newer(new: dict, kept: dict | None, whole: datetime | None, now: datetime) -> bool:
+    """Does the quota `new` (just sent) take the place of `kept` (the same quota, as it is kept)? It does
+    unless `kept` was read after it. A kept quota dated after `now` (the cell's clock was set back) is not newer
+    than anything read now."""
+    have = _read_at(kept, whole) if isinstance(kept, dict) else None
+    at = _when(new.get("at"))
+    return have is None or at is None or not at < have <= now
+
+
 def keep(store, doc: dict, person_id, now: datetime) -> tuple[dict, bool]:
-    """Take what a crew sent as its person's reading (another person's is not touched): (the reading, was it
-    kept). When it was read is said by the cell's own clock: now, less the `age_s` the crew says the reading
-    has (a crew sends its last reading again each round; how long ago it read it is a difference on its own
-    clock, so a clock that is wrong does not matter). A crew's own time of day is not trusted, and an age that
-    is not a number of seconds from 0 to a day is taken as 0.
+    """Take what a crew sent as its person's reading (another person's is not touched): (the reading, was any
+    of it kept). When a quota was read is said by the cell's own clock: now, less the age the crew gives for it
+    (`ages`, or `age_s` for all of them; seconds, with their fraction). A crew sends its last reading again each
+    round; how long ago it read it is a difference on its own clock, so a clock that is wrong does not matter.
+    A crew's own time of day is not trusted, and an age that is not a number of seconds from 0 to a day is
+    taken as 0.
 
     A person may have several crews, each sending the same account's quota as it last read it, so readings
-    arrive in any order. The one that was read last is the account's: a reading read before the one that is
-    kept is not kept, whenever it arrives, or an account one crew found used up would be opened again by what
-    another crew read before that. The comparison and the write are one step (`store.change_setting`), so two
-    readings that arrive together cannot both find the older one and the earlier of them be written last. A
-    kept reading dated after `now` (the cell's clock was set back) is not newer than anything read now."""
-    reading = compact_reading(doc)
-    age = _num(doc.get("age_s"))
-    at = now - timedelta(seconds=age) if age is not None and 0 <= age <= 86400 else now
-    new = json.dumps({"at": _iso(at), "reading": reading, "person_id": person_id or "local"})
+    arrive in any order; and one reading's quotas are not all as old as each other (a station that just read
+    the premium requests may still hold the chat quota it read minutes ago). So the reading is kept quota by
+    quota: each one the account's is the one that was read last (`_newer`), whenever it arrives and whatever
+    else came with it. An account one crew found used up is not opened again by what another crew read before
+    that, nor by a reading whose other quotas are older. A kept quota that was read more than MAX_AGE ago and
+    is not sent any more is dropped: it says nothing now. The comparison and the write are one step
+    (`store.change_setting`), so two readings that arrive together cannot both find the older one and the
+    earlier of them be written last."""
+    reading = compact_reading(doc, now)
     kept = []
 
     def newest(raw):
-        have = _when((_doc(raw) or {}).get("at"))
-        kept[:] = [have is None or not at < have <= now]
-        return new if kept[0] else None
+        have = _doc(raw) or {}
+        whole = _when(have.get("at"))
+        was = (have.get("reading") or {}).get("quotas") if isinstance(have.get("reading"), dict) else None
+        old = {q["name"]: q for q in was or [] if isinstance(q, dict) and isinstance(q.get("name"), str)}
+        took = {q["name"]: q for q in reading["quotas"] if _newer(q, old.get(q["name"]), whole, now)}
+        kept[:] = [bool(took) or not old and not reading["quotas"]]
+        if not kept[0]:
+            return None
+        stay = {n: {**q, "at": _iso(_read_at(q, whole))} for n, q in old.items()
+                if n not in took and _read_at(q, whole) is not None and now - _read_at(q, whole) <= MAX_AGE}
+        both = {**stay, **took}
+        names = sorted(both)
+        if len(names) > MAX_QUOTAS:   # the quota that paces is never the one that is left out
+            names = sorted(sorted(names, key=lambda n: n != PACES)[:MAX_QUOTAS])
+        quotas = [both[n] for n in names]
+        at = _dated(quotas, None) or now
+        return json.dumps({"at": _iso(at), "reading": {"quotas": quotas, "taken_at": reading["taken_at"]},
+                           "person_id": person_id or "local"})
 
     store.change_setting(_key(person_id), newest)
     return reading, bool(kept and kept[0])
