@@ -78,17 +78,6 @@ VERSION_TIMEOUT = 30
 HOOK_FILE = "tares-guard.json"
 
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
-_CLAUDE_CODE_NAME = re.compile(r"^(opus|sonnet|haiku|opusplan)(\[[^\]]*\])?$", re.IGNORECASE)
-
-
-def claude_code_name(model) -> bool:
-    """Is `model` one of Claude Code's own names for a model (opus, sonnet, haiku, with or without a mark such
-    as [1m])? crew.json starts from a template that names them. Copilot's models have ids of their own, its
-    Claude models too (claude-sonnet-4.5), so such a name is none of Copilot's and is not handed to it
-    (`plan`): the station runs on the model Copilot gives the account by default, which is a session Copilot
-    can always make, and the doctor says so (TR-1883). A Codex station is treated the same way
-    (codex.without_claude_model)."""
-    return bool(_CLAUDE_CODE_NAME.match(str(model or "").strip()))
 
 
 def _dotted(version: tuple) -> str:
@@ -148,22 +137,71 @@ def machine_values(paths: CrewPaths, station: str) -> dict:
 # ---------- the plan ----------
 
 
+# Claude Code's own short names for a model, with the context window one may carry (`opus[1m]`). They are
+# names Claude Code resolves, not model ids, and a new crew's settings start from them (crew.json's template:
+# opus and sonnet). A full id (`claude-sonnet-4.5`) is a model Copilot may offer and is none of these.
+_CLAUDE_CODE_NAME = re.compile(r"^(opus|sonnet|haiku|fable|opusplan|best|default)(\[[^\]]*\])?$", re.IGNORECASE)
+
+
+def claude_code_name(model) -> bool:
+    """Is `model` one of Claude Code's short names (opus, sonnet, haiku, ..., also `opus[1m]`)? Copilot takes
+    none: on 1.0.122 with an account signed in, a session asked for `opus` is not created ("session
+    construction failed: Model "opus" is not available."), and so the station never starts. With nobody signed
+    in the same server makes the session, so a start on a machine that is signed in later is where it shows.
+    A model id, a Claude model's too, is not one of them."""
+    return bool(_CLAUDE_CODE_NAME.match(str(model or "").strip()))
+
+
+def without_claude_code_name(settings: dict) -> dict:
+    """`settings` (a filled spec's) with one of Claude Code's short names taken out of the session's start,
+    and the effort that was chosen for that model with it: the station then runs on the model and effort
+    Copilot gives the account by default. Settings that name any other model, or none, come back as they are."""
+    session = settings.get("session")
+    if not isinstance(session, dict) or not claude_code_name(session.get("model")):
+        return settings
+    return {**{k: v for k, v in settings.items() if k != "effort"},
+            "session": {k: v for k, v in session.items() if k != "model"}}
+
+
+def model_refused(station: str, row: dict, model: str, said: str, cfg: str = "crew.json") -> str:
+    """What to tell the person when Copilot would not open `station`'s session on `model`: the model, what
+    Copilot said, where the model is set (`cfg` is the crew's settings file) and how the station starts on
+    the change. "" when no model was asked for, or `said` is not about one. A revive starts a station on the
+    model its row holds, so the way back is the start that reads crew.json: `crew up` for a crew role, a new
+    spawn for a builder."""
+    model = str(model or "").strip()
+    # the SDK's words around Copilot's own: "JSON-RPC Error -32603: Request session.create failed with message: ..."
+    said = str(said).split("failed with message:", 1)[-1].strip()
+    if not model or not re.search(r"\bmodels?\b", said, re.IGNORECASE):
+        return ""
+    role = str(row.get("role") or "")
+    if role == "helper":   # a helper starts on what its parent's row holds
+        where = f"the model of the station that started it ({row.get('parent') or 'its parent'})"
+        then = "start the helper again"
+    elif role in ("orchestrator", "reviewer", "releaser"):
+        where, then = f"stations.{role}.model in {cfg}", f"run {ME} crew up"
+    else:
+        where, then = f"stations.{role or '<role>'}.model in {cfg}", f"spawn {station} again"
+    return (f"Copilot does not give this account the model \"{model}\" that {station} is set to (it says: "
+            f"{said[:160].rstrip('.')}). Set {where} to a model `copilot` offers the account (its /model list "
+            f"names them), or to \"\" to run on the account's default; then {then}.")
+
+
 def plan(spec: dict, values: dict, tares_bin: str = "") -> dict:
     """What a Copilot station starts with, from the cell's spec and not started: {runtime, args, env, settings}
     with every placeholder of `values` filled, and FACTORY_TARES when `tares_bin` is given. `{STATION_PORT}`
     stays in `args` until a start chooses the port, so the plan of a station is the same from one start to the
-    next. `otel`, `otel_file` and `mcp` are there and empty, the shape `launch.launch_plan` gives for Claude
-    Code. A model that is one of Claude Code's own names is left out of the session (`claude_code_name`)."""
+    next. One of Claude Code's short names for a model is not handed to Copilot (see without_claude_code_name):
+    every start comes through here, a new crew's, a restart's and the watch's, whatever the station's row or
+    crew.json holds. `otel`, `otel_file` and `mcp` are there and empty, the shape `launch.launch_plan` gives
+    for Claude Code."""
     from ..integrations.runtime import fill_placeholders
     env = fill_placeholders(spec["env"], values)
     if tares_bin:
         env["FACTORY_TARES"] = tares_bin
-    settings = fill_placeholders(spec["settings"], values)
-    session = settings.get("session")
-    if isinstance(session, dict) and claude_code_name(session.get("model")):
-        settings = {**settings, "session": {k: v for k, v in session.items() if k != "model"}}
     return {"runtime": RUNTIME, "args": fill_placeholders(spec["command"], values), "env": env,
-            "settings": settings, "otel": {}, "otel_file": {}, "mcp": {}}
+            "settings": without_claude_code_name(fill_placeholders(spec["settings"], values)),
+            "otel": {}, "otel_file": {}, "mcp": {}}
 
 
 # ---------- the program ----------

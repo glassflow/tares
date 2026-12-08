@@ -59,11 +59,14 @@ Environment: FAKE_COPILOT_MCP_LIST names a file; while it is there `mcp_list` fa
 that does not say how its MCP servers are). FAKE_COPILOT_VERSION is the version `--version` prints (1.0.119 when unset). FAKE_COPILOT_QUOTA names
 a file with what `account.getQuota` answers ({"quotaSnapshots": {...}}), read at every call, so a test changes the
 account's quota under a running server; unset, or no such file, nobody is signed in. FAKE_COPILOT_USAGE is JSON
-with the tokens every model reply reports (inputTokens, outputTokens, cacheReadTokens, ...). FAKE_COPILOT_ACCOUNT
-names a file with the sign-in the server reports (TR-1883), read at every call: {"auth": what `auth.getStatus`
-answers, "models": what `models.list` lists, or "models_error": why it does not}. Unset, or no such file, the
-stand-in's own account is signed in (ACCOUNT below), so a test that asks nothing of the sign-in has one.
-Standard library only.
+with the tokens every model reply reports (inputTokens, outputTokens, cacheReadTokens, ...). FAKE_COPILOT_MODELS
+lists the models the account has, with commas: a session asked for another is not made, in the words the SDK
+has for a signed-in account's Copilot 1.0.122 ("... session construction failed: Model "x" is not available.").
+Unset, every model is given but Claude Code's short names (opus, sonnet, haiku, also `opus[1m]`), which are no
+model of Copilot's. FAKE_COPILOT_ACCOUNT names a file with the sign-in the server reports (TR-1883), read at
+every call: {"auth": what `auth.getStatus` answers, "models": what `models.list` lists, or "models_error": why
+it does not}. Unset, or no such file, the stand-in's own account is signed in (ACCOUNT below), so a test that
+asks nothing of the sign-in has one. Standard library only.
 """
 from __future__ import annotations
 
@@ -86,6 +89,14 @@ CONNS: set = set()
 
 # What the stand-in takes for a part of a command that only reads, as Copilot marks `ls`, `cat` or `git status`.
 READS = ("ls", "cat", "head", "pwd", "true", "git status", "git log", "git diff")
+
+
+def model_given(model: str) -> bool:
+    """Does the account have `model`? See FAKE_COPILOT_MODELS in the module's note."""
+    listed = os.environ.get("FAKE_COPILOT_MODELS")
+    if listed is not None:
+        return model in [m.strip() for m in listed.split(",")]
+    return not re.match(r"^(opus|sonnet|haiku)(\[[^\]]*\])?$", model, re.IGNORECASE)
 
 
 def quota() -> dict:
@@ -666,6 +677,10 @@ class Conn(socketserver.StreamRequestHandler):
             except OSError:
                 return []
         if op in ("create", "resume"):
+            model = str((doc.get("opts") or {}).get("model") or "")
+            if model and not model_given(model):
+                raise ValueError(f'JSON-RPC Error -32603: Request session.{op} failed with message: session '
+                                 f'construction failed: Model "{model}" is not available.')
             sid = str(doc.get("session_id") or uuid.uuid4())
             with LOCK:
                 known = os.path.isdir(os.path.join(home(), sid))

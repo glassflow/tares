@@ -77,6 +77,9 @@ ck("a Haiku model is refused, naming the station and the way out",
    msg is not None and "crew-reviewer" in msg and "Auto mode does not run on Haiku" in msg and "sonnet or opus" in msg, str(msg))
 ck("...also written with a capital", raises(L.check_model, "Haiku", "s") is not None)
 ck("sonnet and opus pass", raises(L.check_model, "sonnet", "s") is None and raises(L.check_model, "opus", "s") is None)
+ck("the rule is Claude Code's: a row that names no runtime is held to it, a station on Codex or Copilot is not",
+   raises(L.check_model, "claude-haiku-4.5", "s", "claude_code") is not None and raises(L.check_model, "haiku", "s", "") is not None
+   and raises(L.check_model, "claude-haiku-4.5", "s", "github_copilot") is None and raises(L.check_model, "haiku", "s", "codex") is None)
 ck("level_rank: 3, 4, and nothing for anything else",
    (L.level_rank("L3-review"), L.level_rank("L4-ship"), L.level_rank("L5"), L.level_rank("")) == (3, 4, None, None))
 ck("level_text says Tares merges after the human's yes on the desk at L3, and after the review gate and green CI at L4",
