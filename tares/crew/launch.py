@@ -1047,6 +1047,14 @@ def launch(client: TaresClient, station: str, role: str, parent: str, project: s
     settings = write_settings(client, station, role, parent, project, repo, plan)
     if plan.get("runtime") == cp.RUNTIME:
         kd = kit_dir(client)
+        # what the station really starts on: one of Claude Code's short names is not handed to Copilot (the
+        # plan left it out), whether it came from crew.json or from the row of a station started before
+        session = plan["settings"].get("session") if isinstance(plan["settings"].get("session"), dict) else {}
+        if model and not session.get("model") and cp.claude_code_name(model):
+            print(f"  note: {station} is set to {model}, a name of Claude Code's and no model of Copilot's: it runs "
+                  f"on the model and effort the account gives by default. Set stations.{role}.model in crew.json "
+                  "to a model Copilot offers the account to choose one.", file=sys.stderr)
+            model, effort = "", str(plan["settings"].get("effort") or "")
         cp.start(client, station, plan, cwd, prompt, {
             "role": role, "parent": parent, "project": project, "repo": repo, "cwd": cwd, "sessionId": resume,
             "model": model, "effort": effort, "settings": settings, "kit": kit_version(kd), "plugin": kd,

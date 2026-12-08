@@ -376,16 +376,24 @@ class Controller:
         self.tares = copilot_mcp.target(opts, settings)
         sid = str(rec.get("session") or "")
         known = sid and sid in await self.link.sessions()
-        if known:
-            self.session = await self.link.resume(sid, opts, hs)
-        else:
-            if sid:   # the conversation it recorded is not in its Copilot folder any more
-                state.event("conversation-replaced", station, sid, paths=paths)
-            sid = str(uuid.uuid4())
-            # recorded before the session is made: a controller that dies in between leaves an id nobody
-            # knows, which the next one replaces, never a session nobody recorded
-            state.stations_put(station, {"copilot": {**rec, "session": sid}, "sessionId": sid}, paths)
-            self.session = await self.link.create(sid, opts, hs)
+        try:
+            if known:
+                self.session = await self.link.resume(sid, opts, hs)
+            else:
+                if sid:   # the conversation it recorded is not in its Copilot folder any more
+                    state.event("conversation-replaced", station, sid, paths=paths)
+                sid = str(uuid.uuid4())
+                # recorded before the session is made: a controller that dies in between leaves an id nobody
+                # knows, which the next one replaces, never a session nobody recorded
+                state.stations_put(station, {"copilot": {**rec, "session": sid}, "sessionId": sid}, paths)
+                self.session = await self.link.create(sid, opts, hs)
+        except Exception as e:  # noqa: BLE001 - a model the account does not have: say which, and where it is set
+            from . import copilot as cp
+            refused = cp.model_refused(station, row, opts.get("model"), str(e), str(paths.crew_cfg))
+            if not refused:
+                raise
+            state.event("model-refused", station, f"{opts.get('model')}: {e}"[:300], paths=paths)
+            raise CrewError(refused) from None
         self.session.on(self._on_event(asyncio.get_running_loop()))
         self.asked.session_id = sid
         self.recorder.session = sid
@@ -711,7 +719,7 @@ class Controller:
         try:
             await self.attach()
         except Exception as e:  # noqa: BLE001 - why it could not attach is for whoever started it
-            self.why = str(e.line if isinstance(e, CrewError) else f"{type(e).__name__}: {e}")[:500]
+            self.why = str(e.line if isinstance(e, CrewError) else f"{type(e).__name__}: {e}")[:800]
             _say(f"could not attach to {self.station}: {self.why}")
             await self.leave(FAILED)
             return FAILED

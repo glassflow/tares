@@ -50,6 +50,7 @@ test_crew_conversation
 test_crew_copilot_asks
 test_crew_copilot_evidence
 test_crew_copilot_mail
+test_crew_copilot_model
 test_crew_copilot_planning
 test_crew_copilot_station
 test_crew_dispatch
