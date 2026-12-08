@@ -480,6 +480,46 @@ ck("the connection token is in the station's own file and in no argument list",
    len(token) >= 32 and token not in line and "--headless" in line and str(rec["port"]) in line, line)
 ck("the boot prompt was the first turn, and the real history carries its delivery id",
    until(lambda: list(states(paths).values()) == ["done"]) and turns(paths) == list(states(paths)), (states(paths), turns(paths)))
+# what the real CLI says of itself and of the sign-in, through the real SDK (TR-1883)
+from tares.crew import copilot_account as account  # noqa: E402
+from tares.crew import doctor, views  # noqa: E402
+from tares.crew.errors import CrewError  # noqa: E402
+found = account.load(paths, REV)
+ck("the station's controller asked its own server: the binary's version, the wire's protocol, and offline on a "
+   "provider of its own", until(lambda: account.load(paths, REV).get("version") == VERSION)
+   and isinstance(account.load(paths, REV).get("protocol"), int) and account.load(paths, REV).get("offline") is True
+   and account.verdict(account.load(paths, REV)) == account.OK, account.load(paths, REV))
+ck("and the model the session asks, as the real server names it: the provider and the model",
+   account.load(paths, REV).get("model") == "byok/standin", account.load(paths, REV))
+code, out, err = run(views.cmd_status, ["status", "--json"])
+doc = json.loads(out) if out.strip().startswith("{") else {}
+mine = next((x for x in doc.get("stations") or [] if x.get("station") == REV), {})
+ck("status names the runtime and the station's model with no claude on the machine",
+   code == 0 and doc.get("runtime") == "github_copilot" and mine.get("runtime") == "github_copilot"
+   and mine.get("runs_model") == "byok/standin" and mine.get("state") in ("done", "working"), (code, mine, err[-300:]))
+code, out, err = run(views.cmd_status, ["status"])
+ck("and the real CLI's version", f"runtime: GitHub Copilot CLI {VERSION}" in out, out[-400:])
+with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+    rows = {c.as_json()["id"]: c.as_json() for c in doctor.Doctor(dict(os.environ), paths, root=str(KIT)).collect()}
+ck("the doctor's rows for the machine and the station are in order on the real CLI",
+   all(rows.get(k, {}).get("level") == "ok" for k in ("copilot_preview", "copilot_sdk", "copilot", "copilot_login",
+                                                       f"copilot_{REV}", f"copilot_login_{REV}", f"copilot_guard_{REV}",
+                                                       f"copilot_mcp_{REV}")),
+   {k: v for k, v in rows.items() if k.startswith("copilot") and v.get("level") != "ok"})
+ck("the sign-in row says offline, as a station runs it", "offline on a provider of its own" in rows["copilot_login"]["message"],
+   rows.get("copilot_login"))
+signed_out = account.probe(LIVE, {k: v for k, v in os.environ.items() if not k.startswith("COPILOT_")})
+ck("asked without the offline switch, the real CLI says nobody is signed in, in the words the refusal carries",
+   account.verdict(signed_out) == account.SIGNED_OUT and signed_out.get("version") == VERSION
+   and signed_out.get("message") == "Not authenticated"
+   and signed_out.get("models_error") == "Not authenticated. Please authenticate first.", signed_out)
+try:
+    cp.preflight({**{k: v for k, v in os.environ.items() if not k.startswith("COPILOT_")}, "COPILOT_BIN": LIVE})
+    refused = ""
+except CrewError as e:
+    refused = str(e)
+ck("and a crew is refused before anything of it is written", "finds no sign-in as a station runs it" in refused
+   and "Nothing of the crew was written" in refused, refused)
 ran = SCRATCH / "ran.txt"
 d = cs.hand(paths, REV, MERGE + "\n" + bash(f"echo allowed > {ran}"))
 done(paths, d)

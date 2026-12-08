@@ -17,7 +17,10 @@ planned with, and how one is started.
     that holds its session (see `copilot_station` for the two and `copilot_controller` for the second):
 
       1. what stops a start is asked first (`check`): the preview, the platform, the SDK the controller
-         talks through, a `copilot` on PATH that is not older than the one the contract was measured on;
+         talks through, a `copilot` on PATH that is not older than the one the contract was measured on.
+         `crew up` asks the same before the crew's own first file, and with it whether Copilot, started as a
+         station's is, finds a sign-in (`preflight`, TR-1883): a machine a station cannot start on, or an
+         account no model answers, leaves no crew home, key, settings or launch file behind;
       2. the station's folders are made and the guard's hook file is written in its hooks folder;
       3. a server that already runs on what this start would give it is kept: the station lost its
          controller, not its server, and only a controller is started. Otherwise the old one is stopped and
@@ -66,11 +69,26 @@ WINDOWS_FIX = (f"run the crew on macOS; on Windows a crew runs on Claude Code ({
 WINDOWS_TEXT = f"{WINDOWS_WHY}. {WINDOWS_FIX[:1].upper()}{WINDOWS_FIX[1:]}."
 
 TOKEN_ENV = "COPILOT_CONNECTION_TOKEN"   # how the server is handed its connection token: never an argument
+# The server a station is, as the cell's launch spec starts it (runtime_github_copilot.COMMAND): what a server
+# started only to be asked (`copilot_account.probe`) is started with, before the cell has given any spec.
+SERVER_ARGS = ("--headless", "--no-auto-update", "--port", "{STATION_PORT}", "--disable-builtin-mcps",
+               f"--secret-env-vars={TOKEN_ENV}")
 READY_TIMEOUT = 30    # seconds the server may take to listen on its port; it takes about two
 VERSION_TIMEOUT = 30
 HOOK_FILE = "tares-guard.json"
 
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_CLAUDE_CODE_NAME = re.compile(r"^(opus|sonnet|haiku|opusplan)(\[[^\]]*\])?$", re.IGNORECASE)
+
+
+def claude_code_name(model) -> bool:
+    """Is `model` one of Claude Code's own names for a model (opus, sonnet, haiku, with or without a mark such
+    as [1m])? crew.json starts from a template that names them. Copilot's models have ids of their own, its
+    Claude models too (claude-sonnet-4.5), so such a name is none of Copilot's and is not handed to it
+    (`plan`): the station runs on the model Copilot gives the account by default, which is a session Copilot
+    can always make, and the doctor says so (TR-1883). A Codex station is treated the same way
+    (codex.without_claude_model)."""
+    return bool(_CLAUDE_CODE_NAME.match(str(model or "").strip()))
 
 
 def _dotted(version: tuple) -> str:
@@ -135,13 +153,17 @@ def plan(spec: dict, values: dict, tares_bin: str = "") -> dict:
     with every placeholder of `values` filled, and FACTORY_TARES when `tares_bin` is given. `{STATION_PORT}`
     stays in `args` until a start chooses the port, so the plan of a station is the same from one start to the
     next. `otel`, `otel_file` and `mcp` are there and empty, the shape `launch.launch_plan` gives for Claude
-    Code."""
+    Code. A model that is one of Claude Code's own names is left out of the session (`claude_code_name`)."""
     from ..integrations.runtime import fill_placeholders
     env = fill_placeholders(spec["env"], values)
     if tares_bin:
         env["FACTORY_TARES"] = tares_bin
+    settings = fill_placeholders(spec["settings"], values)
+    session = settings.get("session")
+    if isinstance(session, dict) and claude_code_name(session.get("model")):
+        settings = {**settings, "session": {k: v for k, v in session.items() if k != "model"}}
     return {"runtime": RUNTIME, "args": fill_placeholders(spec["command"], values), "env": env,
-            "settings": fill_placeholders(spec["settings"], values), "otel": {}, "otel_file": {}, "mcp": {}}
+            "settings": settings, "otel": {}, "otel_file": {}, "mcp": {}}
 
 
 # ---------- the program ----------
@@ -192,15 +214,55 @@ def check_version(text: str, say=None) -> str:
     return _dotted(found)
 
 
-def check(client, station: str, platform: str | None = None) -> str:
-    """What stops a start on Copilot, asked before any file of the station is written: the preview and the
-    platform (`ready`), the SDK a controller talks through, and a `copilot` that is there and not too old.
-    Returns the `copilot` found."""
+def machine(env=None, platform: str | None = None, say=None) -> tuple:
+    """What a station on Copilot needs of this machine, asked before anything is written: the preview and the
+    platform (`ready`), the SDK a controller talks through, a `copilot` that is there, and a version that is
+    not older than the one the station contract was measured on. Returns (the `copilot` found, its version).
+    Dies (CrewError) with what is missing and how to mend it. `copilot --version` writes a cache of its own,
+    so it runs with a home that is removed again, never the person's and never the crew's."""
+    import tempfile
     from . import copilot_sdk
-    ready(client.env, platform)
-    if not copilot_sdk.installed(client.env):
-        raise CrewError(f"{copilot_sdk.MISSING}. {station} was not started.")
-    return copilot_bin(client.env)
+    env = os.environ if env is None else env
+    ready(env, platform)
+    if not copilot_sdk.installed(env):
+        raise CrewError(copilot_sdk.MISSING)
+    binary = copilot_bin(env)
+    with tempfile.TemporaryDirectory(prefix="tares-copilot-version-") as scratch:
+        return binary, check_version(copilot_version(binary, scratch), say)
+
+
+def preflight(env=None, platform: str | None = None, say=None, sleep=time.sleep) -> dict:
+    """What `crew up` asks of a crew on Copilot before it writes or asks anything (TR-1883): the machine
+    (`machine`), and that Copilot, started as a station's is, finds a sign-in a model would answer
+    (`copilot_account.probe`). Returns {binary, version, account}. Dies (CrewError) for a machine no station
+    starts on and for a Copilot nobody is signed in to. A Copilot that could not be asked stops nothing: the
+    reason is said (`say`), and each station's own server is asked again when it starts."""
+    from . import copilot_account as account
+    env = os.environ if env is None else env
+    binary, version = machine(env, platform, say)
+    found = account.probe(binary, env, sleep)
+    how = account.verdict(found)
+    if how == account.SIGNED_OUT:
+        fix = account.SIGN_IN_FIX
+        raise CrewError(f"{account.signed_out_text(found)}. {fix[:1].upper()}{fix[1:]}. Nothing of the crew was "
+                        "written.")
+    if how == account.UNKNOWN and say is not None:
+        say(f"Copilot could not be asked whether it is signed in ({found.get('error') or 'no answer'}); each "
+            "station's own server is asked when it starts")
+    return {"binary": binary, "version": version, "account": found}
+
+
+def note(text: str) -> None:
+    print(f"  note: {text}", file=sys.stderr)
+
+
+def check(client, station: str, platform: str | None = None, say=note) -> tuple:
+    """What stops a start on Copilot, asked before any file of the station is written (`machine`). Returns
+    (the `copilot` found, its version)."""
+    try:
+        return machine(client.env, platform, say)
+    except CrewError as e:
+        raise CrewError(f"{e.message.rstrip('.')}. {station} was not started.") from None
 
 
 # ---------- the start ----------
@@ -240,9 +302,12 @@ def _tail(path: Path, lines: int = 8) -> str:
         return ""
 
 
-def _start_server(binary: str, plan: dict, cwd: str, base: Path, drop_env, sleep) -> tuple:
+def _start_server(binary: str, plan: dict, cwd: str, base: Path, drop_env, sleep, env=None,
+                  quiet: bool = False) -> tuple:
     """Start the server detached and wait until it listens: (pid, start time, port). The connection token is
-    written to the station's token file first, and handed over in the environment."""
+    written to the station's token file first, and handed over in the environment. `env` is what it starts
+    from when that is not this process's own; `quiet` keeps the tail of a server that ended at once off
+    stderr (the caller says why)."""
     import psutil
     from . import copilot_station as cs
     from . import state
@@ -250,7 +315,7 @@ def _start_server(binary: str, plan: dict, cwd: str, base: Path, drop_env, sleep
     token = secrets.token_hex(32)
     (base / "token").unlink(missing_ok=True)   # written anew with its own mode, never over a file left open to others
     state.atomic_write_text(base / "token", token + "\n", mode=0o600)
-    env = {k: v for k, v in os.environ.items() if k not in drop_env}
+    env = {k: v for k, v in (os.environ if env is None else env).items() if k not in drop_env}
     env.update({k: str(v) for k, v in plan["env"].items()})
     env[TOKEN_ENV] = token
     args = [str(a).replace("{STATION_PORT}", str(port)) for a in plan["args"]]
@@ -267,7 +332,8 @@ def _start_server(binary: str, plan: dict, cwd: str, base: Path, drop_env, sleep
     while not cs.listening(port):
         code = proc.poll()
         if code is not None:
-            print(_tail(log), file=sys.stderr)
+            if not quiet:
+                print(_tail(log), file=sys.stderr)
             raise CrewError(f"the Copilot server ended at once (exit {code}); see {log}")
         if time.monotonic() > deadline:
             cs._end(proc.pid, cs.STOP_GRACE, sleep)
@@ -281,22 +347,20 @@ def _start_server(binary: str, plan: dict, cwd: str, base: Path, drop_env, sleep
 
 
 def start(client, station: str, plan: dict, cwd: str, prompt: str, row: dict, *, drop_env=(),
-          platform: str | None = None, sleep=time.sleep) -> None:
+          platform: str | None = None, sleep=time.sleep, checked: tuple | None = None) -> None:
     """Start the station (see the module's note for the steps). `plan` is `launch.launch_plan`'s answer for the
     Copilot runtime. `row` is what the caller records of a station whatever its runtime; its `sessionId` is the
     conversation to carry on, "" for a new one. `prompt` may be "" for a station that is to get no turn yet.
-    Dies (CrewError) for anything that stops a start; a station whose controller does not attach is stopped
-    and its record put back."""
+    `checked` is `check`'s answer when the caller has asked already. Dies (CrewError) for anything that stops
+    a start; a station whose controller does not attach is stopped and its record put back."""
     from . import copilot_station as cs
     from . import state
-    binary = check(client, station, platform)
+    binary, version = checked or check(client, station, platform)
     paths = client.paths
     base = station_dir(paths, station)
     for d in (base, base / "home", base / "copilot-home"):
         d.mkdir(parents=True, exist_ok=True)
         os.chmod(d, 0o700)
-    version = check_version(copilot_version(binary, str(base / "home")),
-                            lambda text: print(f"  note: {text}", file=sys.stderr))
     settings = plan["settings"]
     write_hook_file(base / "hooks", settings.get("guard") or {})
     launched = fingerprint(plan, str(row.get("kit") or ""))
@@ -310,6 +374,8 @@ def start(client, station: str, plan: dict, cwd: str, prompt: str, row: dict, *,
         pid, born, port = rec["pid"], rec.get("born"), rec["port"]
     else:
         cs.stop(paths, station, sleep=sleep)   # an old server, its controller and what it left running
+        from . import copilot_account
+        copilot_account.forget(paths, station)   # what the old server said of the sign-in is not this one's word
         try:
             pid, born, port = _start_server(binary, plan, cwd, base, drop_env, sleep)
         except CrewError as e:
@@ -329,5 +395,6 @@ def start(client, station: str, plan: dict, cwd: str, prompt: str, row: dict, *,
         raise
     how = "joined its session again" if kept else f"pid {pid}"
     state.event("started", station, f"copilot {version}, {how}", paths=paths)
-    print(f"  \u2713 started {station} on {TITLE} {version} ({row.get('model') or 'its default model'}, "
+    named = "" if claude_code_name(row.get("model")) else row.get("model")
+    print(f"  \u2713 started {station} on {TITLE} {version} ({named or 'its default model'}, "
           f"{row.get('effort') or 'its default effort'})" + (", its server kept" if kept else ""), file=sys.stderr)
