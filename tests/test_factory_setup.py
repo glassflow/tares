@@ -282,14 +282,34 @@ try:
         # What else crew up asks of this machine (the SDK, a `copilot`, a sign-in) starts Copilot: stood in for here.
         asked = []
         real_refused, real_preflight = fs.copilot_refused, copilot.preflight
-        fs.copilot_refused = lambda env=None, platform=None: asked.append((env, platform)) or False
+        fs.copilot_refused = lambda env=None, platform=None, again=False: asked.append((env, platform, again)) or False
         ck("with the preview on, off Windows, the box is shown (and cancelled here: nothing saved)",
            fs.setup(url, "tok", home, "claude", {PREVIEW: "1"}, "darwin") is False and len(shown) == 1
            and not [s for s in seen if s[0] != "GET"], (len(shown), seen))
         ck("the machine and the sign-in were asked first, with the environment crew up runs in",
-           asked == [({PREVIEW: "1"}, "darwin")], asked)
+           asked == [({PREVIEW: "1"}, "darwin", False)], asked)
+        # The person answers the box and saves. The sign-in is asked again then, before anything is saved (review
+        # of #1137): they may have been at the box for minutes.
+        answers = scripted(ENTER, "2", ENTER, ENTER, "3", DOWN, ENTER, *"keep it small", ENTER, ENTER)
+
+        def answered(form):
+            shown.append(form)
+            return answers(form)
+
+        fs.run_form = answered
+        asked.clear(), seen.clear(), shown.clear()
+        fs.copilot_refused = lambda env=None, platform=None, again=False: asked.append(again) or again
+        ck("signed out while the box was answered: setup goes on to crew up, which refuses it, and no answer is saved",
+           fs.setup(url, "tok", home, "claude", {PREVIEW: "1"}, "darwin") is True and len(shown) == 1 and asked == [False, True]
+           and not [s for s in seen if s[0] != "GET"], (len(shown), asked, seen))
+        asked.clear(), seen.clear(), shown.clear()
+        fs.copilot_refused = lambda env=None, platform=None, again=False: asked.append(again) or False
+        ck("still signed in when the box is answered: asked again, anew, and then the answers are saved",
+           fs.setup(url, "tok", home, "claude", {PREVIEW: "1"}, "darwin") is True and asked == [False, True]
+           and [s[0] for s in seen if s[0] != "GET"] == ["PUT", "POST"], (asked, seen))
+        fs.run_form = never
         print("== nor is a crew on Copilot that crew up refuses for its machine or its sign-in (TR-1883) ==")
-        fs.copilot_refused = lambda env=None, platform=None: True
+        fs.copilot_refused = lambda env=None, platform=None, again=False: True
         seen.clear()
         shown.clear()
         ck("Copilot signed out: setup goes on to crew up, which refuses it, without opening the box or saving anything",
@@ -297,12 +317,12 @@ try:
            and not [s for s in seen if s[0] != "GET"], (len(shown), seen))
         fs.copilot_refused = real_refused
 
-        def refuses(env=None, platform=None, say=None, sleep=None):
+        def refuses(env=None, platform=None, say=None, sleep=None, again=False):
             raise CrewError("Copilot is not signed in. Nothing of the crew was written.")
 
         copilot.preflight = refuses
         ck("copilot_refused is what crew up's own question says: refused", fs.copilot_refused({PREVIEW: "1"}, "darwin") is True)
-        copilot.preflight = lambda env=None, platform=None, say=None, sleep=None: {"account": {}}
+        copilot.preflight = lambda env=None, platform=None, say=None, sleep=None, again=False: {"account": {}}
         ck("and not refused, also for a Copilot that could not be asked", fs.copilot_refused({PREVIEW: "1"}, "darwin") is False)
         copilot.preflight = real_preflight
         ck("copilot_unready says the same", fs.copilot_unready({}, "darwin") and fs.copilot_unready({PREVIEW: "1"}, "win32")
