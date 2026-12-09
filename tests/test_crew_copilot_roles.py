@@ -335,6 +335,36 @@ ck("a wake of the watch's that carries the takeover is on its way: the person's 
    "release", "on its way as its next turn already" in line
    and until(lambda: len(got(paths, ORCH, "project baz was taken over, release it")) == 1)
    and len(got(paths, ORCH, "baz was taken over")) == 1, (line, got(paths, ORCH, "baz")))
+# the person's command read the project as being released, then the watch's release turn for it ended (its wake
+# told, the crew released it) before the command hands: nothing is on its way any more, and the command asks
+# Tares again where it hands, and hands no second release
+tares.world["releasing"] = [{"id": "p-qux", "name": "qux"}]
+with TaresClient(paths, dict(os.environ), say=lambda _m: None) as c:
+    still = person.match_project("qux", person.releasing_projects(c))
+w = cs.hand(paths, ORCH, "There is work: project qux was taken over, release it. Woke on: rl:p-qux.", kind="prompt",
+            keys=["rl:p-qux"])
+until(lambda: cs.last_states(cs.journal(paths, ORCH)).get(w) == "done")
+rest(paths)
+state.wake_update(ORCH, {"seen": (state.wake_read(ORCH, paths)["seen"] or []) + ["rl:p-qux"]}, paths)
+tares.world["releasing"] = [{"id": "p-other", "name": "other"}]   # Tares (factory_api) always sends the list
+handed = len(events(paths, "takeover-handed"))
+with TaresClient(paths, dict(os.environ), say=lambda _m: None) as c:
+    line = person.copilot_takeover_turn(c, "p-qux", "qux")
+rest(paths)
+ck("the watch's release turn ended after the person's command read the project as being released: the "
+   "command asks Tares again, and hands no second release", still is not None
+   and "has released qux already" in line and not any("qux" in p.read_text() for p in cs.pending(paths, ORCH))
+   and len(got(paths, ORCH, "qux was taken over")) == 1 and len(events(paths, "takeover-handed")) == handed,
+   (line, got(paths, ORCH, "qux")))
+# and while Tares still lists it, with the watch's turn over, the command hands it (that turn may not have
+# released it yet)
+tares.world["releasing"] = [{"id": "p-qux", "name": "qux"}]
+with TaresClient(paths, dict(os.environ), say=lambda _m: None) as c:
+    line = person.copilot_takeover_turn(c, "p-qux", "qux")
+ck("  while Tares still lists it as being released, the command hands it",
+   "handed the takeover of qux as its next turn" in line
+   and until(lambda: len(got(paths, ORCH, "project qux was taken over, release it")) == 2), (line, got(paths, ORCH, "qux")))
+rest(paths)
 
 # ---------------------------------------------------------------------------------------------
 print("b. a builder is spawned once")

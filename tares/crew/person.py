@@ -1652,6 +1652,15 @@ def _told_watch(paths: CrewPaths, orch: str, key: str) -> None:
         pass   # the watch plans it again, and finds this release on its way when it would hand it
 
 
+def _still_releasing(client: TaresClient, pid: str, name: str):
+    """Whether Tares still lists the project as being released: True or False, or None when it cannot say."""
+    doc = _get_json(client, "/api/crew/projects")
+    rows = doc.get("releasing") if doc else None
+    if not isinstance(rows, list):
+        return None
+    return any(isinstance(r, dict) and r.get("id") == pid for r in rows) or match_project(name, rows) is not None
+
+
 def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
     """On a crew on GitHub Copilot CLI the person's command hands the orchestrator its takeover at once,
     without waiting for the watch's next idle wake (TR-1889): the release as its next turn, left in its inbox
@@ -1664,8 +1673,11 @@ def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
     takeover (its `rl:<project>` key, idle_wake.send), which looks the same way: two commands that open the
     project at once, one while the controller puts a taken release back in line, or one while the watch wakes
     the orchestrator for it, hand it once. The watch's wake for it is then marked told (`seen`), so the watch
-    does not plan it again. The line to tell the person; when it could not be handed, the command that hands
-    it by hand."""
+    does not plan it again. A release turn that ended between the command reading the project as being
+    released and the hand-over is on nobody's way any more, so under the same lock the command asks Tares
+    again whether the project is still being released, and hands nothing when the crew has released it
+    (when Tares cannot say, it hands it: a second release turn finds nothing left to do). The line to tell the
+    person; when it could not be handed, the command that hands it by hand."""
     from . import copilot_station as cs
     paths = client.paths
     try:
@@ -1674,11 +1686,21 @@ def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
         orch = ""
     prompt = copilot_release_prompt(name)
     tag = "takeover-" + (re.sub(r"[^A-Za-z0-9]", "", pid)[:24] or "project") + "-"
+    released = []
+
+    def needed() -> bool:
+        if _still_releasing(client, pid, name) is False:
+            released.append(True)
+            return False
+        return True
+
     try:
         if not orch:
             raise CrewError("the crew has no name")
-        if not cs.hand_once(paths, orch, prompt, "takeover", tag, key=f"rl:{pid}",
+        if not cs.hand_once(paths, orch, prompt, "takeover", tag, key=f"rl:{pid}", needed=needed,
                             after=lambda: _told_watch(paths, orch, f"rl:{pid}")):
+            if released:
+                return f"The crew has released {name} already: the orchestrator is handed nothing for it."
             return f"The orchestrator has the takeover of {name} on its way as its next turn already."
     except (CrewError, OSError, ValueError) as e:
         who = orch or "orchestrator"
