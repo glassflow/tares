@@ -1640,6 +1640,18 @@ def copilot_release_prompt(name: str) -> str:
             "that.")
 
 
+def _told_watch(paths: CrewPaths, orch: str, key: str) -> None:
+    """Mark the watch's wake for `key` told (idle_wake: `seen`). Called under copilot_station.deliveries, where
+    the watch writes `seen` of a Copilot station too, so neither write loses the other's."""
+    try:
+        seen = state.wake_read(orch, paths)["seen"]
+        seen = seen if isinstance(seen, list) else []
+        if key not in seen:
+            state.wake_update(orch, {"seen": seen + [key]}, paths)
+    except (CrewError, OSError):
+        pass   # the watch plans it again, and finds this release on its way when it would hand it
+
+
 def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
     """On a crew on GitHub Copilot CLI the person's command hands the orchestrator its takeover at once,
     without waiting for the watch's next idle wake (TR-1889): the release as its next turn, left in its inbox
@@ -1648,10 +1660,12 @@ def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
     (its file in the inbox, or taken and not done) is not handed a second time; one the journal names but whose
     file never reached the inbox (`hand` notes it queued before it publishes the file) is on nobody's way, and
     is handed again. The look and the hand-over are one step (copilot_station.hand_once), under the lock a
-    controller's take and requeue hold too: two commands that open the project at once, or one while the
-    controller puts a taken release back in line, hand it once. The wake the watch would make for it
-    (`rl:<project>`) is marked told, so the release is not handed twice. The line to tell the person; when it could not be handed, the command that
-    hands it by hand."""
+    controller's take and requeue hold too, and the look also finds a wake of the watch's that carries the
+    takeover (its `rl:<project>` key, idle_wake.send), which looks the same way: two commands that open the
+    project at once, one while the controller puts a taken release back in line, or one while the watch wakes
+    the orchestrator for it, hand it once. The watch's wake for it is then marked told (`seen`), so the watch
+    does not plan it again. The line to tell the person; when it could not be handed, the command that hands
+    it by hand."""
     from . import copilot_station as cs
     paths = client.paths
     try:
@@ -1663,20 +1677,14 @@ def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
     try:
         if not orch:
             raise CrewError("the crew has no name")
-        if not cs.hand_once(paths, orch, prompt, "takeover", tag):
+        if not cs.hand_once(paths, orch, prompt, "takeover", tag, key=f"rl:{pid}",
+                            after=lambda: _told_watch(paths, orch, f"rl:{pid}")):
             return f"The orchestrator has the takeover of {name} on its way as its next turn already."
     except (CrewError, OSError, ValueError) as e:
         who = orch or "orchestrator"
         return (f"The orchestrator could not be handed the takeover ({e}). The watch wakes it for the takeover "
                 f"when it runs; or hand it over yourself once it is between turns (a restart ends a turn it is in):\n"
                 f"  {ME} restart {who} {shlex.quote(prompt)}")
-    try:   # the watch's wake for the same takeover is told already (idle_wake: `seen`)
-        seen = state.wake_read(orch, paths)["seen"]
-        seen = seen if isinstance(seen, list) else []
-        if f"rl:{pid}" not in seen:
-            state.wake_update(orch, {"seen": seen + [f"rl:{pid}"]}, paths)
-    except (CrewError, OSError):
-        pass   # at worst the watch hands the same release once more, which the orchestrator finds done
     state.event("takeover-handed", orch, name, paths=paths)
     return (f"The orchestrator is handed the takeover of {name} as its next turn: after the turn it is in, if "
             "any, and when it is up again if it is down.")

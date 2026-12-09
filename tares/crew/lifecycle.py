@@ -217,7 +217,7 @@ def _keep_earlier(paths: CrewPaths, station: str, old_id: str, session: str) -> 
 
 def restart(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: str,
             only_between_turns: bool = False, prompt_wait=0, past_limit: bool = False,
-            platform: str | None = None) -> None:
+            platform: str | None = None, wake_keys: list | None = None, hand_only: bool = False) -> None:
     """factory restart <station> [--fresh]: stop it and start it again with freshly generated settings.
     With `only_between_turns` (a wake) the station is looked at again under its lock, right before it is
     stopped, and left running (NotBetweenTurnsError) when it has started a turn or been attached since.
@@ -225,7 +225,10 @@ def restart(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: st
     `prompt_wait` seconds (`claude.quiet`'s `wait`: 0 at once, None the quiet wait of 30 minutes, `math.inf`
     never). On Codex a wake (`only_between_turns`) is also refused (LimitHeldError) for a station the account's
     limit holds, unless `past_limit`: the pace step's own carrying on after the reset. `platform` is for tests
-    ("win32"): a station on Codex is refused on Windows before it is stopped or anything of it is written."""
+    ("win32"): a station on Codex is refused on Windows before it is stopped or anything of it is written.
+    On Copilot `wake_keys` are the keys of the wake the prompt carries (copilot_station.hand's `keys`), and
+    `hand_only` hands the prompt to a station that is up and between turns and does nothing else
+    (NotBetweenTurnsError): the watch's wake under copilot_station.deliveries, which a revive must not wait in."""
     state.require_crew(paths)
     if not args or not args[0]:
         _usage(RESTART_USAGE)
@@ -235,7 +238,8 @@ def restart(client: TaresClient, paths: CrewPaths, args: list, *, claude_bin: st
         return _restart_codex(client, paths, station, list(args[1:]), claude_bin, only_between_turns, past_limit,
                               platform)
     if _copilot_station(paths, station):
-        return _restart_copilot(client, paths, station, list(args[1:]), claude_bin, only_between_turns, platform)
+        return _restart_copilot(client, paths, station, list(args[1:]), claude_bin, only_between_turns, platform,
+                                wake_keys, hand_only)
     job_id = state.stations_get(station, "id", paths=paths)
     if not job_id:
         raise CrewError(f"{station} is not a recorded station")
@@ -268,7 +272,8 @@ def _copilot_station(paths: CrewPaths, station: str) -> bool:
 
 
 def _restart_copilot(client: TaresClient, paths: CrewPaths, station: str, rest: list, claude_bin,
-                     only_between_turns: bool, platform: str | None = None) -> None:
+                     only_between_turns: bool, platform: str | None = None, wake_keys: list | None = None,
+                     hand_only: bool = False) -> None:
     """restart for a station on GitHub Copilot CLI (TR-1882). A station that is up and between turns is handed
     the prompt as its next turn and nothing is stopped: on Copilot a prompt needs no restart. Anything else is
     a real restart: the running turn is ended, the controller leaves the session, the server is stopped, and
@@ -291,9 +296,11 @@ def _restart_copilot(client: TaresClient, paths: CrewPaths, station: str, rest: 
     if only_between_turns and alive and not resting:
         raise NotBetweenTurnsError(f"{station} is in a turn; not stopping it")
     if resting and prompt and not fresh:
-        copilot_station.hand(paths, station, prompt, kind="prompt")
+        copilot_station.hand(paths, station, prompt, kind="prompt", keys=wake_keys)
         state.event("prompted", station, paths=paths)
         return
+    if hand_only:
+        raise NotBetweenTurnsError(f"{station} is not up and between turns; not starting it for a wake")
     copilot_station.stop(paths, station)
     if copilot_station.server_alive(paths, station) or copilot_station.lease_held(paths, station):
         raise CrewError(f"{station} did not stop; try again")

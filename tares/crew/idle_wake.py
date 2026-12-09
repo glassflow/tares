@@ -492,15 +492,15 @@ def plan(client: TaresClient, paths: CrewPaths, s: str, *, claude_bin=None, now=
     if not scan["live"]:
         update["released"] = True
     try:
-        state.wake_update(s, update, paths)
+        _wake_update(paths, s, update, lambda now_seen: [k for k in now_seen if k in keys])
     except OSError:
         pass
     out.update(keys=keys, baseline=scan.get("baseline"), n=n)
     note = launch.idle_wake_note(proc.runtime(s, paths))
     if new:
         texts = "; ".join(p["text"] for p in new)
-        out.update(work=True, n=0, reason=f"work: {texts}",
-                   prompt=f"{work_prompt(role, texts)} {woke_on([p['key'] for p in new])} {note} Carry on from your report.")
+        out.update(work=True, n=0, reason=f"work: {texts}", new=new, role=role, note=note,
+                   prompt=_work_wake(role, new, note))
     elif scan["live"] and w["released"] is not True and not _no_tick_of_its_own(s, paths):
         # (a Codex or Copilot station holds no tick to drop: the release below is for Claude Code's; its wake
         # file is marked released by the send that follows any wake)
@@ -513,6 +513,48 @@ def plan(client: TaresClient, paths: CrewPaths, s: str, *, claude_bin=None, now=
     else:
         return None
     return out
+
+
+def _wake_update(paths: CrewPaths, s: str, fields: dict, seen_of=None) -> None:
+    """Write these fields of the station's wake state. On Copilot a person's takeover command marks a wake told
+    too (person._told_watch, under copilot_station.deliveries): there `seen` is written under that lock, as
+    `seen_of` makes it of the `seen` read under it, so neither write loses the other's. Elsewhere `fields` is
+    written as it is."""
+    if seen_of is None or not proc.on_copilot(s, paths):
+        state.wake_update(s, fields, paths)
+        return
+    from . import copilot_station as cs
+    with cs.deliveries(paths, s):
+        now_seen = state.wake_read(s, paths)["seen"]
+        state.wake_update(s, {**fields, "seen": seen_of(now_seen if isinstance(now_seen, list) else [])}, paths)
+
+
+def _work_wake(role: str, new: list, note: str) -> str:
+    """The prompt of a work wake for the pending items `new` ({key, text})."""
+    texts = "; ".join(x["text"] for x in new)
+    return f"{work_prompt(role, texts)} {woke_on([x['key'] for x in new])} {note} Carry on from your report."
+
+
+def _copilot_wake(fresh: TaresClient, paths: CrewPaths, p: dict, claude_bin: str) -> bool:
+    """A work wake of a station on Copilot, handed as one step with the look at what is on its way to it
+    (copilot_station.deliveries, as a person's takeover command looks, person.copilot_takeover_turn): an item
+    a delivery already carries (its wake key; a takeover the command handed carries `rl:<project>`), or that was
+    marked told since the round planned (the command marks its takeover so), is left out of the prompt, and
+    nothing is handed when nothing is left. The prompt carries its items' keys. False
+    when nothing was handed."""
+    from . import copilot_station as cs
+    s = p["station"]
+    with cs.deliveries(paths, s):
+        told = state.wake_read(s, paths)["seen"]
+        told = told if isinstance(told, list) else []
+        new = [x for x in p["new"] if x["key"] not in told and not cs.on_its_way(paths, s, key=x["key"])]
+        if not new:
+            fresh.say(f"{s}: what it would be woken for is on its way to it already; not waking it")
+            return False
+        prompt = p["prompt"] if len(new) == len(p["new"]) else _work_wake(p["role"], new, p["note"])
+        lifecycle.restart(fresh, paths, [s, prompt], claude_bin=claude_bin, only_between_turns=True,
+                          prompt_wait=math.inf, wake_keys=[x["key"] for x in new], hand_only=True)
+    return True
 
 
 @locks.scoped   # the station's lock goes with its wake, as with the end of bash's per-station subshell (TR-1171)
@@ -531,8 +573,12 @@ def send(client: TaresClient, paths: CrewPaths, p: dict, *, claude_bin: str) -> 
             return   # it started something since the first check, or it waits on a prompt
         client.say(f"waking {s} ({p['reason'].split(':')[0]}); restarting it in the same conversation")
         try:
-            lifecycle.restart(fresh, paths, [s, p["prompt"]], claude_bin=claude_bin, only_between_turns=True,
-                              prompt_wait=math.inf)
+            if p.get("new") and proc.on_copilot(s, paths):
+                if not _copilot_wake(fresh, paths, p, claude_bin):
+                    return
+            else:
+                lifecycle.restart(fresh, paths, [s, p["prompt"]], claude_bin=claude_bin, only_between_turns=True,
+                                  prompt_wait=math.inf)
         except LimitHeldError as e:   # TR-1597: the wake waits for the account's limit to reset
             client.say(f"{e}; the wake is kept for after the reset")
             return
@@ -552,8 +598,9 @@ def send(client: TaresClient, paths: CrewPaths, p: dict, *, claude_bin: str) -> 
         fields["seen"] = p["keys"]
     if p["baseline"] is not None:
         fields["baseline"] = p["baseline"]
-    try:
-        state.wake_update(s, fields, paths)
+    try:   # a mark made since the round planned is kept (_wake_update)
+        _wake_update(paths, s, fields, (lambda now_seen: p["keys"] + [k for k in now_seen if k not in p["keys"]])
+                     if p["work"] else None)
     except OSError:
         pass
 
