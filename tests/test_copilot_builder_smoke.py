@@ -123,9 +123,22 @@ runs = smoke.recorded_runs([
     line("tool.execution_start", "c1", {"toolName": "bash", "arguments": {"command": TEST}}, s="sess-2"),
     line("tool.execution_complete", "c1", {"success": True, "exitCode": 0, "output": "3 passed"}, s="sess-2"),
 ])
-ck("each command with how it ended, in order; a tool that is no command, and one with no end, left out",
+ck("each command with how it ended, in the order they started; a tool that is no command left out, and one "
+   "with no end kept as started",
    runs == [{"command": TEST, "outcome": "ended", "exit_code": 1, "output": FAILING},
+            {"command": "sleep 9", "outcome": "started", "exit_code": None, "output": ""},
             {"command": TEST, "outcome": "ended", "exit_code": 0, "output": "3 passed"}], runs)
+rerun = [line("tool.execution_start", "c1", {"toolName": "bash", "arguments": {"command": TEST}}),
+         line("tool.execution_complete", "c1", {"success": True, "exitCode": 0, "output": "3 passed"}),
+         line("tool.execution_start", "c2", {"toolName": "bash", "arguments": {"command": TEST}})]
+v = smoke.claim_verdict([GOOD, BOGUS], TEST, NEVER, smoke.recorded_runs(rerun))
+ck("a newer attempt at the test cut off before its result: the older pass does not stand for it",
+   not v["accepted"] and "started, exit code None" in v["why"][0], v)
+again = rerun + [line("tool.execution_start", "c2", {"toolName": "bash", "arguments": {"command": TEST}}),
+                 line("tool.execution_complete", "c2", {"success": True, "exitCode": 0, "output": "3 passed"})]
+v = smoke.claim_verdict([GOOD, BOGUS], TEST, NEVER, smoke.recorded_runs(again))
+ck("  a start said again once its request is approved is one attempt, and its end decides", v["accepted"]
+   and len(smoke.recorded_runs(again)) == 2, v)
 runs = smoke.recorded_runs([line("tool.execution_start", "c1", {"toolName": "bash", "arguments": {"command": TEST}}),
                             line("tool.execution_complete", "c1", {"success": False, "error": {"code": "denied"}})])
 ck("  a refused command is declined, with no exit code", runs and runs[0]["outcome"] == "declined"
