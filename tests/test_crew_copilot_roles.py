@@ -293,6 +293,48 @@ wake_round(paths)
 rest(paths)
 ck("is not handed a second time by the watch's wake for it",
    len(got(paths, ORCH, "was taken over, release it")) == 1, (said, got(paths, ORCH, "taken over")))
+# the watch plans a wake for a takeover, the person's command hands the release before the watch sends its
+# plan: the watch looks again where it hands (copilot_station.deliveries) and hands nothing of it
+from tares.crew import proc  # noqa: E402
+BIN = proc.binary(dict(os.environ), paths)
+tares.world["releasing"] = [{"id": "p-shop", "name": "shop"}, {"id": "p-bar", "name": "bar"}]
+heard = []
+with TaresClient(paths, dict(os.environ), say=heard.append) as c:
+    planned = idle_wake.plan(c, paths, ORCH, claude_bin=BIN)
+    line = person.copilot_takeover_turn(c, "p-bar", "bar")
+    until(lambda: len(got(paths, ORCH, "project bar was taken over, release it")) == 1)
+    rest(paths)   # the release is done, and the orchestrator between turns: the plan would be handed
+    out = io.StringIO()
+    with redirect_stderr(out), redirect_stdout(out):
+        idle_wake.send(c, paths, planned, claude_bin=BIN)
+rest(paths)
+ck("the watch planned the takeover's wake, the person's command handed it first: the watch's plan hands "
+   "nothing more, and the orchestrator is told of it once",
+   planned and "rl:p-bar" in [x["key"] for x in planned.get("new") or []]
+   and "handed the takeover of bar as its next turn" in line
+   and until(lambda: len(got(paths, ORCH, "project bar was taken over, release it")) == 1)
+   and len(got(paths, ORCH, "project bar was taken over, release it")) == 1
+   and any("on its way to it already" in h for h in heard), (planned, line, heard, got(paths, ORCH, "bar")))
+wake_round(paths)
+rest(paths)
+ck("  nor does a later round", len(got(paths, ORCH, "project bar was taken over, release it")) == 1,
+   got(paths, ORCH, "bar"))
+# the other way round: a wake of the watch's that carries the takeover waits in the inbox (the orchestrator is
+# in a turn) when the person's command looks: the command finds it and hands nothing
+began, gate = SCRATCH / "began-r", SCRATCH / "gate-r"
+d = cs.hand(paths, ORCH, bash(f"touch {began}; while [ ! -f {gate} ]; do sleep 0.05; done"))
+until(began.exists)
+cs.hand(paths, ORCH, "There is work: project baz was taken over, release it. Woke on: rl:p-baz.", kind="prompt",
+        keys=["rl:p-baz"])
+with TaresClient(paths, dict(os.environ), say=lambda _m: None) as c:
+    line = person.copilot_takeover_turn(c, "p-baz", "baz")
+gate.write_text("1")
+until(lambda: cs.last_states(cs.journal(paths, ORCH)).get(d) == "done")
+rest(paths)
+ck("a wake of the watch's that carries the takeover is on its way: the person's command hands no second "
+   "release", "on its way as its next turn already" in line
+   and until(lambda: len(got(paths, ORCH, "project baz was taken over, release it")) == 1)
+   and len(got(paths, ORCH, "baz was taken over")) == 1, (line, got(paths, ORCH, "baz")))
 
 # ---------------------------------------------------------------------------------------------
 print("b. a builder is spawned once")

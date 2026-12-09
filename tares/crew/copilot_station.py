@@ -21,6 +21,8 @@ Nothing here talks to the server. The crew's commands leave work for the control
       inbox/<n>-<id>.json             work handed to the station and not yet taken (`hand`)
       taken/<id>.json                 a delivery a controller took (one rename: only one controller can)
       journal.jsonl                   every step of every delivery: queued, taken, sent, done, interrupted
+      deliveries.lock                 held (flock) while a delivery moves between inbox/ and taken/, and while
+                                      a delivery that must be on its way once is looked for and handed
   stations/<station>.copilot.guard    the guard's record (`copilot_guard`)
   stations/<station>.copilot.unknown.json   calls that were started and never reported an end (`unknown`)
 
@@ -39,6 +41,7 @@ Standard library, psutil and the crew modules.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import signal
@@ -275,12 +278,14 @@ def pending(paths: CrewPaths, station: str) -> list:
     return [_file(paths, station, "inbox") / n for n in names]
 
 
-def hand(paths: CrewPaths, station: str, text: str, kind: str = "", *, delivery: str = "", first: bool = False) -> str:
+def hand(paths: CrewPaths, station: str, text: str, kind: str = "", *, delivery: str = "", first: bool = False,
+         keys: list | None = None) -> str:
     """Leave `text` for the station as its next turn, after whatever waits already; returns the delivery's id.
     The file appears whole (written beside the inbox, then renamed in), so a controller never takes half of
     one. Dies when the station has no folder yet (it was never started on Copilot). `delivery` is an id the
     caller chose (so it can tell later whether this very delivery was handed over); `first` puts it ahead of
-    what waits (TR-1885: the one prompt that carries a station on after a limit)."""
+    what waits (TR-1885: the one prompt that carries a station on after a limit); `keys` are the wake keys
+    the delivery carries (the watch's, idle_wake), for `on_its_way` to find."""
     if not str(text or "").strip():
         raise CrewError(f"nothing to hand to {station}")
     base = folder(paths, station)
@@ -292,15 +297,89 @@ def hand(paths: CrewPaths, station: str, text: str, kind: str = "", *, delivery:
     seq = 0 if first else time.time_ns()
     name = f"{seq:020d}-{delivery}.json"
     tmp = base / f".{name}.tmp"
-    state.write_json(tmp, {"id": delivery, "text": text, "kind": kind, "at": state.utc_stamp(), "seq": seq}, mode=0o600)
+    doc = {"id": delivery, "text": text, "kind": kind, "at": state.utc_stamp(), "seq": seq}
+    if keys:
+        doc["keys"] = [str(k) for k in keys]
+    state.write_json(tmp, doc, mode=0o600)
     journal_note(paths, station, delivery, "queued", kind=kind)
     os.replace(tmp, inbox / name)
     return delivery
 
 
+DELIVERIES_LOCK = "deliveries.lock"
+
+
+@contextlib.contextmanager
+def deliveries(paths: CrewPaths, station: str):
+    """Held while a delivery moves between inbox/ and taken/ (`take`, `requeue`) and while `hand_once` looks for
+    one and hands it (flock on deliveries.lock, waited for: it is held for file operations only), so a look
+    never finds a delivery in neither place because it moved between the two reads. Never taken by `hand`, so
+    `hand_once` may hand under it. A station with no folder has nothing to move, so there is nothing to hold."""
+    base = folder(paths, station)
+    if not base.is_dir():
+        yield
+        return
+    import fcntl
+    fd = os.open(base / DELIVERIES_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def on_its_way(paths: CrewPaths, station: str, tag: str = "", key: str = "") -> bool:
+    """Whether a delivery whose id starts with `tag`, or that carries the wake key `key` (`hand`'s `keys`), is on
+    its way to the station: waiting in its inbox, or taken by its controller and not done. The journal alone does not say so: `hand` notes a delivery queued
+    before its file is in the inbox, so a hand-over that failed in between leaves a `queued` line and nothing
+    to take. A delivery is taken by moving its file to `taken/` before that is noted, so a taken one always
+    has its file somewhere while it still reads `queued`. Read under `deliveries`, so a take or a requeue
+    cannot move the file from where it is not looked for yet to where it was looked for already."""
+    def carries(doc) -> bool:
+        return bool(key) and isinstance(doc, dict) and isinstance(doc.get("keys"), list) and key in doc["keys"]
+
+    for p in pending(paths, station):
+        if (tag and f"-{tag}" in p.name) or carries(state.read_json(p, None)):
+            return True
+    taken = folder(paths, station) / "taken"
+    for d, st in last_states(journal(paths, station)).items():
+        if st in ("done", "interrupted"):
+            continue
+        doc = state.read_json(taken / f"{d}.json", None) if key else None
+        if not ((tag and d.startswith(tag)) or carries(doc)):
+            continue
+        if st in ("taken", "sent") or (taken / f"{d}.json").exists():
+            return True
+    return False
+
+
+def hand_once(paths: CrewPaths, station: str, text: str, kind: str, tag: str, key: str = "", after=None) -> str:
+    """Hand `text` as a delivery whose id starts with `tag` (and that carries the wake key `key`, when given),
+    unless one is on its way already (`on_its_way`, by `tag` or `key`): the look and the hand-over as one step
+    under `deliveries`, so of every caller that hands the same thing (two commands at once, the watch and a
+    command) and every take and requeue of a controller, the look sees the line as it stands. `after`, when
+    given, is called once it is handed, still under the lock (the takeover marks the watch's wake told there).
+    Returns the new delivery's id, or "" when one was on its way."""
+    with deliveries(paths, station):
+        if on_its_way(paths, station, tag, key):
+            return ""
+        delivery = hand(paths, station, text, kind=kind, delivery=tag + uuid.uuid4().hex[:8], keys=[key] if key else None)
+        if after is not None:
+            after()
+        return delivery
+
+
 def take(paths: CrewPaths, station: str, path: Path):
     """Take one waiting delivery for the calling controller: its document, or None when another controller took
-    it first. One rename, so of two controllers that try, one gets it."""
+    it first. One rename, so of two controllers that try, one gets it; made under `deliveries`."""
+    with deliveries(paths, station):
+        return _take(paths, station, path)
+
+
+def _take(paths: CrewPaths, station: str, path: Path):
     taken = _file(paths, station, "taken")
     taken.mkdir(exist_ok=True)
     doc = state.read_json(path, None)
@@ -319,7 +398,12 @@ def take(paths: CrewPaths, station: str, path: Path):
 
 def requeue(paths: CrewPaths, station: str, delivery: str) -> bool:
     """Put a taken delivery back in line, in the place it had (ahead of what was handed over after it): it
-    never reached the session."""
+    never reached the session. Made under `deliveries`."""
+    with deliveries(paths, station):
+        return _requeue(paths, station, delivery)
+
+
+def _requeue(paths: CrewPaths, station: str, delivery: str) -> bool:
     src = _file(paths, station, "taken") / f"{delivery}.json"
     inbox = _file(paths, station, "inbox")
     inbox.mkdir(exist_ok=True)
