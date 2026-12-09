@@ -157,6 +157,10 @@ def allowed(argv):
     return [argv[i + 1] for i, a in enumerate(argv) if a == "--allow-tool"]
 
 
+def denied(argv):
+    return [argv[i + 1] for i, a in enumerate(argv) if a == "--deny-tool"]
+
+
 def crew(factory, stations=None, cfg=None, preview=True, world=None):
     """A crew home and a fake Tares whose runtime slot holds `factory`. Returns (tares, paths, env)."""
     _n[0] += 1
@@ -245,8 +249,9 @@ for how, kw in (("crew.json", {"cfg": {"runtime": COPILOT}}), ("its stations", {
        and "opening Copilot as calc-spec in" in err and "with its spec manual" in err and "/tares:spec" not in err,
        (s.get("cwd"), err[-400:]))
     ck("  with no terminal it is one run that takes the prompt as the whole brief: `-p`, no question form, Tares' "
-       "tools and file edits allowed and nothing else",
-       "-p" in argv and "-i" not in argv and "--no-ask-user" in argv and allowed(argv) == ["tares", "write"]
+       "tools allowed and nothing else, and no file edit, however small the project: planning builds nothing",
+       "-p" in argv and "-i" not in argv and "--no-ask-user" in argv and allowed(argv) == ["tares"]
+       and denied(argv) == list(person.COPILOT_SPEC_DENY) and "write" in denied(argv)
        and not any(a in argv for a in ("--allow-all", "--allow-all-tools", "--yolo", "--autopilot")), argv[:14])
     first = flag(argv, "-p") or ""
     ck("  the first prompt is in words, with the project's name and the idea, and says nobody answers",
@@ -309,6 +314,7 @@ with TaresClient(paths, {k: v for k, v in env.items() if k != "TARES_PLANNING_EX
     ck("in a terminal it is Copilot's own interactive session, started on the prompt: the person answers its "
        "questions and its prompts, and only Tares' tools are allowed ahead",
        code == 0 and "-i" in argv and "-p" not in argv and "--no-ask-user" not in argv and allowed(argv) == ["tares"]
+       and denied(argv) == list(person.COPILOT_SPEC_DENY)
        and "Nobody answers" not in (flag(argv, "-i") or "") and (flag(argv, "-i") or "").startswith("Plan a project with me"),
        argv[:12])
 n = len(sessions())
@@ -443,6 +449,20 @@ for again in (False, True):
        len(hits) == 1 and hits[0].get("x-tares-project") == "p-calc" and s["env"].get("TARES_PROJECT") == "p-calc"
        and s["env"].get("TARES_PROJECT_NAME") == "calc" and first.startswith("calc\n") and "taken over" not in first
        and not s["env"].get("TARES_SESSION_TAKEOVER"), (hits, first[:60]))
+    ck("  it builds: with no terminal it may edit files without asking, and nothing of the spec session's is denied",
+       allowed(argv) == ["tares", "write"] and denied(argv) == [] and "--no-ask-user" in argv, argv[:16])
+with TaresClient(paths, {k: v for k, v in env.items() if k != "TARES_PLANNING_EXEC"}, say=lambda _m: None) as c:
+    real = (sys.stdin.isatty, sys.stdout.isatty)
+    n = len(sessions())
+    try:
+        sys.stdin.isatty = sys.stdout.isatty = lambda: True
+        with redirect_stderr(io.StringIO()):
+            code = person.person_claude(c, c.env, str(REPO), "calc-session", "session", "/tares:session calc")
+    finally:
+        sys.stdin.isatty, sys.stdout.isatty = real
+    argv = (sessions()[n:] or [{}])[0].get("argv") or []
+    ck("  in a terminal it may edit files too: no tool is denied it, and Copilot asks the person before an edit",
+       code == 0 and "-i" in argv and allowed(argv) == ["tares"] and denied(argv) == [], argv[:14])
 posts = [x.get("path") for x in tares.log if x.get("post") and x.get("path") != "/mcp"]
 ck("no project was made for it: Tares was read, and told each time that the session builds the project",
    posts == ["/api/projects/p-calc/session"] * 2, posts)

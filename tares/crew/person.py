@@ -1293,6 +1293,24 @@ COPILOT_NOBODY = ("\n\nNobody answers questions in this run: take this prompt as
                   "leaves open yourself and record each such decision as an assumption, and finish without waiting.")
 
 
+# what a planning session may not do, whatever it is told or the person answers (TR-1888): it writes Tares only.
+# A deny rule wins over every allow and every answer, in a terminal as in a run nobody watches. `write` is every
+# file Copilot creates or edits (and a shell command's redirection into a file); the shell commands that would
+# deliver work are denied by name. A command Copilot does not know to be read-only is still asked of the person
+# in a terminal, and of nobody (so not run) without one.
+COPILOT_SPEC_DENY = ("write", "shell(git commit)", "shell(git push)", "shell(git merge)", "shell(git rebase)",
+                     "shell(gh pr)")
+
+
+def copilot_permissions(role: str, interactive: bool | None = None) -> list:
+    """The tool rules of a person's Copilot session, beyond the Tares MCP server it is always allowed. `spec`
+    plans and builds nothing: COPILOT_SPEC_DENY, in both modes. `session` builds: with no terminal (nobody to
+    ask) it may edit files without asking; in a terminal Copilot asks the person, as for any session of theirs."""
+    if role == "spec":
+        return [x for rule in COPILOT_SPEC_DENY for x in ("--deny-tool", rule)]
+    return [] if interactive else ["--allow-tool", "write"]
+
+
 def copilot_prompt(prompt: str, manual_file: str) -> str:
     """A person's session's first prompt as a Copilot session takes it: in words, as for Codex (it has its
     manual in its instructions and no slash commands of the plugin), and with where the manual is as a file,
@@ -1331,8 +1349,9 @@ def person_copilot(client: TaresClient, env: dict, cwd: str, sname: str, sfile: 
 
     Both files are in a temporary folder of the session's own, removed when Copilot ends. In a
     terminal it is Copilot's interactive session; with no terminal (`TARES_PLANNING_EXEC` set, or no tty) it
-    is one `copilot -p` run that takes the first prompt as the whole brief and may edit files in `cwd`: a
-    command that is not read-only is asked of nobody there, so Copilot does not run it. Returns Copilot's
+    is one `copilot -p` run that takes the first prompt as the whole brief: a command that is not read-only is
+    asked of nobody there, so Copilot does not run it. A `session` run may edit files in `cwd` without asking;
+    a `spec` session may edit none, in either mode (copilot_permissions). Returns Copilot's
     exit code. `extra` is more variables for its environment."""
     from . import role_text
     paths = client.paths
@@ -1374,10 +1393,11 @@ def person_copilot(client: TaresClient, env: dict, cwd: str, sname: str, sfile: 
         flags = ["--additional-mcp-config", f"@{mcp_file}", "--allow-tool", COPILOT_MCP, "--add-dir", str(own),
                  "--name", sname]
         interactive = not env.get("TARES_PLANNING_EXEC") and sys.stdin.isatty() and sys.stdout.isatty()
+        flags += copilot_permissions(role, interactive)
         if interactive:
             cmd = [copilot, *flags, "-i", first]
         else:
-            cmd = [copilot, *flags, "--allow-tool", "write", "--no-ask-user", "-p", first + COPILOT_NOBODY]
+            cmd = [copilot, *flags, "--no-ask-user", "-p", first + COPILOT_NOBODY]
         for stream in (sys.stdout, sys.stderr):
             try:
                 stream.flush()
