@@ -611,6 +611,37 @@ try:
        and sum("handed the takeover of calc as its next turn" in x for x in said) == 1,
        ([p.name for p in waiting], said))
     tares.__exit__(None, None, None)
+    # a controller that recovers puts a release an earlier one claimed (in taken/, the journal at `queued`) back
+    # in the inbox. Were that to happen after the look read the inbox and before it looked in taken/, the look
+    # would find it in neither: the requeue waits for the look and the hand-over (copilot_station.deliveries)
+    tares, paths, env = crew("claude_code", stations=ORCH, world={"routes": routes, "projects": held})
+    orch = "crew-orchestrator"
+    cs.folder(paths, orch).mkdir(parents=True)
+    first = cs.hand(paths, orch, person.copilot_release_prompt("calc"), kind="takeover", delivery="takeover-pcalc-aaaa1111")
+    cs.take(paths, orch, cs.pending(paths, orch)[0])   # claimed; the controller ended before it noted `taken`
+    real_pending, mover = cs.pending, []
+
+    def pending_then_requeue(*a, **k):
+        seen = real_pending(*a, **k)
+        if not mover:   # the inbox is read: now the recovering controller puts the release back
+            mover.append(threading.Thread(target=lambda: mover.append(cs.requeue(paths, orch, first))))
+            mover[0].start()
+            mover[0].join(0.5)
+        return seen
+
+    cs.pending = pending_then_requeue
+    try:
+        said = person.copilot_takeover_turn(SimpleNamespace(paths=paths), "p-calc", "calc")
+    finally:
+        cs.pending = real_pending
+    if mover:
+        mover[0].join(10)
+    waiting = cs.pending(paths, orch)
+    ck("a release a recovering controller puts back in line while the takeover is looked for: it is found where "
+       "it is, and handed once",
+       "on its way as its next turn already" in said and mover[1:] == [True]
+       and [p.name.split("-", 1)[1] for p in waiting] == [f"{first}.json"], (said, mover[1:], [p.name for p in waiting]))
+    tares.__exit__(None, None, None)
     tares, paths, env = crew("claude_code", stations=ORCH, world={"routes": routes, "projects": held})
     code, out, err = run(person.cmd_session, ["session", "calc"], env, ELSEWHERE, typed="yes\n\n")
     ck("an orchestrator that was never started on Copilot cannot be left it: the person is given the command that "
