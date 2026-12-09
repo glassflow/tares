@@ -15,9 +15,9 @@ Run it by hand, from a terminal where `copilot` is signed in. It builds a throwa
      checks that the running crew was left alone: the orchestrator has the conversation, the server and
      the controller it had,
   6. with --wake it hands the orchestrator the hand-over message as its next turn (`tares factory
-     restart orchestrator "<message>"`, what the spec manual tells the person on Copilot) and checks that
-     it arrived in the same conversation. Off by default on a real Copilot: an orchestrator on Copilot has
-     no manual of its own yet (TR-1889), so what it does with the message is not part of this test,
+     restart orchestrator "<message>"`) and checks that it arrived in the same conversation. Off by
+     default: a crew's watch wakes the orchestrator for a hand-over itself (TR-1889, tested in
+     tests/test_crew_copilot_roles.py and scripts/copilot_crew_smoke.py), and this scratch crew runs none,
   7. `tares factory crew down` for that scratch crew, then the scratch Tares is stopped.
 
 It ends with a block of results to paste into the ticket. Exit codes: 0 everything asked for held, 1 failed,

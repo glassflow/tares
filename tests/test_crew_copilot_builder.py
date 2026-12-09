@@ -257,7 +257,8 @@ ck("its session's instructions are who it is, then the builder's manual as a Cop
 first = until(lambda: len(said_to(paths, BUILDER)) >= 1) and said_to(paths, BUILDER)[0]
 ck("its first turn points at those instructions and carries the task: nothing to load, nothing of Claude Code's",
    bool(first) and first.startswith("Boot as the builder station: your operating rules are in your instructions")
-   and first.endswith("Your task:\n" + TASK) and role_text.named(first) == [] and "wakes you" not in first, first)
+   and first.endswith("Your task:\n" + TASK) and role_text.named(first) == []
+   and "The factory wakes you when there is work" in first, first)
 session = cs.session_id(paths, BUILDER)
 
 # ---------------------------------------------------------------------------------------------

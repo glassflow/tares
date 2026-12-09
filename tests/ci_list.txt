@@ -28,6 +28,7 @@ test_codex_round_marks
 test_codex_usage
 test_commit_as
 test_copilot_builder_smoke
+test_copilot_crew_smoke
 test_copilot_record
 test_copilot_usage
 test_core_single_person
@@ -56,6 +57,7 @@ test_crew_copilot_mail
 test_crew_copilot_model
 test_crew_copilot_planning
 test_crew_copilot_planning_smoke
+test_crew_copilot_roles
 test_crew_copilot_station
 test_crew_dispatch
 test_crew_docker_cleanup

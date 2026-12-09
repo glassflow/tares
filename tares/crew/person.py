@@ -1659,13 +1659,14 @@ def _takeover_on_its_way(paths: CrewPaths, orch: str, tag: str) -> bool:
 
 
 def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
-    """On a crew on GitHub Copilot CLI nothing wakes the orchestrator for a takeover (the watch runs
-    COPILOT_STEPS), so the person's command hands it one: the release as its next turn, left in its inbox
+    """On a crew on GitHub Copilot CLI the person's command hands the orchestrator its takeover at once,
+    without waiting for the watch's next idle wake (TR-1889): the release as its next turn, left in its inbox
     (copilot_station.hand), which its controller sends only once the session is between turns, never into a
     turn it is in, and which waits there while the station is down. A takeover whose turn is already on its way
     (its file in the inbox, or taken and not done) is not handed a second time; one the journal names but whose
     file never reached the inbox (`hand` notes it queued before it publishes the file) is on nobody's way, and
-    is handed again. The line to tell the person; when it could not be handed, the command that hands it by
+    is handed again. The wake the watch would make for it (`rl:<project>`) is marked told, so the release is
+    not handed twice. The line to tell the person; when it could not be handed, the command that hands it by
     hand."""
     from . import copilot_station as cs
     paths = client.paths
@@ -1683,9 +1684,16 @@ def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
         cs.hand(paths, orch, prompt, kind="takeover", delivery=tag + os.urandom(4).hex())
     except (CrewError, OSError, ValueError) as e:
         who = orch or "orchestrator"
-        return (f"The orchestrator could not be handed the takeover ({e}): nothing on Copilot wakes it for one. "
-                f"Hand it over yourself once it is between turns (a restart ends a turn it is in):\n"
+        return (f"The orchestrator could not be handed the takeover ({e}). The watch wakes it for the takeover "
+                f"when it runs; or hand it over yourself once it is between turns (a restart ends a turn it is in):\n"
                 f"  {ME} restart {who} {shlex.quote(prompt)}")
+    try:   # the watch's wake for the same takeover is told already (idle_wake: `seen`)
+        seen = state.wake_read(orch, paths)["seen"]
+        seen = seen if isinstance(seen, list) else []
+        if f"rl:{pid}" not in seen:
+            state.wake_update(orch, {"seen": seen + [f"rl:{pid}"]}, paths)
+    except (CrewError, OSError):
+        pass   # at worst the watch hands the same release once more, which the orchestrator finds done
     state.event("takeover-handed", orch, name, paths=paths)
     return (f"The orchestrator is handed the takeover of {name} as its next turn: after the turn it is in, if "
             "any, and when it is up again if it is down.")

@@ -121,14 +121,15 @@ export function AutonomyTabView({ data, error, reload, onChange, problem }: {
                     className="size-8 border-0 bg-transparent p-0 text-lg text-foreground cursor-pointer disabled:cursor-not-allowed">+</button>
           </div>
         </Row>
-        {data.runtime !== "codex" ? (
+        {data.runtime !== "codex" && data.runtime !== "github_copilot" ? (
           <SwitchRow data-testid="row-challenger" why={lockedCheck}>
             <Switch label="Second check" checked={data.challenger} disabled={dim || !!lockedCheck} data-testid="toggle-challenger"
                     hint={data.challenger ? "A second model checks every commit before the review. Findings land on the ticket." : "Off. Only the reviewer checks a pull request."}
                     onCheckedChange={(v) => onChange({ challenger: v })} />
           </SwitchRow>
         ) : data.challenger_note && (
-          // A Codex crew has no second check (TR-1853): not offered, and said when a setting turns it on
+          // A Codex crew (TR-1853) and a GitHub Copilot CLI one (TR-1889) have no second check: not offered, and
+          // said when a setting turns it on
           data.challenger_required ? <Row title="Second check" text={data.challenger_note} data-testid="row-challenger" data-codex="true" /> : (
             <SwitchRow data-testid="row-challenger" data-codex="true">
               <Switch label="Second check" hint={data.challenger_note} checked={data.challenger} disabled={dim} data-testid="toggle-challenger"

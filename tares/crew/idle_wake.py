@@ -429,10 +429,16 @@ def _after(n: int, base: int, level: int) -> int:
 
 
 def state_for(client: TaresClient, paths: CrewPaths, s: str) -> str:
-    """The idle_wake setting as it applies to station `s`. A Codex station holds no schedule of its own, so the
-    factory is what wakes it: for it the setting is always on (TR-1598)."""
+    """The idle_wake setting as it applies to station `s`. A Codex station (TR-1598) and a GitHub Copilot CLI
+    one (TR-1889) hold no schedule of their own, so the factory is what wakes them: for them the setting is
+    always on."""
     st = launch.idle_wake_state(client)
-    return "on" if st == "off" and proc.on_codex(s, paths) else st
+    return "on" if st == "off" and _no_tick_of_its_own(s, paths) else st
+
+
+def _no_tick_of_its_own(s: str, paths: CrewPaths) -> bool:
+    """A station that holds no schedule of its own: one on Codex or on GitHub Copilot CLI."""
+    return proc.on_codex(s, paths) or proc.on_copilot(s, paths)
 
 
 def plan(client: TaresClient, paths: CrewPaths, s: str, *, claude_bin=None, now=None):
@@ -495,9 +501,9 @@ def plan(client: TaresClient, paths: CrewPaths, s: str, *, claude_bin=None, now=
         texts = "; ".join(p["text"] for p in new)
         out.update(work=True, n=0, reason=f"work: {texts}",
                    prompt=f"{work_prompt(role, texts)} {woke_on([p['key'] for p in new])} {note} Carry on from your report.")
-    elif scan["live"] and w["released"] is not True and not proc.on_codex(s, paths):
-        # (a Codex station holds no tick to drop: the release below is for Claude Code's; its wake file is
-        # marked released by the send that follows any wake)
+    elif scan["live"] and w["released"] is not True and not _no_tick_of_its_own(s, paths):
+        # (a Codex or Copilot station holds no tick to drop: the release below is for Claude Code's; its wake
+        # file is marked released by the send that follows any wake)
         # Switched on under a running station: it still holds the tick it armed itself, so tell it now.
         out.update(n=0, reason="release: idle_wake was switched on, telling the station to drop its tick",
                    prompt=f"idle_wake was switched on. {note} Carry on from your report.")
