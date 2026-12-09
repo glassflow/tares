@@ -356,15 +356,21 @@ def on_its_way(paths: CrewPaths, station: str, tag: str = "", key: str = "") -> 
     return False
 
 
-def hand_once(paths: CrewPaths, station: str, text: str, kind: str, tag: str, key: str = "", after=None) -> str:
+def hand_once(paths: CrewPaths, station: str, text: str, kind: str, tag: str, key: str = "", after=None,
+              needed=None) -> str:
     """Hand `text` as a delivery whose id starts with `tag` (and that carries the wake key `key`, when given),
     unless one is on its way already (`on_its_way`, by `tag` or `key`): the look and the hand-over as one step
     under `deliveries`, so of every caller that hands the same thing (two commands at once, the watch and a
-    command) and every take and requeue of a controller, the look sees the line as it stands. `after`, when
-    given, is called once it is handed, still under the lock (the takeover marks the watch's wake told there).
-    Returns the new delivery's id, or "" when one was on its way."""
+    command) and every take and requeue of a controller, the look sees the line as it stands. `needed`, when
+    given, is asked next, under the lock too, whether it is still to be handed at all: one handed and done
+    since the caller decided to hand it is not on its way any more, and may have done what this would ask
+    (the takeover asks Tares whether the project is still being released). `after`, when given, is called once
+    it is handed, still under the lock (the takeover marks the watch's wake told there). Returns the new
+    delivery's id, or "" when one was on its way or it is not needed."""
     with deliveries(paths, station):
         if on_its_way(paths, station, tag, key):
+            return ""
+        if needed is not None and not needed():
             return ""
         delivery = hand(paths, station, text, kind=kind, delivery=tag + uuid.uuid4().hex[:8], keys=[key] if key else None)
         if after is not None:

@@ -592,10 +592,15 @@ try:
 
     cs.journal_note = slow_note
     said = []
+    # a client for the look: Tares lists calc as being released (copilot_takeover_turn asks it again where it hands)
+    releasing = json.dumps({"projects": [], "releasing": [{"id": "p-calc", "name": "calc"}]})
+
+    def calc_client(paths):
+        return SimpleNamespace(paths=paths, tares_http=lambda *_a, **_k: releasing)
 
     def opens():
         start.wait()
-        said.append(person.copilot_takeover_turn(SimpleNamespace(paths=paths), "p-calc", "calc"))
+        said.append(person.copilot_takeover_turn(calc_client(paths), "p-calc", "calc"))
 
     try:
         threads = [threading.Thread(target=opens) for _ in range(6)]
@@ -631,7 +636,7 @@ try:
 
     cs.pending = pending_then_requeue
     try:
-        said = person.copilot_takeover_turn(SimpleNamespace(paths=paths), "p-calc", "calc")
+        said = person.copilot_takeover_turn(calc_client(paths), "p-calc", "calc")
     finally:
         cs.pending = real_pending
     if mover:
