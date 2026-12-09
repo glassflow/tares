@@ -78,6 +78,9 @@ def handler(req: httpx.Request):
     if path.endswith("/status"):
         if G["st_code"] == "raise":
             raise httpx.ConnectError("down")
+        if G["st_code"] == "secondary":
+            return httpx.Response(403, json={"message": "You have exceeded a secondary rate limit"},
+                                  headers={"retry-after": "60", "x-ratelimit-remaining": "4000"})
         if G["st_code"] != 200:
             return httpx.Response(G["st_code"], json={})
         body = {"statuses": G["statuses"]}
@@ -789,6 +792,10 @@ ck("both refused: both are named, the gate never says success or none",
 reset(runs=[run("test", conclusion="failure")], st_code=403)
 ck("a check that is failing is still a failure when the other read was refused",
    ci().state == "failure")
+reset(runs=[run("test")], st_code="secondary")
+got = ci()
+ck("a secondary rate limit (403 with Retry-After) is no refusal: pending, no permission named",
+   got.state == "pending" and not got.summary, got)
 reset(runs=[run("test")], st_code=500)
 got = ci()
 ck("a GitHub error that is no refusal is pending with no permission named", got.state == "pending" and not got.summary, got)

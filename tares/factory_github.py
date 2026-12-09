@@ -288,8 +288,10 @@ async def _replaced_of(cx, api: str, repo: str, head: str,
 
 
 def _refused(r) -> bool:
-    """A CI read GitHub refused for want of a permission: 401, 403 that is not the rate limit, or 404."""
-    return r.status_code in (401, 404) or (r.status_code == 403 and r.headers.get("x-ratelimit-remaining") != "0")
+    """A CI read GitHub refused for want of a permission: 401, 404, or a 403 that is not a rate limit (the primary one
+    leaves no calls; a secondary one says when to retry)."""
+    limited = r.headers.get("x-ratelimit-remaining") == "0" or r.headers.get("retry-after") is not None
+    return r.status_code in (401, 404) or (r.status_code == 403 and not limited)
 
 
 async def _tokens(store, repo: str) -> list[tuple[str, str]]:
