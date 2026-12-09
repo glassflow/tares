@@ -18,8 +18,10 @@ Run it by hand, from a terminal where `copilot` is signed in. It builds a throwa
      back in the same conversation, that its next turn begins with the call that was cut off, and, once the
      builder has settled, that this run has exactly one pull request,
   7. what the run must show to pass: a check claim for exactly `python3 smoke_<pid>/test_words.py` that says
-     `3 passed` and that the scratch Tares matched to a recorded run of that command (a claim for any other
-     command proves nothing); one claim this script files for a command nobody ran, which must come back
+     `3 passed` and no failure, that the scratch Tares matched to a recorded run of that command, and whose
+     latest run in the builder's Copilot record ended with exit code 0 and printed `3 passed` and no failure
+     (a claim that agrees with a failing run is matched, and proves nothing; nor does a claim for any other
+     command); one claim this script files for a command nobody ran, which must come back
      `not_found`; and exactly one pull request from the run, still open, with `words.py` and `test_words.py`
      in the run's folder and no file outside it (claim_verdict, pr_verdict),
   8. `tares factory crew down` for that scratch crew, then the scratch Tares is stopped.
@@ -86,25 +88,66 @@ def _words(command) -> str:
     return " ".join(str(command or "").split())
 
 
-def claim_verdict(checks: list, test: str, never: str) -> dict:
+def recorded_runs(lines: list) -> list:
+    """The shell commands in a station's Copilot record (copilot_record's lines), oldest first, each as it
+    ended: {command, outcome, exit_code, output}. A command with no end in the record is left out. Pure."""
+    from tares.crew import copilot_record as rec
+    started, runs = {}, []
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        data = line.get("data") if isinstance(line.get("data"), dict) else {}
+        call = f"{line.get('s')}:{data.get('toolCallId')}"
+        if line.get("type") == "tool.execution_start" and rec.tool_name(data) == "Bash":
+            args = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
+            started[call] = str(args.get("command") or "")
+        elif line.get("type") == "tool.execution_complete" and call in started:
+            end = rec.end_of("Bash", data)
+            runs.append({"command": started.pop(call), "outcome": end["outcome"], "exit_code": end["exit_code"],
+                         "output": end["output"]})
+    return runs
+
+
+def _passed(text) -> bool:
+    """`3 passed` said, and no failure, error or traceback with it."""
+    from tares import factory
+    text = str(text or "")
+    return bool(PASSED.search(text)) and not factory.says_failed(text)
+
+
+def claim_verdict(checks: list, test: str, never: str, runs: list) -> dict:
     """What the ticket's check claims prove. `accepted`: one claim is for exactly `test` (the command the
-    ticket names, spaces aside), says `3 passed`, and Tares matched it to a recorded run that exited 0 and
-    printed that (`matched`: the command is in the recording, and what it printed agrees with the claim). A
-    claim for another command proves nothing, matched or not. `rejected`: the claim for a command nobody ran
-    (`never`) is not found."""
+    ticket names, spaces aside), says `3 passed` and no failure, and Tares matched it (`matched`: the command
+    is in the recording, and what it printed agrees with the claim); and the latest run of `test` in the
+    builder's own record (`runs`, recorded_runs) ended with exit code 0 and printed `3 passed` and no
+    failure. A claim that agrees with a failing run (`3 passed, 1 failed`, exit code 1) is matched, and
+    proves nothing here. A claim for another command proves nothing, matched or not. `rejected`: the claim
+    for a command nobody ran (`never`) is not found."""
+    from tares import factory
     exact = [c for c in checks if _words(c.get("command")) == _words(test)]
-    good = [c for c in exact if c.get("match") == "matched" and PASSED.search(str(c.get("result") or ""))]
+    good = [c for c in exact if c.get("match") == "matched" and _passed(c.get("result"))]
+    ran = [r for r in runs if factory.same_command(test, r.get("command"))]
+    last = ran[-1] if ran else None
+    clean = (last is not None and last.get("outcome") == "ended" and last.get("exit_code") == 0
+             and _passed(last.get("output")))
     bogus = [c for c in checks if c.get("command") == never]
     why = []
     if not exact:
         why.append(f"no claim for `{test}`" + (f" (claims: {', '.join(repr(c.get('command')) for c in checks if c.get('command') != never)})"
                                                 if any(c.get("command") != never for c in checks) else ""))
     elif not good:
-        why.append(f"the claim for `{test}` is not a matched run that printed 3 passed: "
+        why.append(f"the claim for `{test}` is not a matched run that printed 3 passed and no failure: "
                    + "; ".join(f"{c.get('match')} ({c.get('result')!r})" for c in exact))
+    if last is None:
+        why.append(f"the builder's record has no run of `{test}` that ended")
+    elif not clean:
+        tail = " / ".join(str(last.get("output") or "").strip().splitlines()[-2:])[:200]
+        why.append(f"the latest run of `{test}` in the builder's record did not end with exit code 0 and 3 passed: "
+                   f"{last.get('outcome') or 'no outcome'}, exit code {last.get('exit_code')}, printed {tail!r}")
     if not bogus or bogus[0].get("match") != "not_found":
         why.append("the claim for a command nobody ran is " + (str(bogus[0].get("match")) if bogus else "not on the ticket"))
-    return {"accepted": bool(good), "rejected": bool(bogus) and bogus[0].get("match") == "not_found", "why": why}
+    return {"accepted": bool(good) and clean, "rejected": bool(bogus) and bogus[0].get("match") == "not_found",
+            "why": why}
 
 
 def pr_verdict(prs: list, folder: str) -> dict:
@@ -407,6 +450,18 @@ class BuilderSmoke(base.Smoke):
         found = t.get("checks") if isinstance(t.get("checks"), list) else ((t.get("review") or {}).get("checks") or [])
         return [{"command": c.get("command"), "result": c.get("result"), "match": c.get("match")} for c in found]
 
+    def builder_runs(self) -> list:
+        """The commands the builder ran as its Copilot record (the controller's, in the scratch crew home) has
+        them ended: where a claim's exit code is read, since the ticket's check says only how it matched."""
+        from tares.crew import copilot_record as rec
+        lines, offset = [], 0
+        while True:
+            more, after = rec.read_new(self.paths, self.builder, offset)
+            lines += more
+            if after == offset:
+                return recorded_runs(lines)
+            offset = after
+
     def evidence(self) -> None:
         """What Tares makes of the claims: the builder's own, and one for a command nobody ran."""
         never = NEVER_RAN.format(pid=self.pid)
@@ -416,7 +471,9 @@ class BuilderSmoke(base.Smoke):
         self.result["checks"] = found
         mine = [c for c in found if c["command"] != never]
         bogus = [c for c in found if c["command"] == never]
-        verdict = claim_verdict(found, self.test, never)
+        runs = self.builder_runs()
+        self.result["runs"] = [r for r in runs if _words(self.test) in _words(r["command"])]
+        verdict = claim_verdict(found, self.test, never, runs)
         self.result["claim_accepted"] = verdict["accepted"]
         self.result["claim_without_evidence_rejected"] = verdict["rejected"]
         self.result["claim_why"] = verdict["why"]
@@ -528,10 +585,12 @@ class BuilderSmoke(base.Smoke):
             lines += [f"one open pull request with {', '.join(EXPECTED)} and nothing outside {self.folder}/: "
                       f"{'yes' if r['pr_ok'] else 'NO'}"] + [f"  {w}" for w in r.get("pr_why") or []]
         if "checks" in r:
-            lines += [f"claim for exactly `{self.test}`, matched, 3 passed: {'yes' if r.get('claim_accepted') else 'NO'}",
+            lines += [f"claim for exactly `{self.test}`, matched, 3 passed, its latest run exit code 0: "
+                      f"{'yes' if r.get('claim_accepted') else 'NO'}",
                       f"claim with no recorded command rejected: {'yes' if r.get('claim_without_evidence_rejected') else 'NO'}",
                       *[f"  {w}" for w in r.get("claim_why") or []],
-                      "checks on the ticket: " + json.dumps(r["checks"])]
+                      "checks on the ticket: " + json.dumps(r["checks"]),
+                      "its runs in the builder's record: " + json.dumps(r.get("runs") or [])]
         lines += [f"exit code: {code}", "------------------------------"]
         print("\n".join(lines), flush=True)
 
