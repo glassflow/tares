@@ -30,3 +30,27 @@ with = '''2. Nothing to send from here: this session is not a station of the cre
 [[edit]]
 find = '''## 4. Have a second model attack the plan'''
 with = '''## 4. Attack the plan'''
+
+# Light mode is not a `spec` session's (see ../manual.toml: the spec role has no light-mode page). These three
+# take the place of Codex's edits of the same passages, and the third finishes the sentence they leave.
+[[edit]]
+find = '''(the `session` skill sends you here for'''
+with = '''(not yours: it belongs to'''
+
+[[edit]]
+find = '''Read `light-mode.md` in this skill's folder before'''
+with = '''`tares factory spec` started you, so however small the project is, you plan it, change no file,
+build nothing, and end with the hand-over question (step 9). Only a session started that way reads light mode before'''
+
+[[edit]]
+find = '''anything else, and follow it instead of steps 1 to 9.
+
+**Contributor mode**'''
+with = '''anything else and follows it instead of steps 1 to 9.
+
+**Contributor mode**'''
+
+[[edit]]
+find = '''Read `light-mode.md` in this skill's folder and follow it instead of steps 1 to 9.'''
+with = '''Not in this session: `tares factory spec` started you, and light mode belongs to `tares factory session
+"<idea>"`. Plan the project, however small, hand it over, and build nothing.'''
