@@ -241,6 +241,14 @@ class FakeTares:
                     w["desk"].append(item)
                     return self._send(201, item)
                 parts = u.path.strip("/").split("/")
+                if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "takeover":
+                    # the person takes a project back (tares/factory_api.py): it leaves the crew's list for releasing
+                    w.setdefault("takeovers", []).append({"project": parts[2], "words": asked.get("words")})
+                    held = [x for x in w.get("projects") or [] if isinstance(x, dict) and x.get("id") == parts[2]]
+                    if held:
+                        w["projects"] = [x for x in w["projects"] if x not in held]
+                        w["releasing"] = [*(w.get("releasing") or []), {"id": parts[2], "name": held[0].get("name")}]
+                    return self._send(200, {"ok": True})
                 if len(parts) == 4 and parts[:2] == ["api", "desk"]:
                     found = [d for d in w["desk"] if parts[2] in (d["label"], d["id"])]
                     if not found:
@@ -269,7 +277,9 @@ class FakeTares:
                     # (on) is tested by passing idle_wake None
                     return self._send(w["settings_status"], {"settings": {"idle_wake": False, **w["settings"]}})
                 if u.path == "/api/crew/projects":
-                    return self._send(200, {"projects": w["projects"]})
+                    # `releasing`: the projects a person took over that are still being released, when a world has any
+                    return self._send(200, {"projects": w["projects"],
+                                            **({"releasing": w["releasing"]} if w.get("releasing") else {})})
                 if u.path == "/api/grants":
                     if w["grants_status"] != 200:
                         return self._send(w["grants_status"], {"detail": "grants"})

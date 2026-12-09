@@ -25,6 +25,8 @@ import itertools
 import json
 import os
 import re
+import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -1140,23 +1142,56 @@ def on_copilot(client: TaresClient, env: dict | None = None) -> bool:
     return _planned(client) == proc.COPILOT
 
 
-def refuse_on_copilot(client: TaresClient, env: dict | None = None) -> None:
-    """Dies for a crew on GitHub Copilot CLI, and for one that would start on it: planning has no Copilot session
-    yet, and the person's prompt is never handed to another runtime in its place (TR-1881). Asked before `claude`
-    is looked for or opened."""
+def copilot_ready(client: TaresClient, env: dict | None = None, say=None) -> str:
+    """What a person's own session on GitHub Copilot CLI needs of this machine, asked before anything is asked
+    of the person, written or opened (TR-1888): the preview is on and this is no Windows (`copilot.ready`, the
+    words `crew up` has for them), a `copilot` is there and not older than the one the crew was measured on,
+    and Copilot, started with the person's own home, finds a sign-in (`copilot_account.probe(own=True)`: a
+    station's sign-in is another one and is not asked). Returns the `copilot` found. Dies (CrewError) with what
+    is missing and how to mend it; nothing was started then. A Copilot that could not be asked stops nothing:
+    the reason is said, and Copilot says itself what it lacks when it opens. Asked once for a client."""
     from . import copilot as cp
-    from . import launch
-    if not on_copilot(client, env):
-        return
-    whose = ("this crew runs on it" if launch.crew_runtime(client.paths)
-             else "it is the factory's runtime, so this crew starts on it")
-    raise CrewError(f"planning is not available for a crew on {cp.TITLE} yet ({ME} spec, {ME} session): "
-                    f"{whose}, and its planning is not opened in another runtime in its place. "
-                    "Nothing was started.")
+    from . import copilot_account as account
+    known = getattr(client, "_person_copilot", None)
+    if known:
+        return known
+    env = os.environ if env is None else env
+    say = say or (lambda text: print(f"  note: {text}", file=sys.stderr))
+    try:
+        cp.ready(env)
+        binary = cp.copilot_bin(env)
+        with tempfile.TemporaryDirectory(prefix="tares-copilot-version-") as scratch:
+            cp.check_version(cp.copilot_version(binary, scratch), say)
+    except CrewError as e:
+        said = e.message.rstrip()
+        raise CrewError(f"{said}{'' if said.endswith('.') else '.'} Nothing was started.") from None
+    found = account.probe(binary, env, own=True)
+    how = account.verdict(found)
+    if how == account.SIGNED_OUT:
+        said = str(found.get("message") or "Not authenticated").strip().rstrip(".")
+        raise CrewError(f"{cp.TITLE} finds no sign-in of yours (it says: {said}), so no model would answer your "
+                        f"session. Sign in (copilot login), or put a GitHub token Copilot may use in this terminal's "
+                        f"environment ({account.TOKEN_ENVS[0]}); then run the command again. Nothing was started.")
+    if how == account.UNKNOWN:
+        say(f"Copilot could not be asked whether you are signed in ({found.get('error') or 'no answer'}); it says "
+            "so itself when it opens")
+    try:
+        client._person_copilot = binary
+    except AttributeError:
+        pass
+    return binary
 
 
 def app_name(client: TaresClient, env: dict | None = None) -> str:
+    if on_copilot(client, env):
+        return "Copilot"
     return "Codex" if on_codex(client, env) else "Claude"
+
+
+def has_manual(client: TaresClient, env: dict | None = None) -> bool:
+    """Does the person's session get its rules as a manual in its instructions (Codex, Copilot), and not as a
+    slash command of the plugin (Claude Code)?"""
+    return on_copilot(client, env) or on_codex(client, env)
 
 
 def codex_prompt(prompt: str) -> str:
@@ -1254,14 +1289,156 @@ def person_codex(client: TaresClient, env: dict, cwd: str, sname: str, sfile: st
     return 128 - code if code < 0 else code
 
 
+COPILOT_MCP = "tares"     # the name Copilot knows the Tares MCP server by; its tools are `tares-<tool>`
+COPILOT_NOBODY = ("\n\nNobody answers questions in this run: take this prompt as the whole brief, decide what it "
+                  "leaves open yourself and record each such decision as an assumption, and finish without waiting.")
+
+
+# what a planning session may not do, whatever it is told or the person answers (TR-1888): it writes Tares only.
+# A deny rule wins over every allow and every answer, in a terminal as in a run nobody watches. `write` is every
+# file Copilot creates or edits (and a shell command's redirection into a file); the shell commands that would
+# deliver work are denied by name. A command Copilot does not know to be read-only is still asked of the person
+# in a terminal, and of nobody (so not run) without one.
+COPILOT_SPEC_DENY = ("write", "shell(git commit)", "shell(git push)", "shell(git merge)", "shell(git rebase)",
+                     "shell(gh pr)")
+
+
+def copilot_permissions(role: str, interactive: bool | None = None) -> list:
+    """The tool rules of a person's Copilot session, beyond the Tares MCP server it is always allowed. `spec`
+    plans and builds nothing: COPILOT_SPEC_DENY, in both modes. `session` builds: with no terminal (nobody to
+    ask) it may edit files without asking; in a terminal Copilot asks the person, as for any session of theirs."""
+    if role == "spec":
+        return [x for rule in COPILOT_SPEC_DENY for x in ("--deny-tool", rule)]
+    return [] if interactive else ["--allow-tool", "write"]
+
+
+def copilot_prompt(prompt: str, manual_file: str) -> str:
+    """A person's session's first prompt as a Copilot session takes it: in words, as for Codex (it has its
+    manual in its instructions and no slash commands of the plugin), and with where the manual is as a file,
+    for a session whose instructions do not hold it. The person's own words are passed as they typed them."""
+    return (codex_prompt(prompt)
+            + f"\n\nYour manual for this session is part of your instructions (it opens with \"You run on GitHub "
+              f"Copilot CLI\"). If you do not find it there, read the file {manual_file} first and follow it.")
+
+
+def copilot_mcp_config(client: TaresClient, child: dict) -> dict:
+    """What Copilot is told of the Tares MCP server for one session of the person's (`--additional-mcp-config`):
+    the crew's endpoint, the key this command itself asks Tares with (the crew's, or the person's own when it
+    is in TARES_AUTH_TOKEN), and the crew and the project as the headers the plugin sends for Claude Code. It is one session's: nothing is added to the person's own
+    `~/.copilot/mcp-config.json`."""
+    headers = dict(client._auth(client.tares_token()))   # no key (a Tares with auth off): no header
+    if child.get("FACTORY_CREW"):
+        headers["X-Tares-Crew"] = child["FACTORY_CREW"]
+    if child.get("TARES_PROJECT"):
+        headers["X-Tares-Project"] = child["TARES_PROJECT"]
+    return {"mcpServers": {COPILOT_MCP: {"type": "http", "url": client.mcp_url(), "tools": ["*"], "headers": headers}}}
+
+
+def person_copilot(client: TaresClient, env: dict, cwd: str, sname: str, sfile: str, prompt: str,
+                   extra: dict | None = None) -> int:
+    """The person's own GitHub Copilot CLI session for planning and for a project (TR-1888): `copilot` in the
+    foreground in `cwd`, with the person's own home and Copilot folder, so their own sign-in, model and
+    settings. It is not a station: it has no row in the crew's roster, no server or controller of the crew's,
+    no guard and no desk for its calls (the person is at it and answers Copilot's own prompts), and it writes
+    nothing a station reads. What it is given, for this one session:
+
+      * the `spec` or `session` manual (role_text) as custom instructions: an AGENTS.md in a folder of its
+        own, named by COPILOT_CUSTOM_INSTRUCTIONS_DIRS. Nothing is written to the repository;
+      * the crew's Tares MCP endpoint with the key and the crew's name (`--additional-mcp-config`, a 0600
+        file), its tools allowed without a prompt each (`--allow-tool tares`): they are the session's work;
+      * the first prompt (`-i`), in words.
+
+    Both files are in a temporary folder of the session's own, removed when Copilot ends. In a
+    terminal it is Copilot's interactive session; with no terminal (`TARES_PLANNING_EXEC` set, or no tty) it
+    is one `copilot -p` run that takes the first prompt as the whole brief: a command that is not read-only is
+    asked of nobody there, so Copilot does not run it. A `session` run may edit files in `cwd` without asking;
+    a `spec` session may edit none, in either mode (copilot_permissions). Returns Copilot's
+    exit code. `extra` is more variables for its environment."""
+    from . import role_text
+    paths = client.paths
+    role = "spec" if sfile == "spec" else "session"
+    copilot = copilot_ready(client, env)
+    kit = kit_dir(client, env)
+    try:
+        manual = role_text.manual(kit, role_text.COPILOT, role)
+    except role_text.RenderError as e:
+        raise CrewError(f"cannot give the {role} session its rules on Copilot: {e}") from None
+    if not manual:
+        raise CrewError(f"the kit at {kit} has no {role} manual for Copilot")
+    if not os.path.isdir(cwd):
+        raise CrewError(f"cannot open Copilot in {cwd}: no such folder")
+    # the person's key is kept from Copilot's environment, as from Claude Code's and Codex's. Nothing is written
+    # to the crew home here, and none is made for it: this session has the key in its own MCP file. (A key in
+    # TARES_AUTH_TOKEN was kept for the crew before this, as every command does it: `prelude`.)
+    child = {k: v for k, v in env.items() if k not in ("TARES_AUTH_TOKEN", "TARES_FACTORY_SOURCE", "TARES_FACTORY_KEY_SOURCE")}
+    tares = client.tares or client.tares_url()
+    child.update(TARES_FACTORY_URL=tares, TARESD_URL=tares, TARES_FACTORY_MCP_URL=client.mcp_url())
+    if not child.get("FACTORY_CREW"):
+        try:
+            child["FACTORY_CREW"] = state.crew_name(paths)
+        except CrewError:
+            pass
+    child.update(extra or {})
+    # a folder of this one session's, outside the crew home (nothing of the crew's is written, not even for the
+    # length of the session) and outside the repo; mkdtemp makes it the person's alone (0700)
+    own = tempfile.mkdtemp(prefix=f"tares-copilot-{role}-")
+    try:
+        state.atomic_write_text(os.path.join(own, "AGENTS.md"), manual, mode=0o600)
+        mcp_file = os.path.join(own, "mcp.json")
+        state.atomic_write_text(mcp_file, state.dumps_pretty(copilot_mcp_config(client, child)) + "\n", mode=0o600)
+        dirs = [d for d in str(child.get("COPILOT_CUSTOM_INSTRUCTIONS_DIRS") or "").split(",") if d.strip()]
+        child["COPILOT_CUSTOM_INSTRUCTIONS_DIRS"] = ",".join([str(own), *dirs])
+        if sys.platform != "win32":
+            child["PWD"] = os.path.abspath(cwd)
+        first = copilot_prompt(prompt, os.path.join(own, "AGENTS.md"))
+        flags = ["--additional-mcp-config", f"@{mcp_file}", "--allow-tool", COPILOT_MCP, "--add-dir", str(own),
+                 "--name", sname]
+        interactive = not env.get("TARES_PLANNING_EXEC") and sys.stdin.isatty() and sys.stdout.isatty()
+        flags += copilot_permissions(role, interactive)
+        if interactive:
+            cmd = [copilot, *flags, "-i", first]
+        else:
+            cmd = [copilot, *flags, "--no-ask-user", "-p", first + COPILOT_NOBODY]
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.flush()
+            except (OSError, ValueError):
+                pass
+        # Ctrl-C belongs to Copilot, which is in the foreground; this process only waits for it
+        old = None
+        try:
+            old = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        except (ValueError, OSError):
+            pass
+        try:
+            code = subprocess.run(cmd, cwd=cwd, env=child).returncode
+        except FileNotFoundError:
+            print(f"{ME}: {copilot}: command not found", file=sys.stderr)
+            return 127
+        except OSError as e:
+            print(f"{ME}: could not start {copilot}: {e.strerror or e}", file=sys.stderr)
+            return 126
+        finally:
+            if old is not None:
+                try:
+                    signal.signal(signal.SIGINT, old)
+                except (ValueError, OSError):
+                    pass
+        return 128 - code if code < 0 else code
+    finally:
+        shutil.rmtree(own, ignore_errors=True)   # the key and the manual are this one session's
+
+
 def person_claude(client: TaresClient, env: dict, cwd: str, sname: str, sfile: str, prompt: str,
                   extra: dict | None = None) -> int:
     """The person's own Claude Code session, in the foreground in `cwd`, with this plugin turned on (its own
     --settings, as for stations), told the crew's Tares and MCP endpoint, and the key as a file. Returns
     Claude's exit code. `extra` is more variables for Claude's environment. On a crew that runs on Codex it
-    is the person's own Codex session instead (person_codex); on one that runs on GitHub Copilot CLI it is
-    refused (refuse_on_copilot), which `spec` and `session` ask first."""
-    refuse_on_copilot(client, env)
+    is the person's own Codex session instead (person_codex), and on one that runs on GitHub Copilot CLI their
+    own Copilot session (person_copilot): the crew's runtime decides, and the prompt is never handed to
+    another one in its place."""
+    if on_copilot(client, env):
+        return person_copilot(client, env, cwd, sname, sfile, prompt, extra)
     if on_codex(client, env):
         return person_codex(client, env, cwd, sname, sfile, prompt, extra)
     paths = client.paths
@@ -1346,8 +1523,9 @@ def cmd_spec(argv: list, env: dict) -> int:
 def _spec(args: list, env: dict) -> int:
     client = prelude(["spec", *args], env)
     with client:
-        refuse_on_copilot(client, env)
-        if not on_codex(client, env):
+        if on_copilot(client, env):
+            copilot_ready(client, env)   # a crew on Copilot: its preview, its program and the person's sign-in first
+        elif not on_codex(client, env):
             claude_bin(env)  # a crew on Claude Code looks for it first, as bash did
         idea = name = ""
         args = list(args)
@@ -1408,7 +1586,7 @@ def _spec(args: list, env: dict) -> int:
                                  f"You are contributing to {cproject} led by {clead}. Load the spec-project skill, "
                                  "section Contributor.", {"TARES_PROJECT": cproject, "TARES_SESSION_KIND": "contributor"})
         _err(f"{ME}: opening {app_name(client, env)} as {slug}-spec in {here}"
-             + (", with its spec manual.\n" if on_codex(client, env) else ", with /tares:spec.\n") +
+             + (", with its spec manual.\n" if has_manual(client, env) else ", with /tares:spec.\n") +
              "         It interviews you, one question at a time, and writes the spec, milestones and tickets\n"
              f"         into a project on Tares ({client.tares}). It ends by asking whether to hand the project to the crew.\n")
         prompt = "/tares:spec"
@@ -1453,6 +1631,49 @@ def _start_session_build(client: TaresClient, pid: str) -> None:
         pass
 
 
+def copilot_release_prompt(name: str) -> str:
+    """The orchestrator's turn for a project the person took over: what the watch wakes it with on the other
+    runtimes (idle_wake), with what the takeover asks of it said in full."""
+    return (f"Something is waiting for you: project {name} was taken over, release it. The person took {name} "
+            "over from the crew and builds it in their own session: stop its builders (they push what they have "
+            "and write their progress), then release_project. Run the whole Tick section of your manual, not only "
+            "that.")
+
+
+def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
+    """On a crew on GitHub Copilot CLI nothing wakes the orchestrator for a takeover (the watch runs
+    COPILOT_STEPS), so the person's command hands it one: the release as its next turn, left in its inbox
+    (copilot_station.hand), which its controller sends only once the session is between turns, never into a
+    turn it is in, and which waits there while the station is down. A takeover whose turn is already on its way
+    (its file in the inbox, or taken and not done) is not handed a second time; one the journal names but whose
+    file never reached the inbox (`hand` notes it queued before it publishes the file) is on nobody's way, and
+    is handed again. The look and the hand-over are one step (copilot_station.hand_once), under the lock a
+    controller's take and requeue hold too: two commands that open the project at once, or one while the
+    controller puts a taken release back in line, hand it once. The line to tell the person; when it could not
+    be handed, the command that hands it by hand."""
+    from . import copilot_station as cs
+    paths = client.paths
+    try:
+        orch = state.crew_orchestrator(paths)
+    except CrewError:
+        orch = ""
+    prompt = copilot_release_prompt(name)
+    tag = "takeover-" + (re.sub(r"[^A-Za-z0-9]", "", pid)[:24] or "project") + "-"
+    try:
+        if not orch:
+            raise CrewError("the crew has no name")
+        if not cs.hand_once(paths, orch, prompt, "takeover", tag):
+            return f"The orchestrator has the takeover of {name} on its way as its next turn already."
+    except (CrewError, OSError, ValueError) as e:
+        who = orch or "orchestrator"
+        return (f"The orchestrator could not be handed the takeover ({e}): nothing on Copilot wakes it for one. "
+                f"Hand it over yourself once it is between turns (a restart ends a turn it is in):\n"
+                f"  {ME} restart {who} {shlex.quote(prompt)}")
+    state.event("takeover-handed", orch, name, paths=paths)
+    return (f"The orchestrator is handed the takeover of {name} as its next turn: after the turn it is in, if "
+            "any, and when it is up again if it is down.")
+
+
 def session_project(client: TaresClient, env: dict, row: dict) -> int:
     pid, name = _t_raw(row.get("id")), _t_raw(row.get("name"))
     crew = client.project_row(name)
@@ -1488,6 +1709,8 @@ def session_project(client: TaresClient, env: dict, row: dict) -> int:
               file=sys.stderr)
     else:
         _start_session_build(client, pid)
+    if taken and on_copilot(client, env):
+        print(copilot_takeover_turn(client, pid, name), file=sys.stderr)
     slug = _cut_slug(name)
     prompt = f"/tares:session {name}" + (" (taken over from the crew)" if taken else "")
     return person_claude(client, env, session_dir(client, pid), f"{slug}-session", "session", prompt,
@@ -1518,8 +1741,11 @@ def _session(args: list, env: dict) -> int:
     client = prelude(["session", *args], env)
     client.want_progress = True     # a project with the crew is named with its progress (TR-1846)
     with client:
-        refuse_on_copilot(client, env)
-        if not on_codex(client, env):
+        if env.get("FACTORY_STATION") and on_copilot(client, env):
+            raise CrewError("only the person runs this, in their own terminal")   # before Copilot is asked anything
+        if on_copilot(client, env):
+            copilot_ready(client, env)   # a crew on Copilot: its preview, its program and the person's sign-in first
+        elif not on_codex(client, env):
             claude_bin(env)  # a crew on Claude Code looks for it first, as bash did
         if env.get("FACTORY_STATION"):
             raise CrewError("only the person runs this, in their own terminal")

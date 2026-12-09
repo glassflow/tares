@@ -277,9 +277,9 @@ server, ctl = pids(paths)
 rec = cs.info(paths, REV)
 ck("crew up starts the station: one server and one controller, both running", code == 0 and alive(server)
    and alive(ctl) and server != ctl and f"started {REV} on GitHub Copilot CLI 1.0.119" in err, err[-500:])
-ck("what it says to do next sends nobody to `spec`, which a crew on Copilot refuses: it says planning does not run here yet",
-   "Give it a project     not with tares factory spec yet: planning does not run on GitHub Copilot CLI" in err
-   and 'spec "what to build"' not in err and "Answer its questions  tares factory desk" in err, err[-500:])
+ck("what it says to do next gives the crew a project with `spec`, which opens the person's own Copilot (TR-1888)",
+   'Give it a project     tares factory spec "what to build"   (in the project\'s repo)' in err
+   and "not with" not in err and "Answer its questions  tares factory desk" in err, err[-500:])
 ck("the station is recorded on Copilot, with its server's pid, port and version and its session",
    row(paths).get("runtime") == "github_copilot" and row(paths).get("status") == "active" and rec.get("version") == "1.0.119"
    and isinstance(rec.get("port"), int) and rec.get("session") and row(paths).get("sessionId") == rec["session"], rec)

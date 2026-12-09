@@ -373,8 +373,50 @@ cp_table = rt.roles(KIT, COPILOT)
 cp_manual = rt.manual(KIT, COPILOT, "builder")
 ck("the builder has a manual on Copilot, of the same files as on Codex", cp_table["builder"]["parts"] == table["builder"]["parts"]
    and cp_table["builder"]["pages"] == table["builder"]["pages"] and len(cp_manual) > 20000, cp_table)
-ck("only the builder has one so far: another role has no manual on Copilot", set(cp_table) == {"builder"}
-   and all(rt.manual(KIT, COPILOT, role) == "" for role in ("orchestrator", "reviewer", "releaser", "spec", "session")), set(cp_table))
+ck("of the stations only the builder has one so far: another station's role has no manual on Copilot",
+   set(cp_table) == {"builder", "spec", "session"}
+   and all(rt.manual(KIT, COPILOT, role) == "" for role in ("orchestrator", "reviewer", "releaser")), set(cp_table))
+# the person's own two sessions (TR-1888): the Codex manuals, in Copilot's words where Copilot differs
+for role in ("spec", "session"):
+    mine, theirs = rt.manual(KIT, COPILOT, role), rt.manual(KIT, rt.CODEX, role)
+    # but light mode, which is the session's and never the spec session's: on Copilot a model given its page
+    # in a spec session took a small idea for light mode and built it (the live run of TR-1888)
+    pages = [x for x in table[role]["pages"] if role == "session" or x != "spec-project/light-mode.md"]
+    ck(f"the person's {role} session has a manual on Copilot, of the same files as on Codex"
+       + (", but light mode's page" if role == "spec" else ""),
+       cp_table[role]["parts"] == table[role]["parts"] and cp_table[role]["pages"] == pages
+       and len(mine) > 10000, cp_table[role])
+    ck("  it opens with where it runs, that it is no station, and how Copilot names a Tares tool",
+       mine.startswith(f"You run on GitHub Copilot CLI as the person's own {'planning' if role == 'spec' else 'project'} session")
+       and "not a station of the crew" in mine and "with the server's name in front" in mine, mine[:200])
+    ck("  it names nothing only Claude Code has, nothing of Codex's, and no command that runs Codex",
+       named(mine) == [] and "codex" not in mine.lower() and "second-look" not in mine and "sandbox" not in mine.lower(),
+       named(mine))
+    ck("  it does not say the factory wakes the orchestrator: nothing does on Copilot yet",
+       "the factory wakes" not in mine and "wakes the orchestrator" not in mine
+       and ("the factory wakes" in theirs), [x for x in mine.splitlines() if "wakes" in x])
+    page = theirs.find("# Page `light-mode.md`")   # the page the spec session has not (above)
+    if role == "spec" and page >= 0:
+        theirs = theirs[:page] + theirs[theirs.find("\n# Page `", page + 1):]
+    same = [x for x in theirs.splitlines() if x.strip() and "Codex" not in x and "codex" not in x]
+    kept = sum(1 for x in same if x in mine)
+    ck("  most of it is what a Codex session is told, word for word", kept > 0.9 * len(same), (kept, len(same)))
+cp_spec = rt.manual(KIT, COPILOT, "spec")
+ck("the spec session builds nothing, however small the project: light mode is not its own, and has no page in it",
+   "You build nothing in this session, however small the project is" in cp_spec and "Light mode is not yours" in cp_spec
+   and "(not yours: it belongs to `tares factory session" in cp_spec and "Not in this session: `tares factory spec` started you" in cp_spec
+   and "# Page `light-mode.md`" not in cp_spec and "The light record" not in cp_spec
+   and "# Page `light-mode.md`" in rt.manual(KIT, COPILOT, "session"), cp_spec[cp_spec.find("**Light mode**"):][:300])
+ck("the spec session attacks the plan itself and says no other model looked, and hands over without a message",
+   "attack the plan yourself: no second session does it on Copilot yet" in cp_spec
+   and "tell the person that no other model looked" in cp_spec and "Nothing to send from here" in cp_spec
+   and "tares factory restart orchestrator" in cp_spec and "it takes the project up on its next turn" in cp_spec)
+cp_session = rt.manual(KIT, COPILOT, "session")
+ck("the session manual says `session` handed the orchestrator the takeover as its next turn, and what to do when it could not",
+   "handed your crew's orchestrator its\n   release as its next turn" in cp_session and "never into one" in cp_session
+   and "run the command it printed once the orchestrator is between turns" in cp_session
+   and "nothing hands the orchestrator a turn for a takeover" not in cp_session,
+   cp_session[cp_session.find("2. Nothing to send"):][:500])
 ck("it names nothing only Claude Code has, and nothing of Codex's", named(cp_manual) == [] and "codex" not in cp_manual.lower()
    and "sandbox" not in cp_manual.lower() and "escalated" not in cp_manual, named(cp_manual))
 ck("it opens with where it runs and how Copilot names a Tares tool", cp_manual.startswith("The plan, tickets, assumptions")
