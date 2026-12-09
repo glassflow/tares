@@ -7,9 +7,12 @@ no Copilot and no GitHub.
  d. merge_verdict: merged at the head the reviewer passed, a pass recorded for it, and the merge ledger saying the
     merge queue made that merge at that level on a pass of that head; at L3-review after a Desk question, at
     L4-ship with none; feedback_verdict: a comment or request for changes GitHub did not accept is unverified;
+    receipt_verdict: one GitHub accepted is unverified too unless a GitHub answer to Tares carried it or the
+    builder was handed it;
  e. told_builder: the builder's turns that carry given words;
  f. the relay passes calls on to its upstream (a FakeGitHub here) and refuses, as GitHub does, the CI reads
-    (403) or the pull request read (404) when told to; the fake merges on a PUT.
+    (403) or the pull request read (404) when told to, and keeps the answers that carry a marked text; the fake
+    merges on a PUT.
 
 Run: python tests/test_copilot_acceptance_smoke.py
 """
@@ -103,6 +106,19 @@ ck("feedback GitHub refused (HTTP 500) is unverified, with GitHub's words", not 
 v = smoke.feedback_verdict(1, "", "plain comment")
 ck("  one gh said nothing of is unverified too", not v["ok"] and "gh exited 1" in v["why"], v)
 
+print("d3. receipt_verdict")
+took = smoke.feedback_verdict(0, "", "plain comment")
+v = smoke.receipt_verdict(took, ["GET /repos/o/r/issues/8/comments"], [], "plain comment")
+ck("accepted, and a GitHub answer to Tares carried it: received", v["ok"] and "/issues/8/comments" in v["why"], v)
+v = smoke.receipt_verdict(took, [], ["Acceptance probe p: a plain pull request comment ..."], "plain comment")
+ck("accepted, and the builder was handed it: received", v["ok"] and "handed it" in v["why"], v)
+v = smoke.receipt_verdict(took, [], [], "plain comment")
+ck("accepted, and nothing shows Tares received it: unverified, the revision flow not concluded on", not v["ok"]
+   and v["why"].startswith("UNVERIFIED") and "received" in v["why"] and "not known" in v["why"], v)
+refused = smoke.feedback_verdict(1, "HTTP 422", "formal request for changes")
+ck("not accepted: GitHub's refusal stands, whatever was carried",
+   smoke.receipt_verdict(refused, ["GET x"], ["y"], "formal request for changes") == refused)
+
 print("e2. queue_names_refusal")
 ck("a blocked row's status names it", smoke.queue_names_refusal(
     {"status": {"lead": "GitHub refused a read:", "text": "GitHub refused a read: the credential lacks Checks: read on o/r."}},
@@ -154,6 +170,13 @@ try:
        get(f"/repos/o/r/compare/main...{A}")[1].get("behind_by") == 0)
     ck("a call the fake does not know is 404 and kept", get("/repos/o/r/rulesets")[0] == 404
        and "GET /repos/o/r/rulesets" in fake.unknown)
+    fake.add(9, B, "factory/b", "Acceptance probe p1: a plain pull request comment")
+    relay.marks = {"Acceptance probe p1: a plain pull request comment": "comment",
+                   "Acceptance probe p1: a formal request for changes": "changes"}
+    get("/repos/o/r/pulls/7")
+    get("/repos/o/r/pulls/9")
+    ck("an answer that carries a marked text is kept, by its name; one that does not is not",
+       relay.carried == [("comment", "GET /repos/o/r/pulls/9")], relay.carried)
 finally:
     relay.stop()
     fake.stop()

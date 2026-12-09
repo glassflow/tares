@@ -27,7 +27,10 @@ on a throwaway repo (default glassflow/tares-codex-smoke, which has the smoke CI
   7. project B handed over at L4-ship with one ticket. On its pull request the script posts a plain comment and
      then a formal request for changes (`gh pr review --request-changes`, as you, or as the account in
      --reviewer-token-env), and records what each did in Tares (the ticket's stage, the merge queue, the
-     builder's turns). One GitHub did not accept is UNVERIFIED, and the run does not pass. Then it waits for
+     builder's turns). One GitHub did not accept is UNVERIFIED, and the run does not pass; so is one GitHub
+     accepted that nothing shows Tares received: no answer of GitHub's to the scratch Tares (through the relay)
+     carried its text, and no turn handed to the builder quotes it. Then what the stage and the queue show says
+     nothing of the revision flow, and the report says so. Then it waits for
      the merge queue to merge it with no question on the Desk, checked as in 6 at L4-ship,
   8. with --release, the releaser: once the milestones are merged the orchestrator sends it RELEASE, and it tags
      `smoke-<pid>-v<N>` and publishes a GitHub release on the throwaway repo (each write waits for your Approve
@@ -172,6 +175,24 @@ def feedback_verdict(code: int, said: str, what: str) -> dict:
                                 "what it does in Tares was not seen"}
 
 
+def receipt_verdict(posted: dict, carried: list, told: list, what: str) -> dict:
+    """{ok, why} of whether Tares received one piece of feedback GitHub accepted (`posted`, feedback_verdict's):
+    a GitHub answer to the scratch Tares that carried its text (`carried`, the paths the relay saw it in), or a
+    turn handed to the builder that quotes it (`told`, told_builder's). With neither, Tares may have left the
+    revision flow alone or never had the feedback, and the run cannot say which: it is unverified. Pure."""
+    if not posted.get("ok"):
+        return posted
+    if carried:
+        return {"ok": True, "why": f"GitHub accepted the {what}, and Tares received it: GitHub's answer to "
+                                   f"{carried[0]} carried it"}
+    if told:
+        return {"ok": True, "why": f"GitHub accepted the {what}, and Tares received it: the builder was handed it "
+                                   f"({told[0][:120]})"}
+    return {"ok": False, "why": f"UNVERIFIED: GitHub accepted the {what}, but nothing shows Tares received it (no "
+                                "GitHub answer to the scratch Tares carried it, and no turn handed to the builder "
+                                "quotes it), so what it did to the revision flow is not known"}
+
+
 def queue_names_refusal(row: dict, perms) -> bool:
     """The merge queue page's row says GitHub refused a read and names one of `perms`: as a blocked row's status,
     or as the note of a row that waits for the person's yes. Pure."""
@@ -189,7 +210,9 @@ def told_builder(turns: list, words: str) -> list:
 
 class Relay:
     """Passes the scratch Tares's GitHub calls on to `upstream`, or refuses some as GitHub would: `mode` is off,
-    ci (a commit's statuses and check runs: 403) or pr (the pull request itself: 404)."""
+    ci (a commit's statuses and check runs: 403) or pr (the pull request itself: 404). An answer passed on that
+    holds one of the texts in `marks` ({text: name}) is kept in `carried` as (name, "METHOD path"): how the run
+    knows Tares received a piece of feedback it posted on GitHub."""
     CI = re.compile(r"^/repos/[^/]+/[^/]+/commits/[^/]+/(status|check-runs)$")
     PR = re.compile(r"^/repos/[^/]+/[^/]+/pulls/\d+$")
 
@@ -197,6 +220,8 @@ class Relay:
         self.upstream = upstream.rstrip("/")
         self.mode = "off"
         self.refused: list = []
+        self.marks: dict = {}
+        self.carried: list = []
         relay = self
 
         class H(BaseHTTPRequestHandler):
@@ -224,6 +249,10 @@ class Relay:
                     code, data, hdrs = e.code, e.read(), e.headers
                 except (urllib.error.URLError, OSError) as e:
                     return self._send(502, {"message": f"relay: {e}"})
+                text = data.decode("utf-8", "replace")
+                for mark, name in list(relay.marks.items()):
+                    if mark and mark in text:
+                        relay.carried.append((name, f"{self.command} {path}"))
                 self.send_response(code)
                 for k in ("Content-Type", "X-RateLimit-Remaining", "X-RateLimit-Reset", "X-RateLimit-Limit"):
                     if hdrs.get(k):
@@ -670,25 +699,35 @@ class AcceptanceSmoke(crew.CrewSmoke):
         self.result["pr_b"] = pr["url"]
         before = {"stage": self.view("B").get("stage"), "turns": len(self.turns(self.builder)),
                   "row": (self.queue_row("B", n).get("status") or {}).get("text")}
+        words = {"comment": "plain pull request comment", "changes": "formal request for changes"}
+        if self.relay:   # an answer of GitHub's to the scratch Tares that carries the text: Tares received it
+            self.relay.marks = {f"Acceptance probe {self.pid}: a {w}": k for k, w in words.items()}
         c = run(["gh", "pr", "comment", str(n), "-R", self.repo, "--body", COMMENT.format(pid=self.pid)], self.env, 90)
         env = {**self.env, "GH_TOKEN": os.environ[self.reviewer_env]} if self.reviewer_env else self.env
         rv = run(["gh", "pr", "review", str(n), "-R", self.repo, "--request-changes", "--body", CHANGES.format(pid=self.pid)],
                  env, 90)
         last = lambda r: ((r.stderr or r.stdout).strip().splitlines() or [""])[-1][:200]   # noqa: E731
-        self.result["comment"] = feedback_verdict(c.returncode, last(c), "plain comment")
-        self.result["changes"] = feedback_verdict(rv.returncode, last(rv), "formal request for changes"
-                                                  + (" (as the reviewer account)" if self.reviewer_env else ""))
-        say(f"comment: {self.result['comment']['why']}; request for changes: {self.result['changes']['why']}")
+        posted = {"comment": feedback_verdict(c.returncode, last(c), "plain comment"),
+                  "changes": feedback_verdict(rv.returncode, last(rv), "formal request for changes"
+                                              + (" (as the reviewer account)" if self.reviewer_env else ""))}
+        say(f"comment: {posted['comment']['why']}; request for changes: {posted['changes']['why']}")
         time.sleep(240)   # two passes of the queue and a round of the watch
         after_turns = self.turns(self.builder)[before["turns"]:]
+        carried = list(self.relay.carried) if self.relay else []
+        for k, what in (("comment", "plain comment"), ("changes", "formal request for changes")):
+            self.result[k] = receipt_verdict(posted[k], [p for name, p in carried if name == k],
+                                             told_builder(after_turns, words[k]), what)
+        # what the stage, the queue and the builder show says something of the revision flow only for feedback
+        # Tares is known to have received
+        received = [k for k in words if self.result[k]["ok"]]
         self.result["intake"] = {
+            "received": ", ".join(received) or "nothing: the stage and the queue row below say nothing of the revision flow",
             "stage": f"{before['stage']} -> {self.view('B').get('stage')}",
             "queue row": f"{before['row']} -> {(self.queue_row('B', n).get('status') or {}).get('text')}",
-            "builder told of the comment": (told_builder(after_turns, "plain pull request comment") or "no")
-            if self.result["comment"]["ok"] else "unverified: GitHub did not accept the comment",
-            "builder told of the request for changes": (told_builder(after_turns, "formal request for changes") or "no")
-            if self.result["changes"]["ok"] else "unverified: GitHub did not accept the request for changes",
         }
+        for k, label in (("comment", "the comment"), ("changes", "the request for changes")):
+            self.result["intake"][f"builder told of {label}"] = (
+                (told_builder(after_turns, words[k]) or "no") if self.result[k]["ok"] else self.result[k]["why"])
         say(f"what the comment and the request for changes did in Tares: {json.dumps(self.result['intake'])}")
 
         def merged():
