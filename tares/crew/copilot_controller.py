@@ -22,6 +22,9 @@ the conversation goes on. What it does, in order:
      over the permission requests an earlier controller left waiting in the session: Copilot keeps them and
      does not ask the new controller, so they are listed and answered by id, now or when the person has
      answered. An answer makes the turn they were part of go on; no delivery is sent before that turn ends.
+     A session that does not give that list (the call fails or times out) may still hold a request: the
+     controller says so, goes on saying what the station was last said to wait on, sends no delivery, and
+     asks again every few seconds until the session answers.
   4. Says it is attached (controller.json), with a heartbeat every few seconds. Before each heartbeat it
      looks at both ends: that its server still runs, and that its own connection to it is still open (a
      probe the server answers). A connection that closed has ended the session on the server, and nothing is
@@ -31,7 +34,9 @@ the conversation goes on. What it does, in order:
      down, gets no turn; its work stays in line and is taken when Tares answers again; a connection Copilot
      itself lost in the meantime is loaded again first, see `mend`), takes the file (one
      rename), writes `sent` in the journal, sends, waits for the turn to end, writes `done`.
-     A station with calls of unknown outcome is told of them at the head of its next turn.
+     A station with calls of unknown outcome is told of them at the head of its next turn. So is one whose
+     last turn was cut off, whoever cut it: a controller that found it so in the history, or the one before
+     it that ended the turn itself on being stopped (the journal's `interrupted`, `copilot_station.cut_off`).
      Every event Copilot tells it is written to the station's record as it comes, and what the history holds
      that no controller wrote is written when it attaches (`copilot_record`, TR-1885): the watch sends that
      record to Tares. It also reads the account's quota when it attaches and every few minutes
@@ -47,9 +52,15 @@ It never repeats work on its own: nothing in here sends a delivery twice or runs
 Exit codes: 0 asked to stop, 1 could not attach (controller.json's `why` says), 3 the server, the session or
 the connection to it is gone, 4 another controller holds the station, 5 it lost the station to another controller.
 
+It also asks its server, when it attaches and every few minutes, whether it is signed in, which models the
+account may ask and which one the session asks (`copilot_account`, TR-1883), and keeps the answer as the
+station's `copilot.account`: the status and the doctor say a station's sign-in and model from it. A sign-in
+that goes, or comes back, is an event of the crew's (`signed-out`, `signed-in`).
+
 Test hooks: TARES_FAKE_COPILOT_SESSION is JSON merged into the session's options (the by-hand probe points a
 station at a stand-in model with it); TARES_COPILOT_QUOTA_EVERY is the seconds between two reads of the quota;
-TARES_COPILOT_MCP_RETRY is the seconds between two asks of Tares while it does not take the station.
+TARES_COPILOT_ACCOUNT_EVERY the seconds between two reads of the sign-in; TARES_COPILOT_MCP_RETRY is the
+seconds between two asks of Tares while it does not take the station.
 """
 from __future__ import annotations
 
@@ -64,7 +75,7 @@ import uuid
 
 import psutil
 
-from . import copilot_asks, copilot_guard, copilot_mcp, copilot_pace, copilot_record, copilot_sdk, state
+from . import copilot_account, copilot_asks, copilot_guard, copilot_mcp, copilot_pace, copilot_record, copilot_sdk, state
 from . import copilot_station as cs
 from .errors import CrewError
 from .paths import CrewPaths
@@ -72,11 +83,13 @@ from .paths import CrewPaths
 OK, FAILED, SERVER_GONE, HELD, FENCED = 0, 1, 3, 4, 5
 SESSION_ENV = "TARES_FAKE_COPILOT_SESSION"
 QUOTA_ENV = "TARES_COPILOT_QUOTA_EVERY"
+ACCOUNT_ENV = "TARES_COPILOT_ACCOUNT_EVERY"   # seconds between two reads of the sign-in (copilot_account.EVERY)
 MCP_RETRY_ENV = "TARES_COPILOT_MCP_RETRY"
 ABORT_WAIT = 15.0
 LEAVE_WAIT = 2.5      # seconds each step of leaving may take: together less than a stop's grace (cs.STOP_GRACE)
 POLL = 0.25
 ASK_POLL = 1.0        # seconds between two looks for an answer the watch left
+ADOPT_AGAIN = 1.0     # seconds before the session is asked again which requests wait in it, after it could not say
 LEASE_TRIES = 5
 PROBE_MISSES = 3      # probes in a row the server may leave unanswered before the connection counts as lost
 MCP_WAIT = 15.0       # seconds a look at Copilot's MCP servers, and a reload of them, may each take
@@ -300,6 +313,8 @@ class Controller:
             "pid": os.getpid(), "born": self.born, "epoch": self.epoch, "attached": self.attached,
             "session": self.session.id if self.session else "", "server": self.server_pid, "turn": self.turn,
             "delivery": self.delivery, "asks": self.asked.count() if self.asked else 0,
+            # why the session's waiting requests are not known, when they are not (copilot_asks.Asked.adopt)
+            "asks_unknown": self.asked.unknown if self.asked else "",
             "mcp": self.blind, "beat": round(time.time(), 3), "mono": time.monotonic(), "why": self.why},
             mode=0o600)
 
@@ -404,7 +419,9 @@ class Controller:
             copilot_pace.limit_note(paths, station, copilot_pace.last_limit(history))
         else:       # a new conversation: the turn a limit ended is not part of it, and nothing is there to carry on
             copilot_pace.release(paths, station, "a new conversation")
-        self.cut_off = bool(found["interrupted"])
+        # every turn that was cut off and that no prompt has told the station of: the ones found just now, and
+        # the one an earlier controller ended itself when it was stopped (it wrote that down as it left)
+        self.cut_off = cs.cut_off(cs.journal(paths, station))
         # the turn a waiting request is part of is the last one the history holds, and it has not ended
         got = received(history)
         last = list(got)[-1] if got else ""
@@ -413,7 +430,7 @@ class Controller:
         if not known:
             self.asked.clear()   # a new conversation: nothing an earlier one asked waits in it
         waits = self.asked.found()
-        if not answered and not waits:
+        if not answered and not waits and not self.asked.unknown:
             self.delivery = ""
         self.attached = True
         self.write()
@@ -423,6 +440,32 @@ class Controller:
              f"{len(waits)} request(s) still waiting for an answer, {answered} answered by the rules, "
              f"{missed} event(s) of the history added to the record")
         state.event("controller-attached", station, f"epoch {self.epoch}, session {sid}", paths=paths)
+        if self.asked.unknown:
+            self._asks_unknown()
+
+    def _asks_unknown(self) -> None:
+        """The session did not say which requests wait in it: said once, with why."""
+        _say(f"the session of {self.station} did not say which requests wait in it ({self.asked.unknown}): what it "
+             "was last said to wait on stands, no delivery is sent, and it is asked again")
+        state.event("asks-unknown", self.station, self.asked.unknown, paths=self.paths)
+
+    async def _adopt_again(self) -> None:
+        """Ask the session again which requests wait in it. Once it says: a request the rules decide or a
+        person has answered makes its turn go on (`resumed`), one that still waits is waited for, and with
+        none the turn the history left open is over."""
+        was = self.asked.unknown
+        answered = await self.asked.adopt(self.session)
+        if self.asked.unknown:
+            if self.asked.unknown != was:
+                self._asks_unknown()
+            return
+        waits = self.asked.found()
+        if not answered and not waits:
+            self.delivery = ""
+        self._wrote()
+        _say(f"the session of {self.station} says what waits in it again: {len(waits)} request(s) still waiting "
+             f"for an answer, {answered} answered by the rules")
+        state.event("asks-known", self.station, f"{len(waits)} waiting, {answered} answered", paths=self.paths)
 
     def _lose(self, why: str) -> None:
         """The session cannot be reached from here any more: say why, and let whatever waits on it go."""
@@ -481,6 +524,11 @@ class Controller:
                     self.resumed, self.cut_off = False, False
                     self.turn, self.delivery = "idle", ""
                     self.write()
+                continue
+            if self.asked.unknown:   # what waits in the session is not known: nothing is sent into it
+                await asyncio.sleep(ADOPT_AGAIN)
+                if not self.stopping.is_set() and not self.lost.is_set():
+                    await self._adopt_again()
                 continue
             if self.asked.found():   # a request an earlier controller left still waits: its turn is not over
                 await asyncio.sleep(POLL)
@@ -660,6 +708,32 @@ class Controller:
             await copilot_pace.read_quota(self.paths, self.station, self.link)
             await asyncio.sleep(max(every, 1.0))
 
+    async def account(self) -> None:
+        """Ask the station's own server whether it is signed in, which models the account may ask and which one
+        the session asks, now and every few minutes (TR-1883, `copilot_account`): what the status and the
+        doctor say of the station is this server's word. A sign-in that went, or came back, is an event."""
+        try:
+            every = float(self.env.get(ACCOUNT_ENV) or copilot_account.EVERY)
+        except ValueError:
+            every = copilot_account.EVERY
+        # What was last said of the sign-in is kept in the station's file, with what Copilot last answered
+        # (`copilot_account.note`): a controller that joins a server again starts from what the one before it
+        # kept (a new server's start removes the file). A sign-out that controller said is not said again,
+        # the sign-in that follows it is, and a change it kept and did not get to say is said now, once. A
+        # read that failed (a timeout, a connection that went) says nothing: taken for an answer, it read as
+        # "signed in again" after a sign-out.
+        try:
+            copilot_account.settle(self.paths, self.station, _say)
+        except Exception as e:  # noqa: BLE001 - said with the first reading instead
+            _say(f"the sign-in kept could not be read ({type(e).__name__}: {e})")
+        while not self.stopping.is_set() and not self.lost.is_set():
+            try:
+                found = await copilot_account.read(self.link, self.session, self.env)
+                copilot_account.note(self.paths, self.station, found, _say)
+            except Exception as e:  # noqa: BLE001 - a reading that cannot be kept is not the controller's end
+                _say(f"the sign-in could not be read ({type(e).__name__}: {e})")
+            await asyncio.sleep(max(every, 0.2))
+
     async def answers(self) -> None:
         """Give the answers the watch leaves to the requests that wait, for as long as the controller runs."""
         while not self.stopping.is_set() and not self.lost.is_set():
@@ -724,13 +798,14 @@ class Controller:
             await self.leave(FAILED)
             return FAILED
         beat, answers = asyncio.ensure_future(self.beat()), asyncio.ensure_future(self.answers())
-        quota = asyncio.ensure_future(self.quota())
+        quota, account = asyncio.ensure_future(self.quota()), asyncio.ensure_future(self.account())
         try:
             code = await self.deliver()
         finally:
             beat.cancel()
             answers.cancel()
             quota.cancel()
+            account.cancel()
         await self.leave(code)
         return code
 

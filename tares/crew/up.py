@@ -780,10 +780,11 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | Non
     # no crew home, key, settings or station file is made and no setup question is put (TR-1852).
     if on_codex:
         codex_ready(env, platform)
-    # A crew on GitHub Copilot CLI the same way: without the preview switched on, or on Windows, nothing is
-    # written or asked (TR-1881).
+    # A crew on GitHub Copilot CLI the same way (TR-1881, TR-1883): without the preview switched on, on Windows,
+    # without the SDK or a `copilot` a station starts on, or with a Copilot that finds no sign-in when it is
+    # started as a station's is, nothing is written or asked.
     if on_copilot:
-        cp.ready(env, platform)
+        cp.preflight(env, platform, lambda text: _err(f"  note: {text}\n"))
     c = up.client
     c.prime()
     roles: list = []
@@ -854,10 +855,15 @@ def _crew_up(argv: list, env: dict, json_mode: bool = False, platform: str | Non
     # nobody attaches to a Codex or a Copilot station: what it asks is on the desk
     answer = (f"  Answer its questions  {ME} desk\n" if other else
               f"  Answer its questions  {ME} crew attach orchestrator   (← to leave it running)\n")
+    # planning has no Copilot session yet (person.refuse_on_copilot): a crew on Copilot is not sent to a command
+    # that refuses it, or, with another `tares` first on the PATH, to one that opens Claude Code in its place
+    project = (f"  Give it a project     not with {ME} spec yet: planning does not run on {cp.TITLE} in this "
+               "preview. The crew works on a project that is handed to it on Tares\n" if on_copilot else
+               f"  Give it a project     {ME} spec \"what to build\"   (in the project's repo)\n")
     _err(f"\nThe crew takes a few minutes to check in. Next:\n"
          f"  Watch it              {c.tares}/crew\n"
          f"{answer}"
-         f"  Give it a project     {ME} spec \"what to build\"   (in the project's repo)\n"
+         f"{project}"
          f"  Stop it               {ME} crew down\n")
     return 0
 

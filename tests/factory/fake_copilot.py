@@ -63,7 +63,14 @@ with the tokens every model reply reports (inputTokens, outputTokens, cacheReadT
 lists the models the account has, with commas: a session asked for another is not made, in the words the SDK
 has for a signed-in account's Copilot 1.0.122 ("... session construction failed: Model "x" is not available.").
 Unset, every model is given but Claude Code's short names (opus, sonnet, haiku, also `opus[1m]`), which are no
-model of Copilot's. Standard library only.
+model of Copilot's. FAKE_COPILOT_ACCOUNT names a file with the sign-in the server reports (TR-1883), read at
+every call: {"auth": what `auth.getStatus` answers, "models": what `models.list` lists, or "models_error": why
+it does not}. With "about_error" the server does not say at all (the read fails with that text). Unset, or no
+such file, the stand-in's own account is signed in (ACCOUNT below), so a test that asks nothing of the sign-in
+has one. FAKE_COPILOT_PENDING
+names a file; while it is there the list of waiting permission requests (`pending`) fails with its text, and a
+text that starts with "timeout" is a call that got no answer (the SDK stand-in raises TimeoutError for it): a
+server that cannot say what waits, which is not one where nothing waits. Standard library only.
 """
 from __future__ import annotations
 
@@ -104,6 +111,24 @@ def quota() -> dict:
     except (OSError, ValueError):
         return {}
     return doc if isinstance(doc, dict) and isinstance(doc.get("quotaSnapshots"), dict) else {}
+
+
+# The account a server reports when the test names none: signed in, with two models, one of them off by policy.
+ACCOUNT = {"auth": {"isAuthenticated": True, "authType": "user", "host": "https://github.com", "login": "fake-octo",
+                    "statusMessage": "Logged in as fake-octo"},
+           "models": [{"id": "fake", "name": "Fake", "policy": {"state": "enabled"}},
+                      {"id": "fake-large", "name": "Fake Large", "policy": {"state": "disabled"}}]}
+SIGNED_OUT = "Not authenticated. Please authenticate first."
+
+
+def account() -> dict:
+    """The sign-in the server reports now: the file FAKE_COPILOT_ACCOUNT names, ACCOUNT without one."""
+    try:
+        with open(os.environ.get("FAKE_COPILOT_ACCOUNT") or "", encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return ACCOUNT
+    return doc if isinstance(doc, dict) else ACCOUNT
 
 
 def home() -> str:
@@ -642,6 +667,16 @@ class Conn(socketserver.StreamRequestHandler):
                 raise PermissionError("Request account.getQuota failed with message: Not authenticated. "
                                       "Please authenticate first.")
             return found
+        if op == "about":
+            if account().get("about_error"):   # a server that does not say: a timeout, as the SDK raises it
+                raise TimeoutError(str(account()["about_error"]))
+            return {"status": {"version": version(), "protocolVersion": 4},
+                    "auth": account().get("auth") or {"isAuthenticated": False, "statusMessage": "Not authenticated"}}
+        if op == "models":
+            acct = account()
+            if not (acct.get("auth") or {}).get("isAuthenticated") or acct.get("models_error"):
+                raise PermissionError(f"Request models.list failed with message: {acct.get('models_error') or SIGNED_OUT}")
+            return {"models": acct.get("models") or []}
         if op == "sessions":
             try:
                 return sorted(os.listdir(home()))
@@ -685,11 +720,17 @@ class Conn(socketserver.StreamRequestHandler):
         if op == "events":
             return s.events()
         if op == "pending":
+            fails = os.environ.get("FAKE_COPILOT_PENDING") or ""
+            if fails and os.path.exists(fails):   # the server cannot say what waits (see the module's note)
+                with open(fails, encoding="utf-8") as f:
+                    raise RuntimeError(f.read().strip() or "pending_requests failed")
             kept = s.pending()
             return [{"requestId": kept["requestId"], "request": kept.get("request") or {}}] if kept else []
         if op == "settle":
             s.settle(str(doc.get("request_id") or ""), str(doc.get("verdict") or ""), str(doc.get("why") or ""))
             return {"success": True}
+        if op == "model":   # the one it was created with, else the one this "Copilot" gives a session that names none
+            return {"modelId": str(s.opts.get("model") or "fake")}
         if op == "mcp_list":
             try:   # the file FAKE_COPILOT_MCP_LIST names, while it is there: Copilot does not say (its text is why)
                 with open(os.environ.get("FAKE_COPILOT_MCP_LIST") or "", encoding="utf-8") as f:

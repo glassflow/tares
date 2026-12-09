@@ -267,8 +267,9 @@ async def main():
             setup = (await root.get("/api/factory/setup")).json()
             step = next((s for s in setup.get("steps", []) if s.get("slot") == "runtime"), {})
             ck("setup shows Codex as the runtime in use and offers nothing to switch to",
-               step.get("line") == "Codex" and [a["id"] for a in step.get("available", [])] == ["claude_code"]
-               or step.get("line") == "Codex" and step.get("available") == [], (step.get("line"), step.get("available")))
+               step.get("line") == "Codex"
+               and [a["id"] for a in step.get("available", []) if a.get("form")] in (["claude_code"], []),
+               (step.get("line"), step.get("available")))
             r = await root.put("/api/factory/integrations/runtime", json={"name": "claude_code", "settings": {}})
             r2 = await root.get(URL, params=params)
             ck("set back, the launch is Claude Code's again", r.status_code == 200 and r2.json().get("runtime") == "claude_code", r2.text[:200])

@@ -215,7 +215,7 @@ real_installed = copilot_sdk.installed
 copilot_sdk.installed = lambda env=None: False
 code, err = start(paths)
 ck("without the SDK a controller talks through, the start is refused and says what to install",
-   code == 1 and "microsoft-copilot-sdk" in err and f"{REV} was not started" in err and not row(paths)
+   code == 1 and "microsoft-copilot-sdk" in err and "pip install" in err and not row(paths)
    and not cs.folder(paths, REV).exists(), err[-300:])
 copilot_sdk.installed = real_installed
 COPILOT.unlink()
@@ -230,11 +230,56 @@ ck("a Copilot CLI older than the one the contract was measured on is refused, an
    and "1.0.100 is older than 1.0.119" in err and not row(paths), err[-300:])
 del os.environ["FAKE_COPILOT_VERSION"]
 
+made = []
+real_server, real_put = cp._start_server, state.stations_put
+
+
+def spawning(*args, **kw):
+    got = real_server(*args, **kw)
+    made.append(got)
+    STARTED.add(got[0])
+    return got
+
+
+def no_record(station, values, paths_=None):
+    """The write of a station's server (its pid and port) fails; every other write goes through."""
+    if isinstance(values.get("copilot"), dict) and "pid" in values["copilot"]:
+        raise OSError(28, "No space left on device")
+    return real_put(station, values, paths_)
+
+
+cp._start_server, state.stations_put = spawning, no_record
+try:
+    code, err = start(paths)
+finally:
+    state.stations_put = real_put
+ck("a start whose record cannot be written right after its server was made is refused, and says why",
+   code == 1 and made and f"could not start {REV}: its record could not be written" in err, (code, err[-300:]))
+# `made` ends with the station's server; a check of the account before it may have made one of its own, and ended it
+ck("the server it made is ended, by what making it returned: no record ever named it",
+   bool(made) and until(lambda: not any(alive(m[0]) for m in made)) and not cs.listening(made[-1][2]), made)
+ck("nothing of the start is left: no row, no token, no controller, no program of the station",
+   not row(paths) and not cs.token_file(paths, REV).exists() and not cs.lease_held(paths, REV)
+   and not cs.controller(paths, REV) and cs.leftovers(paths, REV) == []
+   and any(e.get("event") == "start-undone" and e.get("station") == REV for e in events(paths)),
+   (row(paths), [e.get("event") for e in events(paths)][-3:]))
+other = subprocess.Popen(["sleep", "47.5"], start_new_session=True)
+STARTED.add(other.pid)
+ck("only that process is ended, and only while it is still that process: one with the same id and another "
+   "start time is left alone",
+   cs.end_started(paths, REV, other.pid, psutil.Process(other.pid).create_time() - 3600) is False and alive(other.pid)
+   and cs.end_started(paths, REV, other.pid, psutil.Process(other.pid).create_time()) is True
+   and until(lambda: other.poll() is not None), other.poll())
+cp._start_server = real_server
+
 code, err = start(paths)
 server, ctl = pids(paths)
 rec = cs.info(paths, REV)
 ck("crew up starts the station: one server and one controller, both running", code == 0 and alive(server)
    and alive(ctl) and server != ctl and f"started {REV} on GitHub Copilot CLI 1.0.119" in err, err[-500:])
+ck("what it says to do next sends nobody to `spec`, which a crew on Copilot refuses: it says planning does not run here yet",
+   "Give it a project     not with tares factory spec yet: planning does not run on GitHub Copilot CLI" in err
+   and 'spec "what to build"' not in err and "Answer its questions  tares factory desk" in err, err[-500:])
 ck("the station is recorded on Copilot, with its server's pid, port and version and its session",
    row(paths).get("runtime") == "github_copilot" and row(paths).get("status") == "active" and rec.get("version") == "1.0.119"
    and isinstance(rec.get("port"), int) and rec.get("session") and row(paths).get("sessionId") == rec["session"], rec)
@@ -350,6 +395,18 @@ ck("the server still runs, and the station counts as down: no controller is atta
 ck("the session ended with its last controller: the command was killed and the rest of the turn did not run",
    until(lambda: not sleepers()) and until(lambda: kinds(paths)[-1] == "session.shutdown") and not marker.exists(),
    (sleepers(), kinds(paths)[-3:]))
+kept_rec, kept_token = cs.info(paths, REV), cs.token_file(paths, REV).read_text()
+made.clear()
+cp._start_server, state.stations_put = spawning, no_record
+try:
+    said = watch_round(paths)
+finally:
+    cp._start_server, state.stations_put = real_server, real_put
+ck("a start that would keep the server and cannot write the record leaves that server as it is: it is not this "
+   "start's to end, no other is made, and its record and its token stand",
+   "its record could not be written" in said and not made and alive(server) and cs.server_alive(paths, REV)
+   and cs.info(paths, REV) == kept_rec and cs.token_file(paths, REV).read_text() == kept_token
+   and not cs.lease_held(paths, REV), said[-400:])
 n_events = len(events(paths))
 said = watch_round(paths)
 new_server, new_ctl = pids(paths)
@@ -622,6 +679,50 @@ ck("--fresh stops it and starts it in a new conversation", code == 0 and fresh_s
    and not alive(server) and not alive(ctl) and cs.session_id(paths, REV) not in ("", rec["session"])
    and proc.is_alive(REV, paths=paths), (err[-300:], cs.session_id(paths, REV)))
 server, ctl = fresh_server, fresh_ctl
+
+# ---------------------------------------------------------------------------------------------
+print("i2. a restart in the middle of a turn")
+until(lambda: cs.at_rest(paths, REV))
+sid = cs.session_id(paths, REV)
+replayed = SCRATCH / "replayed.txt"
+asking = cs.hand(paths, REV, "STEP " + json.dumps({"tool": "ask_user", "args": {"question": "Which branch?"}})
+                 + "\n" + bash(f"echo again >> {replayed}"))
+ck("a turn waits in a question it asked: no call of it that changes anything is in flight",
+   until(lambda: kinds(paths)[-1] == "user_input.requested") and states(paths).get(asking) == "sent"
+   and not cs.at_rest(paths, REV), (kinds(paths)[-3:], states(paths).get(asking)))
+n_messages = len(turns(paths))
+code, out, err = run(lifecycle.cmd_restart, ["restart", REV, bash("echo carried-on")])
+again_server, again_ctl = pids(paths)
+ck("the restart ends the turn cleanly and starts the station again", code == 0 and again_server != server
+   and again_ctl != ctl and not alive(server) and not alive(ctl) and proc.is_alive(REV, paths=paths), err[-300:])
+ck("the controller that was stopped wrote its turn down as interrupted, and no call of it is one of unknown outcome",
+   states(paths).get(asking) == "interrupted" and [r for r in cs.journal(paths, REV) if r.get("id") == asking][-1].get("by") == "stop"
+   and not cs.unknown(paths, REV), (states(paths).get(asking), cs.unknown(paths, REV)))
+ck("the station is in the same conversation", cs.session_id(paths, REV) == sid
+   and until(lambda: len(turns(paths)) == n_messages + 1) and "session.resume" in kinds(paths), cs.session_id(paths, REV))
+until(lambda: kinds(paths)[-1] == "session.idle")
+said_next = [e for e in history(paths) if e["type"] == "user.message"][-1]["data"]["content"]
+ck("the next prompt says first that the last turn was cut off, and to look at what it left before repeating any of it",
+   said_next.startswith(cc.CUT_OFF) and "before you repeat any of it" in cc.CUT_OFF and "echo carried-on" in said_next,
+   said_next[:200])
+ck("the prompt that was cut off is never sent again, and nothing of it runs: one user message for it, no file",
+   turns(paths).count(asking) == 1 and not replayed.exists() and states(paths).get(asking) == "interrupted"
+   and asking not in "".join(p.name for p in cs.pending(paths, REV)), turns(paths)[-3:])
+d = cs.hand(paths, REV, bash("echo plain"))
+ck("it is said once: the prompt after that one carries no such word", done(paths, d)
+   and cc.CUT_OFF not in [e for e in history(paths) if e["type"] == "user.message"][-1]["data"]["content"])
+
+
+def owed(*rows):
+    return cs.cut_off([{"id": ref, "state": what} for ref, what in rows])
+
+
+ck("what a journal says of a turn that was cut off: owed until a prompt is sent after it, owed again when that "
+   "prompt never arrived, and not owed for a turn that went on and ended",
+   owed(("a", "sent"), ("a", "interrupted")) and not owed(("a", "sent"), ("a", "interrupted"), ("b", "taken"), ("b", "sent"))
+   and owed(("a", "interrupted"), ("b", "sent"), ("b", "requeued")) and owed(("a", "interrupted"), ("b", "sent"), ("b", "interrupted"))
+   and not owed(("a", "sent"), ("a", "interrupted"), ("a", "done")) and not owed(("a", "sent"), ("a", "done")) and not owed())
+server, ctl = again_server, again_ctl
 
 # ---------------------------------------------------------------------------------------------
 print("j. crew down")

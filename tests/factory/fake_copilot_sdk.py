@@ -49,8 +49,13 @@ class Session:
         return [_plain(e) for e in await self._link.call("events")]
 
     async def pending(self) -> list:
-        return [{"id": str(i.get("requestId") or ""), "request": i.get("request") or {}}
-                for i in await self._link.call("pending")]
+        try:
+            left = await self._link.call("pending")
+        except RuntimeError as e:
+            if str(e).lower().startswith("timeout"):   # FAKE_COPILOT_PENDING: the call got no answer
+                raise asyncio.TimeoutError(str(e)) from None
+            raise
+        return [{"id": str(i.get("requestId") or ""), "request": i.get("request") or {}} for i in left]
 
     async def settle(self, request_id: str, verdict: str, why: str = "") -> None:
         await self._link.call("settle", request_id=request_id, verdict=verdict, why=why)
@@ -58,6 +63,9 @@ class Session:
     async def mcp_servers(self) -> dict:
         return {str(x["name"]): {"status": str(x.get("status") or ""), "error": str(x.get("error") or "")}
                 for x in (await self._link.call("mcp_list")).get("servers") or []}
+
+    async def model(self) -> str:
+        return str((await self._link.call("model")).get("modelId") or "")
 
     async def mcp_reload(self) -> None:
         await self._link.call("mcp_reload")
@@ -161,6 +169,19 @@ class Link:
     async def quota(self) -> dict:
         snaps = (await self.call("quota")).get("quotaSnapshots")
         return {str(k): v for k, v in snaps.items() if isinstance(v, dict)} if isinstance(snaps, dict) else {}
+
+    async def about(self) -> dict:
+        got = await self.call("about")
+        status, auth = got.get("status") or {}, got.get("auth") or {}
+        return {"version": str(status.get("version") or ""), "protocol": status.get("protocolVersion"),
+                "authenticated": auth.get("isAuthenticated") is True, "auth_type": str(auth.get("authType") or ""),
+                "host": str(auth.get("host") or ""), "login": str(auth.get("login") or ""),
+                "message": str(auth.get("statusMessage") or "")}
+
+    async def models(self) -> list:
+        return [{"id": str(m["id"]), "name": str(m.get("name") or ""),
+                 "policy": str((m.get("policy") or {}).get("state") or "")}
+                for m in (await self.call("models")).get("models") or [] if m.get("id")]
 
     async def probe(self) -> str:
         try:
