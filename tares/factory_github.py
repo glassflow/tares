@@ -311,15 +311,15 @@ async def _tokens(store, repo: str) -> list[tuple[str, str]]:
 READ_NEEDS = {"pr": "Pull requests: read", "status": "Commit statuses: read", "check-runs": "Checks: read"}
 
 
-def denied_read(code: int, repo: str, what: str) -> str:
+def denied_read(code: int, repo: str, what: str, item: str = "") -> str:
     """Why GitHub refused a read of `what` (a READ_NEEDS key) on `repo` with `code` (401, 403 or 404), naming the
     permission the credential lacks. A 404 is also what GitHub answers a credential that cannot see the repository."""
     need = READ_NEEDS[what]
+    said = f"GitHub answered {code}" + (f" reading {item}" if item else "")
     if code == 401:
-        return f"GitHub answered 401: the credential is not valid any more (it needs {need} on {repo})"
+        return f"{said}: the credential is not valid any more (it needs {need} on {repo})"
     see = " (a 404 also means it cannot see the repository at all)" if code == 404 else ""
-    return (f"GitHub answered {code}: the credential lacks {need} on {repo}{see}; "
-            "a classic token needs the repo scope")
+    return f"{said}: the credential lacks {need} on {repo}{see}; a classic token needs the repo scope"
 
 
 async def read_pr(store, repo: str, number: int, prev: dict | None = None) -> dict:
@@ -343,7 +343,7 @@ async def read_pr(store, repo: str, number: int, prev: dict | None = None) -> di
                 if r.status_code in (401, 403, 404):
                     limited = r.status_code == 403 and r.headers.get("x-ratelimit-remaining") == "0"
                     last_err = (f"GitHub's rate limit is spent; trying {repo}#{number} again later"
-                                if limited else f"{denied_read(r.status_code, repo, 'pr')} (reading #{number})")
+                                if limited else denied_read(r.status_code, repo, "pr", f"{repo}#{number}"))
                     continue
                 r.raise_for_status()
                 pr = r.json()

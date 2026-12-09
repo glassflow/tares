@@ -347,6 +347,10 @@ def register(app, h: Deps):
                 else:
                     chip = {"key": "hold", "text": "On hold"}
                 held_by_person = state == "blocked"
+                if state == "waiting_approval" and DENIED_LEAD in reason:   # TR-1890
+                    status["note"] = (f"GitHub refused a read: the credential lacks "
+                                      f"{_sentence(reason.split(DENIED_LEAD, 1)[1].strip())} A yes does not merge it "
+                                      "until the GitHub connection may read it (Settings, GitHub).")
             elif state == "merging":
                 chip, status["text"] = {"key": "merging", "text": "Merging"}, "Merging now."
             elif state == "waiting_ci":

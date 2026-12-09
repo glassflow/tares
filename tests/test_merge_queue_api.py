@@ -772,6 +772,15 @@ async def main():
            and f"the credential lacks Checks: read on {API}" in row["status"]["text"]
            and "Settings, GitHub" in row["status"]["note"], row["status"])
 
+        uid = project("Refused while asking")
+        t2, r2 = pull(uid, API, 361, "ORD-97", "Refused while asking", "ord-97", state="waiting_approval",
+                      reason=f"CI could not be read on abc1234: {DENIED_LEAD} Checks: read on {API}, so its checks are not known")
+        ask(r2, question(uid, t2, None, 1, "Merge PR #361 (Refused while asking) at abc1234?"))
+        row = (await page(uid))["groups"][0]["rows"][0]
+        ck("a row waiting for the person's yes says GitHub refused a read, and that a yes does not merge it yet",
+           "the credential lacks Checks: read" in row["status"]["note"] and "A yes does not merge it" in row["status"]["note"],
+           row["status"])
+
         # ── a gate that is an outside tool names itself while nothing has reviewed ──────────────
         uid = project("Unreviewed")
         t1, r1 = pull(uid, API, 350, "ORD-93", "Not reviewed", "ord-93", reviewed=False)

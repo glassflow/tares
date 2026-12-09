@@ -69,7 +69,7 @@ from tares import factory_api, factory_github, merge_queue, merge_ready
 from tares.integrations import hooks, registry
 from tares.integrations.ci import CISource
 from tares.integrations.review import ReviewGate
-from tares.integrations.types import CIState, Verdict
+from tares.integrations.types import DENIED_LEAD, CIState, Verdict
 from tares.store import now_utc
 
 P = F = 0
@@ -108,6 +108,7 @@ COMPARE_CODE = {}        # repo -> the status the compare answers with (default 
 RAILS = {}               # repo -> the guardrail decisions before a merge (default none)
 CI_NONE = set()          # repos whose CI source says "none"
 CI_PENDING = set()       # (repo, number) pairs whose CI is still running
+CI_REFUSED = set()       # (repo, number) pairs whose CI read GitHub refused (TR-1890)
 COMPARE_BODY = {}        # repo -> a body the compare answers 200 with instead of its own
 
 
@@ -263,6 +264,9 @@ class FakeCI(CISource):
             return CIState(state="none", head=pr.head)
         if (pr.repo, pr.number) in CI_PENDING:
             return CIState(state="pending", head=pr.head)
+        if (pr.repo, pr.number) in CI_REFUSED:
+            return CIState(state="pending", head=pr.head,
+                           summary=f"{DENIED_LEAD} Checks: read on {pr.repo}, so its checks are not known")
         return CIState(state="success", head=pr.head)
 
 
@@ -555,6 +559,37 @@ async def main():
            MERGES)
         ck("the row and the ticket are merged", row(repo, 7)["state"] == "merged" and stage(up, t) == "merged")
         ck("the approval stays on the row for that commit", row(repo, 7)["approved_head"] == sha(7), row(repo, 7))
+
+        print("== L3-review: GitHub refuses a CI read while the person is asked (TR-1890) ==")
+        repo = "acme/refused"
+        up = project("refused", "L3-review")
+        t = ticket(up, repo, "Add the till", 8)
+        await tick()
+        d = desk(up)[0]
+        CI_REFUSED.add((repo, 8))
+        await tick()
+        ck("the row still asks, and keeps the gate's reason naming the permission",
+           row(repo, 8)["state"] == "waiting_approval" and "lacks Checks: read" in (row(repo, 8)["reason"] or ""),
+           row(repo, 8))
+        answer(d, "Yes, merge")
+        await tick()
+        ck("a yes does not merge it while the read is refused: back in line with the reason",
+           merged_calls(repo) == [] and row(repo, 8)["state"] == "queued"
+           and "lacks Checks: read" in (row(repo, 8)["reason"] or "") and row(repo, 8)["approved_head"] == sha(8), row(repo, 8))
+        CI_REFUSED.discard((repo, 8))
+        await tick()
+        ck("once GitHub answers again, the yes it had merges that commit",
+           [(n, b["sha"]) for n, b in merged_calls(repo)] == [(8, sha(8))], MERGES)
+        repo2 = "acme/refused2"
+        up2 = project("refused2", "L3-review")
+        ticket(up2, repo2, "Add the drawer", 9)
+        await tick()
+        CI_REFUSED.add((repo2, 9))
+        await tick()
+        CI_REFUSED.discard((repo2, 9))
+        await tick()
+        ck("a waiting row drops the reason when the read works again, and still asks",
+           row(repo2, 9)["state"] == "waiting_approval" and not row(repo2, 9)["reason"], row(repo2, 9))
 
         print("== L3-review: no, a withdrawn question and a yes with a change ==")
         repo = "acme/no"
