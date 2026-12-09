@@ -411,8 +411,12 @@ ck("the spec session attacks the plan itself and says no other model looked, and
    "attack the plan yourself: no second session does it on Copilot yet" in cp_spec
    and "tell the person that no other model looked" in cp_spec and "Nothing to send from here" in cp_spec
    and "tares factory restart orchestrator" in cp_spec and "it takes the project up on its next turn" in cp_spec)
-ck("the session manual says a takeover is not sent to the orchestrator and is found on its next turn",
-   "on Copilot nothing hands the orchestrator a turn for a takeover yet" in rt.manual(KIT, COPILOT, "session"))
+cp_session = rt.manual(KIT, COPILOT, "session")
+ck("the session manual says `session` handed the orchestrator the takeover as its next turn, and what to do when it could not",
+   "handed your crew's orchestrator its\n   release as its next turn" in cp_session and "never into one" in cp_session
+   and "run the command it printed once the orchestrator is between turns" in cp_session
+   and "nothing hands the orchestrator a turn for a takeover" not in cp_session,
+   cp_session[cp_session.find("2. Nothing to send"):][:500])
 ck("it names nothing only Claude Code has, and nothing of Codex's", named(cp_manual) == [] and "codex" not in cp_manual.lower()
    and "sandbox" not in cp_manual.lower() and "escalated" not in cp_manual, named(cp_manual))
 ck("it opens with where it runs and how Copilot names a Tares tool", cp_manual.startswith("The plan, tickets, assumptions")

@@ -488,6 +488,66 @@ ck("a project taken over from the crew opens as taken over: the session is told,
    and s["env"].get("TARES_PROJECT") == "p-calc" and "was taken over from the crew" in err, (code, first[:80], err[-300:]))
 tares.__exit__(None, None, None)
 
+# a takeover on Copilot: nothing wakes the orchestrator for it (the watch runs COPILOT_STEPS), so the person's
+# command leaves it the release as its next turn, in its inbox: its controller sends that only between turns
+from tares.crew import copilot_station as cs, lifecycle   # noqa: E402
+
+stopped = []
+kept_fns = {(m, n): getattr(m, n) for m, n in ((cs, "stop"), (cs, "stop_server"), (cs, "stop_controller"),
+                                                 (lifecycle, "restart"))}
+for (m, n) in kept_fns:
+    setattr(m, n, lambda *a, _n=n, **k: stopped.append(_n))
+try:
+    for turn in ("idle", "running"):
+        tares, paths, env = crew("claude_code", stations=ORCH, world={"routes": routes, "projects": held})
+        orch = "crew-orchestrator"
+        cs.folder(paths, orch).mkdir(parents=True)
+        cs._file(paths, orch, "controller.json").write_text(json.dumps(
+            {"turn": turn, "delivery": "d-now" if turn == "running" else "", "session": "sess-orch-1"}) + "\n")
+        ctl_before = cs._file(paths, orch, "controller.json").read_text()
+        n = len(sessions())
+        code, out, err = run(person.cmd_session, ["session", "calc"], env, ELSEWHERE, typed="yes\nbuilding it myself\n")
+        s = (sessions()[n:] or [{}])[0]
+        waiting = cs.pending(paths, orch)
+        doc = json.loads(waiting[0].read_text()) if waiting else {}
+        states = cs.last_states(cs.journal(paths, orch))
+        ck(f"a takeover with the orchestrator {'between turns' if turn == 'idle' else 'in a turn'}: Tares records it, "
+           "and the orchestrator is left the release as its next turn, in its inbox",
+           code == 0 and tares.world.get("takeovers") == [{"project": "p-calc", "words": "building it myself"}]
+           and len(waiting) == 1 and doc.get("kind") == "takeover"
+           and doc.get("text", "").startswith("Something is waiting for you: project calc was taken over, release it.")
+           and "release_project" in doc.get("text", "") and "handed the takeover of calc as its next turn" in err
+           and s["env"].get("TARES_SESSION_TAKEOVER") == "1", (code, err[-400:], [p.name for p in waiting]))
+        ck("  nothing is stopped, restarted or sent into the session: the turn it is in goes on, and the release "
+           "is only queued",
+           stopped == [] and list(states.values()) == ["queued"]
+           and cs._file(paths, orch, "controller.json").read_text() == ctl_before, (stopped, states))
+        ck("  and Tares is not told the session builds it, as for a project nobody held: the crew releases it first",
+           not [x for x in tares.log if x.get("post") and str(x.get("path", "")).endswith("/session")],
+           [x.get("path") for x in tares.log if x.get("post")])
+        if turn == "running":
+            ck("  and while the turn runs, the station says it works: the controller takes what waits only once "
+               "that turn is done (copilot_controller.deliver)",
+               cs.controller(paths, orch).get("turn") == "running" and cs.pending(paths, orch) == waiting)
+        else:
+            n = len(sessions())
+            code, out, err = run(person.cmd_session, ["session", "calc"], env, ELSEWHERE)   # opened again, releasing
+            ck("  opened again while it is released: the session goes on waiting, and the release is not handed twice",
+               code == 0 and len(cs.pending(paths, orch)) == 1 and "on its way as its next turn already" in err
+               and (sessions()[n:] or [{}])[0].get("env", {}).get("TARES_SESSION_TAKEOVER") == "1", err[-300:])
+        tares.__exit__(None, None, None)
+    tares, paths, env = crew("claude_code", stations=ORCH, world={"routes": routes, "projects": held})
+    code, out, err = run(person.cmd_session, ["session", "calc"], env, ELSEWHERE, typed="yes\n\n")
+    ck("an orchestrator that was never started on Copilot cannot be left it: the person is given the command that "
+       "hands it over, and told when it is safe to run, and the session still opens",
+       code == 0 and "could not be handed the takeover" in err and "once it is between turns" in err
+       and "tares factory restart crew-orchestrator 'Something is waiting for you: project calc was taken over" in err
+       and stopped == [], err[-500:])
+    tares.__exit__(None, None, None)
+finally:
+    for (m, n), fn in kept_fns.items():
+        setattr(m, n, fn)
+
 # ---------------------------------------------------------------------------------------------
 print("f. nothing of a running crew changes")
 tares, paths, env = crew("claude_code", stations={**ORCH, "crew-builder": {
@@ -556,6 +616,17 @@ ck("a Codex crew: spec opens codex with its manual, and Copilot is not asked",
    got and got[0].startswith("codex exec ") and "developer_instructions=" in got[0]
    and not [x for x in got if x.startswith("claude ")] and len(sessions()) == n
    and len(asked()) == k and "opening Codex as calc-spec" in err and "with its spec manual" in err, (got[:1], err[-300:]))
+tares.__exit__(None, None, None)
+tares, paths, env = crew("claude_code", preview=False, world={"routes": routes, "projects": held})
+m = len(calls())
+code, out, err = run(person.cmd_session, ["session", "calc"], env, ELSEWHERE, typed="yes\n\n")
+got = calls()[m:]
+ck("a Claude Code crew: a takeover opens claude taken over, hands no station a turn (the watch wakes the "
+   "orchestrator there), and Tares is not told the session builds it",
+   code == 0 and got and got[0].startswith("claude ") and "taken over from the crew" in got[0]
+   and "handed the takeover" not in err and "could not be handed" not in err
+   and not [x for x in tares.log if x.get("post") and str(x.get("path", "")).endswith("/session")],
+   (got[:1], err[-300:], [x.get("path") for x in tares.log if x.get("post")]))
 tares.__exit__(None, None, None)
 
 # ---------------------------------------------------------------------------------------------

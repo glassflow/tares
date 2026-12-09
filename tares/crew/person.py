@@ -25,6 +25,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -1630,6 +1631,48 @@ def _start_session_build(client: TaresClient, pid: str) -> None:
         pass
 
 
+def copilot_release_prompt(name: str) -> str:
+    """The orchestrator's turn for a project the person took over: what the watch wakes it with on the other
+    runtimes (idle_wake), with what the takeover asks of it said in full."""
+    return (f"Something is waiting for you: project {name} was taken over, release it. The person took {name} "
+            "over from the crew and builds it in their own session: stop its builders (they push what they have "
+            "and write their progress), then release_project. Run the whole Tick section of your manual, not only "
+            "that.")
+
+
+def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
+    """On a crew on GitHub Copilot CLI nothing wakes the orchestrator for a takeover (the watch runs
+    COPILOT_STEPS), so the person's command hands it one: the release as its next turn, left in its inbox
+    (copilot_station.hand), which its controller sends only once the session is between turns, never into a
+    turn it is in, and which waits there while the station is down. A takeover whose turn is already on its way
+    (queued, or taken and not done) is not handed a second time. The line to tell the person; when it could
+    not be handed, the command that hands it by hand."""
+    from . import copilot_station as cs
+    paths = client.paths
+    try:
+        orch = state.crew_orchestrator(paths)
+    except CrewError:
+        orch = ""
+    prompt = copilot_release_prompt(name)
+    tag = "takeover-" + (re.sub(r"[^A-Za-z0-9]", "", pid)[:24] or "project") + "-"
+    try:
+        if not orch:
+            raise CrewError("the crew has no name")
+        owed = [d for d, st in cs.last_states(cs.journal(paths, orch)).items()
+                if d.startswith(tag) and st not in ("done", "interrupted")]
+        if owed or any(f"-{tag}" in p.name for p in cs.pending(paths, orch)):
+            return f"The orchestrator has the takeover of {name} on its way as its next turn already."
+        cs.hand(paths, orch, prompt, kind="takeover", delivery=tag + os.urandom(4).hex())
+    except (CrewError, OSError, ValueError) as e:
+        who = orch or "orchestrator"
+        return (f"The orchestrator could not be handed the takeover ({e}): nothing on Copilot wakes it for one. "
+                f"Hand it over yourself once it is between turns (a restart ends a turn it is in):\n"
+                f"  {ME} restart {who} {shlex.quote(prompt)}")
+    state.event("takeover-handed", orch, name, paths=paths)
+    return (f"The orchestrator is handed the takeover of {name} as its next turn: after the turn it is in, if "
+            "any, and when it is up again if it is down.")
+
+
 def session_project(client: TaresClient, env: dict, row: dict) -> int:
     pid, name = _t_raw(row.get("id")), _t_raw(row.get("name"))
     crew = client.project_row(name)
@@ -1665,6 +1708,8 @@ def session_project(client: TaresClient, env: dict, row: dict) -> int:
               file=sys.stderr)
     else:
         _start_session_build(client, pid)
+    if taken and on_copilot(client, env):
+        print(copilot_takeover_turn(client, pid, name), file=sys.stderr)
     slug = _cut_slug(name)
     prompt = f"/tares:session {name}" + (" (taken over from the crew)" if taken else "")
     return person_claude(client, env, session_dir(client, pid), f"{slug}-session", "session", prompt,
