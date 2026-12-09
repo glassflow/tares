@@ -89,8 +89,10 @@ def _words(command) -> str:
 
 
 def recorded_runs(lines: list) -> list:
-    """The shell commands in a station's Copilot record (copilot_record's lines), oldest first, each as it
-    ended: {command, outcome, exit_code, output}. A command with no end in the record is left out. Pure."""
+    """The shell commands in a station's Copilot record (copilot_record's lines), in the order they started,
+    each as it ended: {command, outcome, exit_code, output}. A command whose end is not in the record (cut
+    off, or still running) is kept, as `started` with no exit code: a newer attempt that never ended is the
+    latest attempt, and an older pass does not stand for it. Pure."""
     from tares.crew import copilot_record as rec
     started, runs = {}, []
     for line in lines:
@@ -99,12 +101,15 @@ def recorded_runs(lines: list) -> list:
         data = line.get("data") if isinstance(line.get("data"), dict) else {}
         call = f"{line.get('s')}:{data.get('toolCallId')}"
         if line.get("type") == "tool.execution_start" and rec.tool_name(data) == "Bash":
+            if call in started:
+                continue   # Copilot says a call's start again once a waiting request for it was approved
             args = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
-            started[call] = str(args.get("command") or "")
+            started[call] = {"command": str(args.get("command") or ""), "outcome": "started", "exit_code": None,
+                             "output": ""}
+            runs.append(started[call])
         elif line.get("type") == "tool.execution_complete" and call in started:
             end = rec.end_of("Bash", data)
-            runs.append({"command": started.pop(call), "outcome": end["outcome"], "exit_code": end["exit_code"],
-                         "output": end["output"]})
+            started[call].update(outcome=end["outcome"], exit_code=end["exit_code"], output=end["output"])
     return runs
 
 
@@ -118,9 +123,9 @@ def _passed(text) -> bool:
 def claim_verdict(checks: list, test: str, never: str, runs: list) -> dict:
     """What the ticket's check claims prove. `accepted`: one claim is for exactly `test` (the command the
     ticket names, spaces aside), says `3 passed` and no failure, and Tares matched it (`matched`: the command
-    is in the recording, and what it printed agrees with the claim); and the latest run of `test` in the
-    builder's own record (`runs`, recorded_runs) ended with exit code 0 and printed `3 passed` and no
-    failure. A claim that agrees with a failing run (`3 passed, 1 failed`, exit code 1) is matched, and
+    is in the recording, and what it printed agrees with the claim); and the latest attempt at `test` in the
+    builder's own record (`runs`, recorded_runs: one that never ended counts) ended with exit code 0 and
+    printed `3 passed` and no failure. A claim that agrees with a failing run (`3 passed, 1 failed`, exit code 1) is matched, and
     proves nothing here. A claim for another command proves nothing, matched or not. `rejected`: the claim
     for a command nobody ran (`never`) is not found."""
     from tares import factory
@@ -139,7 +144,7 @@ def claim_verdict(checks: list, test: str, never: str, runs: list) -> dict:
         why.append(f"the claim for `{test}` is not a matched run that printed 3 passed and no failure: "
                    + "; ".join(f"{c.get('match')} ({c.get('result')!r})" for c in exact))
     if last is None:
-        why.append(f"the builder's record has no run of `{test}` that ended")
+        why.append(f"the builder's record has no run of `{test}`")
     elif not clean:
         tail = " / ".join(str(last.get("output") or "").strip().splitlines()[-2:])[:200]
         why.append(f"the latest run of `{test}` in the builder's record did not end with exit code 0 and 3 passed: "
