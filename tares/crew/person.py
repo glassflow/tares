@@ -21,6 +21,7 @@ Standard library plus the Tares client (httpx). Nothing here imports the daemon 
 """
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import os
@@ -1640,6 +1641,9 @@ def copilot_release_prompt(name: str) -> str:
             "that.")
 
 
+TAKEOVER_LOCK = "takeover.lock"   # in the orchestrator's Copilot folder: held while a takeover is looked for and handed
+
+
 def _takeover_on_its_way(paths: CrewPaths, orch: str, tag: str) -> bool:
     """Whether a release of this takeover (`tag`) is on its way to the orchestrator: waiting in its inbox, or
     taken by its controller and not done. The journal alone does not say so: `hand` notes a delivery queued
@@ -1658,6 +1662,29 @@ def _takeover_on_its_way(paths: CrewPaths, orch: str, tag: str) -> bool:
     return False
 
 
+@contextlib.contextmanager
+def _takeover_lock(paths: CrewPaths, orch: str):
+    """Held while a takeover is looked for and handed (flock on the orchestrator's takeover.lock, waited for: it
+    is held for file operations only), so two commands that open the same project at once never both find
+    nothing on its way and both hand it. An orchestrator with no folder is handed nothing (`hand` says why),
+    so there is nothing to hold."""
+    from . import copilot_station as cs
+    base = cs.folder(paths, orch)
+    if not base.is_dir():
+        yield
+        return
+    import fcntl
+    fd = os.open(base / TAKEOVER_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
 def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
     """On a crew on GitHub Copilot CLI the person's command hands the orchestrator its takeover at once,
     without waiting for the watch's next idle wake (TR-1889): the release as its next turn, left in its inbox
@@ -1665,9 +1692,10 @@ def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
     turn it is in, and which waits there while the station is down. A takeover whose turn is already on its way
     (its file in the inbox, or taken and not done) is not handed a second time; one the journal names but whose
     file never reached the inbox (`hand` notes it queued before it publishes the file) is on nobody's way, and
-    is handed again. The wake the watch would make for it (`rl:<project>`) is marked told, so the release is
-    not handed twice. The line to tell the person; when it could not be handed, the command that hands it by
-    hand."""
+    is handed again. The look and the hand-over are one step (`_takeover_lock`): two commands that open the
+    project at once hand it once. The wake the watch would make for it (`rl:<project>`) is marked told, so the
+    release is not handed twice. The line to tell the person; when it could not be handed, the command that
+    hands it by hand."""
     from . import copilot_station as cs
     paths = client.paths
     try:
@@ -1679,9 +1707,10 @@ def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
     try:
         if not orch:
             raise CrewError("the crew has no name")
-        if _takeover_on_its_way(paths, orch, tag):
-            return f"The orchestrator has the takeover of {name} on its way as its next turn already."
-        cs.hand(paths, orch, prompt, kind="takeover", delivery=tag + os.urandom(4).hex())
+        with _takeover_lock(paths, orch):   # the look and the hand-over as one: never two at once
+            if _takeover_on_its_way(paths, orch, tag):
+                return f"The orchestrator has the takeover of {name} on its way as its next turn already."
+            cs.hand(paths, orch, prompt, kind="takeover", delivery=tag + os.urandom(4).hex())
     except (CrewError, OSError, ValueError) as e:
         who = orch or "orchestrator"
         return (f"The orchestrator could not be handed the takeover ({e}). The watch wakes it for the takeover "
