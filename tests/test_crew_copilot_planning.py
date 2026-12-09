@@ -33,6 +33,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -573,6 +574,42 @@ try:
        and doc.get("text", "").startswith("Something is waiting for you: project calc was taken over, release it.")
        and cs.pending(paths, orch) == [] and "on its way as its next turn already" in err
        and len([d for d, st in cs.last_states(cs.journal(paths, orch)).items() if st != "queued"]) == 1, err[-300:])
+    tares.__exit__(None, None, None)
+    # two commands that open the same project at once: each looks for the takeover on its way and hands it, and
+    # `hand` notes it queued before its file is in the inbox. The look and the hand-over are one step, so the
+    # second waits for the first and finds its file: one release, however close together they come
+    import threading
+    from types import SimpleNamespace
+    tares, paths, env = crew("claude_code", stations=ORCH, world={"routes": routes, "projects": held})
+    orch = "crew-orchestrator"
+    cs.folder(paths, orch).mkdir(parents=True)
+    real_note, start = cs.journal_note, threading.Barrier(6)
+
+    def slow_note(*a, **k):
+        if len(a) > 3 and a[3] == "queued":
+            time.sleep(0.3)   # between the `queued` line and the file in the inbox: where a second look found nothing
+        return real_note(*a, **k)
+
+    cs.journal_note = slow_note
+    said = []
+
+    def opens():
+        start.wait()
+        said.append(person.copilot_takeover_turn(SimpleNamespace(paths=paths), "p-calc", "calc"))
+
+    try:
+        threads = [threading.Thread(target=opens) for _ in range(6)]
+        [t.start() for t in threads]
+        [t.join(30) for t in threads]
+    finally:
+        cs.journal_note = real_note
+    waiting = cs.pending(paths, orch)
+    ck("six commands that open the same project at once hand its takeover once: one release waits in the "
+       "orchestrator's inbox, and the other five are told it is on its way",
+       len(said) == 6 and len(waiting) == 1 and len(cs.last_states(cs.journal(paths, orch))) == 1
+       and sum("on its way as its next turn already" in x for x in said) == 5
+       and sum("handed the takeover of calc as its next turn" in x for x in said) == 1,
+       ([p.name for p in waiting], said))
     tares.__exit__(None, None, None)
     tares, paths, env = crew("claude_code", stations=ORCH, world={"routes": routes, "projects": held})
     code, out, err = run(person.cmd_session, ["session", "calc"], env, ELSEWHERE, typed="yes\n\n")
