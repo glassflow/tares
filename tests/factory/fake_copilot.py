@@ -67,7 +67,10 @@ model of Copilot's. FAKE_COPILOT_ACCOUNT names a file with the sign-in the serve
 every call: {"auth": what `auth.getStatus` answers, "models": what `models.list` lists, or "models_error": why
 it does not}. With "about_error" the server does not say at all (the read fails with that text). Unset, or no
 such file, the stand-in's own account is signed in (ACCOUNT below), so a test that asks nothing of the sign-in
-has one. Standard library only.
+has one. FAKE_COPILOT_PENDING
+names a file; while it is there the list of waiting permission requests (`pending`) fails with its text, and a
+text that starts with "timeout" is a call that got no answer (the SDK stand-in raises TimeoutError for it): a
+server that cannot say what waits, which is not one where nothing waits. Standard library only.
 """
 from __future__ import annotations
 
@@ -717,6 +720,10 @@ class Conn(socketserver.StreamRequestHandler):
         if op == "events":
             return s.events()
         if op == "pending":
+            fails = os.environ.get("FAKE_COPILOT_PENDING") or ""
+            if fails and os.path.exists(fails):   # the server cannot say what waits (see the module's note)
+                with open(fails, encoding="utf-8") as f:
+                    raise RuntimeError(f.read().strip() or "pending_requests failed")
             kept = s.pending()
             return [{"requestId": kept["requestId"], "request": kept.get("request") or {}}] if kept else []
         if op == "settle":

@@ -54,9 +54,18 @@ call then runs or is refused and the turn it was part of goes on. A question in 
 controller: its item is withdrawn, and an answer the person had already given is handed to the station as its
 next turn.
 
+A session that does not give that list (the call fails or times out) has not said that nothing waits. The
+controller then goes on saying what the station was last said to wait on, so no item is withdrawn under a
+request Copilot still holds; it takes no answer for a request it has not found yet (the answer's file stays
+where the watch left it), sends no delivery into the session, and asks again until the session answers. Then
+the requests are taken over as above, and what no longer waits is said to be gone.
+
 The watch's part (`step`) runs once a round for every Copilot station, under the station's lock. What it
 filed is kept in stations/<station>.copilot.asks.json, so a watch that is started again files nothing twice
-and answers nothing twice. It also keeps the station's grants current, and tells a station of a grant that
+and answers nothing twice. A watch that ended after it filed an item and before it wrote that down finds the
+item again by the request's id, which the item's context carries, among the open items and among the ones the
+person has answered or withdrawn since (`_filed`): the item is the request's, and so is its answer. When the
+desk cannot be searched, nothing is filed that round. It also keeps the station's grants current, and tells a station of a grant that
 names it and that it has not seen (the answer to a command the guard refused it, TR-644).
 
 Standard library and the crew's own modules.
@@ -82,6 +91,7 @@ BY_A_PERSON = ("console", "feed", "message", "session")   # where the cell recor
 ON_THE_DESK = ("console", "feed", "message")   # of those, the console's own surfaces: the person, signed in
 RELAYS = 2                     # times a request is filed again after a yes that came through a session
 APPROVAL_EXPIRY = 3600.0       # seconds an approval stays good for the request it answered
+PENDING_WAIT = 20.0            # seconds the session may take to say which requests wait in it
 CLOSED_KEPT = 50               # answered and gone requests kept per station, newest first
 SHOWN = 2000                   # characters of a file change kept to show the person
 MAX_COMMAND = 2000             # the longest command a desk item carries (tares.factory.MAX_COMMAND)
@@ -273,11 +283,16 @@ class Asked:
         self.paths, self.station, self.env, self.guard_py, self.cwd = paths, station, env, guard_py, cwd
         self.session_id = ""
         self.waiting: dict = {}    # key -> {"ask": ask, "fut": the handler's future, None for a request it found}
+        # The session could not say which requests an earlier controller left waiting in it (`adopt`): why,
+        # "" once it has said. Until then nothing is known to be gone: `held` is what the station was last
+        # said to wait on, and it goes on being said.
+        self.unknown = ""
+        self.held: dict = {}       # key -> ask
         self._settle, self._changed = settle, changed
 
     # -- what waits --
     def count(self) -> int:
-        return len(self.waiting)
+        return len(self.waiting) + len([k for k in self.held if k not in self.waiting])
 
     def found(self) -> list:
         """The keys of the requests an earlier controller left, still waiting."""
@@ -287,7 +302,8 @@ class Asked:
         try:
             state.write_json(cs.folder(self.paths, self.station) / WAITING, {
                 "session": self.session_id, "at": round(time.time(), 3),
-                "asks": [w["ask"] for w in self.waiting.values()]}, mode=0o600)
+                "asks": [w["ask"] for w in self.waiting.values()]
+                + [ask for k, ask in self.held.items() if k not in self.waiting]}, mode=0o600)
         except (OSError, ValueError, CrewError):
             pass   # said again at the next change; the watch reads what was last written
         if self._changed:
@@ -296,6 +312,8 @@ class Asked:
     def clear(self) -> None:
         """Nothing waits any more: the turn was ended with the station."""
         self.waiting.clear()
+        self.held.clear()
+        self.unknown = ""
         self.publish()
 
     # -- deciding --
@@ -365,12 +383,30 @@ class Asked:
     # -- the requests an earlier controller left --
     async def adopt(self, session) -> int:
         """Take over what waits in the session from an earlier controller, and say what waits now. A request
-        the rules decide is answered at once; returns how many were (the turn of each goes on)."""
-        self.waiting = {k: w for k, w in self.waiting.items() if w["fut"] is not None}
+        the rules decide is answered at once; returns how many were (the turn of each goes on).
+
+        A session that does not say what waits in it (the call fails, or gets no answer in PENDING_WAIT) has
+        not said that nothing does. `unknown` then holds why, and what the station was last said to wait on
+        (asks.json, when this conversation wrote it) is said on, so the watch leaves its desk items alone and
+        keeps the person's answers for it. The controller asks again, and sends nothing into the session
+        until this has gone through."""
         try:
-            left = await session.pending()
-        except Exception:  # noqa: BLE001 - a session that cannot list them has none this controller can answer
-            left = []
+            left = await asyncio.wait_for(session.pending(), PENDING_WAIT)
+        except Exception as e:  # noqa: BLE001 - not known is not none
+            first = not self.unknown
+            self.unknown = f"{type(e).__name__}: {e}".strip(": ")[:200] or "no answer"
+            if first:
+                was = state.read_json(cs.folder(self.paths, self.station) / WAITING, None)
+                if isinstance(was, dict) and was.get("session") == self.session_id:
+                    # a question in words ended with the controller that asked it: only a call can wait on
+                    self.held = {a["key"]: a for a in was.get("asks") or []
+                                 if isinstance(a, dict) and plain_key(a.get("key")) and a.get("kind")
+                                 and a["kind"] != "question"}
+                self.publish()
+            return 0
+        self.unknown = ""
+        self.held = {}
+        self.waiting = {k: w for k, w in self.waiting.items() if w["fut"] is not None}
         answered = 0
         for item in left:
             ask = ask_from({**item["request"], "id": item["id"]}, self.session_id, self.cwd)
@@ -412,6 +448,8 @@ class Asked:
             names = []
         for name in names:
             key = name[:-len(".json")]
+            if self.unknown and key not in self.waiting:
+                continue   # its request may wait in the session still: the answer is kept until that is known
             answer = state.read_json(base / name, None)
             try:
                 os.remove(base / name)   # taken before it is used: an answer is given once
@@ -534,12 +572,50 @@ def _json(client, method: str, path: str, body=None):
     return state.loads_json(client.tares_http(method, path, body))
 
 
-def _filed(client, key: str):
-    """The open desk item that already names this request, or None: a watch that ended between filing an item
-    and writing it down must not file a second one."""
-    for d in client.desk_json():
-        if isinstance(d, dict) and marker(key) in str(d.get("context") or ""):
-            return d
+def _desk(client, how: str, project: str = "") -> list:
+    """The desk's items in one state, of one project when it is given. CrewError when the cell cannot say: "it
+    could not be read" is never taken for "there is none"."""
+    from urllib.parse import quote
+    try:
+        doc = _json(client, "GET", f"/api/desk?state={how}" + (f"&project={quote(project, safe='')}" if project else ""))
+    except ValueError as e:
+        raise CrewError(f"the desk's {how} items cannot be read ({e})") from None
+    if not isinstance(doc, dict) or not isinstance(doc.get("desk"), list):
+        raise CrewError(f"the desk's {how} items cannot be read")
+    return [d for d in doc["desk"] if isinstance(d, dict)]
+
+
+def _number(item) -> int | None:
+    """The number of a desk item, or of the item a kept row names: its `number`, or the one in its label (the
+    cell's labels are `D<number>`). A row kept before the number was kept has its label alone, and is as much
+    a note of which item it was."""
+    if not isinstance(item, dict):
+        return None
+    n = item.get("number")
+    if isinstance(n, int) and not isinstance(n, bool):
+        return n
+    named = re.fullmatch(r"D(\d+)", str(item.get("label") or ""))
+    return int(named.group(1)) if named else None
+
+
+def _filed(client, key: str, row: dict | None = None, project: str = ""):
+    """The desk item that already names this request and that the watch has no note of, or None: a watch that
+    ended between filing an item and writing it down must not file a second one. The request's id is in the
+    item's context (`marker`), so the item is found whatever became of it since: open, or answered or withdrawn
+    by the person before a watch ran again, which is then the answer to the request. `row` is what the watch
+    kept of the request so far, when it kept something: an open item is taken as before, and of the closed
+    ones only an item filed after the row's own (the row's own, and the ones before it, are done with).
+    The closed items are every one the cell ever had, so they are asked for the station's project alone
+    (`project`, the one its items are filed under) when it has one.
+    CrewError when the desk cannot be read: the caller then files nothing this round."""
+    have = _number(row) if row is not None else None
+    for how in ("open", "answered", "withdrawn"):
+        named = [d for d in _desk(client, how, project if how != "open" else "")
+                 if marker(key) in str(d.get("context") or "")]
+        if how != "open" and row is not None:
+            named = [d for d in named if have is not None and _number(d) is not None and _number(d) > have]
+        if named:
+            return max(named, key=lambda d: _number(d) or 0)   # the newest one that names it
     return None
 
 
@@ -670,12 +746,22 @@ def _station(client, paths: CrewPaths, station: str, srow: dict) -> list:
         for key, ask in asks.items():
             row = rows.get(key)
             if row is None or row.get("state") in ("gone", "closed"):
-                item = _filed(client, key) or _json(client, "POST", "/api/desk", item_for(station, ask, project))
+                # an item that names the request already was filed by a round that ended before it wrote that
+                # down. It is taken as it is, also when the person has answered it since: the next round
+                # reads its answer. A desk that cannot be searched stops the round here, with nothing filed.
+                item = _filed(client, key, row, project)
+                again = item is not None
+                if item is None:
+                    item = _json(client, "POST", "/api/desk", item_for(station, ask, project))
                 if not isinstance(item, dict) or not item.get("label"):
                     raise CrewError(f"Tares gave no desk item for what {station} asks")
-                rows[key] = {"ask": ask, "desk": item.get("id"), "label": item["label"], "state": "open", "at": now}
-                state.event("asked", station, f"{item['label']} {ask['kind']} {key}", paths=paths)
-                did.append(f"{station} waits for an answer: {item['label']} on the desk")
+                if again and ask["kind"] == "command" and isinstance(item.get("command"), str):
+                    ask = {**ask, "command": item["command"]}   # what that item showed the person: an answer is for it
+                rows[key] = {"ask": ask, "desk": item.get("id"), "label": item["label"], "number": _number(item),
+                             "state": "open", "at": now}
+                state.event("ask-found" if again else "asked", station, f"{item['label']} {ask['kind']} {key}", paths=paths)
+                did.append(f"{station} waits for an answer: {item['label']} on the desk"
+                           + (" (filed by an earlier round, found again by the request it names)" if again else ""))
                 continue
             if row.get("state") == "answered":
                 if not answer_file(paths, station, key).exists():   # the controller that took it ended before it used it
@@ -697,7 +783,7 @@ def _station(client, paths: CrewPaths, station: str, srow: dict) -> list:
                 # open item that names it already was filed by a round that ended before it wrote that down.
                 n = int(row.get("relayed") or 0) + 1
                 state.event("ask-relayed", station, f"{row['label']} {key}", paths=paths)
-                item = _filed(client, key)
+                item = _filed(client, key, row, project)
                 if item is None and n > RELAYS:
                     answer = {"key": key, "verdict": "refuse", "words": NOT_ON_DESK.format(n), "answered": now,
                               "label": row["label"], "by": "desk"}
@@ -711,8 +797,8 @@ def _station(client, paths: CrewPaths, station: str, srow: dict) -> list:
                     raise CrewError(f"Tares gave no desk item for what {station} asks")
                 did.append(f"the yes to {row['label']} came through a session and is not used: what {station} asks "
                            f"waits on the desk again as {item['label']}")
-                rows[key] = {"ask": ask, "desk": item.get("id"), "label": item["label"], "state": "open", "at": now,
-                             "relayed": n}
+                rows[key] = {"ask": ask, "desk": item.get("id"), "label": item["label"], "number": _number(item),
+                             "state": "open", "at": now, "relayed": n}
                 continue
             if how == "allow":
                 row.update(state="allowed", allowed=at, at=now)

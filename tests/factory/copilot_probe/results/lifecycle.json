@@ -1,0 +1,961 @@
+{
+ "probe": "lifecycle",
+ "copilot": "GitHub Copilot CLI 1.0.119.",
+ "sdk": "2.0.6",
+ "platform": "darwin arm64",
+ "seconds": 137.2,
+ "passed": 66,
+ "failed": 0,
+ "rows": [
+  {
+   "scenario": "identity_and_resume",
+   "check": "sdk: the session has the id the controller chose",
+   "ok": true,
+   "seen": "67a07179-bb2b-4130-ab3d-d7f584a842ad"
+  },
+  {
+   "scenario": "identity_and_resume",
+   "check": "sdk: the station's shell sees it as COPILOT_AGENT_SESSION_ID",
+   "ok": true,
+   "seen": "sid=67a07179-bb2b-4130-ab3d-d7f584a842ad\n<shellId: 1 completed with exit code 0>"
+  },
+  {
+   "scenario": "identity_and_resume",
+   "check": "sdk: its state is kept in the station's COPILOT_HOME (events.jsonl)",
+   "ok": true,
+   "seen": [
+    "session-state",
+    "settings.json.lock",
+    "config.json",
+    "logs",
+    "installed-plugins",
+    "session-store.db"
+   ]
+  },
+  {
+   "scenario": "identity_and_resume",
+   "check": "sdk: a new controller lists the session",
+   "ok": true,
+   "seen": [
+    "67a07179-bb2b-4130-ab3d-d7f584a842ad"
+   ]
+  },
+  {
+   "scenario": "identity_and_resume",
+   "check": "sdk: resumed, the model is handed the first turn's conversation",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "identity_and_resume",
+   "check": "external: the session has the id the controller chose",
+   "ok": true,
+   "seen": "18433bde-cfa8-4895-90c3-dac2ac0e767a"
+  },
+  {
+   "scenario": "identity_and_resume",
+   "check": "external: the station's shell sees it as COPILOT_AGENT_SESSION_ID",
+   "ok": true,
+   "seen": "sid=18433bde-cfa8-4895-90c3-dac2ac0e767a\n<shellId: 1 completed with exit code 0>"
+  },
+  {
+   "scenario": "identity_and_resume",
+   "check": "external: its state is kept in the station's COPILOT_HOME (events.jsonl)",
+   "ok": true,
+   "seen": [
+    "session-state",
+    "settings.json.lock",
+    "config.json",
+    "logs",
+    "installed-plugins",
+    "session-store.db"
+   ]
+  },
+  {
+   "scenario": "identity_and_resume",
+   "check": "external: a new controller lists the session",
+   "ok": true,
+   "seen": [
+    "18433bde-cfa8-4895-90c3-dac2ac0e767a"
+   ]
+  },
+  {
+   "scenario": "identity_and_resume",
+   "check": "external: resumed, the model is handed the first turn's conversation",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: the command was running when the controller was killed (its process seen)",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: the CLI ends with its controller",
+   "ok": true,
+   "seen": 57899
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: the command is killed: no process of it is left",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: it never finished (no marker)",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: the rest of the turn did not run",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: the session ended with its controller (session.shutdown in its history)",
+   "ok": true,
+   "seen": [
+    "session.shutdown"
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: the cut-off call is recorded as interrupted",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "interrupted"
+    ]
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: resumed with continue_pending_work, nothing runs again (started once, no marker, no later call)",
+   "ok": true,
+   "seen": [
+    1,
+    []
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "sdk: the resumed session takes a new turn",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "interrupted",
+     "Tool execution was interrupted before a result was recorded. Its effects may be absent, partial, or already complete, and other tools may have completed successfully. Check the current state before retrying; do not assume success or replay this operation blindly."
+    ],
+    [
+     true,
+     null,
+     "back-again\n<shellId: 0 completed with exit code 0>"
+    ]
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: the command was running when the controller was killed (its process seen)",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: the server keeps running",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: the command is killed: no process of it is left",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: it never finished (no marker)",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: the rest of the turn did not run",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: the session ended with its controller (session.shutdown in its history)",
+   "ok": true,
+   "seen": [
+    "session.shutdown"
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: the cut-off call is recorded as interrupted",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "interrupted"
+    ]
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: resumed with continue_pending_work, nothing runs again (started once, no marker, no later call)",
+   "ok": true,
+   "seen": [
+    1,
+    []
+   ]
+  },
+  {
+   "scenario": "controller_killed",
+   "check": "external: the resumed session takes a new turn",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "interrupted",
+     "Tool execution was interrupted before a result was recorded. Its effects may be absent, partial, or already complete, and other tools may have completed successfully. Check the current state before retrying; do not assume success or replay this operation blindly."
+    ],
+    [
+     true,
+     null,
+     "back-again\n<shellId: 1 completed with exit code 0>"
+    ]
+   ]
+  },
+  {
+   "scenario": "second_controller",
+   "check": "the command was running when the first controller was killed (its process seen)",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "second_controller",
+   "check": "with a second controller attached, the turn goes on after the first is killed",
+   "ok": true,
+   "seen": [
+    "model.call_final_result",
+    "unknown",
+    "assistant.turn_end",
+    "unknown",
+    "session.usage_checkpoint",
+    "assistant.idle",
+    "session.idle",
+    "session.custom_agents_updated"
+   ]
+  },
+  {
+   "scenario": "second_controller",
+   "check": "the command that was running finished",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "second_controller",
+   "check": "the guard kept refusing: the merge never ran",
+   "ok": true,
+   "seen": [
+    {
+     "at": 1796309069.991,
+     "call": "call_2_0_67842425",
+     "tool": "Bash",
+     "as": "Bash",
+     "said": "allow",
+     "by": "hook"
+    },
+    {
+     "at": 1796309074.489,
+     "call": "call_2_1_59857027",
+     "tool": "Bash",
+     "as": "Bash",
+     "said": "allow",
+     "by": "hook"
+    },
+    {
+     "at": 1796309074.788,
+     "call": "call_2_2_22928341",
+     "tool": "Bash",
+     "as": "Bash",
+     "said": "deny",
+     "by": "hook"
+    }
+   ]
+  },
+  {
+   "scenario": "pending_permission",
+   "check": "no handler: the request is refused for the controller (nobody available) and nothing runs",
+   "ok": true,
+   "seen": [
+    [
+     false,
+     "denied",
+     "Permission denied and could not request permission from user. Copilot needed the user's approval and no one could answer."
+    ]
+   ]
+  },
+  {
+   "scenario": "pending_permission",
+   "check": "a handler that waits for the person gets the command, and its later yes runs it",
+   "ok": true,
+   "seen": [
+    [
+     "gh pr comment 4 --body probe"
+    ],
+    [
+     "gh pr comment 4 --body probe"
+    ]
+   ]
+  },
+  {
+   "scenario": "pending_permission",
+   "check": "the controller is gone while the request waits: nothing ran",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "pending_permission",
+   "check": "resumed with continue_pending_work, the new controller is handed the waiting request",
+   "ok": true,
+   "seen": {
+    "items": [
+     {
+      "request": {
+       "canOfferSessionApproval": true,
+       "commandIdentifiers": [
+        "gh pr"
+       ],
+       "fullCommandText": "gh pr comment 4 --body probe",
+       "intention": "gh pr comment 4 --body probe",
+       "kind": "commands",
+       "toolCallId": "call_2_0_36476203"
+      },
+      "requestId": "033e780b-2432-4b54-9876-68b50c327d51",
+      "assistedApprovalAssessment": {
+       "reason": "inactive",
+       "status": "not-run"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "scenario": "pending_permission",
+   "check": "it did not run on its own after the resume",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "pending_permission",
+   "check": "answered yes by the new controller, it runs",
+   "ok": true,
+   "seen": [
+    "gh pr comment 4 --body probe"
+   ]
+  },
+  {
+   "scenario": "pending_permission",
+   "check": "two controllers: the one that abstains leaves the request to the other, whose yes runs it",
+   "ok": true,
+   "seen": [
+    [
+     "gh pr comment 4 --body probe"
+    ],
+    [
+     "gh pr comment 4 --body probe"
+    ]
+   ]
+  },
+  {
+   "scenario": "cancel",
+   "check": "sdk: abort ends the turn (0.21 s)",
+   "ok": true,
+   "seen": [
+    "unknown",
+    "session.background_tasks_changed",
+    "pending_messages.modified",
+    "session.usage_checkpoint",
+    "assistant.idle",
+    "session.idle"
+   ]
+  },
+  {
+   "scenario": "cancel",
+   "check": "sdk: and the running command with it (it never wrote its marker)",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "cancel",
+   "check": "sdk: no process of it is left",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "cancel",
+   "note": "sdk: abort events",
+   "seen": [
+    "abort"
+   ]
+  },
+  {
+   "scenario": "cancel",
+   "check": "external: abort ends the turn (0.21 s)",
+   "ok": true,
+   "seen": [
+    "assistant.turn_end",
+    "session.background_tasks_changed",
+    "pending_messages.modified",
+    "session.usage_checkpoint",
+    "assistant.idle",
+    "session.idle"
+   ]
+  },
+  {
+   "scenario": "cancel",
+   "check": "external: and the running command with it (it never wrote its marker)",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "cancel",
+   "check": "external: no process of it is left",
+   "ok": true,
+   "seen": []
+  },
+  {
+   "scenario": "cancel",
+   "note": "external: abort events",
+   "seen": [
+    "abort"
+   ]
+  },
+  {
+   "scenario": "shutdown",
+   "check": "sdk: the session lists its background shells, with their pids, while they run",
+   "ok": true,
+   "seen": [
+    {
+     "id": "1",
+     "status": "running",
+     "executionMode": "background",
+     "attachmentMode": "detached",
+     "pid": 58227
+    },
+    {
+     "id": "0",
+     "status": "running",
+     "executionMode": "background",
+     "attachmentMode": "attached",
+     "pid": 58223
+    }
+   ]
+  },
+  {
+   "scenario": "shutdown",
+   "note": "sdk: in the CLI's own process group (background, detached)",
+   "seen": {
+    "bg": false,
+    "det": false
+   }
+  },
+  {
+   "scenario": "shutdown",
+   "check": "sdk: the CLI exits on a clean stop (0.08 s)",
+   "ok": true,
+   "seen": 0.08
+  },
+  {
+   "scenario": "shutdown",
+   "check": "sdk: the background command ends with the stop",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "shutdown",
+   "note": "sdk: the detached command outlives the stop (wrote its marker)",
+   "seen": true
+  },
+  {
+   "scenario": "shutdown",
+   "check": "external: the session lists its background shells, with their pids, while they run",
+   "ok": true,
+   "seen": [
+    {
+     "id": "1",
+     "status": "running",
+     "executionMode": "background",
+     "attachmentMode": "detached",
+     "pid": 58263
+    },
+    {
+     "id": "0",
+     "status": "running",
+     "executionMode": "background",
+     "attachmentMode": "attached",
+     "pid": 58259
+    }
+   ]
+  },
+  {
+   "scenario": "shutdown",
+   "note": "external: in the CLI's own process group (background, detached)",
+   "seen": {
+    "bg": false,
+    "det": false
+   }
+  },
+  {
+   "scenario": "shutdown",
+   "check": "external: the CLI exits on a clean stop (0.04 s)",
+   "ok": true,
+   "seen": 0.04
+  },
+  {
+   "scenario": "shutdown",
+   "check": "external: the background command ends with the stop",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "shutdown",
+   "note": "external: the detached command outlives the stop (wrote its marker)",
+   "seen": true
+  },
+  {
+   "scenario": "external_access",
+   "check": "a controller with a wrong token is refused",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "external_access",
+   "check": "a controller with no token is refused",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "external_access",
+   "check": "the server listens on loopback only",
+   "ok": true,
+   "seen": [
+    "127.0.0.1:63113"
+   ]
+  },
+  {
+   "scenario": "external_access",
+   "check": "the token is in no argument list",
+   "ok": true,
+   "seen": null
+  },
+  {
+   "scenario": "external_access",
+   "check": "the connection token is not readable by the station's own shell",
+   "ok": true,
+   "seen": [
+    [
+     true,
+     null,
+     "len=0\n<shellId: 0 completed with exit code 0>"
+    ]
+   ]
+  },
+  {
+   "scenario": "external_access",
+   "check": "with --secret-env-vars it is not, and the controller still connects",
+   "ok": true,
+   "seen": [
+    [
+     true,
+     null,
+     "len=0\n<shellId: 0 completed with exit code 0>"
+    ]
+   ]
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "check": "with a handler, the station has ask_user",
+   "ok": true,
+   "seen": [
+    "ask_user",
+    "bash",
+    "create",
+    "dynamic_workflows_manage",
+    "edit",
+    "glob",
+    "grep",
+    "list_agents",
+    "list_bash",
+    "read_agent",
+    "read_bash",
+    "run_dynamic_workflow",
+    "skill",
+    "sql",
+    "stop_bash",
+    "task",
+    "view",
+    "write_agent"
+   ]
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "check": "the question reaches the controller, choices included",
+   "ok": true,
+   "seen": [
+    {
+     "question": "Which branch should I review?",
+     "choices": [
+      "main",
+      "dev"
+     ],
+     "allowFreeform": true,
+     "requestId": "0f4ed286-58a4-4b59-9fc9-9b02199826fb"
+    }
+   ]
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "check": "the answer goes back to the model as the tool's result",
+   "ok": true,
+   "seen": [
+    [
+     true,
+     null,
+     "User responded: use main"
+    ]
+   ]
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "check": "a command's real exit code is on its completion event",
+   "ok": true,
+   "seen": [
+    {
+     "success": true,
+     "toolCallId": "call_2_0_28210889",
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
+     "model": "standin",
+     "result": {
+      "content": "User responded: use main",
+      "detailedContent": "User responded: use main"
+     },
+     "rte": false,
+     "toolTelemetry": {
+      "properties": {
+       "outcome": "answered",
+       "had_choices": true,
+       "was_freeform": true
+      },
+      "restrictedProperties": {
+       "question": "Which branch should I review?",
+       "choices": "[\"main\",\"dev\"]",
+       "answer": "use main"
+      },
+      "metrics": {
+       "context_token_limit": 128000.0,
+       "context_current_tokens": 11768.0,
+       "large_output_threshold_bytes": 20480.0,
+       "result_token_count": 5
+      }
+     },
+     "turnId": "0"
+    },
+    {
+     "success": true,
+     "toolCallId": "call_2_1_2106744",
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
+     "model": "standin",
+     "result": {
+      "content": "out\n<shellId: 0 completed with exit code 7>",
+      "contents": [
+       {
+        "exitCode": 7,
+        "shellId": "0",
+        "type": "shell_exit",
+        "cwd": "<tmp>/tares-codex-probe-ro3zq8a4/work",
+        "outputPreview": "out\n"
+       }
+      ],
+      "detailedContent": "out\n<shellId: 0 completed with exit code 7>",
+      "structuredContent": {
+       "shellId": "0"
+      }
+     },
+     "rte": false,
+     "shellExecution": {
+      "exitCode": 7
+     },
+     "toolTelemetry": {
+      "properties": {
+       "customTimeout": "false",
+       "executionMode": "sync",
+       "detached": "false",
+       "sandboxApplied": "false",
+       "sandboxOptOutRequested": "false",
+       "shell_error_category": "command_nonzero_exit"
+      },
+      "metrics": {
+       "commandTimeout": 30000.0,
+       "exit_code": 7.0,
+       "context_token_limit": 128000.0,
+       "context_current_tokens": 11788.0,
+       "large_output_threshold_bytes": 20480.0,
+       "result_token_count": 15
+      }
+     },
+     "turnId": "1"
+    },
+    {
+     "success": false,
+     "toolCallId": "call_2_2_93853968",
+     "error": {
+      "message": "Denied by preToolUse hook: In this factory only the builder station may merge pull requests. Send it a message instead (see the factory-protocol skill), or ask the person to allow this exact command in the console.",
+      "code": "denied"
+     },
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
+     "model": "standin",
+     "rte": false,
+     "toolTelemetry": {},
+     "turnId": "2"
+    }
+   ]
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "check": "and the folder it ran in",
+   "ok": true,
+   "seen": [
+    "<tmp>/tares-codex-probe-ro3zq8a4/work"
+   ]
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "check": "the command text is on its start event",
+   "ok": true,
+   "seen": [
+    {
+     "toolCallId": "call_2_0_28210889",
+     "toolName": "ask_user",
+     "arguments": {
+      "question": "Which branch should I review?",
+      "choices": [
+       "main",
+       "dev"
+      ]
+     },
+     "model": "standin",
+     "toolTitle": "Asking user",
+     "turnId": "0"
+    },
+    {
+     "toolCallId": "call_2_1_2106744",
+     "toolName": "bash",
+     "arguments": {
+      "command": "echo out; sh -c 'exit 7'",
+      "description": "echo out; sh -c 'exit 7'"
+     },
+     "model": "standin",
+     "shellToolInfo": {
+      "hasWriteFileRedirection": false,
+      "possiblePaths": [
+       "exit 7"
+      ]
+     },
+     "toolTitle": "Running command",
+     "turnId": "1"
+    }
+   ]
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "check": "a refused command has a completion marked denied",
+   "ok": true,
+   "seen": [
+    {
+     "success": true,
+     "toolCallId": "call_2_0_28210889",
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
+     "model": "standin",
+     "result": {
+      "content": "User responded: use main",
+      "detailedContent": "User responded: use main"
+     },
+     "rte": false,
+     "toolTelemetry": {
+      "properties": {
+       "outcome": "answered",
+       "had_choices": true,
+       "was_freeform": true
+      },
+      "restrictedProperties": {
+       "question": "Which branch should I review?",
+       "choices": "[\"main\",\"dev\"]",
+       "answer": "use main"
+      },
+      "metrics": {
+       "context_token_limit": 128000.0,
+       "context_current_tokens": 11768.0,
+       "large_output_threshold_bytes": 20480.0,
+       "result_token_count": 5
+      }
+     },
+     "turnId": "0"
+    },
+    {
+     "success": true,
+     "toolCallId": "call_2_1_2106744",
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
+     "model": "standin",
+     "result": {
+      "content": "out\n<shellId: 0 completed with exit code 7>",
+      "contents": [
+       {
+        "exitCode": 7,
+        "shellId": "0",
+        "type": "shell_exit",
+        "cwd": "<tmp>/tares-codex-probe-ro3zq8a4/work",
+        "outputPreview": "out\n"
+       }
+      ],
+      "detailedContent": "out\n<shellId: 0 completed with exit code 7>",
+      "structuredContent": {
+       "shellId": "0"
+      }
+     },
+     "rte": false,
+     "shellExecution": {
+      "exitCode": 7
+     },
+     "toolTelemetry": {
+      "properties": {
+       "customTimeout": "false",
+       "executionMode": "sync",
+       "detached": "false",
+       "sandboxApplied": "false",
+       "sandboxOptOutRequested": "false",
+       "shell_error_category": "command_nonzero_exit"
+      },
+      "metrics": {
+       "commandTimeout": 30000.0,
+       "exit_code": 7.0,
+       "context_token_limit": 128000.0,
+       "context_current_tokens": 11788.0,
+       "large_output_threshold_bytes": 20480.0,
+       "result_token_count": 15
+      }
+     },
+     "turnId": "1"
+    },
+    {
+     "success": false,
+     "toolCallId": "call_2_2_93853968",
+     "error": {
+      "message": "Denied by preToolUse hook: In this factory only the builder station may merge pull requests. Send it a message instead (see the factory-protocol skill), or ask the person to allow this exact command in the console.",
+      "code": "denied"
+     },
+     "interactionId": "1ff3bfda-40e2-48e0-8f09-3bff03e9cd71",
+     "model": "standin",
+     "rte": false,
+     "toolTelemetry": {},
+     "turnId": "2"
+    }
+   ]
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "note": "a refused command also has a start event",
+   "seen": true
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "check": "the same evidence is in the session's events.jsonl on disk",
+   "ok": true,
+   "seen": 37
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "check": "usage: each model call reports its tokens",
+   "ok": true,
+   "seen": [
+    {
+     "model": "standin",
+     "accounting": {
+      "sequence": 1,
+      "sourceSessionId": "41bb52f1-9606-4768-a7c8-7b414ef33177",
+      "usageId": "chatcmpl-1796309152155"
+     },
+     "afterResume": false,
+     "aiCreditsStatus": "unavailable",
+     "apiCallId": "chatcmpl-1796309152155",
+     "apiEndpoint": "/chat/completions",
+     "attemptIndex": 0,
+     "availableToolCount": 18,
+     "byokKind": "local_user",
+     "cacheDetailsReported": false,
+     "cacheWriteTokens": 0,
+     "contentFilterTriggered": false,
+     "cost": 0.0,
+     "customToolCallCount": 0,
+     "duration": 3,
+     "finishReason": "tool_calls",
+     "frontierSource": "estimated",
+     "inferenceGateway": false,
+     "initiator": "user",
+     "inputTokens": 1,
+     "interactionType": "conversation-agent",
+     "isAuto": false,
+     "isByok": true,
+     "logicalRequestId": "b0bcf60f-0527-447d-a60d-aeda91e9a1c5",
+     "maxPromptTokens": 128000,
+     "modelDisplayName": "byok/standin",
+     "modelProvider": "other",
+     "numToolCalls": 1,
+     "orphanToolCallCount": 0,
+     "outputTokens": 1,
+     "providerType": "openai",
+     "quotaSnapshots": {},
+     "requestBodyBytes": 54723,
+     "requestBodyEncoding": "identity",
+     "requestBodyWireBytes": 54723,
+     "responseModel": "standin",
+     "retryIndex": 0,
+     "rte": false,
+     "toolCounts": {
+      "ask_user": 1
+     },
+     "toolTokenCount": 6502,
+     "transport": "http",
+     "unmatchedToolResultCount": 0
+    }
+   ]
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "note": "usage: what a model call reports",
+   "seen": {
+    "model": "standin",
+    "inputTokens": 1,
+    "outputTokens": 1,
+    "cost": 0.0,
+    "byokKind": "local_user",
+    "copilotUsage": null
+   }
+  },
+  {
+   "scenario": "asks_evidence_usage",
+   "note": "account quota with no sign-in (BYOK, offline)",
+   "seen": "JsonRpcError: JSON-RPC Error -32603: Request account.getQuota failed with message: Not authenticated. Please authenticate first."
+  }
+ ]
+}

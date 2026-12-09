@@ -451,10 +451,24 @@ def start(client, station: str, plan: dict, cwd: str, prompt: str, row: dict, *,
             pid, born, port = _start_server(binary, plan, cwd, base, drop_env, sleep)
         except CrewError as e:
             raise CrewError(f"could not start {station}: {e}") from None
-    state.stations_put(station, {
-        **row, "runtime": RUNTIME, "id": "", "status": "active", "startedAt": state.utc_stamp(),
-        "copilot": {"pid": pid, "born": born, "port": port, "version": version, "session": carry_on,
-                    "home": str(base / "copilot-home"), "log": str(base / "server.log"), "launched": launched}}, paths)
+    try:
+        state.stations_put(station, {
+            **row, "runtime": RUNTIME, "id": "", "status": "active", "startedAt": state.utc_stamp(),
+            "copilot": {"pid": pid, "born": born, "port": port, "version": version, "session": carry_on,
+                        "home": str(base / "copilot-home"), "log": str(base / "server.log"), "launched": launched}}, paths)
+    except BaseException as e:
+        # No record names the server this start made: nothing but this call knows of it, so it is ended here,
+        # by what making it returned. A server that ran before and was kept is not this start's to end, and
+        # its record stands as it was.
+        if not kept:
+            cs.end_started(paths, station, pid, born, sleep=sleep)
+            try:
+                state.event("start-undone", station, f"pid {pid}: the station's record could not be written", paths=paths)
+            except Exception:  # noqa: BLE001 - the crew folder may be what cannot be written
+                pass
+        if isinstance(e, (OSError, ValueError)):
+            raise CrewError(f"could not start {station}: its record could not be written ({e})") from None
+        raise
     try:
         cs.start_controller(paths, station, {k: v for k, v in client.env.items() if k not in drop_env}, sleep=sleep)
         if prompt:
