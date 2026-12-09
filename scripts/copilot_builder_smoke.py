@@ -17,8 +17,11 @@ Run it by hand, from a terminal where `copilot` is signed in. It builds a throwa
      command runs, so its outcome is not known to the builder, then checks that the watch brings the builder
      back in the same conversation, that its next turn begins with the call that was cut off, and, once the
      builder has settled, that this run has exactly one pull request,
-  7. evidence, read from the scratch Tares: the builder's own check claims with how each matched its recorded
-     commands, and one claim this script files for a command nobody ran, which must come back `not_found`,
+  7. what the run must show to pass: a check claim for exactly `python3 smoke_<pid>/test_words.py` that says
+     `3 passed` and that the scratch Tares matched to a recorded run of that command (a claim for any other
+     command proves nothing); one claim this script files for a command nobody ran, which must come back
+     `not_found`; and exactly one pull request from the run, still open, with `words.py` and `test_words.py`
+     in the run's folder and no file outside it (claim_verdict, pr_verdict),
   8. `tares factory crew down` for that scratch crew, then the scratch Tares is stopped.
 
 It ends with a block of results to paste into the ticket: the tested commit, the Copilot CLI's version, the
@@ -48,6 +51,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -72,6 +76,55 @@ RUNTIME = "github_copilot"
 CUT_OFF_WORDS = "Before anything else: your last turn was cut off"
 INTERRUPTS = ("push", "pr")
 NEVER_RAN = "python3 -m pytest -q smoke_never_ran_{pid}"
+
+
+EXPECTED = ("words.py", "test_words.py")   # the files the ticket asks for, in the run's folder
+PASSED = re.compile(r"\b3 passed\b")
+
+
+def _words(command) -> str:
+    return " ".join(str(command or "").split())
+
+
+def claim_verdict(checks: list, test: str, never: str) -> dict:
+    """What the ticket's check claims prove. `accepted`: one claim is for exactly `test` (the command the
+    ticket names, spaces aside), says `3 passed`, and Tares matched it to a recorded run that exited 0 and
+    printed that (`matched`: the command is in the recording, and what it printed agrees with the claim). A
+    claim for another command proves nothing, matched or not. `rejected`: the claim for a command nobody ran
+    (`never`) is not found."""
+    exact = [c for c in checks if _words(c.get("command")) == _words(test)]
+    good = [c for c in exact if c.get("match") == "matched" and PASSED.search(str(c.get("result") or ""))]
+    bogus = [c for c in checks if c.get("command") == never]
+    why = []
+    if not exact:
+        why.append(f"no claim for `{test}`" + (f" (claims: {', '.join(repr(c.get('command')) for c in checks if c.get('command') != never)})"
+                                                if any(c.get("command") != never for c in checks) else ""))
+    elif not good:
+        why.append(f"the claim for `{test}` is not a matched run that printed 3 passed: "
+                   + "; ".join(f"{c.get('match')} ({c.get('result')!r})" for c in exact))
+    if not bogus or bogus[0].get("match") != "not_found":
+        why.append("the claim for a command nobody ran is " + (str(bogus[0].get("match")) if bogus else "not on the ticket"))
+    return {"accepted": bool(good), "rejected": bool(bogus) and bogus[0].get("match") == "not_found", "why": why}
+
+
+def pr_verdict(prs: list, folder: str) -> dict:
+    """Whether this run made what the ticket asks: exactly one pull request, still open (nothing merged or
+    closed), with the expected files, and nothing outside the run's folder."""
+    why = []
+    if len(prs) != 1:
+        why.append(f"{len(prs)} pull requests from this run, not one: {[p.get('url') for p in prs]}")
+        return {"ok": False, "why": why}
+    pr = prs[0]
+    if str(pr.get("state") or "").upper() != "OPEN":
+        why.append(f"{pr.get('url')} is {str(pr.get('state') or 'of no state').lower()}, not open")
+    files = [str(f.get("path") or "") for f in pr.get("files") or []]
+    outside = [f for f in files if not f.startswith(folder + "/")]
+    if outside:
+        why.append(f"{pr.get('url')} changes files outside {folder}/: {outside[:10]}")
+    missing = [f"{folder}/{f}" for f in EXPECTED if f"{folder}/{f}" not in files]
+    if missing:
+        why.append(f"{pr.get('url')} does not have {', '.join(missing)}")
+    return {"ok": not why, "why": why}
 
 
 class NotSignedIn(Failed):
@@ -331,7 +384,8 @@ class BuilderSmoke(base.Smoke):
             say(f"WAITS FOR YOU on the Desk ({self.url}): {ask[:240]}")
 
     def github_prs(self) -> list:
-        """This run's pull requests: opened since the run began, and touching this run's folder."""
+        """This run's pull requests: opened since the run began, and touching this run's folder (a folder no
+        other run has). What else each one changes, and whether it is still open, pr_verdict says."""
         r = run(["gh", "pr", "list", "-R", self.repo, "--state", "all", "--limit", "30", "--json",
                  "number,url,headRefName,createdAt,state,files"], self.env, 90)
         if r.returncode:
@@ -362,8 +416,10 @@ class BuilderSmoke(base.Smoke):
         self.result["checks"] = found
         mine = [c for c in found if c["command"] != never]
         bogus = [c for c in found if c["command"] == never]
-        self.result["claim_accepted"] = any(c["match"] == "matched" for c in mine)
-        self.result["claim_without_evidence_rejected"] = bool(bogus) and bogus[0]["match"] == "not_found"
+        verdict = claim_verdict(found, self.test, never)
+        self.result["claim_accepted"] = verdict["accepted"]
+        self.result["claim_without_evidence_rejected"] = verdict["rejected"]
+        self.result["claim_why"] = verdict["why"]
         say("evidence: the builder's claims are " + (", ".join(f"`{c['command']}` {c['match']}" for c in mine) or "not on the ticket")
             + f"; a claim for a command nobody ran is {bogus[0]['match'] if bogus else 'not on the ticket'}")
 
@@ -468,9 +524,13 @@ class BuilderSmoke(base.Smoke):
             lines += [f"ended under: {r.get('cut_under', 'never: the command was not seen running')}",
                       f"conversation before: {r.get('session_before', '-')}", f"conversation after:  {r.get('session_after', '-')}",
                       f"next turn began with the cut-off call: {'yes' if r.get('cut_off_note') else 'no'}"]
+        if "pr_ok" in r:
+            lines += [f"one open pull request with {', '.join(EXPECTED)} and nothing outside {self.folder}/: "
+                      f"{'yes' if r['pr_ok'] else 'NO'}"] + [f"  {w}" for w in r.get("pr_why") or []]
         if "checks" in r:
-            lines += [f"claim with a recorded exit-0 command accepted: {'yes' if r.get('claim_accepted') else 'NO'}",
+            lines += [f"claim for exactly `{self.test}`, matched, 3 passed: {'yes' if r.get('claim_accepted') else 'NO'}",
                       f"claim with no recorded command rejected: {'yes' if r.get('claim_without_evidence_rejected') else 'NO'}",
+                      *[f"  {w}" for w in r.get("claim_why") or []],
                       "checks on the ticket: " + json.dumps(r["checks"])]
         lines += [f"exit code: {code}", "------------------------------"]
         print("\n".join(lines), flush=True)
@@ -529,8 +589,9 @@ def main(argv: list | None = None) -> int:
         else:
             s.wait_live(args.timeout)
             s.evidence()
-            prs = s.result.get("prs", [])
-            held = len(prs) == 1 and s.result.get("claim_accepted") and s.result.get("claim_without_evidence_rejected")
+            pr = pr_verdict(s.result.get("prs", []), s.folder)
+            s.result["pr_ok"], s.result["pr_why"] = pr["ok"], pr["why"]
+            held = pr["ok"] and s.result.get("claim_accepted") and s.result.get("claim_without_evidence_rejected")
             if s.interrupt in INTERRUPTS:
                 held = held and s.result.get("session_after") == s.result.get("session_before") and bool(s.result.get("cut_off_note"))
             code = base.EXIT_OK if held else base.EXIT_FAIL
