@@ -31,7 +31,7 @@ import httpx
 from tares import factory_github as fg
 from tares.integrations import registry
 from tares.integrations.builtin.ci_github import GithubCI
-from tares.integrations.types import CIState, PRRef
+from tares.integrations.types import DENIED_LEAD, CIState, PRRef
 from tares.store import Store
 
 P = F = 0
@@ -772,6 +772,43 @@ except RuntimeError as e:
     ck("no credential raises, saying where to add one", "Settings, GitHub" in str(e), e)
 broken = GithubCI(store)
 store_real = broken.store
+print("== a CI read GitHub refused (TR-1890) ==")
+reset(runs=[run("test")], st_code=403)
+got = ci()
+ck("statuses refused: pending, and the summary names the permission the credential lacks",
+   got.state == "pending" and got.summary.startswith(DENIED_LEAD) and "Commit statuses: read on acme/api" in got.summary
+   and "Checks" not in got.summary, got)
+reset(statuses=[status("lint", "success")], runs_code=404)
+got = ci()
+ck("check runs refused (404, also what a credential that cannot see them gets): Checks: read is named",
+   got.state == "pending" and "Checks: read on acme/api" in got.summary, got)
+reset(st_code=401, runs_code=403)
+got = ci()
+ck("both refused: both are named, the gate never says success or none",
+   got.state == "pending" and "Commit statuses: read and Checks: read" in got.summary, got)
+reset(runs=[run("test", conclusion="failure")], st_code=403)
+ck("a check that is failing is still a failure when the other read was refused",
+   ci().state == "failure")
+reset(runs=[run("test")], st_code=500)
+got = ci()
+ck("a GitHub error that is no refusal is pending with no permission named", got.state == "pending" and not got.summary, got)
+reset(runs=[run("test")], pr_status=403)
+try:
+    ci(); err = ""
+except RuntimeError as e:
+    err = str(e)
+ck("the pull request read refused: the error names Pull requests: read and the repository",
+   "the credential lacks Pull requests: read on acme/api" in err and "#7" in err, err)
+reset(pr_status=404)
+got = asyncio.run(fg.read_pr(store, REPO, N))
+ck("a 404 says it may also be a repository the credential cannot see",
+   "Pull requests: read" in got["error"] and "cannot see the repository" in got["error"], got.get("error"))
+reset(pr_status=401)
+got = asyncio.run(fg.read_pr(store, REPO, N))
+ck("a 401 says the credential is not valid any more", "not valid any more" in got["error"], got.get("error"))
+reset(runs=[run("test")])
+ck("a read nothing refused: ci_denied is empty", asyncio.run(fg.read_pr(store, REPO, N))["ci_denied"] == [])
+
 class Bad:
     def __getattr__(self, name):
         return getattr(store_real, name)

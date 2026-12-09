@@ -14,6 +14,11 @@ before the rules are asked (`check`):
     without them; this is the second lock.
   * Detached commands. Copilot's `bash` takes `detach: true`, which starts a process that outlives the server
     and its process group, so nothing that stops a station would reach it. Refused.
+  * No merge (TR-1890). A Claude Code station is started with `gh pr merge` denied (launch.py), and the merge
+    queue merges a pull request once its gate holds. A Copilot station cannot be started with that one
+    command denied (Copilot's shell rules name `gh pr`, which `gh pr create` needs too), so this guard
+    refuses `gh pr merge` and GitHub's merge API for every role, also with a person's grant: a Desk Approve
+    must never let a station merge past the gate.
   * No repeat of a call whose outcome is not known. A turn cut off when the station's controller or server
     was lost can leave a command that was started and never reported an end. The crew writes such calls to
     stations/<station>.copilot.unknown.json (`tares.crew.copilot_station`), and the same command is refused
@@ -100,6 +105,11 @@ def repeats(env, command: str):
 NEVER = ("write_bash",)
 
 
+MERGE_REASON = ("Crew stations never merge a pull request: Tares's merge queue merges it once its gate holds (CI and "
+                "the review of its head, and the person's yes where the project's autonomy asks for it). Leave the "
+                "pull request open and ready; `merge_ready` says what it still waits on.")
+
+
 def check(rules, env, raw_tool: str, tool_input, cwd: str) -> tuple:
     """(the name the rules read, the reason to refuse or None). `raw_tool` is the name Copilot gives the call:
     `Bash` in the file hook, `bash` in the callback, `<server>-<tool>` for an MCP tool."""
@@ -111,6 +121,8 @@ def check(rules, env, raw_tool: str, tool_input, cwd: str) -> tuple:
         return tool, ("Crew stations run no detached commands: one would outlive the station. "
                       "Run it in the foreground, or in the background without detach.")
     cmd = rules.jq_text(inp.get("command")).rstrip("\n") if tool == "Bash" else ""
+    if cmd and rules.grep(rules.PR_MERGE, rules.blank_prose(cmd)):
+        return tool, MERGE_REASON
     try:
         rules.decide(env, tool, cmd, cwd or "")
     except rules.Deny as d:

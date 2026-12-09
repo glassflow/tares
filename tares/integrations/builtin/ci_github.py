@@ -24,7 +24,7 @@ from __future__ import annotations
 import logging
 
 from ..ci import CISource
-from ..types import CIState, Field, PRRef
+from ..types import DENIED_LEAD, CIState, Field, PRRef
 from ... import factory_github as fg
 
 log = logging.getLogger("tares.integrations.ci_github")
@@ -45,6 +45,8 @@ class GithubCI(CISource):
 
     # ── the interface ─────────────────────────────────────────────────────────
     async def state(self, pr: PRRef, required: list[str]) -> CIState:
+        """The CI state of the pull request's head. A read GitHub refused is `pending` with a summary that starts
+        with DENIED_LEAD and names the permission the credential lacks (TR-1890)."""
         if self.store is None:
             raise RuntimeError("the GitHub Actions integration needs the cell's store")
         repo = str(getattr(pr, "repo", "") or "").strip()
@@ -63,6 +65,12 @@ class GithubCI(CISource):
         # a status or check-run read that failed, or more checks than were read: what is here may
         # be all green while the rest is red, so nothing here may say success or none
         partial = bool(got.get("ci_partial"))
+        denied = [str(x) for x in got.get("ci_denied") or [] if x]
+        # TR-1890: a refused read is not unfinished CI; the gate stays closed and says what to grant
+        refused = CIState("pending", head=head, url=url,
+                          summary=f"{DENIED_LEAD} {' and '.join(denied)} on {repo}, so its checks are not known")
+        if not checks and denied:
+            return refused
         if not checks and partial:
             return CIState("pending", head=head, url=url)
         if not checks:
@@ -77,8 +85,10 @@ class GithubCI(CISource):
             have = {c.get("name") for c in checks if not c.get("waiting")}
             missing = any(n not in have for n in names)
         failing = [str(c.get("name") or "") for c in checks if c.get("state") == "failure"]
-        if failing:
+        if failing:   # a check seen failing fails, whatever could not be read
             return CIState("failure", head=head, failing=failing, url=url)
+        if denied:
+            return refused
         if partial or missing or any(c.get("state") == "pending" for c in checks):
             return CIState("pending", head=head, url=url)
         return CIState("success", head=head, url=url)

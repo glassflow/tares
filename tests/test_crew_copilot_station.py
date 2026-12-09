@@ -504,6 +504,25 @@ ck("in the same conversation, a sent delivery its history does not hold never ar
    cc.settle(probe_paths, "x-builder", [{"type": "user.message", "data": {"clientTurnId": "another"}}])["requeued"] == [again])
 ck("a tool that types into a running shell is refused whatever the settings name",
    "not open to crew stations" in (copilot_guard.check(None, {}, "write_bash", {"input": "gh pr merge 3"}, "")[1] or ""))
+# TR-1890: no Copilot station merges a pull request; the merge queue does, once its gate holds
+_rules = copilot_guard.load_rules(ROOT / "claude-plugin" / "hooks" / "guard.py")
+for role in ("builder", "orchestrator", "reviewer", "releaser"):
+    env = {"FACTORY_ROLE": role, "FACTORY_STATION": f"x-{role}"}
+    ck(f"{'an' if role[0] in 'aeiou' else 'a'} {role} on Copilot is refused `gh pr merge`, with the merge queue named",
+       "merge queue merges it" in (copilot_guard.check(_rules, env, "bash", {"command": "gh pr merge 3 --squash"}, "")[1] or ""))
+_gh = Path(tempfile.mkdtemp(prefix="tcop-grant-"))
+(_gh / "stations").mkdir()
+(_gh / "stations" / "x-builder.grants").write_text("x-builder may run `gh pr merge 3 --squash`\n")
+env = {"FACTORY_ROLE": "builder", "FACTORY_STATION": "x-builder", "FACTORY_HOME": str(_gh)}
+ck("the grant is one the plugin's rules would honour (without this guard's own refusal it lets the merge run)",
+   _rules.granted(env, "builder", "gh pr merge 3 --squash"))
+ck("and GitHub's merge API too, also after a person's grant",
+   copilot_guard.check(_rules, env, "bash", {"command": "gh api -X PUT repos/a/b/pulls/3/merge"}, "")[1]
+   == copilot_guard.MERGE_REASON
+   and copilot_guard.check(_rules, env, "bash", {"command": "gh pr merge 3 --squash"}, "")[1] == copilot_guard.MERGE_REASON)
+ck("prose that names it is no merge; `gh pr create` and `gh pr view` stay open",
+   all(copilot_guard.check(_rules, {"FACTORY_ROLE": "builder", "FACTORY_STATION": "x-builder"}, "bash", {"command": c}, "")[1] is None
+       for c in ('git commit -m "fix the gh pr merge race"', "gh pr view 3 --json headRefOid")))
 ck("the controller's heartbeat is read on the machine's clock of running time: a clock set forward does not make it stale",
    cs.controller_attached(paths, REV) and isinstance(cs.controller(paths, REV).get("mono"), float)
    and not cs.controller_attached(paths, REV, now=time.time() + 3600))

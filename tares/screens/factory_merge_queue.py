@@ -48,6 +48,7 @@ from .. import status_words
 from ..envelope import now_utc
 from ..factory_home import _dt, plain_ago
 from ..integrations import registry
+from ..integrations.types import DENIED_LEAD
 from ..deps import Deps
 
 MERGED_SHOWN = 3               # merged pull requests listed under a group
@@ -352,6 +353,14 @@ def register(app, h: Deps):
                 ago = plain_ago(row["updated_at"], now)
                 chip = {"key": "ci", "text": "Waiting for CI"}
                 status["text"] = (f"Branch updated to {row['base']} {ago}, waiting for CI on the new commit.")
+            elif state == "queued" and DENIED_LEAD in reason:
+                # TR-1890: GitHub refused a CI read, so the gate is closed until the connection may read it
+                blocked = True
+                chip = {"key": "blocked", "text": "Blocked"}
+                status = {"lead": "GitHub refused a read:",
+                          "text": f"GitHub refused a read: the credential lacks {_sentence(reason.split(DENIED_LEAD, 1)[1].strip())}",
+                          "note": "Grant that permission to the GitHub connection (Settings, GitHub); "
+                                  "the queue reads it again on its next pass."}
             elif state == "queued":
                 if waits:
                     chip = {"key": "queued", "text": "Queued"}

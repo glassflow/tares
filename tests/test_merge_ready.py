@@ -49,7 +49,7 @@ from tares import factory_github, merge_ready as mr
 from tares.integrations import hooks, registry
 from tares.integrations.ci import CISource
 from tares.integrations.review import ReviewGate
-from tares.integrations.types import CIState, Decision, Verdict
+from tares.integrations.types import DENIED_LEAD, CIState, Decision, Verdict
 
 P = F = 0
 
@@ -358,7 +358,10 @@ async def main():
                 ("failure with names", CIState(state="failure", head=HEAD, failing=["pytest -q", "ruff"]), "pytest -q, ruff", False),
                 ("failure with no names", CIState(state="failure", head=HEAD, summary="the run was cancelled"), "cancelled", False),
                 ("pending", CIState(state="pending", head=HEAD, summary="pytest -q has not run"), "not finished on aaaaaaa: pytest -q has not run", False),
-                ("pending with no summary", CIState(state="pending", head=HEAD), "not finished", False)):
+                ("pending with no summary", CIState(state="pending", head=HEAD), "not finished", False),
+                # TR-1890: a CI read GitHub refused is no unfinished CI: the gate says what the credential lacks
+                ("refused", CIState(state="pending", head=HEAD, summary=f"{DENIED_LEAD} Checks: read on acme/api, so its checks are not known"),
+                 "CI could not be read on aaaaaaa: GitHub refused a CI read: the credential lacks Checks: read", False)):
             reset()
             CI["answer"] = c
             a = await ask()

@@ -287,6 +287,11 @@ async def _replaced_of(cx, api: str, repo: str, head: str,
         return set(), [], True
 
 
+def _refused(r) -> bool:
+    """A CI read GitHub refused for want of a permission: 401, 403 that is not the rate limit, or 404."""
+    return r.status_code in (401, 404) or (r.status_code == 403 and r.headers.get("x-ratelimit-remaining") != "0")
+
+
 async def _tokens(store, repo: str) -> list[tuple[str, str]]:
     """[(token, API base)] for every credential that can give one; a GitHub Enterprise
     credential uses its own API."""
@@ -299,6 +304,22 @@ async def _tokens(store, repo: str) -> list[tuple[str, str]]:
         except Exception:
             continue
     return out
+
+
+# The GitHub permission each read needs (TR-1890), as a fine-grained token and a GitHub App name it: a read GitHub
+# denies is said with the permission it lacks, so a person knows what to grant.
+READ_NEEDS = {"pr": "Pull requests: read", "status": "Commit statuses: read", "check-runs": "Checks: read"}
+
+
+def denied_read(code: int, repo: str, what: str) -> str:
+    """Why GitHub refused a read of `what` (a READ_NEEDS key) on `repo` with `code` (401, 403 or 404), naming the
+    permission the credential lacks. A 404 is also what GitHub answers a credential that cannot see the repository."""
+    need = READ_NEEDS[what]
+    if code == 401:
+        return f"GitHub answered 401: the credential is not valid any more (it needs {need} on {repo})"
+    see = " (a 404 also means it cannot see the repository at all)" if code == 404 else ""
+    return (f"GitHub answered {code}: the credential lacks {need} on {repo}{see}; "
+            "a classic token needs the repo scope")
 
 
 async def read_pr(store, repo: str, number: int, prev: dict | None = None) -> dict:
@@ -322,13 +343,14 @@ async def read_pr(store, repo: str, number: int, prev: dict | None = None) -> di
                 if r.status_code in (401, 403, 404):
                     limited = r.status_code == 403 and r.headers.get("x-ratelimit-remaining") == "0"
                     last_err = (f"GitHub's rate limit is spent; trying {repo}#{number} again later"
-                                if limited else f"GitHub answered {r.status_code} for {repo}#{number}")
+                                if limited else f"{denied_read(r.status_code, repo, 'pr')} (reading #{number})")
                     continue
                 r.raise_for_status()
                 pr = r.json()
                 head = (pr.get("head") or {}).get("sha") or ""
                 statuses, check_runs, replaced, waiting = [], [], set(), []
                 partial = False   # a CI read that did not give everything (see ci_partial below)
+                denied = []       # the permissions a CI read was refused for (see ci_denied below)
                 try:   # CI and the verdict are extra: the PR itself is already read
                     st = await cx.get(f"{api}/repos/{repo}/commits/{head}/status",
                                       params={"per_page": 100})
@@ -340,6 +362,8 @@ async def read_pr(store, repo: str, number: int, prev: dict | None = None) -> di
                         partial = partial or _more_than_read(body.get("total_count"), statuses)
                     else:
                         partial = True
+                        if _refused(st):
+                            denied.append(READ_NEEDS["status"])
                     if runs.status_code == 200:
                         body = runs.json()
                         check_runs = body.get("check_runs") or []
@@ -348,6 +372,8 @@ async def read_pr(store, repo: str, number: int, prev: dict | None = None) -> di
                         partial = partial or failed
                     else:
                         partial = True
+                        if _refused(runs):
+                            denied.append(READ_NEEDS["check-runs"])
                 except Exception:
                     partial = True
             review = _review_of(statuses, check_runs)
@@ -361,6 +387,8 @@ async def read_pr(store, repo: str, number: int, prev: dict | None = None) -> di
                 # True when a status, check-run or workflow-run read failed or GitHub holds more than was read:
                 # `ci` and `ci_checks` then show only part of the commit's checks
                 "ci_partial": partial,
+                # the permissions GitHub refused a CI read for (TR-1890): [] when none was refused
+                "ci_denied": denied,
                 # what the change was, for the project's GitHub page: the same read, no extra call
                 "created_at": pr.get("created_at"), "closed_at": pr.get("closed_at"),
                 "updated_at": pr.get("updated_at"),
