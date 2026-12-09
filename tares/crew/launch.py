@@ -980,8 +980,8 @@ def launch_plan(client: TaresClient, station: str, role: str, parent: str, proje
             plan["env"]["FACTORY_MACHINE"] = machine
         return plan
     if spec_runtime(spec) == cp.RUNTIME:
-        # nothing of Claude Code's or of Codex's is added; the kit has no manual for a Copilot station yet
-        # (role_manual gives "" for a runtime it has no rendering for)
+        # nothing of Claude Code's or of Codex's is added. The station's rules are its role's manual on
+        # Copilot (TR-1887: the builder has one; role_manual gives "" for a role that has none yet)
         values = {**values, **cp.machine_values(paths, station),
                   "ROLE_MANUAL": role_manual(client, parent_role(parent, paths) if role == "helper" else role,
                                              cp.RUNTIME)}
@@ -1178,11 +1178,11 @@ def boot_prompt(client: TaresClient, role: str, task: str = "", runtime: str | N
     Codex crew is a Codex start. A Codex station is
     told nothing of skills or of a READY message: its rules are in its instructions already (role_manual), and
     it sends no messages. It is also told of a halt here, which a Claude Code station hears from its
-    session-start hook."""
+    session-start hook. A station on GitHub Copilot CLI is told the same, but not that it is woken (TR-1887)."""
     if runtime is None:
         runtime = planned_runtime(client)
-    if runtime == cx.RUNTIME:
-        return _codex_boot_prompt(client, role, task)
+    if runtime in (cx.RUNTIME, cp.RUNTIME):
+        return _codex_boot_prompt(client, role, task, runtime)
     orchestrator = state.crew_orchestrator(client.paths)
     p = (f"Boot as the {role} station: load the skills factory-protocol and station-{role}, follow their Boot "
          f"sections, and send {orchestrator} READY when you are set.")
@@ -1196,19 +1196,26 @@ def boot_prompt(client: TaresClient, role: str, task: str = "", runtime: str | N
     return p.rstrip("\n")
 
 
-def _codex_boot_prompt(client: TaresClient, role: str, task: str) -> str:
+def _codex_boot_prompt(client: TaresClient, role: str, task: str, runtime: str = cx.RUNTIME) -> str:
+    """The first prompt of a station on Codex, and of one on GitHub Copilot CLI (`runtime`), which loads no
+    skill either: its rules are in its instructions when its role has a manual on that runtime (role_manual),
+    and it is told so; a role with none is told that. A Codex station is told that it is woken; nothing wakes
+    a Copilot station yet (watch.COPILOT_STEPS), so it is told only to end its turn."""
     paths = client.paths
     try:
-        has_manual = role in role_text.roles(kit_dir(client), cx.RUNTIME)
+        has_manual = role in role_text.roles(kit_dir(client), runtime)
     except role_text.RenderError:   # the start itself says what is wrong with the kit (role_manual)
         has_manual = False
     if has_manual:
         p = (f"Boot as the {role} station: your operating rules are in your instructions (the factory protocol, "
              f"the {role} manual and their pages). Follow their Boot sections.")
     else:
-        p = (f"Boot as the {role} station. There is no operating manual for your role on Codex yet: do only what "
-             "this prompt and the ones after it ask.")
-    p = f"{p} {idle_wake_note(cx.RUNTIME)}"   # a Codex station is woken whatever the setting
+        p = (f"Boot as the {role} station. There is no operating manual for your role on "
+             f"{RUNTIME_TITLES.get(runtime, runtime)} yet: do only what this prompt and the ones after it ask.")
+    if runtime == cx.RUNTIME:
+        p = f"{p} {idle_wake_note(cx.RUNTIME)}"   # a Codex station is woken whatever the setting
+    else:
+        p = f"{p} End your turn when there is nothing to do."
     if state.halted(paths):
         p = f"{p} The crew is halted ({state.halt_reason(paths)}): start nothing new until it is resumed."
     if task:

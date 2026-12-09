@@ -21,6 +21,15 @@ Another role gets its rendering by a `[roles.<role>]` table in manual.toml and a
 its source files that names something of CLAUDE_ONLY. No code changes. A role with no table has no manual
 on Codex yet: `manual` gives "".
 
+A runtime that is told nearly what a Codex station is told does not copy Codex's edits (TR-1887: GitHub
+Copilot CLI, which has no skills and no schedule either, and messages a station with the same Tares tool).
+Its manual.toml names the runtime it is `like`, and what is worded differently in that runtime's texts
+(`[reword]`: each name there is written as its value, "Codex" as "Copilot"). Its edits of a file are then
+the other runtime's, reworded, and after them its own (`<skill>/<file>.toml` in its own folder, when it has
+one): an edit of its own whose `find` is one of the other runtime's takes that edit's place, and any other
+is made after them, on the text they left. The opening lines and the roles are its own: a role has a manual
+on it only by a table in its own manual.toml.
+
 Standard library only.
 """
 from __future__ import annotations
@@ -31,6 +40,7 @@ from pathlib import Path
 
 CLAUDE_CODE = "claude_code"
 CODEX = "codex"
+COPILOT = "github_copilot"
 
 # What only a Claude Code station has. None of these may be in what a Codex station is told (compared
 # without regard to case): the schedule tools, station messages, subagents and their agent types, skills
@@ -65,9 +75,28 @@ def runtime_dir(kit, runtime: str) -> Path:
     return Path(kit) / "runtimes" / runtime
 
 
-def edits(kit, runtime: str, name: str) -> list:
-    """The edits `runtime` makes to the skills file `name` (`station-builder/SKILL.md`), in order: a list of
-    {find, with}. [] when the runtime has no edits file for it."""
+def like(kit, runtime: str) -> tuple:
+    """(the runtime whose edits `runtime` starts from, {a name in that runtime's texts: how it is written
+    here}); ("", {}) for a runtime that starts from the source alone. The other runtime must start from the
+    source itself: one step, so no two runtimes can name each other."""
+    path = runtime_dir(kit, runtime) / "manual.toml"
+    if not path.is_file():
+        return "", {}
+    doc = _toml(path)
+    base, words = doc.get("like"), doc.get("reword", {})
+    if base is None:
+        return "", {}
+    if not isinstance(base, str) or not base or base in (runtime, CLAUDE_CODE) \
+            or not (runtime_dir(kit, base) / "manual.toml").is_file():
+        raise RenderError(f"{path}: `like` must name another runtime that has a folder here")
+    if _toml(runtime_dir(kit, base) / "manual.toml").get("like") is not None:
+        raise RenderError(f"{path}: `like` names {base}, which is itself like another runtime")
+    if not isinstance(words, dict) or not all(isinstance(k, str) and k and isinstance(v, str) for k, v in words.items()):
+        raise RenderError(f"{path}: [reword] needs a text for each name")
+    return base, words
+
+
+def _own_edits(kit, runtime: str, name: str) -> list:
     path = runtime_dir(kit, runtime) / f"{name}.toml"
     if not path.is_file():
         return []
@@ -81,10 +110,41 @@ def edits(kit, runtime: str, name: str) -> list:
     return rows
 
 
+def edits(kit, runtime: str, name: str) -> list:
+    """The edits `runtime` makes to the skills file `name` (`station-builder/SKILL.md`), in order: a list of
+    {find, with}. [] when the runtime has no edits for it. For a runtime that is `like` another: that
+    runtime's edits, reworded, with each one this runtime has an edit of its own for (the same `find`)
+    replaced by it, then this runtime's other edits."""
+    own = _own_edits(kit, runtime, name)
+    base, words = like(kit, runtime)
+    if not base:
+        return own
+    mine = {row["find"]: row for row in own}
+    if len(mine) != len(own):
+        raise RenderError(f"{runtime_dir(kit, runtime) / f'{name}.toml'}: two edits have the same `find`")
+    out, taken = [], set()
+    for row in _own_edits(kit, base, name):
+        if row["find"] in mine:
+            out.append(mine[row["find"]])
+            taken.add(row["find"])
+            continue
+        text = row["with"]
+        for word, said in words.items():
+            text = text.replace(word, said)
+        out.append({"find": row["find"], "with": text})
+    return out + [row for row in own if row["find"] not in taken]
+
+
 def named(text: str) -> list:
     """The names of CLAUDE_ONLY that `text` holds, in their order there."""
     low = text.lower()
     return [name for name in CLAUDE_ONLY if name.lower() in low]
+
+
+def _from(kit, runtime: str, name: str) -> str:
+    """For a message about an edit that does not fit: where else the edit may be from."""
+    base = like(kit, runtime)[0]
+    return f" (its edits start from runtimes/{base}/{name}.toml, and its own are made after those)" if base else ""
 
 
 def render_file(kit, runtime: str, name: str) -> str:
@@ -101,7 +161,7 @@ def render_file(kit, runtime: str, name: str) -> str:
             raise RenderError(
                 f"the {runtime} wording of {name} is out of step with it: the passage of edit {n} "
                 f"({row['find'].strip()[:70]!r}) is there {found} times, not once. Bring "
-                f"runtimes/{runtime}/{name}.toml in line with the file.")
+                f"runtimes/{runtime}/{name}.toml in line with the file{_from(kit, runtime, name)}.")
         text = text.replace(row["find"], row["with"])
     left = named(text)
     if left:
