@@ -536,6 +536,44 @@ try:
                code == 0 and len(cs.pending(paths, orch)) == 1 and "on its way as its next turn already" in err
                and (sessions()[n:] or [{}])[0].get("env", {}).get("TARES_SESSION_TAKEOVER") == "1", err[-300:])
         tares.__exit__(None, None, None)
+    # the inbox file is not published once: `hand` has noted it queued, and nothing reached the inbox
+    tares, paths, env = crew("claude_code", stations=ORCH, world={"routes": routes, "projects": held})
+    orch = "crew-orchestrator"
+    cs.folder(paths, orch).mkdir(parents=True)
+    real_replace, failed = os.replace, []
+
+    def replace_once(src, dst, *a, **k):
+        if not failed and os.sep + "inbox" + os.sep in str(dst):
+            failed.append(str(dst))
+            raise OSError(28, "No space left on device")
+        return real_replace(src, dst, *a, **k)
+
+    os.replace = replace_once
+    try:
+        code, out, err = run(person.cmd_session, ["session", "calc"], env, ELSEWHERE, typed="yes\n\n")
+    finally:
+        os.replace = real_replace
+    left = cs.last_states(cs.journal(paths, orch))
+    ck("an inbox file that is not published: the person is told it was not handed and how to hand it, and the "
+       "journal is left with a `queued` line and nothing to take",
+       code == 0 and len(failed) == 1 and "could not be handed the takeover" in err and cs.pending(paths, orch) == []
+       and list(left.values()) == ["queued"], (failed, left, err[-300:]))
+    code, out, err = run(person.cmd_session, ["session", "calc"], env, ELSEWHERE)   # opened again, releasing
+    waiting = cs.pending(paths, orch)
+    ck("  opened again, it is handed after all: the `queued` line with no file is no turn on its way",
+       code == 0 and len(waiting) == 1 and "handed the takeover of calc as its next turn" in err
+       and "on its way as its next turn already" not in err, (err[-300:], [p.name for p in waiting]))
+    doc = cs.take(paths, orch, waiting[0]) if waiting else None
+    if doc:
+        cs.journal_note(paths, orch, doc["id"], "taken")
+    code, out, err = run(person.cmd_session, ["session", "calc"], env, ELSEWHERE)
+    ck("  and exactly one release reaches the orchestrator: once its controller has taken it, a third opening "
+       "hands nothing more",
+       code == 0 and doc is not None and doc.get("kind") == "takeover"
+       and doc.get("text", "").startswith("Something is waiting for you: project calc was taken over, release it.")
+       and cs.pending(paths, orch) == [] and "on its way as its next turn already" in err
+       and len([d for d, st in cs.last_states(cs.journal(paths, orch)).items() if st != "queued"]) == 1, err[-300:])
+    tares.__exit__(None, None, None)
     tares, paths, env = crew("claude_code", stations=ORCH, world={"routes": routes, "projects": held})
     code, out, err = run(person.cmd_session, ["session", "calc"], env, ELSEWHERE, typed="yes\n\n")
     ck("an orchestrator that was never started on Copilot cannot be left it: the person is given the command that "

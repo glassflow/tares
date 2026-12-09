@@ -1640,13 +1640,33 @@ def copilot_release_prompt(name: str) -> str:
             "that.")
 
 
+def _takeover_on_its_way(paths: CrewPaths, orch: str, tag: str) -> bool:
+    """Whether a release of this takeover (`tag`) is on its way to the orchestrator: waiting in its inbox, or
+    taken by its controller and not done. The journal alone does not say so: `hand` notes a delivery queued
+    before its file is in the inbox, so a hand-over that failed in between leaves a `queued` line and nothing
+    to take. A delivery is taken by moving its file to `taken/` before that is noted, so a taken one always
+    has its file somewhere while it still reads `queued`."""
+    from . import copilot_station as cs
+    if any(f"-{tag}" in p.name for p in cs.pending(paths, orch)):
+        return True
+    taken = cs.folder(paths, orch) / "taken"
+    for d, st in cs.last_states(cs.journal(paths, orch)).items():
+        if not d.startswith(tag) or st in ("done", "interrupted"):
+            continue
+        if st in ("taken", "sent") or (taken / f"{d}.json").exists():
+            return True
+    return False
+
+
 def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
     """On a crew on GitHub Copilot CLI nothing wakes the orchestrator for a takeover (the watch runs
     COPILOT_STEPS), so the person's command hands it one: the release as its next turn, left in its inbox
     (copilot_station.hand), which its controller sends only once the session is between turns, never into a
     turn it is in, and which waits there while the station is down. A takeover whose turn is already on its way
-    (queued, or taken and not done) is not handed a second time. The line to tell the person; when it could
-    not be handed, the command that hands it by hand."""
+    (its file in the inbox, or taken and not done) is not handed a second time; one the journal names but whose
+    file never reached the inbox (`hand` notes it queued before it publishes the file) is on nobody's way, and
+    is handed again. The line to tell the person; when it could not be handed, the command that hands it by
+    hand."""
     from . import copilot_station as cs
     paths = client.paths
     try:
@@ -1658,9 +1678,7 @@ def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
     try:
         if not orch:
             raise CrewError("the crew has no name")
-        owed = [d for d, st in cs.last_states(cs.journal(paths, orch)).items()
-                if d.startswith(tag) and st not in ("done", "interrupted")]
-        if owed or any(f"-{tag}" in p.name for p in cs.pending(paths, orch)):
+        if _takeover_on_its_way(paths, orch, tag):
             return f"The orchestrator has the takeover of {name} on its way as its next turn already."
         cs.hand(paths, orch, prompt, kind="takeover", delivery=tag + os.urandom(4).hex())
     except (CrewError, OSError, ValueError) as e:
