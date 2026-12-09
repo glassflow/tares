@@ -21,7 +21,14 @@ the real CLI and SDK is tests/test_crew_copilot_live.py, run by hand.
  i. a request that is gone: its item is withdrawn and a late answer runs nothing;
  j. Allow is a standing grant: the call waits until the grant is in effect, then runs, and the same command
     runs without asking after that; a grant for a command the guard refused wakes the station;
- k. crew down while a request waits leaves nothing behind.
+ k. a yes that came through a session authorizes nothing: the request waits on the desk again;
+ l. a controller joins the session again and the session cannot say what waits in it (the call times out):
+    that is not "nothing waits". The desk item stays, no new delivery is taken, the person's answer is kept
+    for the request, and once the session answers the request is found and the answer runs it, once;
+ m. the watch ends after it filed a desk item and before it wrote that down, and the person answers before
+    it is back: the item is found again by the request it names, answered as it is, and its answer is given
+    once; no second item is filed, also not while the desk cannot be searched;
+ n. crew down while a request waits leaves nothing behind.
 
 Run: python tests/test_crew_copilot_asks.py
 """
@@ -59,7 +66,7 @@ os.environ.update(HOME=str(HOME), USERPROFILE=str(HOME), TARES_HOME=str(SCRATCH 
                   PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring", FACTORY_PAUSE="0", FACTORY_NO_WATCH="1",
                   FACTORY_DOCKER=str(SCRATCH / "no-docker"), TARES_FAKE_STRAYS_DIR=str(SCRATCH),
                   TARES_COPILOT_PREVIEW="1", TARES_FAKE_COPILOT_SDK=str(HERE / "factory" / "fake_copilot_sdk.py"),
-                  PYTHONPATH=str(ROOT), PATH=os.pathsep.join([str(BIN), "/usr/bin", "/bin"]))   # no claude, no codex
+                  FAKE_COPILOT_PENDING=str(SCRATCH / "pending-fails"), PYTHONPATH=str(ROOT), PATH=os.pathsep.join([str(BIN), "/usr/bin", "/bin"]))   # no claude, no codex
 COPILOT = BIN / "copilot"
 COPILOT_TEXT = f'#!/bin/sh\nexec "{sys.executable}" "{HERE / "factory" / "fake_copilot.py"}" "$@"\n'
 COPILOT.write_text(COPILOT_TEXT)
@@ -705,7 +712,221 @@ ck("a yes that only ever comes through a session is refused in the end, and the 
 ck("no item is left open for it", not [x for x in desk(tares) if x.get("command") == f"echo two >> {ran_k2}"], desk(tares))
 
 # ---------------------------------------------------------------------------------------------
-print("l. crew down while a request waits")
+print("l. the session cannot say what waits when a controller joins it again")
+until(lambda: cs.at_rest(paths, REV))
+PENDING_FAILS = Path(os.environ["FAKE_COPILOT_PENDING"])
+count = SCRATCH / "count-l"
+cmd = f"echo ran >> {count}"
+d = cs.hand(paths, REV, bash(cmd) + "\n" + bash("ls"))
+blocked(paths)
+watch_round(paths)
+label = desk(tares)[-1]["label"]
+key = next(iter(ca.waiting(paths, REV)))
+session = cs.session_id(paths, REV)
+n_desk = len(tares.world["desk"])
+PENDING_FAILS.write_text("timeout: the server did not answer pending_requests")
+server, ctl = pids(paths)
+os.kill(ctl, signal.SIGKILL)
+until(lambda: not alive(ctl))
+until(lambda: kinds(paths)[-1] == "session.shutdown")
+said = watch_round(paths)
+new_server, new_ctl = pids(paths)
+ck("the watch starts a controller that joins the same session, and the session does not say what waits in it",
+   new_ctl != ctl and alive(new_ctl) and cs.session_id(paths, REV) == session
+   and until(lambda: cs.controller(paths, REV).get("attached") is True)
+   and until(lambda: any(e.get("event") == "asks-unknown" for e in events(paths)))
+   and "TimeoutError" in str(cs.controller(paths, REV).get("asks_unknown")), (said, events(paths)[-3:], cs.controller(paths, REV)))
+ck("that is not \"nothing waits\": what the station was last known to wait on is still said", key in ca.waiting(paths, REV)
+   and cs.turn_state(paths, REV) == "blocked", (ca.waiting(paths, REV), cs.controller(paths, REV)))
+said = watch_round(paths) + watch_round(paths)
+ck("the desk item stays: nothing is withdrawn, nothing filed again",
+   len(tares.world["desk"]) == n_desk and [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["open"]
+   and ca.kept(paths, REV)[key]["state"] == "open", (said, [x for x in tares.world["desk"] if x["label"] == label]))
+d2 = cs.hand(paths, REV, bash("ls"))
+in_line, sent = [p.name for p in cs.pending(paths, REV)], turns(paths)
+time.sleep(2.5)   # several looks of the controller's loop
+ck("no delivery is taken while what waits in the session is not known: not the new one, not the revive's own",
+   states(paths).get(d2) == "queued" and [p.name for p in cs.pending(paths, REV)] == in_line and turns(paths) == sent
+   and any(d2 in name for name in in_line), (states(paths).get(d2), in_line, [p.name for p in cs.pending(paths, REV)]))
+tares.reply(label, "Approve")   # the person answers meanwhile
+said = watch_round(paths)
+time.sleep(2.5)   # several looks for answers
+ck("the person's answer is kept for the request: it is not dropped as an answer to nothing, and nothing ran yet",
+   f"{REV} was given the answer to {label} (approve)" in said and ca.answer_file(paths, REV, key).exists() and not count.exists()
+   and not any(e.get("event") == "answer-late" and e.get("detail") == key for e in events(paths)), said)
+ck("it is said once, with why, and not at every look",
+   [e.get("detail") for e in events(paths) if e.get("event") == "asks-unknown"]
+   == ["TimeoutError: timeout: the server did not answer pending_requests"], [e for e in events(paths) if e.get("event") == "asks-unknown"])
+PENDING_FAILS.unlink()   # the session answers again
+ck("once the session says what waits, the request is found and the person's answer runs it, once",
+   until(lambda: count.exists()) and done(paths, d) and count.read_text() == "ran\n"
+   and [e.get("detail") for e in events(paths) if e.get("event") == "ask-settled"].count(f"approve {key}") == 1,
+   (states(paths).get(d), cs.controller(paths, REV)))
+ck("then what was held is taken, in its order, and runs", done(paths, d2) and turns(paths).count(d2) == 1
+   and any(e.get("event") == "asks-known" for e in events(paths)), states(paths).get(d2))
+said = watch_round(paths)
+ck("one desk item was all there ever was for it, and it was answered",
+   len(tares.world["desk"]) == n_desk and [x["state"] for x in tares.world["desk"] if x["label"] == label] == ["answered"]
+   and ca.kept(paths, REV)[key]["state"] == "closed" and count.read_text() == "ran\n", (said, ca.kept(paths, REV)[key]))
+PENDING_FAILS.write_text("the server is restarting")
+server, ctl = pids(paths)
+os.kill(ctl, signal.SIGKILL)
+until(lambda: not alive(ctl))
+watch_round(paths)
+pids(paths)
+d3 = cs.hand(paths, REV, bash("ls"))
+ck("a session that cannot say, with nothing known to wait: still no delivery is taken",
+   until(lambda: any(e.get("event") == "asks-unknown" and "restarting" in str(e.get("detail")) for e in events(paths)))
+   and not until(lambda: states(paths).get(d3) != "queued", 2.0), states(paths).get(d3))
+PENDING_FAILS.unlink()
+ck("and once it says nothing waits, work goes on", done(paths, d3), states(paths).get(d3))
+
+# ---------------------------------------------------------------------------------------------
+print("m. the watch ends between filing an item and writing it down, and the person answers before it is back")
+until(lambda: cs.at_rest(paths, REV))
+count = SCRATCH / "count-m"
+cmd = f"echo ran >> {count}"
+d = cs.hand(paths, REV, bash(cmd))
+blocked(paths)
+key = next(iter(ca.waiting(paths, REV)))
+n_desk = len(tares.world["desk"])
+
+
+class WatchEnded(BaseException):
+    """The watch's process ends here."""
+
+
+def ends_here(*_a, **_k):
+    raise WatchEnded()
+
+
+real_keep, ca._keep = ca._keep, ends_here   # the item is filed; what the watch knows of it is never written
+try:
+    watch_round(paths)
+    ended = False
+except WatchEnded:
+    ended = True
+finally:
+    ca._keep = real_keep
+mine = [x for x in tares.world["desk"] if ca.marker(key) in x["context"]]
+ck("the item is on the desk and the watch has no note of it", ended and len(tares.world["desk"]) == n_desk + 1 and len(mine) == 1
+   and mine[0]["state"] == "open" and key not in ca.kept(paths, REV), (ended, mine, ca.kept(paths, REV).get(key)))
+label = mine[0]["label"]
+tares.reply(label, "Approve")   # the person answers before a watch runs again: the item is no longer open
+tares.world["routes"]["/api/desk?state=answered"] = (500, {"detail": "the desk cannot be read"})
+said = watch_round(paths)
+ck("while the desk cannot be searched nothing is filed: an item that may be there is not filed twice",
+   len(tares.world["desk"]) == n_desk + 1 and key not in ca.kept(paths, REV) and "could not be handled this round" in said
+   and not count.exists(), (said, tares.world["desk"][n_desk:]))
+del tares.world["routes"]["/api/desk?state=answered"]
+said = watch_round(paths)
+ck("the watch that is back finds the item by the request it names, answered as it is: no second item",
+   len(tares.world["desk"]) == n_desk + 1 and ca.kept(paths, REV).get(key, {}).get("label") == label
+   and ca.kept(paths, REV)[key]["number"] == mine[0]["number"] and ca.kept(paths, REV)[key]["ask"]["command"] == mine[0]["command"] == cmd
+   and "found again by the request it names" in said and any(e.get("event") == "ask-found" for e in events(paths)),
+   (said, tares.world["desk"][n_desk:]))
+said += watch_round(paths)
+ck("and gives the person's answer to the request: the call runs", f"{REV} was given the answer to {label} (approve)" in said
+   and done(paths, d) and count.read_text() == "ran\n", (said, states(paths).get(d)))
+said = watch_round(paths) + watch_round(paths)
+ck("the answer was given once, and the call ran once",
+   [e.get("detail") for e in events(paths) if e.get("event") == "ask-answered"].count(f"{label} approve {key}") == 1
+   and count.read_text() == "ran\n" and len(tares.world["desk"]) == n_desk + 1
+   and ("approve", "desk") in said_by(paths)[-2:], (said, said_by(paths)[-3:]))
+
+
+
+class Desk:
+    """A desk to search, as `_filed` asks it: the items by state, or a state that cannot be read."""
+
+    def __init__(self, items, down=()):
+        self.items, self.down, self.asked = items, down, []
+
+    def tares_http(self, method, path, body=None):
+        self.asked.append(path)
+        how = path.split("state=")[1].split("&")[0]
+        if how in self.down:
+            raise CrewError(f"curl: (22) The requested URL returned error: 500 ({path})")
+        return json.dumps({"desk": [d for d in self.items if d["state"] == how]})
+
+
+def item(n, how, k="req-1"):
+    return {"id": f"dk_{n}", "number": n, "label": f"D{n}", "state": how, "context": f"Command: x\n{ca.marker(k)}"}
+
+
+def filed(items, row=None, down=(), project=""):
+    box = Desk(items, down)
+    try:
+        return (ca._filed(box, "req-1", row, project) or {}).get("label"), box.asked
+    except CrewError:
+        return "cannot say", box.asked
+
+
+ck("with no note of the request, the item that names it is found whatever became of it: open, answered, withdrawn",
+   [filed([item(3, how), item(4, "open", "req-2")])[0] for how in ("open", "answered", "withdrawn")] == ["D3"] * 3
+   and filed([item(4, "open", "req-2"), item(5, "answered", "req-12")])[0] is None)
+ck("an open one first, and of several the newest", filed([item(3, "answered"), item(7, "open"), item(5, "open")])[0] == "D7"
+   and filed([item(3, "answered"), item(9, "answered")])[0] == "D9")
+ck("with a note of the request, a closed item counts only when it was filed after the noted one",
+   filed([item(3, "answered"), item(5, "answered")], {"number": 3, "label": "D3"})[0] == "D5"
+   and filed([item(3, "answered")], {"number": 3, "label": "D3"})[0] is None
+   and filed([item(2, "withdrawn")], {"number": 3, "label": "D3"})[0] is None
+   # a note from before the number was kept has its label, which says the same
+   and filed([item(5, "answered")], {"label": "D3"})[0] == "D5" and filed([item(3, "answered")], {"label": "D3"})[0] is None
+   and filed([item(2, "withdrawn"), item(3, "answered")], {"label": "D3"})[0] is None
+   and filed([item(5, "answered")], {"label": "no number"})[0] is None
+   and filed([item(3, "open")], {"number": 3, "label": "D3"})[0] == "D3")
+ck("a desk that cannot be read is never taken for a desk with no such item, whichever of its lists fails",
+   [filed([item(3, "answered")], down=(how,))[0] for how in ("open", "answered", "withdrawn")] == ["cannot say", "cannot say", "D3"]
+   and filed([], down=("withdrawn",))[0] == "cannot say")
+ck("the closed items are asked for the station's project alone, the open ones as before",
+   filed([], project="p 1")[1] == ["/api/desk?state=open", "/api/desk?state=answered&project=p%201",
+                                   "/api/desk?state=withdrawn&project=p%201"], filed([], project="p 1")[1])
+
+# A crew that was running before this: its note of a request has the item's label and no number (review of #1138).
+# A yes through a session makes the watch file the request again; the watch ends before it writes that down, and
+# the person answers the new item on the desk before a watch is back.
+until(lambda: cs.at_rest(paths, REV))
+count2 = SCRATCH / "count-m2"
+cmd2 = f"echo ran >> {count2}"
+d = cs.hand(paths, REV, bash(cmd2))
+blocked(paths)
+watch_round(paths)
+key = next(iter(ca.waiting(paths, REV)))
+rows = ca.kept(paths, REV)
+first = rows[key]["label"]
+rows[key].pop("number")
+ca._keep(paths, REV, rows)   # as the watch before this kept it
+tares.reply(first, "Approve", via="session")
+n_desk = len(tares.world["desk"])
+real_keep, ca._keep = ca._keep, ends_here
+try:
+    watch_round(paths)
+    ended = False
+except WatchEnded:
+    ended = True
+finally:
+    ca._keep = real_keep
+again = [x for x in tares.world["desk"] if ca.marker(key) in x["context"]]
+ck("the request is filed again after the yes through a session, and the watch ends before it notes the new item",
+   ended and len(tares.world["desk"]) == n_desk + 1 and [x["label"] for x in again][0] == first and len(again) == 2
+   and ca.kept(paths, REV)[key]["label"] == first and "number" not in ca.kept(paths, REV)[key], (ended, again))
+second = again[-1]["label"]
+tares.reply(second, "Approve")   # on the desk, before a watch runs again
+said = watch_round(paths)
+ck("the watch that is back finds the answered item, though its note has a label and no number: no third item",
+   len(tares.world["desk"]) == n_desk + 1 and ca.kept(paths, REV)[key]["label"] == second
+   and ca.kept(paths, REV)[key]["number"] == again[-1]["number"], (said, [x["label"] for x in tares.world["desk"][n_desk - 1:]]))
+said += watch_round(paths)
+ck("and the person's answer on the desk is given to the request: the call runs", f"{REV} was given the answer to {second} (approve)" in said
+   and done(paths, d) and count2.read_text() == "ran\n", (said, states(paths).get(d)))
+said = watch_round(paths) + watch_round(paths)
+ck("once: one answer, one run, and nothing more on the desk",
+   [e.get("detail") for e in events(paths) if e.get("event") == "ask-answered"].count(f"{second} approve {key}") == 1
+   and count2.read_text() == "ran\n" and len(tares.world["desk"]) == n_desk + 1, (said, tares.world["desk"][n_desk:]))
+
+# ---------------------------------------------------------------------------------------------
+print("n. crew down while a request waits")
 until(lambda: cs.at_rest(paths, REV))
 never = SCRATCH / "never-k"
 d = cs.hand(paths, REV, bash(f"touch {never}"))

@@ -243,6 +243,29 @@ def last_states(lines: list) -> dict:
     return out
 
 
+def cut_off(lines: list) -> bool:
+    """Does a journal hold a turn that was cut off and that no prompt has told the station of since? A turn is
+    cut off by whatever wrote `interrupted`: a controller that found it so in the history, and one that ended
+    it itself on being stopped (a restart, a stop), which the controller after it finds nothing of when it
+    attaches. The prompt sent next carries the word (`copilot_controller.preface`), so the first `sent` after
+    it settles that; when that prompt turns out never to have arrived (it is put back in line), the word is
+    owed again. A turn that went on after all and ended (a request in it was answered) owes none."""
+    owed = told = ""
+    for line in lines:
+        ref, what = line.get("id"), line.get("state")
+        if not isinstance(ref, str) or what not in STATES:
+            continue
+        if what == "interrupted":
+            owed, told = ref, ""
+        elif what == "done" and ref == owed:
+            owed = ""
+        elif what == "sent" and owed:
+            owed, told = "", ref
+        elif what == "requeued" and ref == told:
+            owed, told = ref, ""
+    return bool(owed)
+
+
 def pending(paths: CrewPaths, station: str) -> list:
     """The files of the deliveries that wait to be taken, in the order they were handed over."""
     try:
@@ -592,6 +615,36 @@ def stop_server(paths: CrewPaths, station: str, *, grace: float = STOP_GRACE, sl
     if ran:
         _end(rec["pid"], grace, sleep)
     token_file(paths, station).unlink(missing_ok=True)
+    return ran
+
+
+def end_started(paths: CrewPaths, station: str, pid, born, *, grace: float = STOP_GRACE, sleep=time.sleep) -> bool:
+    """End the server a start has just made, by what making it returned (its process id and start time), for a
+    start that could not write the station's record: the record then names no server, or an earlier one, and
+    `stop` would not find this one, nor would the watch. Only that process is ended, and only while it is
+    still that process; then what it had started (its children as they are now, and every process whose
+    environment says it is this station's), and its token is removed. Call it only when no other server of
+    the station runs. True when the server ran."""
+    rec = {"pid": pid, "born": born}
+    ran = _same_process(rec)
+    under = []
+    if ran:
+        try:
+            under = psutil.Process(pid).children(recursive=True)
+        except (psutil.Error, OSError):
+            under = []
+        _end(pid, grace, sleep)
+    token_file(paths, station).unlink(missing_ok=True)
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for p in under:
+            try:
+                p.send_signal(sig)
+            except (psutil.Error, OSError):
+                pass
+        _, under = psutil.wait_procs(under, timeout=grace)
+        if not under:
+            break
+    end_leftovers(paths, station, grace=grace)
     return ran
 
 

@@ -49,8 +49,13 @@ class Session:
         return [_plain(e) for e in await self._link.call("events")]
 
     async def pending(self) -> list:
-        return [{"id": str(i.get("requestId") or ""), "request": i.get("request") or {}}
-                for i in await self._link.call("pending")]
+        try:
+            left = await self._link.call("pending")
+        except RuntimeError as e:
+            if str(e).lower().startswith("timeout"):   # FAKE_COPILOT_PENDING: the call got no answer
+                raise asyncio.TimeoutError(str(e)) from None
+            raise
+        return [{"id": str(i.get("requestId") or ""), "request": i.get("request") or {}} for i in left]
 
     async def settle(self, request_id: str, verdict: str, why: str = "") -> None:
         await self._link.call("settle", request_id=request_id, verdict=verdict, why=why)
