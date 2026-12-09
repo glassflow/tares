@@ -21,12 +21,14 @@ on a throwaway repo (default glassflow/tares-codex-smoke, which has the smoke CI
      the relay passes everything again and the gate opens. With --denied-token-env NAME the CI refusal is
      GitHub's own instead: the connection's token is swapped for the one in $NAME (a token without Checks and
      Commit statuses read) and back,
-  6. the script says when to answer the Desk item "Yes, merge"; it checks Tares merged the head the reviewer
-     passed,
+  6. the script says when to answer the Desk item "Yes, merge"; it checks GitHub shows the head the reviewer
+     passed merged, and that Tares's merge ledger (the Report's Merges) says the merge queue made that merge, at
+     L3-review, on the reviewer's pass of that head,
   7. project B handed over at L4-ship with one ticket. On its pull request the script posts a plain comment and
      then a formal request for changes (`gh pr review --request-changes`, as you, or as the account in
      --reviewer-token-env), and records what each did in Tares (the ticket's stage, the merge queue, the
-     builder's turns). Then it waits for the merge queue to merge it with no question on the Desk,
+     builder's turns). One GitHub did not accept is UNVERIFIED, and the run does not pass. Then it waits for
+     the merge queue to merge it with no question on the Desk, checked as in 6 at L4-ship,
   8. with --release, the releaser: once the milestones are merged the orchestrator sends it RELEASE, and it tags
      `smoke-<pid>-v<N>` and publishes a GitHub release on the throwaway repo (each write waits for your Approve
      on the Desk). Without --release the step is not run, and the report says so,
@@ -41,8 +43,9 @@ records a pass, so the merge queue, the Desk question, the refused reads and the
 scratch Tares with no model and no GitHub. It answers nothing on the Desk. It exits 10, never 0.
 
 What a real run needs: `copilot` signed in where a station runs, GH_TOKEN exported (`export GH_TOKEN="$(gh auth
-token)"`): the scratch Tares gets it as its GitHub connection, the stations' gh and git use it; you at the scratch
-console's Desk. Isolation is scripts/crew_smoke.py's (TR-1164). It prints no token.
+token)"`): the scratch Tares gets it as its GitHub connection, the stations' gh and git use it; --reviewer-token-env
+NAME, the token of another account that may review on the repo (GitHub refuses a request for changes on your own
+pull request, so without it the script refuses to start); you at the scratch console's Desk. Isolation is scripts/crew_smoke.py's (TR-1164). It prints no token.
 """
 from __future__ import annotations
 
@@ -127,20 +130,46 @@ def refusal_verdict(answer: dict, perms) -> dict:
     return {"ok": True, "why": "gate closed: " + next(r for r in reasons if any(p in r for p in perms))[:300]}
 
 
-def merge_verdict(view: dict, passed_head: str, asked: bool, mode: str) -> dict:
-    """{ok, why} of a merge: GitHub shows it merged at the head the reviewer passed; at L3-review the person was
-    asked on the Desk, at L4-ship nobody was. `view` is `gh pr view --json state,headRefOid,mergeCommit`. Pure."""
+def merge_verdict(view: dict, passed_head: str, asked: bool, mode: str, record: dict | None) -> dict:
+    """{ok, why} of a merge: GitHub shows it merged at the head the reviewer passed (a pass recorded on Tares for
+    that very head: none recorded proves nothing); Tares's merge ledger (`record`, the merge's row of the Report's
+    Merges, report.merges) says the merge queue made it (`outside` false), at this level, for that same head; at
+    L3-review the person was asked on the Desk, at L4-ship nobody was. `view` is `gh pr view --json
+    state,headRefOid,mergeCommit`. Pure."""
     if str(view.get("state") or "") != "MERGED":
         return {"ok": False, "why": f"the pull request is {str(view.get('state') or 'of no state').lower()}, not merged"}
     head = str(view.get("headRefOid") or "")
-    if passed_head and head != passed_head:
+    if not passed_head:
+        return {"ok": False, "why": f"merged at {head[:12]} with no review pass recorded on Tares"}
+    if head != passed_head:
         return {"ok": False, "why": f"merged at {head[:12]}, the reviewer passed {passed_head[:12]}"}
+    if not record:
+        return {"ok": False, "why": "Tares's merge ledger has no record of this merge: nothing says the merge queue made it"}
+    if record.get("outside") is not False:
+        return {"ok": False, "why": "Tares's merge ledger says the merge was made outside Tares"
+                if record.get("outside") else "Tares's merge ledger does not say who made the merge"}
+    if not str(record.get("reviewed_sha") or "") or not head.startswith(str(record.get("reviewed_sha"))[:12]):
+        return {"ok": False, "why": f"the merge queue merged on a pass of {str(record.get('reviewed_sha'))[:12]}, "
+                                   f"not of {head[:12]}"}
+    if record.get("level") != mode:
+        return {"ok": False, "why": f"the merge queue merged it at {record.get('level')}, not {mode}"}
     if mode == "L3-review" and not asked:
         return {"ok": False, "why": "merged at L3-review with no question on the Desk"}
     if mode == "L4-ship" and asked:
         return {"ok": False, "why": "the Desk asked the person at L4-ship"}
     commit = str((view.get("mergeCommit") or {}).get("oid") or "")
-    return {"ok": True, "why": f"merged {head[:12]} as {commit[:12]}" + (", after the person's yes" if asked else ", nobody asked")}
+    return {"ok": True, "why": f"the merge queue merged {head[:12]}" + (f" as {commit[:12]}" if commit else "")
+                               + ", on the reviewer's pass of it"
+                               + (", after the person's yes" if asked else ", nobody asked")}
+
+
+def feedback_verdict(code: int, said: str, what: str) -> dict:
+    """{ok, why} of one piece of GitHub feedback the script posted: GitHub accepted it (`gh` exited 0), or it is
+    unverified, and what it did in Tares is not known. Pure."""
+    if code == 0:
+        return {"ok": True, "why": f"GitHub accepted the {what}"}
+    return {"ok": False, "why": f"UNVERIFIED: GitHub did not accept the {what} ({said or f'gh exited {code}'}), so "
+                                "what it does in Tares was not seen"}
 
 
 def queue_names_refusal(row: dict, perms) -> bool:
@@ -324,6 +353,10 @@ class AcceptanceSmoke(crew.CrewSmoke):
             raise Refused(f"--denied-token-env names {self.denied_env}, which is not set")
         if self.reviewer_env and not os.environ.get(self.reviewer_env):
             raise Refused(f"--reviewer-token-env names {self.reviewer_env}, which is not set")
+        if not self.dry and not self.reviewer_env:
+            raise Refused("GitHub refuses a formal request for changes on your own pull request, and the crew opens its "
+                          "pull requests with GH_TOKEN: give --reviewer-token-env NAME, an env var holding the token of "
+                          "another account that may review on the repo")
         super().prepare()
         self.env["TARES_PR_SYNC_SECONDS"] = "20"   # the merge queue's pass: every 20 s, not 120
 
@@ -532,7 +565,8 @@ class AcceptanceSmoke(crew.CrewSmoke):
         self.refused_reads("A", f"{self.repo}#{n}", n)
         say(f"NOW answer the Desk item 'Merge PR #{n} ... at {head[:7]}?' with Yes, merge ({self.url})")
         view = wait_until(f"#{n} merged", lambda: self.merged_view(n), minutes * 60 / 4, every=15)
-        self.result["merge_a"] = merge_verdict(view, head, bool(self.asked.get(n)), "L3-review")
+        self.result["merge_a"] = merge_verdict(view, head, bool(self.asked.get(n)), "L3-review",
+                                               self.recorded_merge("A", n))
         say(f"project A: {self.result['merge_a']['why']}")
 
     def assigned_to(self, key: str, minutes: float) -> None:
@@ -543,6 +577,21 @@ class AcceptanceSmoke(crew.CrewSmoke):
         say(f"waiting for {self.orch} to give project {key}'s ticket to a builder: approve the spawn on the Desk")
         self.builder = wait_until(f"a builder holding project {key}'s ticket", held, minutes * 60, every=5)
         say(f"{self.projects[key]['ticket']} of project {key} is held by {self.builder}")
+
+    def merge_record(self, key: str, number: int) -> dict | None:
+        """The merge's row in Tares's merge ledger (the Report's Merges for the project), or None."""
+        page = http("GET", f"{self.url}/api/factory/report?scope=project:{self.projects[key]['uid']}")
+        for r in ((page.get("sections") or {}).get("merges") or {}).get("rows") or []:
+            if r.get("pr") == number and r.get("merged_at"):
+                return r
+        return None
+
+    def recorded_merge(self, key: str, number: int, seconds: float = 180) -> dict | None:
+        try:
+            return wait_until(f"the merge of #{number} in Tares's merge ledger",
+                              lambda: self.merge_record(key, number), seconds, every=10)
+        except (Failed, TimeoutError):
+            return None
 
     def reviews_of(self, key: str) -> list:
         return [r for r in self.view(key).get("reviews") or [] if isinstance(r, dict)]
@@ -625,18 +674,20 @@ class AcceptanceSmoke(crew.CrewSmoke):
         env = {**self.env, "GH_TOKEN": os.environ[self.reviewer_env]} if self.reviewer_env else self.env
         rv = run(["gh", "pr", "review", str(n), "-R", self.repo, "--request-changes", "--body", CHANGES.format(pid=self.pid)],
                  env, 90)
-        said = (rv.stderr or rv.stdout).strip().splitlines()
-        self.result["comment_posted"] = c.returncode == 0
-        self.result["changes_requested"] = ("posted" + (" as the reviewer account" if self.reviewer_env else "")
-                                            if rv.returncode == 0 else f"GitHub refused it: {said[-1][:200] if said else rv.returncode}")
-        say(f"comment posted: {c.returncode == 0}; formal request for changes: {self.result['changes_requested']}")
+        last = lambda r: ((r.stderr or r.stdout).strip().splitlines() or [""])[-1][:200]   # noqa: E731
+        self.result["comment"] = feedback_verdict(c.returncode, last(c), "plain comment")
+        self.result["changes"] = feedback_verdict(rv.returncode, last(rv), "formal request for changes"
+                                                  + (" (as the reviewer account)" if self.reviewer_env else ""))
+        say(f"comment: {self.result['comment']['why']}; request for changes: {self.result['changes']['why']}")
         time.sleep(240)   # two passes of the queue and a round of the watch
         after_turns = self.turns(self.builder)[before["turns"]:]
         self.result["intake"] = {
             "stage": f"{before['stage']} -> {self.view('B').get('stage')}",
             "queue row": f"{before['row']} -> {(self.queue_row('B', n).get('status') or {}).get('text')}",
-            "builder told of the comment": told_builder(after_turns, "plain pull request comment") or "no",
-            "builder told of the request for changes": told_builder(after_turns, "formal request for changes") or "no",
+            "builder told of the comment": (told_builder(after_turns, "plain pull request comment") or "no")
+            if self.result["comment"]["ok"] else "unverified: GitHub did not accept the comment",
+            "builder told of the request for changes": (told_builder(after_turns, "formal request for changes") or "no")
+            if self.result["changes"]["ok"] else "unverified: GitHub did not accept the request for changes",
         }
         say(f"what the comment and the request for changes did in Tares: {json.dumps(self.result['intake'])}")
 
@@ -645,8 +696,10 @@ class AcceptanceSmoke(crew.CrewSmoke):
             self.pr_of("B")
             return self.merged_view(n)
         view = wait_until(f"#{n} merged by the queue", merged, minutes * 60 / 2, every=20)
-        passed = [r.get("head") for r in self.reviews_of("B") if r.get("verdict") == "pass"]
-        self.result["merge_b"] = merge_verdict(view, str(passed[-1]) if passed else "", bool(self.asked.get(n)), "L4-ship")
+        merged_head = str(view.get("headRefOid") or "")
+        passed = [r.get("head") for r in self.reviews_of("B") if r.get("verdict") == "pass" and r.get("head") == merged_head]
+        self.result["merge_b"] = merge_verdict(view, str(passed[-1]) if passed else "", bool(self.asked.get(n)), "L4-ship",
+                                               self.recorded_merge("B", n))
         say(f"project B: {self.result['merge_b']['why']}")
 
     # -- the releaser --
@@ -687,9 +740,11 @@ class AcceptanceSmoke(crew.CrewSmoke):
         self.result["passed_head_a"] = "7" * 40
         self.refused_reads("A", f"{FAKE_REPO}#7", 7)
         wait_until("#8 merged by the queue", lambda: 8 in self.fake.merged or None, 180, every=3)
-        self.result["merge_b"] = {"ok": not self.asked.get(8) and 7 not in self.fake.merged,
-                                  "why": f"#8 merged with {len(self.asked.get(8, ()))} Desk questions; #7 "
-                                         + ("merged (NO)" if 7 in self.fake.merged else "still waits for the person")}
+        view = {"state": "MERGED", "headRefOid": "8" * 40, "mergeCommit": {"oid": ""}}
+        self.result["merge_b"] = merge_verdict(view, "8" * 40, bool(self.asked.get(8)), "L4-ship",
+                                               self.recorded_merge("B", 8, 120))
+        if 7 in self.fake.merged:
+            self.result["merge_b"] = {"ok": False, "why": "#7 (L3-review) was merged with nobody's yes"}
         say(f"L4-ship: {self.result['merge_b']['why']}")
         if self.fake.unknown:
             say(f"calls the fake GitHub did not know: {sorted(set(self.fake.unknown))[:12]}")
@@ -703,6 +758,7 @@ class AcceptanceSmoke(crew.CrewSmoke):
         if self.dry:
             return bool(ok)
         return bool(ok and (r.get("ci_a") or {}).get("ok") and (r.get("merge_a") or {}).get("ok")
+                    and (r.get("comment") or {}).get("ok") and (r.get("changes") or {}).get("ok")
                     and (not self.release or str(r.get("release", "")).endswith("published")))
 
     def report(self, code: int) -> None:
@@ -733,8 +789,8 @@ class AcceptanceSmoke(crew.CrewSmoke):
                  f"gate open again after: {'yes' if refused.get('reopened') else 'NO' if 'reopened' in refused else 'not reached'}",
                  f"project A merged after the person's yes on the Desk: {v('merge_a') if not self.dry else 'not answered (dry run)'}",
                  f"project B (L4-ship) pull request: {r.get('pr_b') or ('fake #8' if self.dry else 'not reached')}",
-                 f"a plain GitHub comment: posted {r.get('comment_posted', 'not reached')}; "
-                 f"a formal request for changes: {r.get('changes_requested', 'not reached')}",
+                 f"a plain GitHub comment: {v('comment')}",
+                 f"a formal request for changes: {v('changes')}",
                  f"what they did in Tares: {json.dumps(r['intake']) if r.get('intake') else 'not reached'}",
                  f"project B merged by the queue, nobody asked: {v('merge_b')}",
                  f"releaser: {r.get('release') or ('not run (--release not given)' if not self.release else 'not reached')}",
@@ -763,7 +819,8 @@ def main(argv: list | None = None) -> int:
     ap.add_argument("--denied-token-env", help="an env var holding a token without Checks and Commit statuses read: "
                                                "the refused CI read is then GitHub's own")
     ap.add_argument("--reviewer-token-env", help="an env var holding another account's token, for the formal request "
-                                                 "for changes (GitHub refuses one on your own pull request)")
+                                                 "for changes (GitHub refuses one on your own pull request); a real "
+                                                 "run needs it")
     ap.add_argument("--timeout", type=int, default=10800, help="seconds the whole run may take (default 10800)")
     ap.add_argument("--dry-run", action="store_true", help="stand-in Copilot and GitHub; exits 10 when the plumbing works")
     ap.add_argument("--keep", action="store_true", help="keep the scratch folder (logs are in it)")

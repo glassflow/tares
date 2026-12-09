@@ -4,7 +4,9 @@ no Copilot and no GitHub.
  a. rollup_state: a head's CI from `gh pr view --json statusCheckRollup`, check runs and statuses alike;
  b. ci_verdict: CI holds only when an earlier head failed and the final head is green;
  c. refusal_verdict: a refused read holds only when the gate is closed and a reason names the permission;
- d. merge_verdict: merged at the head the reviewer passed; at L3-review after a Desk question, at L4-ship with none;
+ d. merge_verdict: merged at the head the reviewer passed, a pass recorded for it, and the merge ledger saying the
+    merge queue made that merge at that level on a pass of that head; at L3-review after a Desk question, at
+    L4-ship with none; feedback_verdict: a comment or request for changes GitHub did not accept is unverified;
  e. told_builder: the builder's turns that carry given words;
  f. the relay passes calls on to its upstream (a FakeGitHub here) and refuses, as GitHub does, the CI reads
     (403) or the pull request read (404) when told to; the fake merges on a PUT.
@@ -70,15 +72,36 @@ ck("the pull request's permission is asked for apart",
 
 print("d. merge_verdict")
 merged = {"state": "MERGED", "headRefOid": B, "mergeCommit": {"oid": "c" * 40}}
-ck("L3-review: merged at the passed head after a Desk question", smoke.merge_verdict(merged, B, True, "L3-review")["ok"])
-ck("L4-ship: merged at the passed head, nobody asked", smoke.merge_verdict(merged, B, False, "L4-ship")["ok"])
-for label, view, head, asked, mode, why in (
-        ("not merged", {**merged, "state": "OPEN"}, B, True, "L3-review", "open, not merged"),
-        ("another head", merged, A, True, "L3-review", "the reviewer passed"),
-        ("L3 with no question", merged, B, False, "L3-review", "no question"),
-        ("L4 that asked", merged, B, True, "L4-ship", "asked the person")):
-    v = smoke.merge_verdict(view, head, asked, mode)
+L3 = {"pr": 7, "outside": False, "reviewed_sha": B, "level": "L3-review", "merged_at": "2026-12-09T10:00:00+00:00"}
+L4 = {**L3, "level": "L4-ship"}
+ck("L3-review: merged at the passed head after a Desk question, the queue's merge in the ledger",
+   smoke.merge_verdict(merged, B, True, "L3-review", L3)["ok"])
+ck("L4-ship: merged at the passed head, nobody asked, the queue's merge in the ledger",
+   smoke.merge_verdict(merged, B, False, "L4-ship", L4)["ok"])
+ck("  a ledger that keeps a short sha of the head is the same head",
+   smoke.merge_verdict(merged, B, False, "L4-ship", {**L4, "reviewed_sha": B[:12]})["ok"])
+for label, view, head, asked, mode, record, why in (
+        ("not merged", {**merged, "state": "OPEN"}, B, True, "L3-review", L3, "open, not merged"),
+        ("no review pass recorded", merged, "", False, "L4-ship", L4, "no review pass recorded"),
+        ("another head", merged, A, True, "L3-review", L3, "the reviewer passed"),
+        ("no record in the merge ledger", merged, B, False, "L4-ship", None, "no record of this merge"),
+        ("merged outside Tares", merged, B, False, "L4-ship", {**L4, "outside": True}, "outside Tares"),
+        ("the ledger does not say who", merged, B, False, "L4-ship", {**L4, "outside": None}, "does not say who"),
+        ("the queue merged on a pass of another head", merged, B, False, "L4-ship", {**L4, "reviewed_sha": A},
+         "on a pass of"),
+        ("the queue merged at another level", merged, B, False, "L4-ship", L3, "at L3-review, not L4-ship"),
+        ("L3 with no question", merged, B, False, "L3-review", L3, "no question"),
+        ("L4 that asked", merged, B, True, "L4-ship", L4, "asked the person")):
+    v = smoke.merge_verdict(view, head, asked, mode, record)
     ck(f"{label}: no", not v["ok"] and why in v["why"], v)
+
+print("d2. feedback_verdict")
+ck("feedback GitHub accepted holds", smoke.feedback_verdict(0, "", "plain comment")["ok"])
+v = smoke.feedback_verdict(1, "HTTP 500: Internal Server Error", "formal request for changes")
+ck("feedback GitHub refused (HTTP 500) is unverified, with GitHub's words", not v["ok"]
+   and v["why"].startswith("UNVERIFIED") and "HTTP 500" in v["why"], v)
+v = smoke.feedback_verdict(1, "", "plain comment")
+ck("  one gh said nothing of is unverified too", not v["ok"] and "gh exited 1" in v["why"], v)
 
 print("e2. queue_names_refusal")
 ck("a blocked row's status names it", smoke.queue_names_refusal(
