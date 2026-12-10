@@ -236,6 +236,13 @@ code, out, err = run(up.cmd_crew_up, ["crew", "up", "--yes", "--no-watch", "revi
 server, ctl = pids(paths)
 ck("crew up starts the station on the real CLI: a server and a controller", code == 0 and alive(server) and alive(ctl)
    and f"started {REV} on GitHub Copilot CLI" in err, err[-1500:])
+if not (code == 0 and server and ctl):   # nothing below can run: say what the station's logs say
+    for name in ("controller.log", "server.log"):
+        log = cs.folder(paths, REV) / name
+        print(f"---- {name} ----\n" + (log.read_text(encoding="utf-8", errors="replace")[-4000:] if log.is_file() else "(none)"))
+    close()
+    print(f"\n{P} passed, {F} failed")
+    sys.exit(1)
 try:
     image = psutil.Process(server).name().lower()
     parent = psutil.Process(server).parent()

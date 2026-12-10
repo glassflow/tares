@@ -523,6 +523,30 @@ def controller_command(station: str) -> list:
     return [sys.executable, "-m", "tares.crew", "_copilot-controller", station]
 
 
+def _started(pid, launched: int) -> bool:
+    """Is `pid` the controller `launched` is: that process, or on Windows its child. A venv's python.exe on
+    Windows is a launcher that runs the real interpreter as a child, and the controller writes that one's pid
+    (TR-1961), as the watch's pid file does (watch.claim_pidfile)."""
+    if not pid or pid == launched:
+        return bool(pid)
+    if not copilot_os.windows():
+        return False
+    try:
+        return psutil.Process(pid).ppid() == launched
+    except (psutil.Error, OSError):
+        return False
+
+
+def _end_launched(launched: int, grace: float, sleep) -> None:
+    """End a controller that did not attach: on Windows its launcher's child too, which outlives the launcher."""
+    kids = []
+    if copilot_os.windows():
+        with contextlib.suppress(psutil.Error, OSError):
+            kids = [p.pid for p in psutil.Process(launched).children()]
+    for pid in (*kids, launched):
+        _end(pid, grace, sleep)
+
+
 def start_controller(paths: CrewPaths, station: str, env: dict | None = None, *, wait: float = ATTACH_WAIT,
                      sleep=time.sleep) -> int:
     """Start the station's controller, detached, and wait until it is attached to the station's session.
@@ -551,14 +575,14 @@ def start_controller(paths: CrewPaths, station: str, env: dict | None = None, *,
     deadline = time.monotonic() + wait
     while True:
         doc = controller(paths, station)
-        if doc.get("pid") == proc.pid and doc.get("epoch") != before and doc.get("attached"):
-            return proc.pid
+        if doc.get("epoch") != before and doc.get("attached") and _started(doc.get("pid"), proc.pid):
+            return int(doc["pid"])
         code = proc.poll()
         if code is not None:
             why = str(controller(paths, station).get("why") or "") or _tail(log)
             raise CrewError(f"the controller of {station} ended as it started (exit {code}): {why}")
         if time.monotonic() > deadline:
-            _end(proc.pid, STOP_GRACE, sleep)
+            _end_launched(proc.pid, STOP_GRACE, sleep)
             raise CrewError(f"the controller of {station} did not attach to its session in {wait:g} s; see {log}")
         sleep(0.1)
 

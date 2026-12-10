@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from tares.crew import copilot as cp  # noqa: E402
 from tares.crew import copilot_guard, copilot_os  # noqa: E402
+from tares.crew import copilot_station as cs  # noqa: E402
 from tares.crew import doctor_copilot  # noqa: E402
 from tares.crew.errors import CrewError  # noqa: E402
 
@@ -173,6 +174,18 @@ copilot_os.forget_stop(folder)
 ck("a new controller starts with no request", not copilot_os.stop_asked(folder, 4242))
 copilot_os.forget_stop(folder)
 ck("forgetting none is no error", True)
+
+print("the controller a venv's launcher starts")
+_windows = copilot_os.windows
+copilot_os.windows = lambda platform=None: True
+child_of_launcher = cs._started(os.getpid(), os.getppid())
+copilot_os.windows = lambda platform=None: False
+posix_child = cs._started(os.getpid(), os.getppid())
+copilot_os.windows = _windows
+ck("on Windows the controller may be the child of the process started: python.exe of a venv is a launcher",
+   child_of_launcher and cs._started(os.getpid(), os.getpid()))
+ck("elsewhere only the process started is; and no pid is none", not posix_child and not cs._started(None, os.getpid())
+   and not cs._started(0, 0))
 
 print("the doctor")
 rows, _, _ = doctor_copilot.machine({**ON, "COPILOT_BIN": str(SCRATCH / "none.exe")}, "win32", ask=False)
