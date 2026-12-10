@@ -8,7 +8,7 @@ no Copilot and no GitHub.
     merge queue made that merge at that level on a pass of that head; at L3-review after a Desk question, at
     L4-ship with none; feedback_verdict: a comment or request for changes GitHub did not accept is unverified;
     receipt_verdict: one GitHub accepted is unverified too unless a GitHub answer to Tares carried it or the
-    builder was handed it;
+    builder was handed it; probe_mark: what shows it is this run's probe, not generic words;
  e. told_builder: the builder's turns that carry given words;
  f. the relay passes calls on to its upstream (a FakeGitHub here) and refuses, as GitHub does, the CI reads
     (403) or the pull request read (404) when told to, and keeps the answers that carry a marked text; the fake
@@ -118,6 +118,19 @@ ck("accepted, and nothing shows Tares received it: unverified, the revision flow
 refused = smoke.feedback_verdict(1, "HTTP 422", "formal request for changes")
 ck("not accepted: GitHub's refusal stands, whatever was carried",
    smoke.receipt_verdict(refused, ["GET x"], ["y"], "formal request for changes") == refused)
+
+print("d4. probe_mark")
+m = smoke.probe_mark("p1.2", "comment")
+ck("each probe's mark is in its own text, with the run id, and not in the other's",
+   m in smoke.COMMENT.format(pid="p1.2") and "p1.2" in m
+   and smoke.probe_mark("p1.2", "changes") in smoke.CHANGES.format(pid="p1.2")
+   and m not in smoke.CHANGES.format(pid="p1.2"), m)
+generic = ["Address the plain pull request comment and the formal request for changes on your PR."]
+ck("a builder turn of generic words holds neither mark; one that quotes this run's probe holds it",
+   not smoke.told_builder(generic, smoke.probe_mark("p1", "comment"))
+   and not smoke.told_builder(generic, smoke.probe_mark("p1", "changes"))
+   and not smoke.told_builder([smoke.COMMENT.format(pid="p0")], smoke.probe_mark("p1", "comment"))
+   and smoke.told_builder([smoke.COMMENT.format(pid="p1")], smoke.probe_mark("p1", "comment")))
 
 print("e2. queue_names_refusal")
 ck("a blocked row's status names it", smoke.queue_names_refusal(

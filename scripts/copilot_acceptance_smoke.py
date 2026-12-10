@@ -201,6 +201,12 @@ def queue_names_refusal(row: dict, perms) -> bool:
     return "GitHub refused a read" in said and any(p in said for p in perms)
 
 
+def probe_mark(pid: str, kind: str) -> str:
+    """The text of one of this run's probes (COMMENT, CHANGES: `kind` comment or changes) that names it alone: its
+    run id and what it is. Pure."""
+    return f"Acceptance probe {pid}: a " + ("plain pull request comment" if kind == "comment" else "formal request for changes")
+
+
 def told_builder(turns: list, words: str) -> list:
     """The builder's turns (after a point) that hold the given words, each cut to 200 characters. Pure."""
     return [" ".join(t.split())[:200] for t in turns if words and words in t]
@@ -699,9 +705,11 @@ class AcceptanceSmoke(crew.CrewSmoke):
         self.result["pr_b"] = pr["url"]
         before = {"stage": self.view("B").get("stage"), "turns": len(self.turns(self.builder)),
                   "row": (self.queue_row("B", n).get("status") or {}).get("text")}
-        words = {"comment": "plain pull request comment", "changes": "formal request for changes"}
-        if self.relay:   # an answer of GitHub's to the scratch Tares that carries the text: Tares received it
-            self.relay.marks = {f"Acceptance probe {self.pid}: a {w}": k for k, w in words.items()}
+        # each probe's own text, this run's id in it: what a GitHub answer to Tares or a turn handed to the builder
+        # must hold to show Tares received that probe (a generic "plain pull request comment" shows nothing)
+        marks = {k: probe_mark(self.pid, k) for k in ("comment", "changes")}
+        if self.relay:
+            self.relay.marks = {m: k for k, m in marks.items()}
         c = run(["gh", "pr", "comment", str(n), "-R", self.repo, "--body", COMMENT.format(pid=self.pid)], self.env, 90)
         env = {**self.env, "GH_TOKEN": os.environ[self.reviewer_env]} if self.reviewer_env else self.env
         rv = run(["gh", "pr", "review", str(n), "-R", self.repo, "--request-changes", "--body", CHANGES.format(pid=self.pid)],
@@ -716,10 +724,10 @@ class AcceptanceSmoke(crew.CrewSmoke):
         carried = list(self.relay.carried) if self.relay else []
         for k, what in (("comment", "plain comment"), ("changes", "formal request for changes")):
             self.result[k] = receipt_verdict(posted[k], [p for name, p in carried if name == k],
-                                             told_builder(after_turns, words[k]), what)
+                                             told_builder(after_turns, marks[k]), what)
         # what the stage, the queue and the builder show says something of the revision flow only for feedback
         # Tares is known to have received
-        received = [k for k in words if self.result[k]["ok"]]
+        received = [k for k in marks if self.result[k]["ok"]]
         self.result["intake"] = {
             "received": ", ".join(received) or "nothing: the stage and the queue row below say nothing of the revision flow",
             "stage": f"{before['stage']} -> {self.view('B').get('stage')}",
@@ -727,7 +735,7 @@ class AcceptanceSmoke(crew.CrewSmoke):
         }
         for k, label in (("comment", "the comment"), ("changes", "the request for changes")):
             self.result["intake"][f"builder told of {label}"] = (
-                (told_builder(after_turns, words[k]) or "no") if self.result[k]["ok"] else self.result[k]["why"])
+                (told_builder(after_turns, marks[k]) or "no") if self.result[k]["ok"] else self.result[k]["why"])
         say(f"what the comment and the request for changes did in Tares: {json.dumps(self.result['intake'])}")
 
         def merged():
