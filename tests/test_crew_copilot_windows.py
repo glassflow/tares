@@ -273,6 +273,7 @@ class FakePs:
         self.Process = Process
 
     def wait_procs(self, procs, timeout=None):
+        self.waited = [p.pid for p in procs]
         return procs, []
 
 
@@ -294,7 +295,7 @@ def end_launched(windows, reuse):
     events, kills = [], []
     table = {100: ("launcher", 1), 201: ("child owned", 2), 202: ("child that ends", 3)}
     saved = cs.psutil, os.kill, copilot_os.windows, cs.codex_station._gone
-    cs.psutil = FakePs(table, events, reuse)
+    ps = cs.psutil = FakePs(table, events, reuse)
     cs.codex_station._gone = lambda pid, wait, sleep: True   # it ended once signalled: no look at a real pid
     os.kill = lambda pid, sig: kills.append((pid, table.get(pid, ("gone",))[0]))   # never a real signal
     copilot_os.windows = lambda platform=None: windows
@@ -302,18 +303,18 @@ def end_launched(windows, reuse):
         cs._end_launched(FakePopen(100, events), 0.01, lambda s: None)
     finally:
         cs.psutil, os.kill, copilot_os.windows, cs.codex_station._gone = saved
-    return events, kills
+    return events, kills, getattr(ps, "waited", None)
 
 
-events, kills = end_launched(True, 202)
-ck("a child whose pid another process took after the listing: that process is left alone",
-   not kills and all(who != "replacement" for _, who in events), (events, kills))
+events, kills, waited = end_launched(True, 202)
+ck("a child whose pid another process took after the listing: that process is left alone, nor waited for",
+   not kills and all(who != "replacement" for _, who in events) and waited == [201], (events, kills, waited))
 ck("the child still the launcher's is ended, and the launcher after it through its own handle",
    events == [("terminate", "child owned"), ("terminate", "launcher")], events)
-events, kills = end_launched(True, None)
+events, kills, _ = end_launched(True, None)
 ck("with no pid taken: both children, then the launcher",
    events == [("terminate", "child owned"), ("terminate", "child that ends"), ("terminate", "launcher")], events)
-events, kills = end_launched(False, None)
+events, kills, _ = end_launched(False, None)
 ck("elsewhere only the process started is ended, by its pid as before", not events and kills
    and {pid for pid, _ in kills} == {100}, (events, kills))
 

@@ -548,11 +548,13 @@ def _end_launched(proc, grace: float, sleep) -> None:
     kids = []
     with contextlib.suppress(psutil.Error, OSError):
         kids = psutil.Process(proc.pid).children()
+    asked = []   # only these are waited for: a pid taken since is another process's, and none of this one's
     for kid in kids:
         with contextlib.suppress(psutil.Error, OSError):
             kid.terminate()
+            asked.append(kid)
     with contextlib.suppress(psutil.Error, OSError):
-        _, alive = psutil.wait_procs(kids, timeout=grace)
+        _, alive = psutil.wait_procs(asked, timeout=grace)
         for kid in alive:
             with contextlib.suppress(psutil.Error, OSError):
                 kid.kill()
