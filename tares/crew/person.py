@@ -1652,13 +1652,14 @@ def _told_watch(paths: CrewPaths, orch: str, key: str) -> None:
         pass   # the watch plans it again, and finds this release on its way when it would hand it
 
 
-def _still_releasing(client: TaresClient, pid: str, name: str):
-    """Whether Tares still lists the project as being released: True or False, or None when it cannot say."""
+def _still_releasing(client: TaresClient, pid: str):
+    """Whether Tares still lists the project `pid` as being released: True or False, or None when it cannot say.
+    By its id alone: another project being released whose name reads the same (Smoke Test, Smoke-Test) is not it."""
     doc = _get_json(client, "/api/crew/projects")
     rows = doc.get("releasing") if doc else None
     if not isinstance(rows, list):
         return None
-    return any(isinstance(r, dict) and r.get("id") == pid for r in rows) or match_project(name, rows) is not None
+    return any(isinstance(r, dict) and r.get("id") == pid for r in rows)
 
 
 def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
@@ -1689,7 +1690,7 @@ def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
     released = []
 
     def needed() -> bool:
-        if _still_releasing(client, pid, name) is False:
+        if _still_releasing(client, pid) is False:
             released.append(True)
             return False
         return True
