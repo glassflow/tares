@@ -344,7 +344,13 @@ until(lambda: cs.at_rest(paths, REV))
 port = cs.info(paths, REV).get("port")
 tag = "4325"   # ping's count: one no other process on the runner uses
 going = cs.hand(paths, REV, ps(f"ping -n {tag} 127.0.0.1"))
-ck("a turn runs a command that starts a program of its own", until(lambda: len(pings(tag)) == 1, 60), pings(tag))
+blocked(paths)   # ping is no read: it waits on the desk, and runs once the person says yes
+watch_round(paths)
+for item in open_items():
+    tares.reply(item["label"], "Approve")
+watch_round(paths)
+ck("a turn runs a command that starts a program of its own", until(lambda: len(pings(tag)) == 1, 60),
+   (pings(tag), tares.world["desk"][-1:], states(paths).get(going)))
 code, out, err = run(lifecycle.cmd_down, ["crew", "down"])
 ck("crew down ends well", code == 0 and "all stations stopped" in err, err[-600:])
 ck("the turn was interrupted and is recorded so", states(paths).get(going) == "interrupted", states(paths).get(going))
