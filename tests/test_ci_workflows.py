@@ -76,7 +76,11 @@ ck("windows-crew.yml: can be run by hand", "workflow_dispatch" in win["on"])
 ck("windows-crew.yml: a PR event is an open, a push, a reopen or a label, and no paths filter hides the check from a docs PR",
    win["on"]["pull_request"] == {"types": ["opened", "synchronize", "reopened", "labeled"]}, str(win["on"]["pull_request"]))
 ck("windows-crew.yml: only a PR run is cancelled by a newer one", "github.event_name == 'pull_request'" in str(win["concurrency"]["cancel-in-progress"]))
-ck("windows-crew.yml: jobs are changes, shard and windows-crew", list(wj) == ["changes", "shard", "windows-crew"], str(list(wj)))
+ck("windows-crew.yml: jobs are changes, shard, copilot-windows-live and windows-crew",
+   list(wj) == ["changes", "shard", "copilot-windows-live", "windows-crew"], str(list(wj)))
+ck("windows-crew.yml: the Copilot live job runs when the shards do, and is not part of the required check",
+   wj["copilot-windows-live"]["needs"] == "changes" and wj["copilot-windows-live"]["if"] == wj["shard"]["if"]
+   and "copilot-windows-live" not in wj["windows-crew"]["needs"], str(wj["copilot-windows-live"].get("if")))
 ck("windows-crew.yml: the shards wait for `changes` and run only when it says so",
    wj["shard"]["needs"] == "changes" and wj["shard"]["if"] == "needs.changes.outputs.run == 'true'", str(wj["shard"].get("if")))
 ck("windows-crew.yml: the aggregate keeps its name, always runs and waits for both", wj["windows-crew"]["name"] == "windows-crew"
