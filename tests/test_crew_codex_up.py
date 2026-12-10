@@ -504,6 +504,17 @@ def sandbox_checks():   # Codex's sandbox on Linux (TR-1962): a station runs eve
        sb["codex"][0] == "ok" and sb["codex_sandbox"][0] == "ok", (sb.get("codex"), sb.get("codex_sandbox")))
     doctor_codex.sandbox("codex", {**env, "PATH": str(real.parent)}, run=answer())
     ck("and a bare name is found on PATH first", seen[-1][0][0] == str(real), seen[-1][0])
+    # a bare CODEX_BIN found in a relative PATH folder (the second review of #1146): the version check finds it
+    # from the doctor's folder, and so must the sandbox's, which runs in a folder of its own
+    os.chdir(real.parent.parent)
+    try:
+        rows, _ = doctor_codex.machine({**os.environ, "CODEX_BIN": real.name,
+                                        "PATH": f"{real.parent.name}{os.pathsep}{os.environ['PATH']}"}, "linux")
+    finally:
+        os.chdir(here)
+    sb = {r[1]: r for r in rows}
+    ck("a bare CODEX_BIN found in a relative PATH folder: the version and the sandbox rows both pass",
+       sb["codex"][0] == "ok" and sb["codex_sandbox"][0] == "ok", (sb.get("codex"), sb.get("codex_sandbox")))
 
 sandbox_checks()
 d = doctor.Doctor(dict(os.environ), paths, root=str(SCRATCH / "no-kit"))

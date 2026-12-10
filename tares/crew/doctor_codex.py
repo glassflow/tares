@@ -63,10 +63,11 @@ def sandbox(path: str, env: dict, run=subprocess.run) -> tuple:
     """Can Codex's Linux sandbox run a command here? A station runs every command in it (sandbox
     `workspace-write`), and where it cannot start, a station's every command fails. Runs `true` in it as a
     station would, in a folder of its own and with a Codex folder of its own: the person's setup is not read
-    and nothing of theirs is written. The program is found before that folder is entered: CODEX_BIN may be a
-    path from the folder the doctor runs in. (level, said, fix) for its row: "ok"; or "fix" with what was found
+    and nothing of theirs is written. The program is found before that folder is entered, as a path from the
+    folder the doctor runs in: CODEX_BIN may be one, and so may the PATH folder a bare name is found in. (level, said, fix) for its row: "ok"; or "fix" with what was found
     and, only when it was the sandbox that could not run, what it takes (SANDBOX_FIX)."""
-    exe = os.path.abspath(path) if os.path.dirname(path) else (shutil.which(path, path=env.get("PATH")) or path)
+    found = path if os.path.dirname(path) else shutil.which(path, path=env.get("PATH"))
+    exe = os.path.abspath(found) if found else path   # PATH may hold a relative folder too
     with tempfile.TemporaryDirectory(prefix="tares-sandbox-") as tmp:
         child = {k: v for k, v in env.items() if k not in cx.LOGIN_ENV}
         child["CODEX_HOME"] = tmp
