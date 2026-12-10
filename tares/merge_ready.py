@@ -27,7 +27,7 @@ from . import factory as factory_mod
 from . import factory_github
 from . import metrics
 from .integrations import hooks, registry, resolve
-from .integrations.types import PRRef
+from .integrations.types import DENIED_LEAD, PRRef
 
 
 ROUTE = "merge_ready"      # the label its phases carry on tares_route_phase_seconds (TR-1476)
@@ -133,6 +133,8 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
             names = ", ".join(c.failing)
             reasons.append(f"CI is failing on {short}" + (f": {names}" if names else "") +
                            (f" ({c.summary})" if c.summary and not names else ""))
+        elif c.state == "pending" and c.summary.startswith(DENIED_LEAD):   # TR-1890: refused, not unfinished
+            reasons.append(f"CI could not be read on {short}: {c.summary}")
         elif c.state == "pending":
             reasons.append(f"CI is not finished on {short}" + (f": {c.summary}" if c.summary else ""))
     except ValueError as e:

@@ -288,7 +288,8 @@ ck("a tool of another server goes to the desk", decide(req(kind="mcp", serverNam
 ck("a request of a kind the crew does not know goes to the desk",
    decide(req(kind="url", url="https://example.com/x")) == ("desk", "") and decide(req(kind="memory")) == ("desk", ""))
 merge = decide(shell("gh pr merge 3 --squash"))
-ck("the guard is asked first: a reviewer's merge is refused, not put to the person", merge[0] == "reject" and "builder" in merge[1], merge)
+ck("the guard is asked first: a reviewer's merge is refused, not put to the person (no station merges, TR-1890)",
+   merge[0] == "reject" and "merge queue merges it" in merge[1], merge)
 (unit / "home" / "stations" / f"{REV}.grants").write_text(
     f'- "The reviewer may run `gh api repos/a/b/statuses/abc -f state=success`" (2026-12-07)\n'
     f'- "{REV} may run `python3 tools/check.py`" (2026-12-07)\n')

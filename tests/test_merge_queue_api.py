@@ -47,6 +47,7 @@ from tares import status_words as sw
 from tares import factory as factory_mod
 from tares import factory_github, merge_queue, merge_ready, words
 from tares.integrations import registry
+from tares.integrations.types import DENIED_LEAD
 from tares.integrations.guardrails import Guardrail
 from tares.screens import factory_merge_queue as fmq
 from tares.session_store.tables import metadata
@@ -760,6 +761,25 @@ async def main():
            and got["groups"][0]["rows"][1]["status"]["text"] == "2nd in this project."
            and got["groups"][0]["rows"][2]["status"]["text"] == "3rd in this project.",
            repr([r["status"]["text"] for r in got["groups"][0]["rows"]]))
+
+        # ── TR-1890: a CI read GitHub refused is shown with the permission it lacks ──────────────
+        uid = project("Refused")
+        pull(uid, API, 360, "ORD-96", "Refused read", "ord-96",
+             reason=f"CI could not be read on abc1234: {DENIED_LEAD} Checks: read on {API}, so its checks are not known")
+        row = (await page(uid))["groups"][0]["rows"][0]
+        ck("a queued row whose CI read GitHub refused is blocked and names the permission",
+           row["chip"]["key"] == "blocked" and row["status"]["lead"] == "GitHub refused a read:"
+           and f"the credential lacks Checks: read on {API}" in row["status"]["text"]
+           and "Settings, GitHub" in row["status"]["note"], row["status"])
+
+        uid = project("Refused while asking")
+        t2, r2 = pull(uid, API, 361, "ORD-97", "Refused while asking", "ord-97", state="waiting_approval",
+                      reason=f"CI could not be read on abc1234: {DENIED_LEAD} Checks: read on {API}, so its checks are not known")
+        ask(r2, question(uid, t2, None, 1, "Merge PR #361 (Refused while asking) at abc1234?"))
+        row = (await page(uid))["groups"][0]["rows"][0]
+        ck("a row waiting for the person's yes says GitHub refused a read, and that a yes does not merge it yet",
+           "the credential lacks Checks: read" in row["status"]["note"] and "A yes does not merge it" in row["status"]["note"],
+           row["status"])
 
         # ── a gate that is an outside tool names itself while nothing has reviewed ──────────────
         uid = project("Unreviewed")

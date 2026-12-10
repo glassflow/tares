@@ -48,6 +48,11 @@ class Verdict:
     url: str = ""
 
 
+DENIED_LEAD = "GitHub refused a CI read: the credential lacks"
+"""How a CIState's summary begins when GitHub refused a CI read for want of a permission (TR-1890): the state is
+`pending` (nothing is known), and merge_ready says the CI could not be read rather than that it is not finished."""
+
+
 @dataclass
 class CIState:
     """A CI source's answer for one head. `state` is one of CI_STATES; `failing` names the
