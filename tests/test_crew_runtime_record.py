@@ -27,6 +27,10 @@ import tempfile
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+if sys.platform == "win32":   # its stand-in copilot is a /bin/sh script; the Windows refusals are checked here with
+    print("skipped on Windows: the fake copilot is a script\n\n0 passed, 0 failed")   # platform="win32", and in
+    sys.exit(0)                                                                  # test_crew_copilot_windows*.py
+
 ROOT = Path(__file__).resolve().parent.parent
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
