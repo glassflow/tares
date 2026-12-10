@@ -149,10 +149,12 @@ def controller(paths: CrewPaths, station: str) -> dict:
 
 
 def controller_attached(paths: CrewPaths, station: str, now: float | None = None) -> bool:
-    """Is a controller connected to the station's session right now? It holds the lock, says it is attached to
-    the server that runs now, and said so within STALE seconds."""
+    """Is a controller connected to the station's session right now? Its process runs, it holds the lock, says
+    it is attached to the server that runs now, and said so within STALE seconds. The process is asked as well
+    as the lock (TR-1962): on Linux a controller that was killed is a zombie a moment before the system lets
+    its lock go, and a look in that moment took it for attached, so the watch's round left it down."""
     doc = controller(paths, station)
-    if not doc.get("attached") or not lease_held(paths, station):
+    if not doc.get("attached") or not _same_process(doc) or not lease_held(paths, station):
         return False
     if doc.get("server") != info(paths, station).get("pid"):
         return False   # attached to a server that is gone
