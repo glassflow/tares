@@ -32,6 +32,7 @@ import io
 import json
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -75,6 +76,7 @@ sys.path.insert(0, str(HERE / "factory"))
 
 import psutil  # noqa: E402
 
+from tares.crew import codex as cx  # noqa: E402
 from tares.crew import codex_station as cs  # noqa: E402
 from tares.crew import doctor, doctor_codex, lifecycle, proc, state, up, views  # noqa: E402
 from tares.crew.client import TaresClient  # noqa: E402
@@ -447,6 +449,46 @@ by, _ = checks(paths)
 ck("no login: a FIX that says how to make one", by["codex_login"].level == "fix"
    and "codex login" == by["codex_login"].fix, by["codex_login"])
 LOGIN.with_suffix(".away").rename(LOGIN)
+
+def sandbox_checks():   # Codex's sandbox on Linux (TR-1962): a station runs every command in it
+    rows, _ = doctor_codex.machine(dict(os.environ), "linux")
+    sb = {r[1]: r for r in rows}.get("codex_sandbox")
+    ck("on Linux the sandbox is asked to run a command: an OK row, after the codex one",
+       sb and sb[0] == "ok" and [r[1] for r in rows][:2] == ["codex", "codex_sandbox"], rows)
+    os.environ["FAKE_CODEX_SANDBOX"] = "fail"
+    rows, _ = doctor_codex.machine(dict(os.environ), "linux")
+    sb = {r[1]: r for r in rows}.get("codex_sandbox")
+    del os.environ["FAKE_CODEX_SANDBOX"]
+    ck("where it cannot start: a FIX that a station can run no command, in Codex's words, and what it takes",
+       sb and sb[0] == "fix" and "a station can run none" in sb[2] and "No permissions to create a new namespace" in sb[2]
+       and "user namespaces" in sb[3] and "seccomp" in sb[3], sb)
+    ck("no such row on macOS or on Windows", all("codex_sandbox" not in [r[1] for r in doctor_codex.machine(dict(os.environ), p)[0]]
+                                                 for p in ("darwin", "win32")))
+    seen = []
+
+    def answer(code=0, raises=None):
+        def run(cmd, **kw):
+            seen.append((cmd, kw, Path(kw["cwd"]).is_dir()))
+            if raises:
+                raise raises
+            return subprocess.CompletedProcess(cmd, code, "", "")
+        return run
+
+    env = {**os.environ, "CODEX_ACCESS_TOKEN": "x", "CODEX_HOME": str(SCRATCH / "person-codex")}
+    ran = doctor_codex.sandbox("/x/codex", env, run=answer())
+    cmd, kw, existed = seen[-1]
+    ck("it runs `true` as a station would, in a folder and a Codex folder of its own, without the person's login or setup",
+       ran == (True, "") and cmd == ["/x/codex", "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", "true"] and existed
+       and kw["env"]["CODEX_HOME"] == kw["cwd"] != env["CODEX_HOME"] and not any(k in kw["env"] for k in cx.LOGIN_ENV)
+       and kw["timeout"] == doctor_codex.SANDBOX_WAIT and not Path(kw["cwd"]).exists(), (cmd, kw))
+    ck("one that hangs is said so",
+       doctor_codex.sandbox("/x/codex", env, run=answer(raises=subprocess.TimeoutExpired("c", 20)))
+       == (False, f"it did not run `true` in {doctor_codex.SANDBOX_WAIT} s"))
+    ck("one that ends with no words gives its exit", doctor_codex.sandbox("/x/codex", env, run=answer(code=3))
+       == (False, "`true` ended with exit 3"))
+
+
+sandbox_checks()
 d = doctor.Doctor(dict(os.environ), paths, root=str(SCRATCH / "no-kit"))
 with redirect_stderr(io.StringIO()):
     by = {c.id: c for c in d.collect()}
