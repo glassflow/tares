@@ -1,0 +1,8 @@
+# The orchestrator's manual as a Copilot station reads it (TR-1889): what it is told differently from a Codex
+# orchestrator (../../codex/station-orchestrator/SKILL.md.toml, which these edits start from; see ../manual.toml).
+
+# In place of Codex's edit of the spawn: no sandbox. `tares factory spawn` writes (it starts a station), so
+# Copilot asks before it runs, and it waits on the desk for the person's yes (protocol rule 13).
+[[edit]]
+find = '''With one repo the slug is `m<k>`. It starts `<project>-build-<slug>` with `TARES_PROJECT` set.'''
+with = '''With one repo the slug is `m<k>`. It starts `<project>-build-<slug>` with `TARES_PROJECT` set. On Copilot this command waits on the desk for your person's yes before it runs, as every command that writes (protocol rule 13): run it as it is, one builder per command, and wait. Run it once per builder: when it says the builder is already running, the builder is there, so message it instead of spawning it again.'''

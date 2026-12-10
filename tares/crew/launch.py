@@ -315,9 +315,9 @@ def idle_wake_on(client: TaresClient) -> bool:
 
 
 def idle_wake_note(runtime: str = "") -> str:
-    """What a station is told when idle_wake is on. A Codex station (`runtime` "codex") holds no schedule of
-    its own, so it is told only that it is woken."""
-    if runtime == cx.RUNTIME:   # woken by the factory whatever the setting (idle_wake.state_for)
+    """What a station is told when idle_wake is on. A Codex station (`runtime` "codex") and a GitHub Copilot
+    CLI one ("github_copilot") hold no schedule of their own, so they are told only that they are woken."""
+    if runtime in (cx.RUNTIME, cp.RUNTIME):   # woken by the factory whatever the setting (idle_wake.state_for)
         return "The factory wakes you when there is work, so end your turn when there is nothing to do."
     return ("idle_wake is on: the factory wakes you when there is work and holds your tick, so do not arm a "
             "CronCreate tick (if you hold one, delete it: CronList, then CronDelete).")
@@ -981,7 +981,8 @@ def launch_plan(client: TaresClient, station: str, role: str, parent: str, proje
         return plan
     if spec_runtime(spec) == cp.RUNTIME:
         # nothing of Claude Code's or of Codex's is added. The station's rules are its role's manual on
-        # Copilot (TR-1887: the builder has one; role_manual gives "" for a role that has none yet)
+        # Copilot (the builder since TR-1887, the orchestrator, reviewer and releaser since TR-1889; a helper
+        # reads its parent's; role_manual gives "" for a role that has none)
         values = {**values, **cp.machine_values(paths, station),
                   "ROLE_MANUAL": role_manual(client, parent_role(parent, paths) if role == "helper" else role,
                                              cp.RUNTIME)}
@@ -1199,8 +1200,8 @@ def boot_prompt(client: TaresClient, role: str, task: str = "", runtime: str | N
 def _codex_boot_prompt(client: TaresClient, role: str, task: str, runtime: str = cx.RUNTIME) -> str:
     """The first prompt of a station on Codex, and of one on GitHub Copilot CLI (`runtime`), which loads no
     skill either: its rules are in its instructions when its role has a manual on that runtime (role_manual),
-    and it is told so; a role with none is told that. A Codex station is told that it is woken; nothing wakes
-    a Copilot station yet (watch.COPILOT_STEPS), so it is told only to end its turn."""
+    and it is told so; a role with none is told that. Both are told that they are woken (idle_wake.state_for:
+    the factory wakes a Codex station, and a Copilot one since TR-1889)."""
     paths = client.paths
     try:
         has_manual = role in role_text.roles(kit_dir(client), runtime)
@@ -1212,10 +1213,7 @@ def _codex_boot_prompt(client: TaresClient, role: str, task: str, runtime: str =
     else:
         p = (f"Boot as the {role} station. There is no operating manual for your role on "
              f"{RUNTIME_TITLES.get(runtime, runtime)} yet: do only what this prompt and the ones after it ask.")
-    if runtime == cx.RUNTIME:
-        p = f"{p} {idle_wake_note(cx.RUNTIME)}"   # a Codex station is woken whatever the setting
-    else:
-        p = f"{p} End your turn when there is nothing to do."
+    p = f"{p} {idle_wake_note(runtime)}"   # woken whatever the setting
     if state.halted(paths):
         p = f"{p} The crew is halted ({state.halt_reason(paths)}): start nothing new until it is resumed."
     if task:

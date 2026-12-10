@@ -319,6 +319,16 @@ def facts(lines: list, sent: dict, base: dict, status: tuple | None = None, sess
             continue
         announce(sid, at)
         opened = sent["open"].setdefault(sid, {})
+        # the model the session answers with now (TR-1889): what its latest reply names, never what it was
+        # asked to use ("auto" answers with a model of Copilot's choice). A call carries it, so a review
+        # recorded on Tares says which model made it, which need not be the station's own
+        said = data.get("model") if kind in ("assistant.message", "assistant.usage") else None
+        if said:
+            models = sent.setdefault("models", {})
+            models.pop(sid, None)
+            models[sid] = str(said)
+            while len(models) > 20:
+                models.pop(next(iter(models)))
         if kind == ATTACHED:
             # the history up to here is written: a start with no end has none that anyone will record, unless
             # the call still waits for an answer (it has not run). Calls of a session the station gave up
@@ -350,7 +360,9 @@ def facts(lines: list, sent: dict, base: dict, status: tuple | None = None, sess
             args = data.get("arguments") if isinstance(data.get("arguments"), dict) else {}
             more = {"command": str(args.get("command") or "")} if tool == "Bash" else {"arguments": args}
             cut = {"cut": True} if tool == "Bash" and data.get("commandCut") else {}
-            out.append(_fact(base, sid, "start", at, call=call, tool=tool, turn=data.get("turnId"), **more, **cut))
+            answered = (sent.get("models") or {}).get(sid)
+            out.append(_fact(base, sid, "start", at, call=call, tool=tool, turn=data.get("turnId"), **more, **cut,
+                             **({"model": answered} if answered else {})))
             # the command itself is not kept here: the start said it whole, and the end says it again to nobody
             opened[call] = {"tool": tool, "at": at, **cut}
         elif kind == "tool.execution_complete":

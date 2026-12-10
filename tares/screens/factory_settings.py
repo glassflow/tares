@@ -53,16 +53,23 @@ def pace_text(p: dict) -> str:
     return f"Pacing is on, and {' and '.join(causes)}, so {do}."
 
 
+# the runtimes whose crews run no second check (the challenger): Codex leaves it out (TR-1853), and GitHub Copilot
+# CLI's preview defers it (TR-1889). The console does not offer it for them, and says so when a setting turns it on
+NO_SECOND_CHECK = {"codex": "Codex", "github_copilot": "GitHub Copilot CLI"}
+
+
 def challenger_note(runtime: str, on: bool, required: bool) -> str | None:
-    """The Second check row on a factory whose crews start on Codex, where no second check happens (TR-1853):
-    None when it is off (the row is not shown there), else what it means. `required`: the team's value holds the
-    caller to it. None on Claude Code, where the console words the row itself."""
-    if runtime != "codex" or not on:
+    """The Second check row on a factory whose crews start on a runtime with no second check (NO_SECOND_CHECK:
+    Codex, TR-1853; GitHub Copilot CLI, TR-1889): None when it is off (the row is not shown there), else what it
+    means. `required`: the team's value holds the caller to it. None on Claude Code, where the console words the
+    row itself."""
+    title = NO_SECOND_CHECK.get(runtime)
+    if not title or not on:
         return None
     if required:
-        return ("Your team requires a second check of every commit, and a Codex crew has none, so yours does not "
-                "start on Codex. Your team can use Claude Code to meet the requirement.")
-    return ("On, but a Codex crew has no second check: the crew's reviewer is the only check before the merge gate. "
+        return (f"Your team requires a second check of every commit, and a {title} crew has none, so yours does not "
+                f"start on {title}. Your team can use Claude Code to meet the requirement.")
+    return (f"On, but a {title} crew has no second check: the crew's reviewer is the only check before the merge gate. "
             "Turn it off, or keep it for a crew on Claude Code.")
 
 

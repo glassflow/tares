@@ -1,0 +1,15 @@
+# The reviewer's manual as a Copilot station reads it (TR-1889): what it is told differently from a Codex
+# reviewer (../../codex/station-reviewer/SKILL.md.toml, which these edits start from; see ../manual.toml).
+
+# In place of Codex's edit of step 7: the second look runs on GitHub Copilot CLI, in a session of its own that
+# starts from nothing (tares/crew/second_look.py), and it is asked before it runs like any command that is not
+# read-only (protocol rule 13). Its first line names the model and its session: the review says both.
+[[edit]]
+find = '''7. **Second-model challenge.** Give a subagent on a different Claude model from yours (`model: "sonnet"` if you run on Opus, `"opus"` if you run on Sonnet) the diff, the ticket and your draft findings, and ask it to find what you missed and to argue against each finding. Keep what survives. `crew.json` → `review.challenge = false` skips this for trivial PRs.'''
+with = '''7. **Second look, in a fresh session.** Write the diff (`git diff <base>...<sha>` in your worktree), the ticket's goal and your draft findings to a file, and run `tares factory second-look --file <that file> --dir <your worktree>` (it waits on the desk for your person's yes, protocol rule 13). It is a separate GitHub Copilot CLI session, started fresh with nothing but that file, that may only read: ask it to find what you missed and to argue against each finding, and keep what survives. It runs on the model the crew names for it (`stations.reviewer.second_look_model`), else on the one you were started on. Its first line says which model answered and which session it was: write both in the review, in those words ("second look: a separate Copilot session <session> on <model>"), never a second model's when it was not. `crew.json` → `review.challenge = false` skips this for trivial PRs.'''
+
+# After Codex's edits: no challenger runs on a Copilot crew (TR-1889: deferred), so the brief has no challenger
+# findings or waivers to judge.
+[[edit]]
+find = '''recurring findings for this repo, and Codex findings with their waivers. Judge each waiver: a waiver without a sound reason is a finding.'''
+with = '''recurring findings for this repo. No challenger runs on a Copilot crew, so there are no challenger findings or waivers to judge.'''

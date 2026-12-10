@@ -1,9 +1,9 @@
 # The session manual as the person's own Copilot session reads it (TR-1888): what it is told differently from
 # a Codex session (../../codex/session/SKILL.md.toml, which these edits start from; see ../manual.toml).
 
-# In place of Codex's edit of the takeover's message: the watch hands a Copilot station no turn for what changes
-# on Tares (tares/crew/watch.py, COPILOT_STEPS), so `tares factory session` hands the orchestrator the takeover
-# itself, as its next turn (person.copilot_takeover_turn), before this session opens.
+# In place of Codex's edit of the takeover's message: `tares factory session` hands the orchestrator the takeover
+# itself, as its next turn (person.copilot_takeover_turn), before this session opens, rather than waiting for the
+# watch's next idle wake (which it marks told, so the release is handed once).
 [[edit]]
 find = '''2. Send your crew's orchestrator (the name `hand_over` gave when the project was handed over, else `list_crew(mine=true)`, or `list_crew` on an older Tares that does not take `mine`: `<crew>-orchestrator`, never another person's) one message with
    SendMessage:

@@ -357,10 +357,12 @@ def stop(paths: CrewPaths, say, timeout: float | None = None, env: dict | None =
 # and brings back what is missing, it takes what a station asks to the desk and the person's answer back, with
 # the station's grants kept current ("copilot", TR-1884), it sends what each station did to Tares (the same step,
 # TR-1885), it carries the messages its stations send each other (the same step, TR-1886: `copilot_mail`) and
-# paces the crew by the Copilot account's quota ("pace", TR-1885), and it cleans up as for any crew.
-# The other steps read Claude Code's or Codex's own state (idle wake, regrants, Codex's mail, updates, the
-# readings of a tick) and are not run until Copilot has each (TR-1883).
-COPILOT_STEPS = ("revive", "copilot", "pace", "docker", "strays")
+# paces the crew by the Copilot account's quota ("pace", TR-1885), and it cleans up as for any crew. It wakes a
+# station when Tares shows it work ("idle_wake", TR-1889: a ready ticket, a PR to review, a verdict, a takeover,
+# a desk answer), as on Codex: the wake is handed as the station's next turn (lifecycle._restart_copilot), never
+# into a turn it is in. The other steps read Claude Code's or Codex's own state (regrants, Codex's mail,
+# updates, the readings of a tick) and are not run until Copilot has each (TR-1883).
+COPILOT_STEPS = ("revive", "copilot", "idle_wake", "pace", "docker", "strays")
 
 
 def _on_copilot(paths: CrewPaths) -> bool:

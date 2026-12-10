@@ -1640,17 +1640,45 @@ def copilot_release_prompt(name: str) -> str:
             "that.")
 
 
+def _told_watch(paths: CrewPaths, orch: str, key: str) -> None:
+    """Mark the watch's wake for `key` told (idle_wake: `seen`). Called under copilot_station.deliveries, where
+    the watch writes `seen` of a Copilot station too, so neither write loses the other's."""
+    try:
+        seen = state.wake_read(orch, paths)["seen"]
+        seen = seen if isinstance(seen, list) else []
+        if key not in seen:
+            state.wake_update(orch, {"seen": seen + [key]}, paths)
+    except (CrewError, OSError):
+        pass   # the watch plans it again, and finds this release on its way when it would hand it
+
+
+def _still_releasing(client: TaresClient, pid: str):
+    """Whether Tares still lists the project `pid` as being released: True or False, or None when it cannot say.
+    By its id alone: another project being released whose name reads the same (Smoke Test, Smoke-Test) is not it."""
+    doc = _get_json(client, "/api/crew/projects")
+    rows = doc.get("releasing") if doc else None
+    if not isinstance(rows, list):
+        return None
+    return any(isinstance(r, dict) and r.get("id") == pid for r in rows)
+
+
 def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
-    """On a crew on GitHub Copilot CLI nothing wakes the orchestrator for a takeover (the watch runs
-    COPILOT_STEPS), so the person's command hands it one: the release as its next turn, left in its inbox
+    """On a crew on GitHub Copilot CLI the person's command hands the orchestrator its takeover at once,
+    without waiting for the watch's next idle wake (TR-1889): the release as its next turn, left in its inbox
     (copilot_station.hand), which its controller sends only once the session is between turns, never into a
     turn it is in, and which waits there while the station is down. A takeover whose turn is already on its way
     (its file in the inbox, or taken and not done) is not handed a second time; one the journal names but whose
     file never reached the inbox (`hand` notes it queued before it publishes the file) is on nobody's way, and
     is handed again. The look and the hand-over are one step (copilot_station.hand_once), under the lock a
-    controller's take and requeue hold too: two commands that open the project at once, or one while the
-    controller puts a taken release back in line, hand it once. The line to tell the person; when it could not
-    be handed, the command that hands it by hand."""
+    controller's take and requeue hold too, and the look also finds a wake of the watch's that carries the
+    takeover (its `rl:<project>` key, idle_wake.send), which looks the same way: two commands that open the
+    project at once, one while the controller puts a taken release back in line, or one while the watch wakes
+    the orchestrator for it, hand it once. The watch's wake for it is then marked told (`seen`), so the watch
+    does not plan it again. A release turn that ended between the command reading the project as being
+    released and the hand-over is on nobody's way any more, so under the same lock the command asks Tares
+    again whether the project is still being released, and hands nothing when the crew has released it
+    (when Tares cannot say, it hands it: a second release turn finds nothing left to do). The line to tell the
+    person; when it could not be handed, the command that hands it by hand."""
     from . import copilot_station as cs
     paths = client.paths
     try:
@@ -1659,15 +1687,26 @@ def copilot_takeover_turn(client: TaresClient, pid: str, name: str) -> str:
         orch = ""
     prompt = copilot_release_prompt(name)
     tag = "takeover-" + (re.sub(r"[^A-Za-z0-9]", "", pid)[:24] or "project") + "-"
+    released = []
+
+    def needed() -> bool:
+        if _still_releasing(client, pid) is False:
+            released.append(True)
+            return False
+        return True
+
     try:
         if not orch:
             raise CrewError("the crew has no name")
-        if not cs.hand_once(paths, orch, prompt, "takeover", tag):
+        if not cs.hand_once(paths, orch, prompt, "takeover", tag, key=f"rl:{pid}", needed=needed,
+                            after=lambda: _told_watch(paths, orch, f"rl:{pid}")):
+            if released:
+                return f"The crew has released {name} already: the orchestrator is handed nothing for it."
             return f"The orchestrator has the takeover of {name} on its way as its next turn already."
     except (CrewError, OSError, ValueError) as e:
         who = orch or "orchestrator"
-        return (f"The orchestrator could not be handed the takeover ({e}): nothing on Copilot wakes it for one. "
-                f"Hand it over yourself once it is between turns (a restart ends a turn it is in):\n"
+        return (f"The orchestrator could not be handed the takeover ({e}). The watch wakes it for the takeover "
+                f"when it runs; or hand it over yourself once it is between turns (a restart ends a turn it is in):\n"
                 f"  {ME} restart {who} {shlex.quote(prompt)}")
     state.event("takeover-handed", orch, name, paths=paths)
     return (f"The orchestrator is handed the takeover of {name} as its next turn: after the turn it is in, if "

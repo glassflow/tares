@@ -12,20 +12,18 @@ a pass of its own, after the plan is whole: read the spec, the plan with its che
 working doc again as someone who did not write them, and tell the person that no other model looked at the
 plan. Find:'''
 
-# In place of Codex's edit of the hand-over: nothing hands a Copilot station a turn for what changes on Tares
-# yet (tares/crew/watch.py, COPILOT_STEPS), so the orchestrator is not woken for a project handed over.
+# In place of Codex's edit of the hand-over: the factory wakes a Copilot orchestrator for a project handed over
+# (the watch's idle wake, TR-1889), as its next turn; and this session, no station, can message none.
 [[edit]]
 find = '''2. Send that orchestrator (`list_crew` names it: `<crew>-orchestrator`) the `[TF:SHIP]` message the tool returns,
    with SendMessage, so it starts now rather than on its next tick.
 3. Tell the user the orchestrator has it and will start the builders; they talk to it with
    `tares factory crew attach orchestrator`, and watch the crew on the Crew page.'''
-with = '''2. Nothing to send from here: this session is not a station of the crew, so no message of yours reaches one.
-3. Tell the user the project is with the crew on Tares, and that the Crew page shows it. Tell them too that on
-   Copilot nothing hands the orchestrator a turn for a hand-over yet: it takes the project up on its next turn.
-   When the orchestrator is at rest, they hand it that turn now with
-   `tares factory restart orchestrator "<the [TF:SHIP] message the tool returned>"`, which restarts nothing
-   then (while it is in a turn that command would cut the turn off, so not then). It asks them its questions on
-   the desk, in the Tares console.'''
+with = '''2. Nothing to send: the factory wakes the orchestrator for a project handed over on Tares, as its next turn
+   (after a turn it is in, never into one). This session is not a station of the crew, so no message of yours
+   reaches one.
+3. Tell the user the orchestrator has it and will start the builders; it asks them its questions on the
+   desk, in the Tares console, and they watch the crew on the Crew page.'''
 
 [[edit]]
 find = '''## 4. Have a second model attack the plan'''
