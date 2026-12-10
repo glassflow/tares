@@ -5,6 +5,7 @@ without SIGALRM, the station's locks, the request a controller is asked to leave
 Runs everywhere; on Windows the locks and the deadline are the Windows ones. tests/test_crew_copilot_windows_live.py
 runs a station on the real copilot.exe there.
 """
+import errno
 import io
 import json
 import os
@@ -158,6 +159,45 @@ ck("another holder is refused while it is held", copilot_os.lock(b, wait=False) 
 copilot_os.unlock(a)
 ck("and takes it once it is let go", copilot_os.lock(b, wait=False))
 copilot_os.unlock(b)
+
+
+class FakeMsvcrt:   # Windows' msvcrt.locking, saying what `errors` holds, one per try, then taking the lock
+    LK_NBLCK, LK_UNLCK = 2, 0
+
+    def __init__(self, *errors):
+        self.errors, self.tries = list(errors), 0
+
+    def locking(self, fd, mode, n):
+        self.tries += 1
+        if self.errors:
+            code = self.errors.pop(0)
+            raise OSError(code, os.strerror(code))
+
+
+def windows_lock(fake, wait):
+    saved, was = sys.modules.get("msvcrt"), copilot_os.windows
+    sys.modules["msvcrt"], copilot_os.windows = fake, (lambda platform=None: True)
+    try:
+        return copilot_os.lock(a, wait=wait)
+    except OSError as e:
+        return e
+    finally:
+        copilot_os.windows = was
+        if saved is None:
+            sys.modules.pop("msvcrt", None)
+        else:
+            sys.modules["msvcrt"] = saved
+
+
+fake = FakeMsvcrt(errno.EACCES, getattr(errno, "EDEADLOCK", 36))
+ck("on Windows a lock that is held is waited for, and taken once it is free", windows_lock(fake, True) is True and fake.tries == 3,
+   fake.tries)
+ck("and without waiting it is refused", windows_lock(FakeMsvcrt(errno.EACCES), False) is False)
+for wait in (True, False):
+    fake = FakeMsvcrt(errno.EINVAL, errno.EINVAL)
+    got = windows_lock(fake, wait)
+    ck(f"any other error is raised at once, not tried again as a held lock ({'waiting' if wait else 'not waiting'})",
+       isinstance(got, OSError) and got.errno == errno.EINVAL and fake.tries == 1, (got, fake.tries))
 os.close(a)
 os.close(b)
 ck("Windows ends a process at once and has no SIGKILL: one signal there, SIGTERM then SIGKILL elsewhere",

@@ -18,6 +18,7 @@ Standard library only.
 """
 from __future__ import annotations
 
+import errno
 import os
 import signal
 import subprocess
@@ -25,6 +26,9 @@ import sys
 import time
 
 STEP = 0.02           # seconds between tries of a lock that is waited for (Windows)
+# What msvcrt.locking says when another holds the byte: "permission denied", or "resource deadlock" (EDEADLOCK,
+# 36 on Windows). Any other error is no contention and is raised: tried again, it would never end.
+BUSY = frozenset({errno.EACCES, getattr(errno, "EDEADLOCK", 36)})
 STOP_FILE = "controller.stop"   # in the station's Copilot folder: the pid of the controller asked to leave
 
 
@@ -52,7 +56,9 @@ def lock(fd: int, wait: bool = True) -> bool:
         try:
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
             return True
-        except OSError:   # held: Windows says "permission denied" or "lock violation"
+        except OSError as e:
+            if e.errno not in BUSY:
+                raise
             if not wait:
                 return False
         time.sleep(STEP)
