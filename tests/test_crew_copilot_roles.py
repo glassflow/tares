@@ -346,13 +346,15 @@ w = cs.hand(paths, ORCH, "There is work: project qux was taken over, release it.
 until(lambda: cs.last_states(cs.journal(paths, ORCH)).get(w) == "done")
 rest(paths)
 state.wake_update(ORCH, {"seen": (state.wake_read(ORCH, paths)["seen"] or []) + ["rl:p-qux"]}, paths)
-tares.world["releasing"] = [{"id": "p-other", "name": "other"}]   # Tares (factory_api) always sends the list
+# another project still being released, whose name reads the same as qux's (Tares always sends the list)
+tares.world["releasing"] = [{"id": "p-other", "name": "Qux"}]
 handed = len(events(paths, "takeover-handed"))
 with TaresClient(paths, dict(os.environ), say=lambda _m: None) as c:
     line = person.copilot_takeover_turn(c, "p-qux", "qux")
 rest(paths)
 ck("the watch's release turn ended after the person's command read the project as being released: the "
-   "command asks Tares again, and hands no second release", still is not None
+   "command asks Tares again, by the project's id (another being released, named alike, is not it), and hands "
+   "no second release", still is not None
    and "has released qux already" in line and not any("qux" in p.read_text() for p in cs.pending(paths, ORCH))
    and len(got(paths, ORCH, "qux was taken over")) == 1 and len(events(paths, "takeover-handed")) == handed,
    (line, got(paths, ORCH, "qux")))
