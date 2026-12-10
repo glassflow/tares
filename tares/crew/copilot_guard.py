@@ -19,6 +19,11 @@ before the rules are asked (`check`):
     (tares.crew.shell_readings, loaded only for it): the rules were written for bash. Text typed into a running
     PowerShell (`write_powershell`) is refused as `write_bash` is. The file hook's deadline is kept by a timer
     thread there, where there is no SIGALRM.
+  * No merge (TR-1890). A Claude Code station is started with `gh pr merge` denied (launch.py), and the merge
+    queue merges a pull request once its gate holds. A Copilot station cannot be started with that one
+    command denied (Copilot's shell rules name `gh pr`, which `gh pr create` needs too), so this guard
+    refuses `gh pr merge` and GitHub's merge API for every role, also with a person's grant: a Desk Approve
+    must never let a station merge past the gate. On Windows every reading of the command is looked at for it.
   * No repeat of a call whose outcome is not known. A turn cut off when the station's controller or server
     was lost can leave a command that was started and never reported an end. The crew writes such calls to
     stations/<station>.copilot.unknown.json (`tares.crew.copilot_station`), and the same command is refused
@@ -141,6 +146,11 @@ def decide(rules, env, tool: str, cmd: str, cwd: str, more: list) -> None:
             rules.decide(env, tool, text, cwd)
 
 
+MERGE_REASON = ("Crew stations never merge a pull request: Tares's merge queue merges it once its gate holds (CI and "
+                "the review of its head, and the person's yes where the project's autonomy asks for it). Leave the "
+                "pull request open and ready; `merge_ready` says what it still waits on.")
+
+
 def check(rules, env, raw_tool: str, tool_input, cwd: str, platform: str | None = None) -> tuple:
     """(the name the rules read, the reason to refuse or None). `raw_tool` is the name Copilot gives the call:
     `Bash` in the file hook, `bash` in the callback (`powershell` on Windows), `<server>-<tool>` for an MCP
@@ -153,8 +163,11 @@ def check(rules, env, raw_tool: str, tool_input, cwd: str, platform: str | None 
         return tool, ("Crew stations run no detached commands: one would outlive the station. "
                       "Run it in the foreground, or in the background without detach.")
     cmd = rules.jq_text(inp.get("command")).rstrip("\n") if tool == "Bash" else ""
+    more = readings(raw_tool, cmd, platform) if tool == "Bash" else []
+    if cmd and any(rules.grep(rules.PR_MERGE, rules.blank_prose(text)) for text in (cmd, *more)):
+        return tool, MERGE_REASON
     try:
-        decide(rules, env, tool, cmd, cwd or "", readings(raw_tool, cmd, platform) if tool == "Bash" else [])
+        decide(rules, env, tool, cmd, cwd or "", more)
     except rules.Deny as d:
         return tool, str(d)
     again = repeats(env, cmd) if tool == "Bash" and cmd else None

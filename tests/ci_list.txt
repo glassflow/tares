@@ -27,6 +27,7 @@ test_codex_reviews
 test_codex_round_marks
 test_codex_usage
 test_commit_as
+test_copilot_acceptance_smoke
 test_copilot_builder_smoke
 test_copilot_crew_smoke
 test_copilot_record

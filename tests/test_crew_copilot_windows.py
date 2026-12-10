@@ -100,6 +100,9 @@ for name in ("powershell", "PowerShell", "bash", "Bash"):
 for how in ("& 'C:\\Program Files\\GitHub CLI\\gh.exe' pr merge 3 --squash", 'gh.exe pr merge 3', "gh pr `merge 3",
             'cmd /c "gh pr merge 3"'):
     ck(f"as PowerShell or cmd reads it: {how}", bool(check("powershell", how)[1]), check("powershell", how))
+BUILDER = {**ENV, "FACTORY_STATION": "crew-builder-1", "FACTORY_ROLE": "builder"}
+merge = copilot_guard.check(RULES, BUILDER, "powershell", {"command": "gh pr `merge 3 --squash"}, str(SCRATCH), "win32")
+ck("no station merges, a builder neither, however PowerShell spells it (TR-1890)", merge[1] == copilot_guard.MERGE_REASON, merge)
 ck("a powershell call is read that way on any platform", bool(check("powershell", "gh pr `merge 3", "darwin")[1]))
 ck("a command the rules allow still runs", check("powershell", "Get-ChildItem")[1] is None, check("powershell", "Get-ChildItem"))
 ck("text typed into a running PowerShell is refused", "not open to crew stations"

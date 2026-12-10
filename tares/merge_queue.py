@@ -51,6 +51,7 @@ from . import merge_ledger
 from .envelope import now_utc
 from .factory_store import BOUNCE_LADDER
 from .factory_waiting import crew_has, effective_autonomy, handover_of
+from .integrations.types import DENIED_LEAD
 from .merge_ready import merge_ready
 
 # Head branches the queue never touches: a milestone branch is merged by the crew's releaser, not
@@ -739,10 +740,21 @@ async def _keep_rows(store, g: dict) -> dict[str, dict]:
                     await asyncio.to_thread(_set, store, row, "queued", None, approved_head=None)
                 else:
                     await asyncio.to_thread(_settle_question, store, g, row)
+                    if row["state"] == "waiting_approval":   # TR-1890: still asking, the reason is said
+                        await asyncio.to_thread(_set, store, row, "waiting_approval", _refused_reason(ans))
         except Exception as e:  # noqa: BLE001 - one row never stops the others
             print(f"[tares] merge queue row {row['id']} failed: {type(e).__name__}: {e}",
                   flush=True)
     return fresh
+
+
+def _refused_reason(ans: dict) -> str | None:
+    """The gate's reason when GitHub refused it a read (TR-1890), else None. A row that waits for its person's yes
+    keeps it as its reason, so the merge queue page says why a yes would not merge yet: the merge reads the gate
+    again and goes back in line with it."""
+    if ans.get("ready"):
+        return None
+    return next((str(r) for r in ans.get("reasons") or [] if DENIED_LEAD in str(r)), None)
 
 
 def _clear_sent_back(store, g: dict) -> None:
