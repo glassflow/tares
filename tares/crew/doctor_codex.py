@@ -3,7 +3,8 @@
 A crew on Codex is asked for what its stations start on and run with, and never for `claude`:
 
   the machine   a platform a station runs on (Windows is a FIX, TR-1852), the `codex` program, its
-                version against the oldest one a station starts on (codex.TESTED_VERSION), the
+                version against the oldest one a station starts on (codex.TESTED_VERSION), on Linux
+                that its sandbox can run a command (TR-1962: a station runs every command in it), the
                 person's login file and that it holds a ChatGPT sign-in (codex.check_login, the check
                 a start makes), and the kit's guard (`hooks/guard.py` under the plugin root, which
                 `tares hook codex-guard` loads) with a `tares` on PATH to run it;
@@ -28,6 +29,9 @@ import re
 import shlex
 import shutil
 import stat
+import subprocess
+import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -42,6 +46,44 @@ GUARD_EVENTS = ("PreToolUse", "UserPromptSubmit")
 # line, and the table that gives shell commands their PATH, which holds that one key
 _OWN_CONFIG = re.compile(r'^(\[projects\."(?:[^"\\]|\\.)*"\]|trust_level = "untrusted")$')
 _OWN_PATH = re.compile(r'^\[shell_environment_policy\.set\]\nPATH = "(?:[^"\\\n]|\\.)*"$', re.MULTILINE)
+SANDBOX_WAIT = 20   # seconds Codex's sandbox may take to run `true`; it takes well under one
+# What it takes, said once for the row's fix. Measured on Codex 0.171.0 (Debian 13 arm64, TR-1962): in a container
+# with Docker's default seccomp profile bubblewrap cannot create a namespace and every command fails; with the
+# profile lifted the sandbox works as it does on macOS (the folder writable, the rest and the network not).
+SANDBOX_FIX = ("let Codex's sandbox create user namespaces: it runs each command in bubblewrap. On Ubuntu 24.04 "
+               "AppArmor restricts them (kernel.apparmor_restrict_unprivileged_userns); a container needs a seccomp "
+               "profile that allows them (docker run --security-opt seccomp=unconfined)")
+
+
+def on_linux(platform: str | None = None) -> bool:
+    return (sys.platform if platform is None else platform).startswith("linux")
+
+
+def sandbox(path: str, env: dict, run=subprocess.run) -> tuple:
+    """Can Codex's Linux sandbox run a command here? A station runs every command in it (sandbox
+    `workspace-write`), and where it cannot start, a station's every command fails. Runs `true` in it as a
+    station would, in a folder of its own and with a Codex folder of its own: the person's setup is not read
+    and nothing of theirs is written. The program is found before that folder is entered, as a path from the
+    folder the doctor runs in: CODEX_BIN may be one, and so may the PATH folder a bare name is found in. (level, said, fix) for its row: "ok"; or "fix" with what was found
+    and, only when it was the sandbox that could not run, what it takes (SANDBOX_FIX)."""
+    found = path if os.path.dirname(path) else shutil.which(path, path=env.get("PATH"))
+    exe = os.path.abspath(found) if found else path   # PATH may hold a relative folder too
+    with tempfile.TemporaryDirectory(prefix="tares-sandbox-") as tmp:
+        child = {k: v for k, v in env.items() if k not in cx.LOGIN_ENV}
+        child["CODEX_HOME"] = tmp
+        try:
+            done = run([exe, "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", "true"], cwd=tmp, env=child,
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=SANDBOX_WAIT)
+        except subprocess.TimeoutExpired:
+            return ("fix", f"`{path} sandbox -- true` did not end in {SANDBOX_WAIT} s, so whether a station can run a "
+                    "command is not known", f"run `{path} sandbox -- true` to see what it waits for")
+        except OSError as e:   # the program, not its sandbox
+            return ("fix", f"could not start {path} to try its sandbox: {e}", "set CODEX_BIN to the codex program's path")
+    if done.returncode == 0:
+        return "ok", "Codex's sandbox runs a command on this machine", ""
+    said = [line.strip() for line in (done.stderr + "\n" + done.stdout).splitlines() if line.strip()]
+    return ("fix", "Codex's sandbox cannot run a command on this machine, so a station can run none: "
+            + (said[-1][:300] if said else f"`true` ended with exit {done.returncode}"), SANDBOX_FIX)
 
 
 def machine(env: dict, platform: str | None = None) -> tuple:
@@ -68,6 +110,9 @@ def machine(env: dict, platform: str | None = None) -> tuple:
                              f"use Codex {cx._dotted(cx.TESTED_VERSION)}, or check the stations on this one"))
             else:
                 rows.append(("ok", "codex", f"codex: {path} ({version})", ""))
+            if on_linux(platform):
+                level, said, fix = sandbox(path, env)
+                rows.append((level, "codex_sandbox", said, fix))
     try:
         login = cx.check_login(env)   # the check `crew up` and a station's start make
     except CrewError as e:

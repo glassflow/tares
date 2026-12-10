@@ -38,7 +38,7 @@ its shape raises the number in `schema_version.json` all the same.
 `roster --json` for a crew on Codex has the same shape: `turn` is what the station's app-server says (`done`,
 `working`, `blocked`, or `gone`), `claude_code` is empty, and two optional fields, `runtime` (`codex`) and `codex`
 (the version it was started on), say what the station runs. `doctor --json` for such a crew has the ids
-`codex`, `codex_login` (and `codex_login_env` when CODEX_ACCESS_TOKEN or CODEX_API_KEY is set), and per station
+`codex`, on Linux `codex_sandbox`, `codex_login` (and `codex_login_env` when CODEX_ACCESS_TOKEN or CODEX_API_KEY is set), and per station
 `codex_<station>`, `codex_home_<station>`, `codex_guard_<station>` and `codex_mcp_<station>`, and none of Claude
 Code's.
 
