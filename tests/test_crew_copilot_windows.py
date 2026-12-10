@@ -227,6 +227,96 @@ ck("on Windows the controller may be the child of the process started: python.ex
 ck("elsewhere only the process started is; and no pid is none", not posix_child and not cs._started(None, os.getpid())
    and not cs._started(0, 0))
 
+
+class FakePs:
+    """psutil over a made-up process table, {pid: (name, created)}: a Process remembers when the one it names was
+    created and, as psutil does, refuses to signal a pid another process has taken since."""
+    class Error(Exception):
+        pass
+
+    class NoSuchProcess(Error):
+        pass
+
+    STATUS_ZOMBIE = "zombie"
+
+    def __init__(self, table, events, reuse=None):
+        self.table, self.events, self.reuse = table, events, reuse
+        ps = self
+
+        class Process:
+            def __init__(self, pid):
+                if pid not in ps.table:
+                    raise ps.NoSuchProcess(pid)
+                self.pid, self.created = pid, ps.table[pid][1]
+
+            def _same(self):
+                if ps.table.get(self.pid, (None, None))[1] != self.created:
+                    raise ps.NoSuchProcess(self.pid)
+                return ps.table[self.pid][0]
+
+            def children(self):
+                kids = [Process(pid) for pid in ps.table if ps.table[pid][0].startswith("child")]
+                if ps.reuse:   # that child ends and Windows gives its pid to another process, after the listing
+                    ps.table[ps.reuse] = ("replacement", 99)
+                return kids
+
+            def status(self):
+                self._same()
+                return "running"
+
+            def terminate(self):
+                ps.events.append(("terminate", self._same()))
+
+            def kill(self):
+                ps.events.append(("kill", self._same()))
+
+        self.Process = Process
+
+    def wait_procs(self, procs, timeout=None):
+        return procs, []
+
+
+class FakePopen:
+    def __init__(self, pid, events):
+        self.pid, self.events = pid, events
+
+    def terminate(self):
+        self.events.append(("terminate", "launcher"))
+
+    def kill(self):
+        self.events.append(("kill", "launcher"))
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def end_launched(windows, reuse):
+    events, kills = [], []
+    table = {100: ("launcher", 1), 201: ("child owned", 2), 202: ("child that ends", 3)}
+    saved = cs.psutil, os.kill, copilot_os.windows, cs.codex_station._gone
+    cs.psutil = FakePs(table, events, reuse)
+    cs.codex_station._gone = lambda pid, wait, sleep: True   # it ended once signalled: no look at a real pid
+    os.kill = lambda pid, sig: kills.append((pid, table.get(pid, ("gone",))[0]))   # never a real signal
+    copilot_os.windows = lambda platform=None: windows
+    try:
+        cs._end_launched(FakePopen(100, events), 0.01, lambda s: None)
+    finally:
+        cs.psutil, os.kill, copilot_os.windows, cs.codex_station._gone = saved
+    return events, kills
+
+
+events, kills = end_launched(True, 202)
+ck("a child whose pid another process took after the listing: that process is left alone",
+   not kills and all(who != "replacement" for _, who in events), (events, kills))
+ck("the child still the launcher's is ended, and the launcher after it through its own handle",
+   events == [("terminate", "child owned"), ("terminate", "launcher")], events)
+events, kills = end_launched(True, None)
+ck("with no pid taken: both children, then the launcher",
+   events == [("terminate", "child owned"), ("terminate", "child that ends"), ("terminate", "launcher")], events)
+events, kills = end_launched(False, None)
+ck("elsewhere only the process started is ended, by its pid as before", not events and kills
+   and {pid for pid, _ in kills} == {100}, (events, kills))
+
 print("the doctor")
 rows, _, _ = doctor_copilot.machine({**ON, "COPILOT_BIN": str(SCRATCH / "none.exe")}, "win32", ask=False)
 plat = [r for r in rows if r[1] == "copilot_platform"]

@@ -537,14 +537,34 @@ def _started(pid, launched: int) -> bool:
         return False
 
 
-def _end_launched(launched: int, grace: float, sleep) -> None:
-    """End a controller that did not attach: on Windows its launcher's child too, which outlives the launcher."""
+def _end_launched(proc, grace: float, sleep) -> None:
+    """End a controller that did not attach (`proc`, the Popen that started it): on Windows its launcher's
+    children first, which outlive the launcher. They are ended through the psutil.Process objects the listing
+    gave, which refuse a pid that another process has taken since (psutil raises NoSuchProcess), never by their
+    bare pid; and the launcher through its own Popen handle."""
+    if not copilot_os.windows():
+        _end(proc.pid, grace, sleep)
+        return
     kids = []
-    if copilot_os.windows():
+    with contextlib.suppress(psutil.Error, OSError):
+        kids = psutil.Process(proc.pid).children()
+    for kid in kids:
         with contextlib.suppress(psutil.Error, OSError):
-            kids = [p.pid for p in psutil.Process(launched).children()]
-    for pid in (*kids, launched):
-        _end(pid, grace, sleep)
+            kid.terminate()
+    with contextlib.suppress(psutil.Error, OSError):
+        _, alive = psutil.wait_procs(kids, timeout=grace)
+        for kid in alive:
+            with contextlib.suppress(psutil.Error, OSError):
+                kid.kill()
+    with contextlib.suppress(OSError):
+        proc.terminate()
+    try:
+        proc.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(timeout=5.0)
 
 
 def start_controller(paths: CrewPaths, station: str, env: dict | None = None, *, wait: float = ATTACH_WAIT,
@@ -582,7 +602,7 @@ def start_controller(paths: CrewPaths, station: str, env: dict | None = None, *,
             why = str(controller(paths, station).get("why") or "") or _tail(log)
             raise CrewError(f"the controller of {station} ended as it started (exit {code}): {why}")
         if time.monotonic() > deadline:
-            _end_launched(proc.pid, STOP_GRACE, sleep)
+            _end_launched(proc, STOP_GRACE, sleep)
             raise CrewError(f"the controller of {station} did not attach to its session in {wait:g} s; see {log}")
         sleep(0.1)
 
