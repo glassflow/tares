@@ -133,15 +133,15 @@ CLOSED = "copilot.mail.closed"   # {at, why}: the station was retired, and nothi
 def _mailbox(paths: CrewPaths, station: str):
     """The station's mailbox, held for one look at it and one change of it (flock, waited for: it is held for
     file operations only). Never taken while another mailbox is held."""
-    import fcntl
+    from . import copilot_os
     paths.stations_dir.mkdir(parents=True, exist_ok=True)
     fd = os.open(paths.station_file(station, LOCK), os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        copilot_os.lock(fd)
         yield
     finally:
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            copilot_os.unlock(fd)
         finally:
             os.close(fd)
 

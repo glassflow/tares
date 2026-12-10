@@ -14,6 +14,11 @@ before the rules are asked (`check`):
     without them; this is the second lock.
   * Detached commands. Copilot's `bash` takes `detach: true`, which starts a process that outlives the server
     and its process group, so nothing that stops a station would reach it. Refused.
+  * Windows (TR-1961). Copilot's shell tool there is `powershell`, and it is a shell command like `bash`'s: the
+    rules read it as `Bash`, and read the command as PowerShell, cmd and Git Bash each would besides
+    (tares.crew.shell_readings, loaded only for it): the rules were written for bash. Text typed into a running
+    PowerShell (`write_powershell`) is refused as `write_bash` is. The file hook's deadline is kept by a timer
+    thread there, where there is no SIGALRM.
   * No repeat of a call whose outcome is not known. A turn cut off when the station's controller or server
     was lost can leave a command that was started and never reported an end. The crew writes such calls to
     stations/<station>.copilot.unknown.json (`tares.crew.copilot_station`), and the same command is refused
@@ -43,6 +48,7 @@ import json
 import os
 import signal
 import sys
+import threading
 import time
 
 from . import codex_guard
@@ -97,13 +103,49 @@ def repeats(env, command: str):
 
 # Refused whatever the station's settings name: text typed into a shell that already runs is a command the rules
 # never read. Copilot CLI 1.0.119 has no such tool (TR-1880); a later one that adds it does not open it by that.
-NEVER = ("write_bash",)
+NEVER = ("write_bash", "write_powershell")
+# Copilot's shell tools, by the names the callback and the file hook give them: the rules read each as `Bash`.
+SHELLS = ("bash", "powershell")
 
 
-def check(rules, env, raw_tool: str, tool_input, cwd: str) -> tuple:
+def shell_tool(raw_tool: str) -> bool:
+    """Is `raw_tool` one of Copilot's shell tools (`bash`, `Bash`, `powershell`, `PowerShell`)?"""
+    return str(raw_tool or "").lower() in SHELLS
+
+
+def readings(raw_tool: str, command: str, platform: str | None = None) -> list:
+    """The texts besides `command` the rules read: the command as PowerShell, cmd and Git Bash read it, on Windows
+    and for a `powershell` call wherever it is made (tares.crew.shell_readings, loaded only then); else none.
+    `platform` is for tests ("win32")."""
+    if not command or ((platform or sys.platform) != "win32" and str(raw_tool or "").lower() != "powershell"):
+        return []
+    from . import shell_readings
+    return shell_readings.readings(command)
+
+
+def takes_readings(rules) -> bool:
+    """Does the kit's guard.py read more than the command (`decide(..., readings=)`, TR-1906)?"""
+    code = getattr(getattr(rules, "decide", None), "__code__", None)
+    return bool(code) and "readings" in code.co_varnames[:code.co_argcount + code.co_kwonlyargcount]
+
+
+def decide(rules, env, tool: str, cmd: str, cwd: str, more: list) -> None:
+    """Ask the kit's rules about the call: `cmd` and its other readings `more`. Raises the rules' Deny. A kit that
+    takes no readings is asked about each reading as if it were the command."""
+    if not more:
+        rules.decide(env, tool, cmd, cwd)
+    elif takes_readings(rules):
+        rules.decide(env, tool, cmd, cwd, readings=more)
+    else:
+        for text in (cmd, *more):
+            rules.decide(env, tool, text, cwd)
+
+
+def check(rules, env, raw_tool: str, tool_input, cwd: str, platform: str | None = None) -> tuple:
     """(the name the rules read, the reason to refuse or None). `raw_tool` is the name Copilot gives the call:
-    `Bash` in the file hook, `bash` in the callback, `<server>-<tool>` for an MCP tool."""
-    tool = "Bash" if raw_tool == "bash" else mcp_name(raw_tool, _names(env, SERVERS_ENV))
+    `Bash` in the file hook, `bash` in the callback (`powershell` on Windows), `<server>-<tool>` for an MCP
+    tool. `platform` is for tests ("win32")."""
+    tool = "Bash" if shell_tool(raw_tool) else mcp_name(raw_tool, _names(env, SERVERS_ENV))
     inp = tool_input if isinstance(tool_input, dict) else {}
     if raw_tool in _names(env, DENY_ENV) or raw_tool in NEVER:
         return tool, f"The tool {raw_tool} is not open to crew stations."
@@ -112,7 +154,7 @@ def check(rules, env, raw_tool: str, tool_input, cwd: str) -> tuple:
                       "Run it in the foreground, or in the background without detach.")
     cmd = rules.jq_text(inp.get("command")).rstrip("\n") if tool == "Bash" else ""
     try:
-        rules.decide(env, tool, cmd, cwd or "")
+        decide(rules, env, tool, cmd, cwd or "", readings(raw_tool, cmd, platform) if tool == "Bash" else [])
     except rules.Deny as d:
         return tool, str(d)
     again = repeats(env, cmd) if tool == "Bash" and cmd else None
@@ -145,6 +187,32 @@ def _deadline(env) -> float:
         return DEADLINE
 
 
+def _late_reason(deadline: float) -> str:
+    return f"The factory guard did not answer within {deadline:g} s, so the call is refused."
+
+
+def _within(ask, deadline: float, raw_tool: str) -> tuple:
+    """`ask()` (the rules, the name they read, the reason or None), run in a thread that gets `deadline` seconds
+    (Windows): rules that have not answered by then are a deny, and the hook ends without waiting for them.
+    What they raise is raised here."""
+    done: list = []
+
+    def work():
+        try:
+            done.append((True, ask()))
+        except BaseException as e:  # noqa: BLE001 - handed to the hook, which fails shut
+            done.append((False, e))
+    worker = threading.Thread(target=work, name="copilot-guard", daemon=True)
+    worker.start()
+    worker.join(deadline)
+    if not done:
+        return None, raw_tool, _late_reason(deadline)
+    ok, found = done[0]
+    if not ok:
+        raise found
+    return found
+
+
 def run(guard_py, env, raw: str, out) -> int:
     """One run of the file hook: `raw` is the payload, `out` takes the answer's bytes. Returns the exit code."""
     if not env.get("FACTORY_ROLE"):   # the person's own session: never touched
@@ -159,19 +227,22 @@ def run(guard_py, env, raw: str, out) -> int:
 
     def late(_sig, _frame):
         raise _Late()
-    alarm = getattr(signal, "SIGALRM", None)   # none on Windows, where no Copilot station starts
-    old = signal.signal(alarm, late) if alarm is not None else None
-    if alarm is not None:
-        signal.setitimer(signal.ITIMER_REAL, deadline)
+
+    def ask():
+        found = load_rules(guard_py)
+        return (found, *check(found, env, raw_tool, data.get("tool_input"), cwd))
+    alarm = getattr(signal, "SIGALRM", None)   # none on Windows: a timer thread keeps the deadline there
     rules = None
-    try:
-        rules = load_rules(guard_py)
-        tool, reason = check(rules, env, raw_tool, data.get("tool_input"), cwd)
-    except _Late:
-        tool = raw_tool
-        reason = f"The factory guard did not answer within {deadline:g} s, so the call is refused."
-    finally:
-        if alarm is not None:
+    if alarm is None:
+        rules, tool, reason = _within(ask, deadline, raw_tool)
+    else:
+        old = signal.signal(alarm, late)
+        signal.setitimer(signal.ITIMER_REAL, deadline)
+        try:
+            rules, tool, reason = ask()
+        except _Late:
+            tool, reason = raw_tool, _late_reason(deadline)
+        finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             signal.signal(alarm, old)
     note(env, {"call": call, "tool": raw_tool, "as": tool, "said": "deny" if reason else "allow", "by": "hook"})

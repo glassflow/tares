@@ -101,6 +101,49 @@ jobs:
           .venv\Scripts\activate.ps1
           python tests/ci_windows.py --floors --timeout 1200 --coverage-timeout 1800 --shard ${{ matrix.shard }} --of 4
 
+  # One Copilot station on the real Copilot CLI (npm's copilot.cmd, which the crew passes over for copilot.exe) and the
+  # real SDK, with a stand-in model and no sign-in (TR-1961): tests/test_crew_copilot_windows_live.py. A preview, so not
+  # part of the required check below; it runs when the shards do.
+  copilot-windows-live:
+    name: copilot-windows-live
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
+    steps:
+      - name: Profile folder with a space and a non-ASCII letter
+        shell: pwsh
+        run: |
+          $dir = 'C:\Users\runneradmin\Jane Do' + [char]0xE9
+          New-Item -ItemType Directory -Force -Path $dir, "$dir\tmp" | Out-Null
+          "USERPROFILE=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "HOME=$dir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TEMP=$dir\tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TMP=$dir\tmp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install
+        shell: pwsh
+        run: |
+          uv venv
+          uv pip install -e ".[copilot]"
+          npm install -g @github/copilot@1.0.119
+      - name: A Copilot station on native Windows
+        shell: pwsh
+        run: |
+          .venv\Scripts\activate.ps1
+          $env:TARES_COPILOT_LIVE_BIN = Join-Path (npm prefix -g) 'copilot.cmd'
+          python tests/test_crew_copilot_windows_live.py
+
   # The one check to require: green when all four shards are, and green when they were skipped on purpose
   # (a PR without the windows-crew label). A shard that failed, was cancelled, or was skipped by
   # accident (the `changes` job failed) is red.

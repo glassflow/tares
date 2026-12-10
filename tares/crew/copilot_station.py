@@ -44,7 +44,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import signal
 import socket
 import subprocess
 import sys
@@ -54,7 +53,7 @@ from pathlib import Path
 
 import psutil
 
-from . import codex_station, copilot_guard, state
+from . import codex_station, copilot_guard, copilot_os, state
 from . import copilot as cp
 from .errors import CrewError
 from .paths import CrewPaths
@@ -68,7 +67,8 @@ STATES = ("queued", "taken", "sent", "done", "interrupted", "requeued")
 
 # Tools whose interrupted call changed nothing, so its outcome needs no look: they only read, or only ask the
 # person something (`ask_user`).
-READ_ONLY = ("view", "grep", "glob", "read_bash", "list_bash", "list_agents", "read_agent", "skill", "ask_user")
+READ_ONLY = ("view", "grep", "glob", "read_bash", "list_bash", "read_powershell", "list_powershell", "list_agents",
+             "read_agent", "skill", "ask_user")
 
 _same_process = codex_station._same_process
 
@@ -119,24 +119,21 @@ def server_alive(paths: CrewPaths, station: str) -> bool:
 
 
 def lease_held(paths: CrewPaths, station: str) -> bool:
-    """Does a live process hold the station's controller lock? The lock is the system's (flock): it goes with
-    the process that held it, however that ended, so no dead controller is ever taken for a live one."""
+    """Does a live process hold the station's controller lock? The lock is the system's (flock, or on Windows a
+    byte-range lock, copilot_os.lock): it goes with the process that held it, however that ended, so no dead
+    controller is ever taken for a live one."""
     path = _file(paths, station, "controller.lock")
-    try:
-        import fcntl
-    except ImportError:   # Windows: no Copilot station starts there
-        return _same_process(controller(paths, station))
     try:
         fd = os.open(path, os.O_RDWR)
     except OSError:
         return False
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if not copilot_os.lock(fd, wait=False):
+            return True
+        copilot_os.unlock(fd)
+        return False
     except OSError:
         return True
-    else:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        return False
     finally:
         os.close(fd)
 
@@ -319,14 +316,13 @@ def deliveries(paths: CrewPaths, station: str):
     if not base.is_dir():
         yield
         return
-    import fcntl
     fd = os.open(base / DELIVERIES_LOCK, os.O_CREAT | os.O_RDWR, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        copilot_os.lock(fd)
         yield
     finally:
         try:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            copilot_os.unlock(fd)
         finally:
             os.close(fd)
 
@@ -545,10 +541,11 @@ def start_controller(paths: CrewPaths, station: str, env: dict | None = None, *,
         env.pop(name, None)
     log = base / "controller.log"
     before = controller(paths, station).get("epoch")
+    copilot_os.forget_stop(base)   # a request to leave that an earlier controller never read is not this one's
     with open(log, "ab") as out:
         try:
             proc = subprocess.Popen(controller_command(station), stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=subprocess.STDOUT, env=env, start_new_session=True, cwd=str(base))
+                                    stderr=subprocess.STDOUT, env=env, cwd=str(base), **copilot_os.detached())
         except OSError as e:
             raise CrewError(f"could not start the controller of {station}: {e}") from None
     deadline = time.monotonic() + wait
@@ -574,15 +571,19 @@ def _tail(path: Path, lines: int = 6) -> str:
     return " | ".join(text.strip().split("\n")[-lines:])
 
 
-def _end(pid: int, grace: float, sleep) -> bool:
-    """SIGTERM, then SIGKILL after `grace` seconds. True when it ended on being asked."""
-    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5.0)):
+def _end(pid: int, grace: float, sleep, asked: bool = False) -> bool:
+    """SIGTERM, then SIGKILL after `grace` seconds. True when it ended on being asked. On Windows SIGTERM ends it
+    at once (copilot_os): `asked` says it was asked another way already (copilot_os.ask_to_stop), and it is
+    given `grace` seconds to leave before it is ended."""
+    if asked and codex_station._gone(pid, grace, sleep):
+        return True
+    for i, sig in enumerate(copilot_os.stop_signals()):
         try:
             os.kill(pid, sig)
         except OSError:
-            return sig == signal.SIGTERM
-        if codex_station._gone(pid, wait, sleep):
-            return sig == signal.SIGTERM
+            return i == 0 and not asked
+        if codex_station._gone(pid, grace if i == 0 else 5.0, sleep):
+            return i == 0 and not asked and len(copilot_os.stop_signals()) > 1
     return False
 
 
@@ -592,7 +593,10 @@ def stop_controller(paths: CrewPaths, station: str, *, grace: float = STOP_GRACE
     doc = controller(paths, station)
     if not _same_process(doc) or not lease_held(paths, station):
         return False
-    _end(doc["pid"], grace, sleep)
+    asked = copilot_os.windows()
+    if asked:   # Windows has no signal that asks (copilot_os): the controller looks for this file
+        copilot_os.ask_to_stop(folder(paths, station), doc["pid"])
+    _end(doc["pid"], grace, sleep, asked=asked)
     return True
 
 
@@ -681,7 +685,7 @@ def end_leftovers(paths: CrewPaths, station: str, *, grace: float = STOP_GRACE) 
     if not found:
         return []
     names = sorted({codex_station._name(p) for p in found})
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+    for sig in copilot_os.stop_signals():
         for p in found:
             try:
                 p.send_signal(sig)
@@ -725,7 +729,7 @@ def end_started(paths: CrewPaths, station: str, pid, born, *, grace: float = STO
             under = []
         _end(pid, grace, sleep)
     token_file(paths, station).unlink(missing_ok=True)
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+    for sig in copilot_os.stop_signals():
         for p in under:
             try:
                 p.send_signal(sig)

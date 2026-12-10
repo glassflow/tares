@@ -190,8 +190,8 @@ ck("and nothing is written: crew.json as it was, no station, no station file, no
    and not paths.events.exists(), (station_files(paths), paths.events.exists()))
 os.environ[PREVIEW] = "1"
 code, out, err = run(up.cmd_crew_up, ["crew", "up", "--yes", "--no-watch"], platform="win32")
-ck("on Windows it is refused before anything is written, the preview on or not",
-   code == 1 and "does not run on Windows" in err and paths.crew_cfg.read_bytes() == before
+ck("on Windows it is refused before anything is written, the preview on or not, unless its own preview is on",
+   code == 1 and "TARES_COPILOT_WINDOWS" in err and paths.crew_cfg.read_bytes() == before
    and not station_files(paths), err[-400:])
 code, out, err = run(up.cmd_crew_up, ["crew", "up", "--yes", "--no-watch"])
 ck("with the preview on and no copilot on this machine it is refused by name, with nothing about claude or a trust",
@@ -251,7 +251,7 @@ ck("with the preview switched off again, the crew's launch is refused by the swi
 err = refusal(L.refuse_unready, client(paths, dict(os.environ)))
 ck("and so is every start of a station, before anything of it is written (spawn and launch ask this first)",
    err and "a preview that is off" in err, err)
-ck("on Windows too, the preview on or not", "does not run on Windows" in (refusal(
+ck("on Windows too, the preview on or not", "TARES_COPILOT_WINDOWS" in (refusal(
     L.refuse_unready, client(paths, {**os.environ, PREVIEW: "1"}), "win32") or ""))
 os.environ[PREVIEW] = "1"
 tares.__exit__(None, None, None)

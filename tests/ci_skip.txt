@@ -3,3 +3,4 @@
 # when the reason no longer holds and add the test to ci_list.txt.
 test_codex_real: needs a signed-in Codex and spends its account's quota; run it by hand (its header says how). CI runs the same behaviours against the fake app-server
 test_crew_copilot_live: needs the real Copilot CLI binary and the Copilot SDK (TARES_COPILOT_LIVE_BIN); run it by hand (its header says how). CI runs the same behaviours against the stand-in server in test_crew_copilot_station
+test_crew_copilot_windows_live: Windows only, needs the real Copilot CLI (TARES_COPILOT_LIVE_BIN); the copilot-windows-live job of windows-crew.yml runs it

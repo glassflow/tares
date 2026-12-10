@@ -43,7 +43,8 @@ the conversation goes on. What it does, in order:
      (`copilot_pace`). A turn the account's limit ended is marked the moment Copilot says so, and no work is
      taken for the station while the mark is there: the watch's pace step lifts it and carries the station
      on, once.
-  6. Ends when asked (SIGTERM: the running turn is ended first, then it leaves the session), when its server
+  6. Ends when asked (SIGTERM, or on Windows a request file, copilot_os: the running turn is ended first, then it
+     leaves the session), when its server
      or its connection to it is gone (exit 3), or when another controller holds the station (exit 5). The
      watch starts a new one.
 
@@ -75,7 +76,7 @@ import uuid
 
 import psutil
 
-from . import copilot_account, copilot_asks, copilot_guard, copilot_mcp, copilot_pace, copilot_record, copilot_sdk, state
+from . import copilot_account, copilot_asks, copilot_guard, copilot_mcp, copilot_os, copilot_pace, copilot_record, copilot_sdk, state
 from . import copilot_station as cs
 from .errors import CrewError
 from .paths import CrewPaths
@@ -88,6 +89,7 @@ MCP_RETRY_ENV = "TARES_COPILOT_MCP_RETRY"
 ABORT_WAIT = 15.0
 LEAVE_WAIT = 2.5      # seconds each step of leaving may take: together less than a stop's grace (cs.STOP_GRACE)
 POLL = 0.25
+STOP_LOOK = 0.2      # seconds between two looks for a request to leave (Windows, copilot_os.ask_to_stop)
 ASK_POLL = 1.0        # seconds between two looks for an answer the watch left
 ADOPT_AGAIN = 1.0     # seconds before the session is asked again which requests wait in it, after it could not say
 LEASE_TRIES = 5
@@ -105,20 +107,20 @@ def _say(text: str) -> None:
 
 def take_lease(paths: CrewPaths, station: str):
     """(the lock's descriptor, the new epoch), or (None, 0) when a live controller holds the station."""
-    import fcntl
     base = cs.folder(paths, station)
     base.mkdir(parents=True, exist_ok=True)
     fd = os.open(base / "controller.lock", os.O_RDWR | os.O_CREAT, 0o600)
     for attempt in range(LEASE_TRIES):
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
+            if copilot_os.lock(fd, wait=False):
+                break
         except OSError:
-            # a controller holds it for as long as it lives; a look at the lock (cs.lease_held) for an instant
-            if attempt == LEASE_TRIES - 1:
-                os.close(fd)
-                return None, 0
-            time.sleep(0.2)
+            pass
+        # a controller holds it for as long as it lives; a look at the lock (cs.lease_held) for an instant
+        if attempt == LEASE_TRIES - 1:
+            os.close(fd)
+            return None, 0
+        time.sleep(0.2)
     lease = state.read_json(base / "lease.json", None)
     epoch = (lease.get("epoch") if isinstance(lease, dict) and isinstance(lease.get("epoch"), int) else 0) + 1
     state.write_json(base / "lease.json", {"epoch": epoch, "pid": os.getpid(), "at": state.utc_stamp()}, mode=0o600)
@@ -786,9 +788,29 @@ class Controller:
         if self.lock is None:
             _say(f"another controller holds {self.station}; this one ends")
             return HELD
-        loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, self.stopping.set)
+        asked = None
+        if copilot_os.windows():   # no signal asks there: the stop leaves a file for this controller (copilot_os)
+            asked = asyncio.ensure_future(self.stop_asked())
+        else:
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.add_signal_handler(sig, self.stopping.set)
+        try:
+            return await self._run()
+        finally:
+            if asked is not None:
+                asked.cancel()
+
+    async def stop_asked(self) -> None:
+        """Windows: set `stopping` when the station's stop asks this controller to leave (copilot_os.ask_to_stop)."""
+        base = cs.folder(self.paths, self.station)
+        while not self.stopping.is_set():
+            if copilot_os.stop_asked(base, os.getpid()):
+                self.stopping.set()
+                return
+            await asyncio.sleep(STOP_LOOK)
+
+    async def _run(self) -> int:
         self.write()
         try:
             await self.attach()
