@@ -475,18 +475,35 @@ def sandbox_checks():   # Codex's sandbox on Linux (TR-1962): a station runs eve
         return run
 
     env = {**os.environ, "CODEX_ACCESS_TOKEN": "x", "CODEX_HOME": str(SCRATCH / "person-codex")}
-    ran = doctor_codex.sandbox("/x/codex", env, run=answer())
+    got = doctor_codex.sandbox("/x/codex", env, run=answer())
     cmd, kw, existed = seen[-1]
     ck("it runs `true` as a station would, in a folder and a Codex folder of its own, without the person's login or setup",
-       ran == (True, "") and cmd == ["/x/codex", "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", "true"] and existed
+       got[0] == "ok" and cmd == ["/x/codex", "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", "true"] and existed
        and kw["env"]["CODEX_HOME"] == kw["cwd"] != env["CODEX_HOME"] and not any(k in kw["env"] for k in cx.LOGIN_ENV)
        and kw["timeout"] == doctor_codex.SANDBOX_WAIT and not Path(kw["cwd"]).exists(), (cmd, kw))
-    ck("one that hangs is said so",
-       doctor_codex.sandbox("/x/codex", env, run=answer(raises=subprocess.TimeoutExpired("c", 20)))
-       == (False, f"it did not run `true` in {doctor_codex.SANDBOX_WAIT} s"))
-    ck("one that ends with no words gives its exit", doctor_codex.sandbox("/x/codex", env, run=answer(code=3))
-       == (False, "`true` ended with exit 3"))
-
+    got = doctor_codex.sandbox("/x/codex", env, run=answer(raises=subprocess.TimeoutExpired("c", 20)))
+    ck("one that hangs is said so, and is not blamed on the sandbox", got[0] == "fix"
+       and f"did not end in {doctor_codex.SANDBOX_WAIT} s" in got[1] and got[2] != doctor_codex.SANDBOX_FIX, got)
+    got = doctor_codex.sandbox("/x/codex", env, run=answer(code=3))
+    ck("one that ends with no words gives its exit", got[0] == "fix" and got[1].endswith("`true` ended with exit 3")
+       and got[2] == doctor_codex.SANDBOX_FIX, got)
+    got = doctor_codex.sandbox("/x/codex", env, run=answer(raises=FileNotFoundError(2, "No such file or directory")))
+    ck("a program that cannot be started is said so, with no word of namespaces", got[0] == "fix"
+       and got[1].startswith("could not start /x/codex to try its sandbox") and "CODEX_BIN" in got[2]
+       and got[2] != doctor_codex.SANDBOX_FIX, got)
+    # CODEX_BIN as a path from the doctor's folder (the review of #1146): found from there, not from the sandbox's
+    real = Path(cx.codex_bin(dict(os.environ)))
+    here = os.getcwd()
+    os.chdir(real.parent.parent)
+    try:
+        rows, _ = doctor_codex.machine({**os.environ, "CODEX_BIN": f"./{real.parent.name}/{real.name}"}, "linux")
+    finally:
+        os.chdir(here)
+    sb = {r[1]: r for r in rows}
+    ck("a CODEX_BIN relative to the doctor's folder: the same program is tried in the sandbox, and it runs",
+       sb["codex"][0] == "ok" and sb["codex_sandbox"][0] == "ok", (sb.get("codex"), sb.get("codex_sandbox")))
+    doctor_codex.sandbox("codex", {**env, "PATH": str(real.parent)}, run=answer())
+    ck("and a bare name is found on PATH first", seen[-1][0][0] == str(real), seen[-1][0])
 
 sandbox_checks()
 d = doctor.Doctor(dict(os.environ), paths, root=str(SCRATCH / "no-kit"))

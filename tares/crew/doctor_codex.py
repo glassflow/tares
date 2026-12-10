@@ -63,21 +63,26 @@ def sandbox(path: str, env: dict, run=subprocess.run) -> tuple:
     """Can Codex's Linux sandbox run a command here? A station runs every command in it (sandbox
     `workspace-write`), and where it cannot start, a station's every command fails. Runs `true` in it as a
     station would, in a folder of its own and with a Codex folder of its own: the person's setup is not read
-    and nothing of theirs is written. (True, "") or (False, what Codex said)."""
+    and nothing of theirs is written. The program is found before that folder is entered: CODEX_BIN may be a
+    path from the folder the doctor runs in. (level, said, fix) for its row: "ok"; or "fix" with what was found
+    and, only when it was the sandbox that could not run, what it takes (SANDBOX_FIX)."""
+    exe = os.path.abspath(path) if os.path.dirname(path) else (shutil.which(path, path=env.get("PATH")) or path)
     with tempfile.TemporaryDirectory(prefix="tares-sandbox-") as tmp:
         child = {k: v for k, v in env.items() if k not in cx.LOGIN_ENV}
         child["CODEX_HOME"] = tmp
         try:
-            done = run([path, "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", "true"], cwd=tmp, env=child,
+            done = run([exe, "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", "true"], cwd=tmp, env=child,
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=SANDBOX_WAIT)
         except subprocess.TimeoutExpired:
-            return False, f"it did not run `true` in {SANDBOX_WAIT} s"
-        except OSError as e:
-            return False, str(e)
+            return ("fix", f"`{path} sandbox -- true` did not end in {SANDBOX_WAIT} s, so whether a station can run a "
+                    "command is not known", f"run `{path} sandbox -- true` to see what it waits for")
+        except OSError as e:   # the program, not its sandbox
+            return ("fix", f"could not start {path} to try its sandbox: {e}", "set CODEX_BIN to the codex program's path")
     if done.returncode == 0:
-        return True, ""
+        return "ok", "Codex's sandbox runs a command on this machine", ""
     said = [line.strip() for line in (done.stderr + "\n" + done.stdout).splitlines() if line.strip()]
-    return False, (said[-1][:300] if said else f"`true` ended with exit {done.returncode}")
+    return ("fix", "Codex's sandbox cannot run a command on this machine, so a station can run none: "
+            + (said[-1][:300] if said else f"`true` ended with exit {done.returncode}"), SANDBOX_FIX)
 
 
 def machine(env: dict, platform: str | None = None) -> tuple:
@@ -105,10 +110,8 @@ def machine(env: dict, platform: str | None = None) -> tuple:
             else:
                 rows.append(("ok", "codex", f"codex: {path} ({version})", ""))
             if on_linux(platform):
-                ran, said = sandbox(path, env)
-                rows.append(("ok", "codex_sandbox", "Codex's sandbox runs a command on this machine", "") if ran else
-                            ("fix", "codex_sandbox", f"Codex's sandbox cannot run a command on this machine, so a "
-                             f"station can run none: {said}", SANDBOX_FIX))
+                level, said, fix = sandbox(path, env)
+                rows.append((level, "codex_sandbox", said, fix))
     try:
         login = cx.check_login(env)   # the check `crew up` and a station's start make
     except CrewError as e:
