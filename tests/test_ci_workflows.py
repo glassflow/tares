@@ -138,5 +138,19 @@ for event, labels, want in [
     got, r = decide(event, labels)
     ck(f"windows-crew changes: {event} labels={labels or '-'} -> {want}", got == want and r.returncode == 0, f"{got!r} {r.stderr}")
 
+# ---- fresh-install.yml: a fresh install from PyPI still starts and answers (2.1.5)
+fi = load("fresh-install.yml")
+fj = fi["jobs"]
+ck("fresh-install.yml: runs on a schedule and by hand only, never on a PR or a push",
+   set(fi["on"]) == {"schedule", "workflow_dispatch"} and fi["on"]["schedule"], str(fi["on"]))
+ck("fresh-install.yml: installs from PyPI as a user does (uv tool install, no checkout)",
+   "uv tool install --refresh tares" in str(fj["install"]["steps"]) and "actions/checkout" not in str(fj["install"]["steps"]))
+ck("fresh-install.yml: on Linux and macOS", fj["install"]["strategy"]["matrix"]["os"] == ["ubuntu-latest", "macos-latest"])
+ck("fresh-install.yml: tares up must answer 200 on /health, the console, /api/home and /api/projects",
+   "for path in /health / /api/home /api/projects" in str(fj["install"]["steps"]) and '[ "$code" = 200 ]' in str(fj["install"]["steps"]))
+ck("fresh-install.yml: only a failing scheduled run files the issue, and only that job may write issues",
+   fi["permissions"] == {"contents": "read"} and fj["report"]["permissions"] == {"issues": "write"}
+   and "== 'schedule'" in fj["report"]["if"] and "needs.install.result == 'failure'" in fj["report"]["if"], str(fj["report"].get("if")))
+
 print(f"\n{P} passed, {F} failed")
 raise SystemExit(1 if F else 0)
