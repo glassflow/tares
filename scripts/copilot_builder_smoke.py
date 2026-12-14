@@ -385,16 +385,19 @@ class BuilderSmoke(base.Smoke):
         records them, and nothing else."""
         server, ctl = self.pids()
         session = self.session()
-        home = os.path.realpath(str(self.crew_home))
+        homes = {str(self.crew_home), os.path.realpath(str(self.crew_home))}   # /var/... and /private/var/... on macOS
         import psutil
         for pid in (server, ctl):
             try:
+                if not pid:
+                    raise TypeError("no pid recorded")   # psutil.Process(None) is this script itself
                 proc = psutil.Process(pid)
-                mine = home in " ".join(proc.cmdline()) or home in json.dumps(proc.environ())
+                seen = " ".join(proc.cmdline()) + "\n" + "\n".join(proc.environ().values())
+                mine = any(h in seen for h in homes)
             except (psutil.Error, TypeError):
                 mine = False
             if not mine:
-                raise Failed(f"process {pid} is not this run's builder (its crew home is not {home}): nothing was ended")
+                raise Failed(f"process {pid} is not this run's builder (its crew home is not {self.crew_home}): nothing was ended")
         for pid in (server, ctl):
             try:
                 os.kill(pid, signal.SIGKILL)

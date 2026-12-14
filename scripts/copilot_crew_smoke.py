@@ -510,7 +510,7 @@ class CrewSmoke(builder.BuilderSmoke):
         """The processes that name this run's crew home (in their command line or environment), apart from this
         script and the processes it started itself (the scratch Tares and what runs under it)."""
         import psutil
-        home = os.path.realpath(str(self.crew_home))
+        homes = {str(self.crew_home), os.path.realpath(str(self.crew_home))}   # /var/... and /private/var/... on macOS
         skip = {os.getpid()}
         for p in self.procs:
             try:
@@ -522,13 +522,15 @@ class CrewSmoke(builder.BuilderSmoke):
             if proc.pid in skip:
                 continue
             try:
-                if home in " ".join(proc.cmdline()) or home in json.dumps(proc.environ()):
+                seen = " ".join(proc.cmdline()) + "\n" + "\n".join(proc.environ().values())
+                if any(h in seen for h in homes):
                     out.append(proc)
             except (psutil.Error, OSError):
                 continue
         return out
 
     def down_clean(self) -> None:
+        running = len(self.mine())   # the look below finds the stations while they run, or it proves nothing
         r = self.tares_factory("crew", "down", timeout=300)
         if r.returncode:
             self.result["down"] = {"ok": False, "why": f"crew down exited {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}"}
@@ -544,8 +546,10 @@ class CrewSmoke(builder.BuilderSmoke):
                 names.append(f"{p.pid} {p.name()}: {' '.join(p.cmdline())[:160]}")
             except Exception:  # noqa: BLE001 - it may have ended between the look and this one
                 names.append(str(p.pid))
-        self.result["down"] = ({"ok": True, "why": "no process names the crew home"} if not left
-                               else {"ok": False, "why": f"{len(left)} left: " + "; ".join(names)})
+        self.result["down"] = ({"ok": False, "why": "no process named the crew home before crew down either: the look finds nothing"}
+                               if not running else
+                               {"ok": True, "why": f"{running} processes named the crew home before, none after"} if not left
+                               else {"ok": False, "why": f"{len(left)} of {running} left: " + "; ".join(names)})
         say(f"crew down: {self.result['down']['why']}")
         for p in left:   # this run's (they name its crew home), ended so the run leaves nothing behind
             try:
