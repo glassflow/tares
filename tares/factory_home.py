@@ -649,7 +649,7 @@ def home(store, fx, now, credential_key: str = "open", request=None, hidden=None
             "headline": _headline(crew, open_ps, len(projects) - len(open_ps), working, waiting, silent),
             "waiting_for_you": waiting, "waiting_total": len(waiting), "project_count": len(open_ps),
             # the open projects at 80% of their monthly budget or more (budget.py, TR-1684)
-            "budgets": budget_mod.home_rows(store, now, hidden),
+            "budgets": budget_mod.home_rows(store, now, hidden, projects=open_ps),
             "finished_count": len(projects) - len(open_ps) - later_count, "later_count": later_count,
             "crew": crew,
             # how a project is planned with the crew: the home's empty Projects list shows it
