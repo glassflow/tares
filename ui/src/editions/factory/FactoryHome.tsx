@@ -239,14 +239,14 @@ function Waiting({ items, focus, onAction, rows, panels }: {
 
 // Home lists no projects (TR-1275: the Projects page does). A cell with no project at all, finished or
 // kept for later, shows how to plan the first one here instead, since that is what comes after setup.
-function PlanFirst({ command }: { command: string }) {
+function PlanFirst({ command, app = "Claude Code" }: { command: string; app?: string }) {
   return (
     <section aria-label="Projects" className="min-w-0" data-testid="projects">
       <SectionHead title="Projects" />
       <div className="grid gap-3 border-t border-border pt-4" data-testid="plan-first">
         <h3 className="m-0 text-base">Plan your first project</h3>
         <p className="m-0 max-w-[640px] text-[13px] text-muted-foreground">
-          In your project's repo on this machine, type the command and talk the project through with Claude Code. It writes
+          In your project's repo on this machine, type the command and talk the project through with {app}. It writes
           the plan as milestones and tickets and hands them to the crew. A new project? Start in an empty folder: it offers
           to make the GitHub repo for you.
         </p>
@@ -384,7 +384,7 @@ export function FactoryHomeView({ data, onAction, rows, notice, panels, focus, f
           <AnsweredToday answers={answered} />
           {isTeam(data) && <Slot name="home.waitingOn" entries={data.you_are_waiting_on ?? []} />}
           {data.plan_command && data.project_count === 0 && data.finished_count === 0 && !data.later_count && (
-            <PlanFirst command={data.plan_command} />
+            <PlanFirst command={data.plan_command} app={data.onboarding?.runtime?.plan.app} />
           )}
         </div>
         <aside className={RIGHT}>
@@ -544,7 +544,11 @@ const SAMPLE_OPENS = ["answer", "decline"];
  *  and decline panels open, but nothing reaches the cell: the page says so. `changed` tells the page what
  *  to hide at once and to read again; a sample tells it too, so a page that keeps its own list (the feed)
  *  can move the row. The feed calls it as well, so an answer there takes the same path as one here. */
-export function useHomeActions(live: boolean, changed: (done?: Done) => void) {
+/** What the toast says once a hand-over command is copied: where to paste it, the crew's coding program
+ *  (runtime_guide plan.hand_over, TR-1963), Claude Code's words without one. */
+const HAND_OVER = "Copied. Paste it in Claude Code to hand the project over.";
+
+export function useHomeActions(live: boolean, changed: (done?: Done) => void, handOver: string = HAND_OVER) {
   const { toast } = useToast();
   const [rows, setRows] = React.useState<Record<string, RowState>>({});
   const [allow, setAllow] = React.useState<{ item: HomeItem; desk: string; mayLimit: boolean } | null>(null);
@@ -597,7 +601,7 @@ export function useHomeActions(live: boolean, changed: (done?: Done) => void) {
       const text = typeof a.text === "string" ? a.text : "";
       copyText(text).then(
         () => {
-          toast("Copied. Paste it in Claude Code to hand the project over.");
+          toast(handOver);
           if (!item) return;
           update(item.id, (s) => ({ ...s, copied: true }));
           const t = setTimeout(() => { timers.current.delete(t); update(item.id, ({ copied: _c, ...s }) => s); }, COPIED_MS);
@@ -828,7 +832,7 @@ function LiveHome({ focus }: { focus?: string }) {
     reload();
     clearTimeout(timer.current);
     timer.current = setTimeout(reload, CACHE_MS);
-  });
+  }, data?.onboarding?.runtime?.plan.hand_over);
 
   let body: React.ReactNode;
   if (!data) {

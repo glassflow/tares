@@ -21,7 +21,7 @@ from . import budget as budget_mod
 from . import factory as factory_mod
 from . import factory_owners as owners_mod
 from . import status_words
-from . import crew_onboarding, start_steps
+from . import crew_onboarding, runtime_guide, start_steps
 from .envelope import now_utc
 
 # Home is kept for CACHE_SECONDS per caller: the one exception to "nothing read is kept between
@@ -350,13 +350,25 @@ def _start_ctx(onboarding: dict) -> start_steps.StartCtx:
 
 def _onboarding(store, fx, request, mine: list, settings: dict) -> dict:
     """The `onboarding` block for the caller: their crew's choices, GitHub, their machine's report
-    and who runs among their own crew's stations (`mine`)."""
+    and who runs among their own crew's stations (`mine`), and what their crew's coding runtime needs
+    (`runtime`, runtime_guide: TR-1963)."""
     mk = getattr(fx, "machine_key", None)
     who = (getattr(fx, "caller_person", lambda r: None)(request) or {}).get("id") if request is not None else None
     out = crew_onboarding.payload(store, mine, settings,
                                   mk(request) if mk else crew_onboarding.machine_key(), who)
     out["here"] = here(store, request)
+    out["runtime"] = runtime_guide.block(factory_runtime(store), runtime_guide.crew_runtime(mine))
     return out
+
+
+def factory_runtime(store) -> str:
+    """The runtime a new crew starts on: the cell's runtime slot, as `tares factory runtime` reads it
+    (TR-1963). The default when the slot cannot be read."""
+    from .integrations import resolve
+    try:
+        return resolve.effective("runtime", None, store=store).integration or runtime_guide.DEFAULT
+    except Exception:   # noqa: BLE001 - the home never fails on this: the default's guidance is shown
+        return runtime_guide.DEFAULT
 
 
 _LOOPBACK = {"127.0.0.1", "localhost", "::1", "[::1]"}

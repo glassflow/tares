@@ -1,0 +1,199 @@
+"""Setup, the home and the New project page follow the crew's coding runtime (TR-1963).
+
+  * tares/runtime_guide.py on its own: the needs, sign-in, preview and planning of Claude Code, Codex and
+    GitHub Copilot CLI; which runtime counts (the crew's own, else the factory's); its words, and that its
+    names and commands are the ones the command line uses.
+  * on a scratch cell, for each runtime: set as `tares factory runtime` sets it (PUT
+    /api/factory/integrations/runtime, Copilot only with `preview`), then GET /api/factory/setup and
+    GET /api/home are read again. Both say the same runtime, and the one the command line reads
+    (GET /api/factory/integrations/effective, launch.planned_runtime) says it too. A crew whose members
+    reported on another runtime is said to keep it.
+  * the setup step that connects the machine to Tares is not the coding program's sign-in.
+
+Run: .venv/bin/python tests/test_runtime_guide.py
+"""
+import asyncio
+import os
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from _env import scrub_os_environ  # noqa: E402
+
+scrub_os_environ()
+os.environ["TZ"] = "UTC"
+time.tzset() if hasattr(time, "tzset") else None
+_TMP = tempfile.mkdtemp(prefix="tares-runtime-guide-")
+os.environ["TARES_HOME"] = os.path.join(_TMP, "api")
+os.environ["TARES_CATALOG"] = os.path.join(_TMP, "none.yaml")
+TOKEN = "root-token-runtime-guide"
+os.environ["TARES_AUTH_TOKEN"] = TOKEN
+os.environ["TARES_OTLP_GRPC_PORT"] = "off"
+os.environ["TARES_EDITION"] = "factory"
+for _k in ("TARES_PROJECT", "TARES_PROJECT_NAME", "TARES_WORKSPACE_API_URL", "TARES_LOGIN_URL"):
+    os.environ.pop(_k, None)
+
+import httpx  # noqa: E402
+
+from tares import factory_home as fh  # noqa: E402
+from tares import runtime_guide as rg  # noqa: E402
+from tares import start_steps, words  # noqa: E402
+from tares.crew import copilot, launch  # noqa: E402
+from tares.crew import proc as crew_proc  # noqa: E402
+from tares.integrations.builtin import runtime_github_copilot  # noqa: E402
+
+P = F = 0
+
+
+def ck(label, cond, detail=""):
+    global P, F
+    P += 1 if cond else 0
+    F += 0 if cond else 1
+    print(("  ok   " if cond else "  FAIL ") + label + ("" if cond else f"  {detail}"), flush=True)
+
+
+def strings(x):
+    if isinstance(x, str):
+        yield x
+    elif isinstance(x, dict):
+        for v in x.values():
+            yield from strings(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from strings(v)
+
+
+print("== the guide on its own ==")
+ck("the three runtimes, named as the command line names them", rg.TITLES == launch.RUNTIME_TITLES, rg.TITLES)
+ck("the preview switch is Copilot's own", rg.PREVIEW_ENV == copilot.PREVIEW_ENV)
+ck("planning is the setup checklist's command", rg.PLAN_COMMAND == start_steps.SPEC_COMMAND)
+ck("the factory's runtime defaults to Claude Code, as launch's", rg.DEFAULT == launch.RUNTIME_DEFAULT)
+ck("Claude Code records no runtime; Codex and Copilot do", set(rg.RECORDED) == {crew_proc.CODEX, crew_proc.COPILOT})
+tested = ".".join(str(n) for n in copilot.TESTED_CLI)
+WANT = {
+    "claude_code": (["install", "sign_in"], ["curl -fsSL https://claude.ai/install.sh | bash", "claude"]),
+    "codex": (["install", "sign_in"], ["npm install -g @openai/codex@0.171.0", "codex login"]),
+    "github_copilot": (["preview", "install", "sign_in"],
+                       ["export TARES_COPILOT_PREVIEW=1", f"npm install -g @github/copilot@{tested}", "copilot login"]),
+}
+for name, (keys, commands) in WANT.items():
+    b = rg.block(name)
+    ck(f"{name}: a new crew starts on it, and its needs are its own",
+       b["runtime"] == b["new"] == name and b["crew"] is None and [n["key"] for n in b["needs"]] == keys
+       and [n["command"] for n in b["needs"]] == commands, b)
+    ck(f"{name}: planned with tares factory spec, in {rg.TITLES[name]}",
+       b["plan"]["command"] == "tares factory spec" and b["plan"]["app"] == rg.TITLES[name]
+       and rg.TITLES[name] in b["plan"]["text"] and rg.TITLES[name] in b["plan"]["hand_over"], b["plan"])
+    ck(f"{name}: the preview is said only for Copilot", b["preview"] == (name == "github_copilot"))
+    sign = next(n for n in b["needs"] if n["key"] == "sign_in")
+    ck(f"{name}: its sign-in is said to be apart from the Tares one", "not your Tares one" in sign["text"], sign)
+    found = sorted({w for s in strings(b) for w in words.offenders(s)})
+    ck(f"{name}: every word passes the console's list", not found, found)
+ck("the Copilot SDK is named with the extra that installs it", 'tares[copilot]' in
+   next(n["text"] for n in rg.block("github_copilot")["needs"] if n["key"] == "install"))
+ck("Copilot's preview says what the cell's runtime says of it", "TARES_COPILOT_PREVIEW=1" in runtime_github_copilot.PREVIEW)
+
+print("== which runtime counts ==")
+ck("no crew yet: the factory's", rg.block("codex", "")["runtime"] == "codex"
+   and rg.block("codex", "")["line"] == "Your crew starts on Codex, the factory's runtime.")
+b = rg.block("codex", "claude_code")
+ck("a crew on another runtime keeps it, and its needs are the crew's", b["runtime"] == "claude_code"
+   and b["new"] == "codex" and b["crew"] == "claude_code" and b["needs"][0]["title"] == "Install Claude Code"
+   and b["line"] == ("Your crew is on Claude Code: a crew keeps the runtime it was started on. A new crew starts "
+                     "on Codex, in a crew home of its own."), b)
+ck("a crew on the factory's runtime", rg.block("github_copilot", "github_copilot")["line"]
+   == "Your crew is on GitHub Copilot CLI. A crew keeps the runtime it was started on.")
+ck("a runtime this Tares does not know is named, with Claude Code's needs", rg.block("other")["title"] == "other"
+   and rg.block("other")["needs"][0]["key"] == "install")
+ck("the crew's runtime is its orchestrator's", rg.crew_runtime([{"role": "builder", "runtime": "codex"},
+                                                                 {"role": "orchestrator", "runtime": "github_copilot"}])
+   == "github_copilot")
+ck("a member that records none is on Claude Code; no member, no crew",
+   rg.crew_runtime([{"role": "reviewer"}]) == "claude_code" and rg.crew_runtime([]) == "")
+
+print("== connecting the machine is not the coding program's sign-in ==")
+login = next(s for s in start_steps.factory_steps({}) if s["key"] == "login")
+ck("the step says it connects to Tares, and that the program's sign-in is separate",
+   login["title"] == "Connect your machine to Tares" and "coding program is separate" in login["gets"]
+   and login["command"] == "tares login", login)
+
+
+# ── a scratch cell ────────────────────────────────────────────────────────────────────────────
+async def cell():
+    from tares.daemon import make_app
+    app = make_app()
+    store = app.state.store
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://t", timeout=120,
+            headers={"Authorization": f"Bearer {TOKEN}"}) as cx:
+
+        async def read(tag, want_runtime, want_new, want_crew=None):
+            fh.clear_cache()
+            s = (await cx.get("/api/factory/setup")).json()
+            fh.clear_cache()
+            h = (await cx.get("/api/home")).json()
+            slots = (await cx.get(crew_proc.RUNTIME_SLOT)).json()["slots"]
+            slot = next(x["integration"] for x in slots if x["slot"] == "runtime")
+            rs, rh = s["onboarding"]["runtime"], h["onboarding"]["runtime"]
+            ck(f"{tag}: setup and the home say the same", rs == rh, (rs, rh))
+            ck(f"{tag}: the command line reads the same runtime for a new crew", slot == rs["new"] == want_new,
+               (slot, rs["new"]))
+            ck(f"{tag}: the runtime that counts is {want_runtime}", rs["runtime"] == want_runtime
+               and rs["crew"] == want_crew and rs == rg.block(want_new, want_crew or ""), rs)
+            step = [st for st in s["steps"] if st["slot"] == "runtime"]
+            default = [c.get("id") for st in step for c in st["connected"]
+                       if any(t.get("key") == "default" for t in c.get("tags") or [])]
+            ck(f"{tag}: the setup runtime step's default is the same", default == [want_new], (default, step))
+
+        print("== a fresh cell: Claude Code ==")
+        await read("fresh", "claude_code", "claude_code")
+
+        print("== Codex, as tares factory runtime codex sets it ==")
+        r = await cx.put("/api/factory/integrations/runtime", json={"name": "codex"})
+        ck("set", r.status_code == 200, r.text[:200])
+        await read("codex", "codex", "codex")
+
+        print("== GitHub Copilot CLI: only with the preview ==")
+        r = await cx.put("/api/factory/integrations/runtime", json={"name": "github_copilot"})
+        ck("without the preview it is refused, and nothing changes", r.status_code >= 400, r.status_code)
+        await read("refused copilot", "codex", "codex")
+        r = await cx.put("/api/factory/integrations/runtime", json={"name": "github_copilot", "preview": True})
+        ck("with it, set", r.status_code == 200, r.text[:200])
+        await read("copilot", "github_copilot", "github_copilot")
+        fh.clear_cache()
+        rs = (await cx.get("/api/factory/setup")).json()["onboarding"]["runtime"]
+        ck("copilot: the preview comes first among its needs", rs["preview"] and rs["needs"][0]["key"] == "preview")
+
+        print("== the home follows a change at once, though it keeps its answer for a few seconds ==")
+        fh.clear_cache()
+        before = (await cx.get("/api/home")).json()["onboarding"]["runtime"]["runtime"]
+        r = await cx.put("/api/factory/integrations/runtime", json={"name": "codex"})
+        after = (await cx.get("/api/home")).json()["onboarding"]["runtime"]["runtime"]
+        ck("set to Codex, the next home read says Codex", (before, r.status_code, after) == ("github_copilot", 200, "codex"),
+           (before, r.status_code, after))
+        r = await cx.put("/api/factory/integrations/runtime/default", json={"name": "codex"})
+        ck("making it the default clears the kept home too", r.status_code == 200, r.text[:200])
+
+        print("== back to Claude Code ==")
+        r = await cx.put("/api/factory/integrations/runtime", json={"name": "claude_code"})
+        ck("set", r.status_code == 200, r.text[:200])
+        await read("claude code again", "claude_code", "claude_code")
+
+        print("== a crew that reported on Codex keeps it ==")
+        await cx.put("/api/factory/integrations/runtime", json={"name": "github_copilot", "preview": True})
+        now = datetime.now(timezone.utc)
+        store.set_session_station("s-orch", "crew-orchestrator", "orchestrator", "", None, now, None, runtime="codex")
+        store.set_session_state("s-orch", "working", None, now)
+        await read("crew on codex", "codex", "github_copilot", "codex")
+        fh.clear_cache()
+        rs = (await cx.get("/api/home")).json()["onboarding"]["runtime"]
+        ck("its line names both", "Your crew is on Codex" in rs["line"] and "GitHub Copilot CLI" in rs["line"], rs["line"])
+
+
+asyncio.run(cell())
+print(f"\n{P} passed, {F} failed")
+sys.exit(1 if F else 0)

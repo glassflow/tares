@@ -149,6 +149,28 @@ export interface OnboardingMember {
 }
 
 
+/** One thing the machine needs for the crew's runtime: a command to copy and what it is for. */
+export interface RuntimeNeed { key: string; title: string; command: string; text: string }
+
+/** runtime_guide.block: what new crews start on (`new`), what the caller's crew is on (`crew`, null before
+ *  it reports), and for the one that counts (`runtime`) its needs, how to check the machine and how a
+ *  project is planned. `line` says the first two in a sentence. */
+export interface RuntimeGuide {
+  runtime: string;
+  title: string;
+  new: string;
+  new_title: string;
+  crew: string | null;
+  crew_title: string | null;
+  preview: boolean;
+  line: string;
+  needs: RuntimeNeed[];
+  also: string;
+  check: { command: string; text: string };
+  change: { command: string; text: string };
+  plan: { command: string; app: string; text: string; hand_over: string };
+}
+
 export interface HomeOnboarding {
   choices: {
     chosen: boolean;
@@ -163,6 +185,9 @@ export interface HomeOnboarding {
   /** This Tares runs on the machine whose browser asks (factory_home.here): no install and no
    *  Tares Cloud sign-in, the crew starts here. The rest is only there when `local`. */
   here?: { local: boolean; address?: string; auth?: boolean; machine?: string; version?: string };
+  /** The crew's coding runtime and what it needs on the machine (tares/runtime_guide.py, TR-1963): the
+   *  runtime the caller's crew is on, else the one a new crew starts on. Older Tares sends none. */
+  runtime?: RuntimeGuide;
   crew: {
     machine: string;
     orchestrator: OnboardingMember;

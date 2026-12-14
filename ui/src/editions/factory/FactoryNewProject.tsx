@@ -3,12 +3,16 @@ import * as React from "react";
 import { Button, Input, ListSection, Toaster, useToast } from "../../components/edition";
 import { cn } from "../../lib/utils";
 import { copyText } from "../copyText";
+import { getHome } from "./FactoryHome.api";
+import type { RuntimeGuide } from "./home.types";
 
 // New project on a factory cell (TR-1014). A software factory project starts as a spec, written with
-// Claude Code in the repo it builds on: `tares factory spec "<idea>"` (claude-plugin/bin/factory
-// cmd_spec). Claude asks the questions, writes the spec, milestones and tickets into a project here,
-// and ends by asking whether to hand it to the crew. This page says that and gives the one command;
-// it reads nothing from the cell. The generic template gallery and setup are not for this edition.
+// the crew's coding program in the repo it builds on: `tares factory spec "<idea>"` (tares/crew/person.py
+// cmd_spec), which opens Claude Code, Codex or GitHub Copilot CLI, whichever the crew is on (TR-1963). It asks
+// the questions, writes the spec, milestones and tickets into a project here, and ends by asking whether to
+// hand it to the crew. This page says that and gives the one command. It reads the home's onboarding block
+// once, for the runtime's name (runtime_guide); until that answers, or when it fails, it names no program.
+// The generic template gallery and setup are not for this edition.
 
 const MUTED = "text-[13px] text-muted-foreground";
 
@@ -19,15 +23,29 @@ export function specCommand(idea: string): string {
   return `tares factory spec "${said}"`;
 }
 
-const NEXT = [
-  "Claude asks you about the project, one question at a time.",
+/** What happens after the command, said with the program it opens (`app`). */
+export const nextSteps = (app?: string) => [
+  `${app ?? "The program"} asks you about the project, one question at a time.`,
   "It writes the spec, the milestones and the tickets into a new project here.",
   "The project shows on Projects while you plan it.",
-  "At the end Claude asks whether to hand it to the crew, who build the tickets.",
+  `At the end ${app ?? "it"} asks whether to hand it to the crew, who build the tickets.`,
 ];
+
+/** The crew's coding runtime, from the home's onboarding block; null until it answers or when it fails. */
+function useRuntime(): RuntimeGuide | null {
+  const [runtime, setRuntime] = React.useState<RuntimeGuide | null>(null);
+  React.useEffect(() => {
+    let live = true;
+    getHome().then((h) => { if (live) setRuntime(h.onboarding?.runtime ?? null); }, () => {});
+    return () => { live = false; };
+  }, []);
+  return runtime;
+}
 
 export default function FactoryNewProject() {
   const [idea, setIdea] = React.useState("");
+  const runtime = useRuntime();
+  const app = runtime?.plan.app;
   const { toast } = useToast();
   const command = specCommand(idea);
   const copy = () => copyText(command).then(
@@ -38,11 +56,13 @@ export default function FactoryNewProject() {
     <div className="grid gap-5 md:gap-6" data-testid="factory-new-project">
       <div>
         <h1 className="m-0 mb-1.5 text-[22px] md:text-[28px]">New project</h1>
-        <p className="m-0 max-w-[640px] text-[15px] text-muted-foreground">
-          A project starts as a spec you write with Claude Code, in the repo it builds on.
+        <p className="m-0 max-w-[640px] text-[15px] text-muted-foreground" data-testid="new-project-sub"
+           data-runtime={runtime?.runtime}>
+          A project starts as a spec you write with {app ?? "your coding program"}, in the repo it builds on.
+          {runtime && <> {runtime.line}</>}
         </p>
       </div>
-      <ListSection title="Start it in Claude Code" data-testid="new-project-start">
+      <ListSection title={app ? `Start it in ${app}` : "Start it"} data-testid="new-project-start">
         <div className="grid gap-4 px-4 py-4">
           <Input label="What do you want to build? (optional)" value={idea} onChange={(e) => setIdea(e.target.value)}
                  placeholder="A settings page for the billing team" data-testid="new-project-idea" />
@@ -59,7 +79,7 @@ export default function FactoryNewProject() {
       </ListSection>
       <ListSection title="What happens next" data-testid="new-project-next">
         <ol className="m-0 grid list-decimal gap-1.5 py-4 pl-9 pr-4 text-[14px]">
-          {NEXT.map((s) => <li key={s}>{s}</li>)}
+          {nextSteps(app).map((s) => <li key={s}>{s}</li>)}
         </ol>
       </ListSection>
       <Toaster />

@@ -1016,6 +1016,47 @@ async function waitFor(url, tries = 100) {
       await ctx.close();
     }
 
+    // TR-1963: the terminal step, how the factory works and New project follow the crew's coding runtime.
+    // Each runtime is set as `tares factory runtime` sets it (Copilot only with the preview), and the page is
+    // loaded again: what it says is what GET /api/factory/setup and the command line's runtime slot say.
+    console.log("== the crew's coding runtime ==");
+    for (const [name, title, first, preview] of [
+      ["codex", "Codex", "Install Codex", false],
+      ["github_copilot", "GitHub Copilot CLI", "Switch the Copilot preview on", true],
+      ["claude_code", "Claude Code", "Install Claude Code", false],
+    ]) {
+      const { ctx, page } = await newPage(1440);
+      const put = await page.request.put(`${BASE}/api/factory/integrations/runtime`, { data: { name, ...(preview ? { preview: true } : {}) } });
+      ck(`${name}: set as tares factory runtime sets it`, put.status() === 200, String(put.status()));
+      const slot = (await (await page.request.get(`${BASE}/api/factory/integrations/effective`)).json()).slots.find((x) => x.slot === "runtime");
+      const api = (await read(page)).onboarding.runtime;
+      ck(`${name}: the command line's slot and setup agree`, slot.integration === name && api.runtime === name && api.title === title,
+         JSON.stringify([slot, api.runtime]));
+      await open(page, "terminal");
+      const pre = page.getByTestId("prerequisites");
+      ck(`${name}: the terminal step says why, with ${title}`, (await text(page.getByTestId("page-sub"))).includes(`a set of ${title} sessions`));
+      ck(`${name}: what it needs is ${title}'s`, (await pre.getAttribute("data-runtime")) === name
+         && (await text(page.getByTestId("runtime-line"))) === api.line
+         && (await text(pre.getByTestId("runtime-needs").locator("li").first().locator("span").first())) === first
+         && (await pre.getByTestId("runtime-need-sign_in").locator("code").innerText()) === api.needs.find((n) => n.key === "sign_in").command);
+      ck(`${name}: the preview is asked for only on Copilot`, ((await pre.getByTestId("runtime-need-preview").count()) === 1) === preview);
+      ck(`${name}: connecting to Tares is its own step, apart from the sign-in`,
+         (await text(page.locator("[data-testid=start-step][data-key=crew]"))).length > 0 && (await pre.getByTestId("runtime-need-sign_in").count()) === 1);
+      await checkWords(page, ck, `${name} terminal step`);
+      ck(`${name}: no sideways scroll`, (await overflow(page)) <= 0);
+      await shot(page, `terminal-${name}-1440.png`);
+      await open(page, "overview");
+      ck(`${name}: how the factory works names ${title}`, (await text(page.getByTestId("page-sub"))).includes(`A crew of ${title} sessions`));
+      await page.goto(`${BASE}/projects/new`, { waitUntil: "load" });
+      await page.locator(`[data-testid=new-project-sub][data-runtime=${name}]`).waitFor({ timeout: 15000 }).catch(() => {});
+      ck(`${name}: New project plans in ${title}`, (await text(page.getByTestId("new-project-sub"))).includes(`with ${title}, in the repo`)
+         && (await text(page.getByTestId("new-project-start"))).includes(`Start it in ${title}`)
+         && (await text(page.getByTestId("new-project-next"))).includes(`${title} asks you about the project`));
+      await checkWords(page, ck, `${name} new project`);
+      await shot(page, `new-project-${name}-1440.png`);
+      await ctx.close();
+    }
+
     // "Commit as" (TR-1426), with GitHub. The seeded cell has no link address, so its own answer offers the bot only; the
     // states Tares Cloud adds are put into that answer here, and the save is answered here too, to see what it sends.
     console.log("== commit as ==");

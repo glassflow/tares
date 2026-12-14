@@ -105,7 +105,7 @@ def units():
            ("Set up your factory",
             "How your crew works, your GitHub, and where tickets, reviews and checks live."),
            ("Install Tares", "The command that starts and watches the crew."),
-           ("Sign your machine in", "So the crew on your machine reports here."),
+           ("Connect your machine to Tares", "So the crew on your machine reports here. Signing in to your coding program is separate."),
            ("Start the crew",
             "It reads your choices from this workspace and asks only what belongs to your machine.")],
        [(s["title"], s["gets"]) for s in steps])
@@ -202,7 +202,7 @@ def joiner_units():
        [(s["title"], s["gets"]) for s in steps] == [
            ("Choose how your crew works", "Your team's choices, or stricter ones for your machine."),
            ("Install Tares", "The command that starts and watches the crew."),
-           ("Sign your machine in", "So the crew on your machine reports here."),
+           ("Connect your machine to Tares", "So the crew on your machine reports here. Signing in to your coding program is separate."),
            ("Start the crew",
             "It reads your choices from this workspace and asks only what belongs to your machine."),
            ("Join a project", "So the project shows up as yours, with its plan and tickets.")],

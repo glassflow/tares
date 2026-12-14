@@ -296,6 +296,12 @@ def register(app, h: Deps):
             return JSONResponse(e.body, status_code=e.status)
         return JSONResponse(answer, headers={"Cache-Control": "no-store"})
 
+    def home_changed() -> None:
+        """Home keeps its answer for a few seconds (factory_home.CACHE_SECONDS): forget it, so the runtime it
+        says the crew starts on, and its tools, follow a change made here on the next read (TR-1963)."""
+        from . import factory_home
+        factory_home.clear_cache()
+
     @app.put("/api/factory/integrations/{slot}")
     async def put_integration(slot: str, request: Request, body: dict = Body(...)):
         no_station(request)
@@ -320,6 +326,7 @@ def register(app, h: Deps):
                 refuse(422, str(e))
         await asyncio.to_thread(store.set_choice, slot, name, body.get("settings"),
                                 h.by(request, body), default=make_default is not False, kept=kept)
+        home_changed()
         return await asyncio.to_thread(entry, slot)
 
     @app.put("/api/factory/integrations/{slot}/default")
@@ -333,6 +340,7 @@ def register(app, h: Deps):
             store.set_default(slot, str(body.get("name") or ""), h.by(request, body))
         except ValueError as e:
             refuse(422, str(e))
+        home_changed()
         return entry(slot)
 
     @app.delete("/api/factory/integrations/{slot}/connections/{name}")
@@ -347,6 +355,7 @@ def register(app, h: Deps):
             refuse(422, str(e))
         if not gone:
             refuse(404, f"{name} is not connected for {slot}")
+        home_changed()
         return {**entry(slot), "deleted": True}
 
     # ── the Tares Cloud sign-in of the tickets slot's Linear connection (TR-1878) ──
