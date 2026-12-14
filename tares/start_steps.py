@@ -133,7 +133,7 @@ def factory_steps(ctx) -> list[dict]:
                      bool(c.cli_version or c.machine_name or c.crew_up or c.crew_ran),
                      [{"label": "Copy the command", "copy": INSTALL_COMMAND}],
                      f"Installed: tares {c.cli_version}." if c.cli_version else None), "terminal", INSTALL_COMMAND),
-        _where(_step("login", "Sign your machine in", "So the crew on your machine reports here.",
+        _where(_step("login", "Connect your machine to Tares", "So the crew on your machine reports here. Signing in to your coding program is separate.",
                      bool(c.machine_name or c.crew_up or c.crew_ran),
                      [{"label": "Copy the command", "copy": LOGIN_COMMAND}],
                      f"Signed in from {c.machine_name}." if c.machine_name else None), "terminal", LOGIN_COMMAND),

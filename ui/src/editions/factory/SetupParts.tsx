@@ -6,7 +6,7 @@ import { Switch } from "@paper-kit/ui/switch";
 import { cn } from "@/lib/utils";
 import { CopyCommand, Tick } from "../StartChecklist";
 import type { StartStep } from "../StartChecklist.api";
-import type { HomeOnboarding, OnboardingMember } from "./home.types";
+import type { HomeOnboarding, OnboardingMember, RuntimeGuide } from "./home.types";
 
 // The pieces of setting a factory up that /setup draws around its integration steps (TR-1312): the crew's
 // choices, the four terminal commands, and the panel that fills in as the crew reports. They draw the
@@ -271,12 +271,36 @@ function TerminalStep({ s, n, current, o, showDone }: {
 
 /** "Then, in your terminal": what you need, then the four commands, each ticking from the cell. A done
  *  step keeps its command one click away (`showDone`), so /setup can always show how to run the crew. */
-/** What the terminal steps need on the machine, said once above them. */
-export function Prerequisites() {
+/** What the terminal steps need on the machine, said once above them, for the crew's coding runtime
+ *  (TR-1963): which one it is and why, then installing it and signing in to it, each with its command.
+ *  Signing in to the coding program is its own step, apart from connecting the machine to Tares. Without
+ *  `runtime` (an older Tares) it says what a Claude Code crew needs, as it did before. */
+export function Prerequisites({ runtime }: { runtime?: RuntimeGuide }) {
+  if (!runtime) {
+    return (
+      <p className="m-0 text-[13px] text-muted-foreground" data-testid="prerequisites">
+        You need, signed in: Claude Code on a plan with background sessions, and gh with write access to your repos. Also uv, git, jq and curl.
+      </p>
+    );
+  }
   return (
-    <p className="m-0 text-[13px] text-muted-foreground" data-testid="prerequisites">
-      You need, signed in: Claude Code on a plan with background sessions, and gh with write access to your repos. Also uv, git, jq and curl.
-    </p>
+    <section aria-label={`What ${runtime.title} needs`} className="grid gap-3" data-testid="prerequisites"
+             data-runtime={runtime.runtime}>
+      <p className="m-0 text-[14px]" data-testid="runtime-line">{runtime.line}</p>
+      <ol className="m-0 grid list-none gap-3 p-0" data-testid="runtime-needs">
+        {runtime.needs.map((n) => (
+          <li key={n.key} className="grid gap-1.5" data-testid={`runtime-need-${n.key}`}>
+            <span className="text-[13px] font-semibold">{n.title}</span>
+            <span className="text-[13px] text-muted-foreground">{n.text}</span>
+            <div><CopyCommand command={n.command} /></div>
+          </li>
+        ))}
+      </ol>
+      <p className="m-0 text-[13px] text-muted-foreground" data-testid="runtime-also">
+        You need too: {runtime.also} <code className="font-mono">{runtime.check.command}</code> {runtime.check.text[0].toLowerCase() + runtime.check.text.slice(1)}{" "}
+        <code className="font-mono">{runtime.change.command}</code> {runtime.change.text[0].toLowerCase() + runtime.change.text.slice(1)}
+      </p>
+    </section>
   );
 }
 

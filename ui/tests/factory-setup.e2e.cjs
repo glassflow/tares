@@ -1016,6 +1016,47 @@ async function waitFor(url, tries = 100) {
       await ctx.close();
     }
 
+    // TR-1963: the terminal step, how the factory works and New project follow the crew's coding runtime.
+    // Each runtime is set as `tares factory runtime` sets it (Copilot only with the preview), and the page is
+    // loaded again: what it says is what GET /api/factory/setup and the command line's runtime slot say.
+    console.log("== the crew's coding runtime ==");
+    for (const [name, title, first, preview] of [
+      ["codex", "Codex", "Install Codex", false],
+      ["github_copilot", "GitHub Copilot CLI", "Switch the Copilot preview on", true],
+      ["claude_code", "Claude Code", "Install Claude Code", false],
+    ]) {
+      const { ctx, page } = await newPage(1440);
+      const put = await page.request.put(`${BASE}/api/factory/integrations/runtime`, { data: { name, ...(preview ? { preview: true } : {}) } });
+      ck(`${name}: set as tares factory runtime sets it`, put.status() === 200, String(put.status()));
+      const slot = (await (await page.request.get(`${BASE}/api/factory/integrations/effective`)).json()).slots.find((x) => x.slot === "runtime");
+      const api = (await read(page)).onboarding.runtime;
+      ck(`${name}: the command line's slot and setup agree`, slot.integration === name && api.runtime === name && api.title === title,
+         JSON.stringify([slot, api.runtime]));
+      await open(page, "terminal");
+      const pre = page.getByTestId("prerequisites");
+      ck(`${name}: the terminal step says why, with ${title}`, (await text(page.getByTestId("page-sub"))).includes(`a set of ${title} sessions`));
+      ck(`${name}: what it needs is ${title}'s`, (await pre.getAttribute("data-runtime")) === name
+         && (await text(page.getByTestId("runtime-line"))) === api.line
+         && (await text(pre.getByTestId("runtime-needs").locator("li").first().locator("span").first())) === first
+         && (await pre.getByTestId("runtime-need-sign_in").locator("code").innerText()) === api.needs.find((n) => n.key === "sign_in").command);
+      ck(`${name}: the preview is asked for only on Copilot`, ((await pre.getByTestId("runtime-need-preview").count()) === 1) === preview);
+      ck(`${name}: connecting to Tares is its own step, apart from the sign-in`,
+         (await text(page.locator("[data-testid=start-step][data-key=crew]"))).length > 0 && (await pre.getByTestId("runtime-need-sign_in").count()) === 1);
+      await checkWords(page, ck, `${name} terminal step`);
+      ck(`${name}: no sideways scroll`, (await overflow(page)) <= 0);
+      await shot(page, `terminal-${name}-1440.png`);
+      await open(page, "overview");
+      ck(`${name}: how the factory works names ${title}`, (await text(page.getByTestId("page-sub"))).includes(`A crew of ${title} sessions`));
+      await page.goto(`${BASE}/projects/new`, { waitUntil: "load" });
+      await page.locator(`[data-testid=new-project-sub][data-runtime=${name}]`).waitFor({ timeout: 15000 }).catch(() => {});
+      ck(`${name}: New project plans in ${title}`, (await text(page.getByTestId("new-project-sub"))).includes(`with ${title}, in the repo`)
+         && (await text(page.getByTestId("new-project-start"))).includes(`Start it in ${title}`)
+         && (await text(page.getByTestId("new-project-next"))).includes(`${title} asks you about the project`));
+      await checkWords(page, ck, `${name} new project`);
+      await shot(page, `new-project-${name}-1440.png`);
+      await ctx.close();
+    }
+
     // "Commit as" (TR-1426), with GitHub. The seeded cell has no link address, so its own answer offers the bot only; the
     // states Tares Cloud adds are put into that answer here, and the save is answered here too, to see what it sends.
     console.log("== commit as ==");
@@ -1180,6 +1221,84 @@ async function waitFor(url, tries = 100) {
       await page.getByTestId("step-ci").click();
       ck("and moving to another step keeps it in the address, so a connect page can send the person back to it",
         new URL(page.url()).searchParams.get("step") === "ci", page.url());
+      await ctx.close();
+    }
+    // TR-1963: a crew that reported and stopped does not choose the guidance. A new crew starts on the factory's
+    // runtime (`tares factory crew up` and `spec` from a crew home of its own), so Setup and New project say that
+    // one; the stopped crew's runtime is said apart, and a page that names the crew (?crew=<id>) follows it.
+    console.log("== a stopped crew, then the factory's runtime changes ==");
+    {
+      // a crew the cell has seen, as a station line makes it, whose orchestrator reported on `runtime` and ended: its id
+      const report = (session, name, runtime) => execFileSync(python, ["-c", [
+        "import sys; from datetime import datetime, timezone; from tares.store import Store",
+        "s = Store(sys.argv[1]); now = datetime.now(timezone.utc); c = s.resolve_crew(sys.argv[3], None, 'e2e', now)",
+        "s.set_session_station(sys.argv[2], 'crew-orchestrator', 'orchestrator', '', None, now, c, runtime=sys.argv[4])",
+        "s.set_session_state(sys.argv[2], 'ended', None, now); print(c)"].join("\n"), home, session, name, runtime],
+        { cwd: REPO, encoding: "utf8", env: { ...process.env, PYTHONPATH: REPO } }).trim();
+      // the address changes in the page, as a link inside the console changes it: no new load
+      const goInPage = async (page, url) => {
+        await page.evaluate((u) => { window.__samePage = true; history.pushState({}, "", u); dispatchEvent(new PopStateEvent("popstate")); }, url);
+        await page.waitForTimeout(300);
+        ck(`${url}: the page was not loaded again`, await page.evaluate(() => window.__samePage === true));
+      };
+      const terminal = async (page, query, want, tag) => {
+        await open(page, "terminal", `/setup${query}`);
+        const pre = page.getByTestId("prerequisites");
+        await page.locator(`[data-testid=prerequisites][data-runtime=${want}]`).waitFor({ timeout: 15000 }).catch(() => {});
+        ck(`${tag}: the terminal step is ${want}'s`, (await pre.getAttribute("data-runtime")) === want, await pre.getAttribute("data-runtime"));
+        return { pre, line: await text(page.getByTestId("runtime-line")), signIn: await pre.getByTestId("runtime-need-sign_in").locator("code").innerText(),
+                 preview: (await pre.getByTestId("runtime-need-preview").count()) === 1 };
+      };
+      const planned = async (page, query, want, title, tag) => {
+        await page.goto(`${BASE}/projects/new${query}`, { waitUntil: "load" });
+        await page.locator(`[data-testid=new-project-sub][data-runtime=${want}]`).waitFor({ timeout: 15000 }).catch(() => {});
+        ck(`${tag}: New project plans in ${title}`, (await page.getByTestId("new-project-sub").getAttribute("data-runtime")) === want
+           && (await text(page.getByTestId("new-project-start"))).includes(`Start it in ${title}`));
+      };
+      const { ctx, page } = await newPage(1440);
+      const cCodex = report("e2e-codex", "crew-e2e-codex", "codex");
+      let put = await page.request.put(`${BASE}/api/factory/integrations/runtime`, { data: { name: "github_copilot", preview: true } });
+      ck("the factory moves to Copilot", put.status() === 200, String(put.status()));
+      let t = await terminal(page, "", "github_copilot", "a fresh crew after a stopped Codex crew");
+      ck("it is told Copilot's preview and sign-in, not Codex's", t.preview && t.signIn === "copilot login", JSON.stringify(t.signIn));
+      ck("the stopped crew's Codex is said apart", t.line.includes("A new crew starts on GitHub Copilot CLI") && t.line.includes("last reported on Codex"), t.line);
+      await checkWords(page, ck, "stopped crew terminal step");
+      await shot(page, "terminal-after-stopped-codex-1440.png");
+      await planned(page, "", "github_copilot", "GitHub Copilot CLI", "a fresh crew");
+      // on the same page, the address now names the stopped Codex crew: Setup reads again at once. The overview reads
+      // nothing more by itself, and the terminal step only every 4 s, so 2 s is not long enough to be carried by those.
+      await open(page, "overview");
+      ck("the overview names a new crew's runtime", (await text(page.getByTestId("page-sub"))).includes("A crew of GitHub Copilot CLI sessions"));
+      await goInPage(page, `/setup?step=overview&crew=${cCodex}`);
+      await page.waitForFunction(() => (document.querySelector("[data-testid=page-sub]")?.textContent ?? "").includes("A crew of Codex sessions"),
+        null, { timeout: 2000 }).catch(() => {});
+      ck("Setup follows a crew named in place, without a new load", (await text(page.getByTestId("page-sub"))).includes("A crew of Codex sessions"),
+         await text(page.getByTestId("page-sub")));
+      await goInPage(page, "/setup?step=terminal");
+      await page.locator("[data-testid=prerequisites][data-runtime=github_copilot]").waitFor({ timeout: 2000 }).catch(() => {});
+      ck("and back to a new crew's when the crew leaves the address", (await page.getByTestId("prerequisites").getAttribute("data-runtime")) === "github_copilot");
+      await goInPage(page, `/setup?step=terminal&crew=${cCodex}`);
+      await page.locator("[data-testid=prerequisites][data-runtime=codex]").waitFor({ timeout: 2000 }).catch(() => {});
+      ck("the terminal step follows it too, before its own 4 s read", (await page.getByTestId("prerequisites").getAttribute("data-runtime")) === "codex"
+         && (await page.getByTestId("runtime-need-sign_in").locator("code").innerText()) === "codex login");
+      t = await terminal(page, `?crew=${cCodex}`, "codex", "the stopped Codex crew, named");
+      ck("named, it keeps Codex: its ChatGPT sign-in, no preview", t.signIn === "codex login" && !t.preview && t.line.startsWith("This crew is on Codex"), t.line);
+      await planned(page, `?crew=${cCodex}`, "codex", "Codex", "the stopped Codex crew, named");
+      await goInPage(page, "/projects/new");
+      await page.locator("[data-testid=new-project-sub][data-runtime=github_copilot]").waitFor({ timeout: 2000 }).catch(() => {});
+      ck("New project follows the address in place too", (await page.getByTestId("new-project-sub").getAttribute("data-runtime")) === "github_copilot");
+      t = await terminal(page, "?crew=c-made-up", "github_copilot", "a crew id that names nothing");
+
+      const cCop = report("e2e-cop", "crew-e2e-copilot", "github_copilot");
+      put = await page.request.put(`${BASE}/api/factory/integrations/runtime`, { data: { name: "codex" } });
+      ck("the reverse: the factory moves to Codex", put.status() === 200, String(put.status()));
+      t = await terminal(page, "", "codex", "a fresh crew after a stopped Copilot crew");
+      ck("it is told Codex's install and sign-in, no preview", t.signIn === "codex login" && !t.preview
+         && (await t.pre.getByTestId("runtime-need-install").locator("code").innerText()) === "npm install -g @openai/codex@0.171.0", t.line);
+      await planned(page, "", "codex", "Codex", "a fresh crew on Codex");
+      t = await terminal(page, `?crew=${cCop}`, "github_copilot", "the stopped Copilot crew, named");
+      ck("named, it keeps Copilot, the preview first", t.preview && t.signIn === "copilot login");
+      ck("no sideways scroll", (await overflow(page)) <= 0);
       await ctx.close();
     }
   } finally {

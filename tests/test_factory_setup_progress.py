@@ -46,6 +46,7 @@ import httpx
 
 from tares import crew_onboarding as co
 from tares import factory_home as fh
+from tares import runtime_guide as rg
 from tares.envelope import Envelope
 
 P = F = 0
@@ -88,7 +89,11 @@ def onboarding(chosen=None, github="", machine=("", "", None), orch=("none", Non
                      "orchestrator": {"state": orch[0], "last_at": iso(orch[1])},
                      "reviewer": {"state": rev[0], "last_at": iso(rev[1])},
                      "builders": {"live": live, "max": b or d["builders_max"]}, "up": up,
-                     "ran": up if ran is None else ran}}
+                     "ran": up if ran is None else ran},
+            # the crew's runtime (TR-1963): the cell's default, Claude Code; the caller's crew is on it
+            # once a member of it reported (a seeded session records no runtime)
+            "runtime": rg.block(rg.CLAUDE_CODE, rg.CLAUDE_CODE if (orch[0] != "none" or rev[0] != "none" or live)
+                                else "")}
 
 
 def _step(key, title, gets, done, action, detail, where, command=None) -> dict:
@@ -119,7 +124,7 @@ def steps(o: dict, setup_text="") -> list[dict]:
               {"label": "Set up your factory", "to": "/setup"}, setup_text or None, "workspace"),
         cmd("install", "Install Tares", "The command that starts and watches the crew.", install,
             "uv tool install tares", f"Installed: tares {m['version']}." if m["version"] else None),
-        cmd("login", "Sign your machine in", "So the crew on your machine reports here.", login,
+        cmd("login", "Connect your machine to Tares", "So the crew on your machine reports here. Signing in to your coding program is separate.", login,
             "tares login", f"Signed in from {m['name']}." if m["name"] else None),
         cmd("crew", "Start the crew",
             "It reads your choices from this workspace and asks only what belongs to your machine.",

@@ -21,7 +21,7 @@ from . import budget as budget_mod
 from . import factory as factory_mod
 from . import factory_owners as owners_mod
 from . import status_words
-from . import crew_onboarding, start_steps
+from . import crew_onboarding, runtime_guide, start_steps
 from .envelope import now_utc
 
 # Home is kept for CACHE_SECONDS per caller: the one exception to "nothing read is kept between
@@ -350,13 +350,47 @@ def _start_ctx(onboarding: dict) -> start_steps.StartCtx:
 
 def _onboarding(store, fx, request, mine: list, settings: dict) -> dict:
     """The `onboarding` block for the caller: their crew's choices, GitHub, their machine's report
-    and who runs among their own crew's stations (`mine`)."""
+    and who runs among their own crew's stations (`mine`), and what their crew's coding runtime needs
+    (`runtime`, runtime_guide: TR-1963)."""
     mk = getattr(fx, "machine_key", None)
     who = (getattr(fx, "caller_person", lambda r: None)(request) or {}).get("id") if request is not None else None
     out = crew_onboarding.payload(store, mine, settings,
                                   mk(request) if mk else crew_onboarding.machine_key(), who)
     out["here"] = here(store, request)
+    crew = asked_crew(store, request)
+    out["runtime"] = runtime_guide.block(factory_runtime(store), runtime_guide.crew_runtime(mine),
+                                         runtime_guide.crew_runtime(mine, crew) if crew else "")
     return out
+
+
+def asked_crew(store, request) -> str:
+    """The crew a page asked about (`?crew=<crew id>`): its guidance follows that crew's runtime. Only a crew the
+    cell has seen and that is the caller's counts (a credential with no person, the cell's own or auth off, may
+    name any); any other id is "", as is no id, and the guidance is for a new crew (runtime_guide.block). The
+    Home cache keys on this, not on what the address says, so ids that name nothing share one kept body."""
+    params = getattr(request, "query_params", None) or {}
+    crew_id = str(params.get("crew") or "")
+    if not crew_id or len(crew_id) > 200:
+        return ""
+    try:
+        crew = store.get_crew(crew_id)
+    except Exception:   # noqa: BLE001 - a store that cannot say: the new crew's guidance
+        return ""
+    if not crew:
+        return ""
+    cred = getattr(getattr(request, "state", None), "credential", None) or {}
+    person = (cred.get("person") or {}).get("id")
+    return crew_id if person is None or crew.get("person_id") == person else ""
+
+
+def factory_runtime(store) -> str:
+    """The runtime a new crew starts on: the cell's runtime slot, as `tares factory runtime` reads it
+    (TR-1963). The default when the slot cannot be read."""
+    from .integrations import resolve
+    try:
+        return resolve.effective("runtime", None, store=store).integration or runtime_guide.DEFAULT
+    except Exception:   # noqa: BLE001 - the home never fails on this: the default's guidance is shown
+        return runtime_guide.DEFAULT
 
 
 _LOOPBACK = {"127.0.0.1", "localhost", "::1", "[::1]"}
@@ -643,15 +677,16 @@ def credential_name(request) -> str:
 def _cache_key(store, request) -> tuple:
     """One kept body per cell and caller. The caller is the credential (its name, its
     person and its own id), whether it is an admin, and whether it asked to read as the public
-    (x-tares-viewer, which hides every private project from the cell's own credential): two keys of
-    one name, or a key rebound to another person, never share a body addressed to one of them.
+    (x-tares-viewer, which hides every private project from the cell's own credential), and the crew a
+    page asked about (`asked_crew`): two keys of one name, or a key rebound to another person, never share a
+    body addressed to one of them.
     `drop_cache` reads the first three."""
     state = getattr(request, "state", None)
     cred = getattr(state, "credential", None) or {}
     headers = getattr(request, "headers", None) or {}
     return (id(store), cred.get("name") or "open", (cred.get("person") or {}).get("id"),
             cred.get("id"), "admin" in (getattr(state, "scopes", None) or []),
-            headers.get("x-tares-viewer") == "public")
+            headers.get("x-tares-viewer") == "public", asked_crew(store, request))
 
 
 def clear_cache() -> None:
@@ -683,7 +718,11 @@ def _cached(store, request, make, hidden=frozenset()) -> dict:
     with _cache_lock:
         # a clear_cache() that landed while this was building means the body may be stale
         if gen == _GEN[0]:
-            _cache[key] = (time.monotonic(), out)
+            now = time.monotonic()
+            # what has run out is never read again: it goes, so the kept bodies stay those of the last few seconds
+            for k in [k for k, (at, _) in _cache.items() if now - at >= CACHE_SECONDS]:
+                _cache.pop(k, None)
+            _cache[key] = (now, out)
     return out
 
 

@@ -55,8 +55,9 @@ function tools(data: SetupData): Tool[] {
   ];
 }
 
-const FLOW: { who: string; text: string; tools: string[]; you?: boolean }[] = [
-  { who: "You", text: "plan the goal with Claude Code or Codex. It writes the tickets.", tools: ["Tickets"], you: true },
+/** How a goal becomes merged work, with the coding program the crew is on (TR-1963): `app` is its title. */
+const flow = (app: string): { who: string; text: string; tools: string[]; you?: boolean }[] => [
+  { who: "You", text: `plan the goal with ${app}. It writes the tickets.`, tools: ["Tickets"], you: true },
   { who: "The orchestrator", text: "puts builders to work and answers their questions, so you are not asked.", tools: [] },
   { who: "Builders", text: "write the code and open pull requests.", tools: ["Code"] },
   { who: "The reviewer", text: "checks each one while CI tests it.", tools: ["Review", "CI"] },
@@ -72,6 +73,7 @@ export function OverviewView({ data, numbers, next, onGo }: {
   next: { key: string; name: string } | null;
   onGo: (key: string) => void;
 }) {
+  const app = data.onboarding?.runtime?.title ?? "Claude Code";
   const stepWords = (keys: string[]) => {
     const ns = keys.map((k) => numbers[k]).filter((n): n is number => typeof n === "number");
     return ns.length === 0 ? "" : ns.length === 1 ? `Step ${ns[0]}` : `Steps ${ns.slice(0, -1).join(", ")} and ${ns[ns.length - 1]}`;
@@ -81,7 +83,7 @@ export function OverviewView({ data, numbers, next, onGo }: {
       <div className="grid gap-2">
         <h1 className="m-0 text-[22px] min-[900px]:text-[26px]" data-testid="page-title" tabIndex={-1}>How the factory works</h1>
         <p className="m-0 max-w-[760px] text-[15px] text-muted-foreground" data-testid="page-sub">
-          A crew of Claude Code sessions on your computer turns your goals into merged pull requests.
+          A crew of {app} sessions on your computer turns your goals into merged pull requests.
         </p>
       </div>
 
@@ -122,8 +124,8 @@ export function OverviewView({ data, numbers, next, onGo }: {
       <section aria-labelledby="overview-flow" className="grid gap-3.5">
         <h2 id="overview-flow" className={H2}>One goal, start to finish</h2>
         <ol className="m-0 ml-2.5 list-none border-l border-foreground p-0" data-testid="overview-flow">
-          {FLOW.map((f, i) => (
-            <li key={i} className={cn("relative pl-6", i < FLOW.length - 1 ? "pb-4" : "pb-0.5")}>
+          {flow(app).map((f, i, all) => (
+            <li key={i} className={cn("relative pl-6", i < all.length - 1 ? "pb-4" : "pb-0.5")}>
               <span aria-hidden className={cn("absolute top-1 -left-[6.5px] size-3", f.you ? "bg-foreground" : "border-2 border-foreground bg-background")} />
               <div className="flex flex-wrap items-center gap-2 text-[15px]">
                 <span><b>{f.who}</b> {f.text}</span>

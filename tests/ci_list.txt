@@ -278,6 +278,7 @@ test_revisions_frozen
 test_role_text
 test_runtime_codex
 test_runtime_github_copilot
+test_runtime_guide
 test_runtime_launch
 test_schema_compat
 test_schema_compat_guards

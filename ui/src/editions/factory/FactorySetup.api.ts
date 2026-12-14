@@ -2,6 +2,7 @@
 // "Set up your factory" screen shows, in one read. The console only draws it. A save goes through the
 // routes that already exist (tares/integrations_api.py), one connection at a time.
 
+import { crewQuery } from "./FactoryHome.api";
 import { request } from "../../api";
 import type { StartStep } from "../StartChecklist.api";
 import type { HomeOnboarding } from "./home.types";
@@ -173,7 +174,7 @@ export interface SetupProgress { set: number; total: number; text: string }
 /** What a form sends for one field: text, a secret ("" keeps the saved one), a real bool, or a mapping. */
 export type SettingValue = string | boolean | Record<string, string>;
 
-export const setupRead = () => request<SetupData>("/api/factory/setup");
+export const setupRead = (crew?: string | null) => request<SetupData>(`/api/factory/setup${crewQuery(crew)}`);
 
 /** The count the Setup menu entry shows. Admins only: any other key gets a refusal, and no entry. */
 /** The repos the GitHub Issues form offers, of `credential` or else of the GitHub App connections. */

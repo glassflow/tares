@@ -1253,13 +1253,15 @@ def register(app, h: Deps) -> SimpleNamespace:
 
     def station_states() -> list[dict]:
         """Who runs, for a reader that needs no more of `stations()` (Setup, TR-1634): name, role,
-        state, last_at, crew_id, person and projects of every station the caller may see, in the
+        state, last_at, crew_id, person, projects and runtime of every station the caller may see, in the
         same order. Reads no earlier session, no usage and no line count."""
         crews = {c["id"]: c for c in store.list_crews()}
         now = now_utc()
         out = [{"name": g["station"], "role": g["cur"]["role"], "crew_id": g["crew_id"],
                 "state": shown_station_state(g["cur"], now), "last_at": g["cur"]["last_at"],
-                "person": (crews.get(g["crew_id"]) or {}).get("person"), "projects": g["projects"]}
+                "person": (crews.get(g["crew_id"]) or {}).get("person"), "projects": g["projects"],
+                # what the member's session records it runs on: the crew's runtime (runtime_guide, TR-1963)
+                "runtime": g["cur"].get("runtime") or "claude_code"}
                for g in store.station_rollup(h.cc_source(), totals=False)]
         hidden = h.hidden_ids()
         if hidden:

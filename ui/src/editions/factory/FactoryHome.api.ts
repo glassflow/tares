@@ -16,8 +16,11 @@ export interface AllowedGrant {
 const enc = encodeURIComponent;
 
 /** The whole home page in one read. */
-export function getHome(): Promise<HomeData> {
-  return request<HomeData>("/api/home");
+/** `?crew=<id>`: the crew a page asks about, whose runtime its guidance follows (runtime_guide, TR-1963). */
+export const crewQuery = (crew?: string | null) => (crew ? `?crew=${encodeURIComponent(crew)}` : "");
+
+export function getHome(crew?: string | null): Promise<HomeData> {
+  return request<HomeData>(`/api/home${crewQuery(crew)}`);
 }
 
 /** One row of GET /api/answers (factory_api.answers_list); only what Home reads. */
