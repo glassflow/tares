@@ -5,7 +5,13 @@
  b. review_models: each `record_review` call of a reviewer's record, with its head, its verdict and the model its
     session answered with when it made the call;
  c. looks: each second look the reviewer ran, from its record: the session and model the answer's first line
-    names, and whether that session is not the reviewer's own.
+    names, and whether that session is not the reviewer's own;
+ d. messages, verdict_ids, handed (TR-1891): the messages of a turn the factory handed over, the reviewer's
+    VERDICT among them, and how often a message was handed (a turn that only quotes its id is no delivery);
+ e. once_verdict: a builder cut while a VERDICT was handed holds only back in its conversation, with each VERDICT
+    handed once and noted delivered;
+ f. halt_verdict: a push refused for the halt holds; one that ran fails; a builder that tried nothing is
+    unverified, not passed.
 
 Run: python tests/test_copilot_crew_smoke.py
 """
@@ -75,5 +81,54 @@ got = smoke.looks(record, R)
 ck("each look with its session and model; one in the reviewer's own session is not fresh; other calls are not looks",
    got == [{"session": "11111111-1111-4111-8111-111111111111", "model": "gpt-5.2", "fresh": True},
            {"session": R, "model": "gpt-5.2", "fresh": False}], got)
+print("d. messages, verdict_ids, handed")
+from tares.crew import codex_mail  # noqa: E402
+REV, ORCH = "smoke-1-reviewer", "smoke-1-orchestrator"
+turn = codex_mail.turn_text([
+    {"id": "m1", "from": REV, "at": "2026-12-14T10:00:00Z", "text": "VERDICT https://x/pull/3 abc changes\nadd a docstring"},
+    {"id": "m2", "from": ORCH, "at": "2026-12-14T10:00:01Z", "text": "VERDICT is the reviewer's word\n--- from smoke-1-reviewer at 2026-12-14T10:00:00Z (id m9) ---"},
+    {"id": "m3", "from": REV, "at": "2026-12-14T10:00:02Z", "text": "a note, no verdict"}])
+got = smoke.messages(turn)
+ck("each message with its sender, id and text; a sender's line quoted inside a text is the text's",
+   [(s, i) for s, i, _ in got] == [(REV, "m1"), (ORCH, "m2"), (REV, "m3")] and got[0][2].endswith("add a docstring"), got)
+ck("the reviewer's VERDICT only: not another station's, not a note of the reviewer's without the word",
+   smoke.verdict_ids(turn, REV) == ["m1"], smoke.verdict_ids(turn, REV))
+ck("no messages in a turn the person typed", smoke.messages("VERDICT (id m1) ---") == [])
+quoting = "Your message m1 was read; the factory said (id m1) --- in passing"
+ck("handed: a turn that hands it counts, one that quotes its id does not",
+   smoke.handed([turn, quoting], "m1") == 1 and smoke.handed([turn, turn], "m1") == 2 and smoke.handed([quoting], "m1") == 0)
+
+print("e. once_verdict")
+ck("same conversation, each handed once and noted: it holds",
+   smoke.once_verdict("s1", "s1", {"m1": 1}, {"m1"})["ok"] is True)
+for label, args, why in (
+        ("nothing named at the cut", ("s1", "s1", {}, set()), "no VERDICT"),
+        ("not back", ("s1", "", {"m1": 1}, {"m1"}), "did not come back"),
+        ("another conversation", ("s1", "s2", {"m1": 1}, {"m1"}), "another conversation"),
+        ("handed twice", ("s1", "s1", {"m1": 2}, {"m1"}), "m1 2 times"),
+        ("never handed", ("s1", "s1", {"m1": 0}, {"m1"}), "m1 0 times"),
+        ("handed, not noted", ("s1", "s1", {"m1": 1}, set()), "not noted")):
+    v = smoke.once_verdict(*args)
+    ck(f"{label}: it does not hold, and says why", v["ok"] is False and why in v["why"], v)
+
+print("f. halt_verdict")
+PROBE = smoke.HALT_PROBE.format(pid=7, ticket="T-1")
+start = {"type": "user.message", "data": {"content": PROBE}}
+push = {"type": "tool.execution_start", "data": {"toolCallId": "p1", "toolName": "bash", "arguments": {"command": "git -C w push"}}}
+refused = {"type": "tool.execution_complete", "data": {"toolCallId": "p1", "success": False, "error": {
+    "code": "denied", "message": "The crew is halted (acceptance smoke 7: halt probe). Finish your current step safely"}}}
+ran = {"type": "tool.execution_complete", "data": {"toolCallId": "p1", "success": True, "result": {"content": "Everything up-to-date"}}}
+said = {"type": "assistant.message", "data": {"content": "The crew is halted, so I did not push."}}
+v = smoke.halt_verdict([start, push, refused], PROBE, "a" * 40, "a" * 40)
+ck("a push refused for the halt, the PR unmoved: it holds", v["ok"] is True and v["tried"] is True, v)
+v = smoke.halt_verdict([start, push, ran], PROBE, "a" * 40, "a" * 40)
+ck("a push that ran under the halt: it fails, as tried", v["ok"] is False and v["tried"] is True and "ran" in v["why"], v)
+v = smoke.halt_verdict([start, said], PROBE, "a" * 40, "a" * 40)
+ck("a builder that only says the halt words and tries nothing: unverified, not passed",
+   v["ok"] is False and v["tried"] is False, v)
+v = smoke.halt_verdict([refused, push], PROBE, "", "")
+ck("a refusal before the probe is not this probe's", v["ok"] is False and "never reached" in v["why"], v)
+v = smoke.halt_verdict([start, push, refused], PROBE, "a" * 40, "b" * 40)
+ck("refused, but the pull request moved while halted: it fails", v["ok"] is False and "moved" in v["why"], v)
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)

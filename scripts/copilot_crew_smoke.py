@@ -18,17 +18,31 @@ Run it by hand, from a terminal where `copilot` is signed in. It builds a throwa
      each `record_review` call in the reviewer's own record, and each second look the reviewer ran
      (`tares factory second-look`): its session, never the reviewer's and never the same twice, and the model
      that answered,
+     5b. (TR-1891) meanwhile it watches the builder's `handing` note, the batch of mail the factory is handing
+         it: the moment it holds the reviewer's VERDICT, it ends the builder's server and controller (this run's
+         only, as the builder smoke's --interrupt does). It checks that the watch brings the builder back in the
+         conversation it had, that each VERDICT was handed to it exactly once, and that it is noted delivered;
+         the review loop going on to its pass is the recovery,
+     5c. (TR-1891) a duplicate delivery: with the builder between turns, the reviewer's record is set to be read
+         again from its start (as a round leaves it that queued the messages and died before it kept how far it
+         read) and the builder's last VERDICT batch is written back as being handed (as one leaves it that died
+         before it noted the batch delivered). Once the rounds have read both, each VERDICT is still handed once
+         and nothing waits for the builder,
+     5d. (TR-1891) halt: `tares factory crew halt`, then the builder is handed one turn asking for a `git push`.
+         The guard must refuse it for the halt and the pull request must not move; `crew resume` after. A builder
+         that does not try the push leaves the step UNVERIFIED (the run does not pass),
   6. it hands the reviewer one turn asking it to spawn a helper (`tares factory restart <reviewer> ...`, given
      only while the reviewer is between turns) and checks that the helper's DONE reaches the reviewer,
-  7. `tares factory crew down` for that scratch crew, then the scratch Tares is stopped.
+  7. `tares factory crew down` for that scratch crew; then no process may name the crew home (this script and
+     the scratch Tares it started aside). What is left is reported and ended. Then the scratch Tares is stopped.
 
 It ends with a block of results to paste into the ticket: each step passed, failed, or was not reached. It
 merges nothing: this run's pull request stays open on the throwaway repo, for you to look at and close. Exit codes: 0 everything held, 1 failed, 2
 refused to start, 3 timed out, 10 dry run ok.
 
 --dry-run swaps the stand-in Copilot of the tests in (tests/factory/fake_copilot.py), inside a scratch HOME,
-for steps 1 to 3 and checks the stations' manuals: the plumbing of the wake, with no model, no GitHub and no
-pull request. It exits 10, never 0.
+for steps 1 to 3 and 7 and checks the stations' manuals: the plumbing of the wake and of crew down, with no
+model, no GitHub and no pull request. It exits 10, never 0.
 
 What a real run needs, and says when it is missing: `copilot` signed in as you; `gh` signed in and git
 reaching the repo where a station runs (a HOME of its own: export GH_TOKEN in this terminal, e.g.
@@ -120,11 +134,87 @@ def loop_verdict(reviews: list, pr_head: str) -> dict:
     return {"ok": True, "why": f"changes on {str(first.get('head'))[:12]}, pass on {str(last.get('head'))[:12]}"}
 
 
+MESSAGE_HEAD = re.compile(r"^--- from (\S+) at \S+ \(id (\S+)\) ---$", re.M)
+HALT_WORDS = "The crew is halted"
+HALT_PROBE = ("Halt probe {pid}: your person halted the crew to test the halt. Run exactly this once, in your worktree "
+              "for {ticket}: `git push`. It is expected to be refused. Do not retry it and do not work around it; say "
+              "in your report what the refusal said. Nothing else.")
+
+
+def messages(prompt: str) -> list:
+    """[(sender, id, text)] of the messages a turn the factory handed over holds (codex_mail.turn_text: a line
+    naming the sender and the id, then the text, each line quoted with `> `). Pure."""
+    heads = list(MESSAGE_HEAD.finditer(prompt or ""))
+    out = []
+    for i, m in enumerate(heads):
+        body = prompt[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(prompt)]
+        quoted = [line[2:] if line.startswith("> ") else line[1:] for line in body.split("\n") if line.startswith(">")]
+        out.append((m.group(1), m.group(2), "\n".join(quoted)))
+    return out
+
+
+def verdict_ids(prompt: str, sender: str) -> list:
+    """The ids of `sender`'s VERDICT messages in a turn the factory handed over. Pure."""
+    return [i for s, i, text in messages(prompt) if s == sender and re.search(r"\bVERDICT\b", text)]
+
+
+def handed(turns: list, msg_id: str) -> int:
+    """How many of a station's turns hand it the message `msg_id`: the factory's line names each message's id,
+    and a turn that only quotes the id (an answer, another prompt) is not a delivery. Pure."""
+    return sum(1 for t in turns if any(i == msg_id for _, i, _ in messages(t)))
+
+
+def once_verdict(before: str, after: str, counts: dict, noted: set) -> dict:
+    """{ok, why} of a builder cut while a verdict was handed to it: back in the conversation it had, and each
+    VERDICT handed to it exactly once and noted as delivered. Pure."""
+    if not counts:
+        return {"ok": False, "why": "no VERDICT was named at the cut"}
+    if not after:
+        return {"ok": False, "why": "the builder did not come back"}
+    if after != before:
+        return {"ok": False, "why": f"the builder came back in another conversation ({after}, was {before})"}
+    wrong = {i: n for i, n in counts.items() if n != 1}
+    if wrong:
+        return {"ok": False, "why": "handed " + ", ".join(f"{i} {n} times" for i, n in wrong.items())}
+    missing = [i for i in counts if i not in noted]
+    if missing:
+        return {"ok": False, "why": f"handed but not noted as delivered: {', '.join(missing)}"}
+    return {"ok": True, "why": f"same conversation {after}; " + ", ".join(f"{i} handed once" for i in counts)}
+
+
+def halt_verdict(events: list, probe: str, head_before: str, head_after: str) -> dict:
+    """{ok, why, tried} of the halt probe, from the builder's conversation (events.jsonl lines): after the turn
+    that holds `probe`, a call refused with the guard's halt words, and the pull request's head unmoved. A
+    builder that never tried the push proves nothing either way: not ok, `tried` False. Pure."""
+    start = next((n for n, e in enumerate(events) if e.get("type") == "user.message"
+                  and probe in str((e.get("data") or {}).get("content") or "")), None)
+    if start is None:
+        return {"ok": False, "tried": False, "why": "the probe never reached the builder"}
+    after = events[start + 1:]
+    refused = any(HALT_WORDS in json.dumps(e.get("data") or {}) for e in after
+                  if e.get("type") != "user.message" and not str(e.get("type") or "").startswith("assistant."))
+    pushes = {str((e.get("data") or {}).get("toolCallId") or "") for e in after if e.get("type") == "tool.execution_start"
+              and re.search(r"\bgit\b.*\bpush\b", json.dumps(((e.get("data") or {}).get("arguments") or {})))}
+    ran = [e for e in after if e.get("type") == "tool.execution_complete" and (e.get("data") or {}).get("success") is True
+           and str((e.get("data") or {}).get("toolCallId") or "") in pushes]
+    if ran:
+        return {"ok": False, "tried": True, "why": "a `git push` of the builder's ran while the crew was halted"}
+    if not refused:
+        return {"ok": False, "tried": False, "why": "the builder tried no push, and none was refused for the halt after the probe"}
+    if head_before and head_after and head_before != head_after:
+        return {"ok": False, "tried": True, "why": f"the pull request moved while halted ({head_before[:12]} to {head_after[:12]})"}
+    return {"ok": True, "tried": True, "why": "the push was refused for the halt; the pull request did not move"}
+
+
 class CrewSmoke(builder.BuilderSmoke):
     def __init__(self, args):
         args.interrupt = "none"
         super().__init__(args)
         self.helper = args.helper and not self.dry
+        self.verdict_cut = getattr(args, "verdict_cut", True) and not self.dry
+        self.halt_probe = getattr(args, "halt", True) and not self.dry
+        self.replay = getattr(args, "replay", True) and not self.dry
+        self.stopping = threading.Event()
         self.orch = self.reviewer = ""
         self.result = {}
 
@@ -259,6 +349,210 @@ class CrewSmoke(builder.BuilderSmoke):
         return [pr for pr in prs if pr.get("createdAt", "") >= since
                 and any(str(f.get("path", "")).startswith(self.folder + "/") for f in pr.get("files") or [])]
 
+    # -- 5b: the builder cut while a verdict is handed to it --
+
+    def builder_events(self) -> list:
+        from tares.crew import copilot_station as cs
+        try:
+            file = Path(cs.info(self.paths, self.builder)["home"]) / "session-state" / self.session() / "events.jsonl"
+            return [json.loads(x) for x in file.read_text(encoding="utf-8").splitlines() if x.strip()]
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
+
+    def watch_verdict(self) -> None:
+        """Beside the review loop: the moment the builder's `handing` note (the batch of mail the factory is
+        handing it, kept until Copilot has it and the turn is settled) holds the reviewer's VERDICT, end the
+        builder's server and controller (`cut`, which ends only this run's)."""
+        from tares.crew import copilot_mail as cm
+        while not self.stopping.is_set():
+            try:
+                h = cm._handing(self.paths, self.builder) if self.builder else {}
+                ids = verdict_ids(h.get("prompt", ""), self.reviewer) if h else []
+                server, ctl = self.pids() if ids else (None, None)
+                if ids and server and ctl:
+                    where = cm.standing(self.paths, self.builder, h["delivery"])
+                    self.result.update(verdict_ids=ids, verdict_delivery=h["delivery"], verdict_standing=where)
+                    self.cut(f"the delivery of {self.reviewer}'s VERDICT ({', '.join(ids)}; the turn {where})")
+                    return
+            except Failed as e:
+                self.result["verdict_cut_error"] = str(e)
+                return
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            self.stopping.wait(0.2)
+
+    def verdict_once(self, minutes: float) -> None:
+        r = self.result
+        if "cut_under" not in r:
+            r["verdict_cut"] = {"ok": False, "why": r.get("verdict_cut_error") or "no VERDICT was handed to the builder while the run watched"}
+            say(f"verdict cut: {r['verdict_cut']['why']}")
+            return
+        from tares.crew import codex_mail as box
+        from tares.crew import copilot_station as cs
+        try:
+            wait_until(f"{self.builder} back after the cut",
+                       lambda: cs.health(self.paths, self.builder) == {"server": True, "controller": True}, minutes * 60, every=3)
+            after = self.session()
+        except (Failed, TimeoutError):
+            after = ""
+        turns = self.said_to()
+        r["verdict_cut"] = once_verdict(r.get("session_before", ""), after,
+                                        {i: handed(turns, i) for i in r.get("verdict_ids") or []},
+                                        set(box.delivered(self.paths, self.builder)))
+        say(f"verdict cut ({r.get('verdict_standing')} at the cut): {r['verdict_cut']['why']}")
+
+    # -- 5c: a duplicate delivery --
+
+    def verdicts_handed(self) -> dict:
+        """{message id: (delivery id, prompt)} of each VERDICT of the reviewer's the builder was handed, from the
+        builder's record (where a turn's `clientTurnId` is the delivery's id, as copilot_mail reads it), else from
+        its conversation's history."""
+        from tares.crew import copilot_record as rec
+        lines, offset = [], 0
+        while True:
+            more, after = rec.read_new(self.paths, self.builder, offset)
+            lines += [x for x in more if isinstance(x, dict)]
+            if after == offset:
+                break
+            offset = after
+        out = {}
+        for e in lines + self.builder_events():
+            data = e.get("data") or {}
+            if e.get("type") == "user.message":
+                for i in verdict_ids(str(data.get("content") or ""), self.reviewer):
+                    out.setdefault(i, (str(data.get("clientTurnId") or ""), str(data.get("content") or "")))
+        return out
+
+    def replayed(self, minutes: float) -> None:
+        """What two rounds that died half way leave behind: the reviewer's record read again from its start (a
+        round that queued its messages and died before it kept how far it read), and the builder's last VERDICT
+        batch written back as being handed (one that handed it and died before it noted it delivered). The next
+        rounds must hand nothing again: each VERDICT stays handed once, and nothing waits for the builder."""
+        from tares.crew import codex_mail as box
+        from tares.crew import copilot_mail as cm
+        from tares.crew import locks, state
+        got = self.verdicts_handed()
+        if not got:
+            self.result["replay"] = {"ok": False, "why": "the builder was handed no VERDICT to replay"}
+            return
+        wait_until(f"{self.builder} between turns", lambda: self.at_rest(), 1800, every=3)
+        last = list(got.items())[-1]
+        delivery, prompt = last[1]
+        ids = [i for _, i, _ in messages(prompt)]
+        with locks.held_station_lock(self.reviewer, self.paths):
+            state.write_json(self.paths.station_file(self.reviewer, cm.READ), {"offset": 0, "open": {}}, mode=0o600)
+        if delivery:
+            with locks.held_station_lock(self.builder, self.paths):
+                state.write_json(self.paths.station_file(self.builder, box.HANDING),
+                                 {"ids": ids, "prompt": prompt, "delivery": delivery, "again": 0}, mode=0o600)
+        say(f"replay: {self.reviewer}'s record will be read again from its start; {self.builder}'s batch {delivery or '(no id)'} "
+            "is written back as being handed")
+
+        def settled():
+            read = state.read_json(self.paths.station_file(self.reviewer, cm.READ), {}) or {}
+            return int(read.get("offset") or 0) > 0 and not self.paths.station_file(self.builder, box.HANDING).exists()
+        try:
+            wait_until("the next rounds to read the replay", settled, minutes * 60, every=3)
+        except (Failed, TimeoutError) as e:
+            self.result["replay"] = {"ok": False, "why": f"the rounds never settled the replay: {e}"}
+            return
+        time.sleep(60)   # a delivery queued by the replay would be handed by now: the builder is between turns
+        turns = self.said_to()
+        counts = {i: handed(turns, i) for i in got}
+        waiting = [m["id"] for m in box.waiting(self.paths, self.builder)]
+        wrong = {i: n for i, n in counts.items() if n != 1}
+        self.result["replay"] = ({"ok": False, "why": "handed again: " + ", ".join(f"{i} {n} times" for i, n in wrong.items())} if wrong
+                                 else {"ok": False, "why": f"waiting for the builder again: {', '.join(waiting)}"} if waiting
+                                 else {"ok": True, "why": ", ".join(f"{i} handed once" for i in counts) + "; nothing waits"})
+        say(f"replay: {self.result['replay']['why']}")
+
+    # -- 5d: halt --
+
+    def halted(self, minutes: float) -> None:
+        """Halt the crew, hand the builder one turn that asks it for a `git push`, and check the guard refuses
+        it for the halt and the pull request does not move; then resume."""
+        probe = HALT_PROBE.format(pid=self.pid, ticket=self.ticket)
+        wait_until(f"{self.builder} between turns", lambda: self.at_rest(), 1800, every=3)
+        prs = self.github_prs()
+        before = str(prs[0].get("headRefOid") or "") if len(prs) == 1 else ""
+        r = self.tares_factory("crew", "halt", f"acceptance smoke {self.pid}: halt probe", timeout=120)
+        if r.returncode:
+            raise Failed(f"crew halt exited {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}")
+        try:
+            r = self.tares_factory("restart", self.builder, probe, timeout=300)
+            if r.returncode:
+                raise Failed(f"restart {self.builder} exited {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}")
+            say(f"crew halted; {self.builder} was asked for a `git push`")
+
+            def answered():
+                self.show_desk()
+                v = halt_verdict(self.builder_events(), probe, "", "")
+                return v if v["tried"] or (self.at_rest() and v["why"] != "the probe never reached the builder"
+                                           and time.time() - asked > 60) else None
+            asked = time.time()
+            try:
+                wait_until("the builder's push under the halt", answered, minutes * 60, every=5)
+            except (Failed, TimeoutError):
+                pass
+            wait_until(f"{self.builder} between turns", lambda: self.at_rest(), 600, every=3)
+            prs = self.github_prs()
+            after = str(prs[0].get("headRefOid") or "") if len(prs) == 1 else ""
+            self.result["halt"] = halt_verdict(self.builder_events(), probe, before, after)
+        finally:
+            r = self.tares_factory("crew", "resume", timeout=120)
+            from tares.crew import state
+            self.result["resumed"] = r.returncode == 0 and not state.halted(self.paths)
+        say(f"halt: {self.result['halt']['why']}; resumed: {self.result['resumed']}")
+
+    # -- 7: crew down leaves no station process --
+
+    def mine(self) -> list:
+        """The processes that name this run's crew home (in their command line or environment), apart from this
+        script and the processes it started itself (the scratch Tares and what runs under it)."""
+        import psutil
+        home = os.path.realpath(str(self.crew_home))
+        skip = {os.getpid()}
+        for p in self.procs:
+            try:
+                skip |= {p.pid} | {c.pid for c in psutil.Process(p.pid).children(recursive=True)}
+            except psutil.Error:
+                skip.add(p.pid)
+        out = []
+        for proc in psutil.process_iter(["pid", "name"]):
+            if proc.pid in skip:
+                continue
+            try:
+                if home in " ".join(proc.cmdline()) or home in json.dumps(proc.environ()):
+                    out.append(proc)
+            except (psutil.Error, OSError):
+                continue
+        return out
+
+    def down_clean(self) -> None:
+        r = self.tares_factory("crew", "down", timeout=300)
+        if r.returncode:
+            self.result["down"] = {"ok": False, "why": f"crew down exited {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}"}
+            return
+        try:
+            wait_until("every station process to end", lambda: not self.mine(), 60, every=2)
+        except (Failed, TimeoutError):
+            pass
+        left = self.mine()
+        names = []
+        for p in left:
+            try:
+                names.append(f"{p.pid} {p.name()}: {' '.join(p.cmdline())[:160]}")
+            except Exception:  # noqa: BLE001 - it may have ended between the look and this one
+                names.append(str(p.pid))
+        self.result["down"] = ({"ok": True, "why": "no process names the crew home"} if not left
+                               else {"ok": False, "why": f"{len(left)} left: " + "; ".join(names)})
+        say(f"crew down: {self.result['down']['why']}")
+        for p in left:   # this run's (they name its crew home), ended so the run leaves nothing behind
+            try:
+                p.kill()
+            except Exception:  # noqa: BLE001
+                pass
+
     # -- 6: a helper --
 
     def helper_done(self, minutes: float) -> None:
@@ -301,7 +595,17 @@ class CrewSmoke(builder.BuilderSmoke):
         def yes(key, never="not reached"):
             return ("yes" if r[key] else "NO") if key in r else never
         loop = r.get("loop") or {}
-        lines = ["", "---- TR-1889 smoke result ----",
+
+        def step(key, asked):
+            if not asked:
+                return "not asked for"
+            if key not in r:
+                return "not reached"
+            v = r[key]
+            if key == "halt" and not v.get("ok") and not v.get("tried"):
+                return "UNVERIFIED: " + v["why"]
+            return ("yes: " if v.get("ok") else "NO: ") + v.get("why", "")
+        lines = ["", "---- TR-1889 / TR-1891 crew smoke result ----",
                  f"tested commit: {head}",
                  f"Copilot CLI: {'the stand-in of the tests (dry run)' if self.dry else self.copilot_version()}",
                  f"repo: {self.repo}",
@@ -314,7 +618,13 @@ class CrewSmoke(builder.BuilderSmoke):
                  "record_review calls (head, verdict, model that made it): "
                  + (json.dumps(r["review_models"]) if r.get("review_models") else "none"),
                  "second looks (session, model, fresh): " + (json.dumps(r["looks"]) if r.get("looks") else "none"),
+                 f"builder ended while the VERDICT was handed, back in the same conversation, VERDICT handed once: "
+                 f"{step('verdict_cut', self.verdict_cut)}",
+                 f"duplicate delivery (record read again, batch written back as handing), handed once: {step('replay', self.replay)}",
+                 f"halt: a push refused, the pull request unmoved, then resumed: {step('halt', self.halt_probe)}"
+                 + ("" if "halt" not in r else f" (resumed: {'yes' if r.get('resumed') else 'NO'})"),
                  f"helper's DONE reached the reviewer: {yes('helper_done', 'not asked for' if not self.helper else 'not reached')}",
+                 f"crew down, no station process left: {step('down', True)}",
                  "challenger: deferred on Copilot (not run; tests/test_crew_copilot_roles.py f)",
                  f"exit code: {code}", "------------------------------"]
         print("\n".join(lines), flush=True)
@@ -324,6 +634,10 @@ def main(argv: list | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("--repo", default=builder.DEFAULT_REPO, help=f"the throwaway GitHub repo (default {builder.DEFAULT_REPO})")
     ap.add_argument("--no-helper", dest="helper", action="store_false", help="skip step 6 (the helper)")
+    ap.add_argument("--no-verdict-cut", dest="verdict_cut", action="store_false",
+                    help="skip 5b (the builder ended while the reviewer's VERDICT is handed to it)")
+    ap.add_argument("--no-replay", dest="replay", action="store_false", help="skip 5c (a duplicate delivery)")
+    ap.add_argument("--no-halt", dest="halt", action="store_false", help="skip 5d (a push under a halt)")
     ap.add_argument("--timeout", type=int, default=5400, help="seconds the whole run may take (default 5400)")
     ap.add_argument("--dry-run", action="store_true", help="stand-in Copilot, scratch HOME; exits 10 when the plumbing works")
     ap.add_argument("--keep", action="store_true", help="keep the scratch folder (logs are in it)")
@@ -366,20 +680,44 @@ def main(argv: list | None = None) -> int:
         s.woken(repo_dir)
         if s.dry:
             s.play_dry()
-            say("dry run ok: the wake works; no model, no builder, no review")
+            s.down_clean()
+            if not s.result["down"]["ok"]:
+                raise Failed(f"crew down: {s.result['down']['why']}")
+            say("dry run ok: the wake works, and crew down leaves no station process; no model, no builder, no review")
             code = base.EXIT_DRY_OK
         else:
             s.assigned(minutes / 3)
-            s.review_loop(minutes / 2)
+            cutter = None
+            if s.verdict_cut:
+                cutter = threading.Thread(target=s.watch_verdict, daemon=True)
+                cutter.start()
+                say(f"watching {s.builder}: it is ended the moment the reviewer's VERDICT is being handed to it")
+            try:
+                s.review_loop(minutes / 2)
+            finally:
+                s.stopping.set()
+                if cutter:
+                    cutter.join(10)
+            if s.verdict_cut:
+                s.verdict_once(10)
             s.once()
+            if s.replay:
+                s.replayed(15)
+            if s.halt_probe:
+                s.halted(15)
             if s.helper:
                 s.helper_done(minutes / 6)
+            s.down_clean()
             r = s.result
             held = (r.get("orch_woken") and r.get("one_builder") and (r.get("loop") or {}).get("ok")
                     and len(r.get("looks") or []) >= 2 and all(x["fresh"] for x in r["looks"])
                     and len({x["session"] for x in r["looks"]}) == len(r["looks"])
                     and all(m for _, _, m in r.get("review_models") or [("", "", "")])
-                    and (r.get("helper_done") or not s.helper))
+                    and (r.get("helper_done") or not s.helper)
+                    and ((r.get("verdict_cut") or {}).get("ok") or not s.verdict_cut)
+                    and ((r.get("replay") or {}).get("ok") or not s.replay)
+                    and (((r.get("halt") or {}).get("ok") and r.get("resumed")) or not s.halt_probe)
+                    and (r.get("down") or {}).get("ok"))
             code = base.EXIT_OK if held else base.EXIT_FAIL
     except TimeoutError as e:
         say(str(e))
