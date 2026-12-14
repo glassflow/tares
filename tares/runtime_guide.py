@@ -1,17 +1,21 @@
 """What the machine that starts a crew needs, said for the crew's coding runtime (TR-1963).
 
 Setup's terminal steps, the home's first project and the New project page say which coding program the crew
-works in and how to install it, sign in to it and plan with it. They say it for the crew's runtime:
+works in and how to install it, sign in to it and plan with it. They say it for the crew the next command
+starts or plans with:
 
-  * a crew that has reported keeps the runtime it was started on (tares/crew/launch.py: a crew never moves
-    to another one), so its own runtime is the one its members' sessions record (`crew_runtime`);
-  * a crew that has not reported yet starts on the factory's runtime, the cell's `runtime` slot, which is what
-    `tares factory runtime` prints as "new crews start on".
+  * by default a crew started now, in a crew home of its own: it starts on the factory's runtime, the cell's
+    `runtime` slot, which `tares factory runtime` prints as "new crews start on" and which `tares factory
+    crew up` and `tares factory spec` use for a crew that has none of its own (tares/crew/launch.py
+    planned_runtime). The console cannot tell which crew home a command runs in, so a stopped crew's history
+    never chooses the guidance: what the caller's crew last reported on is said apart (`reported`);
+  * a crew a page names (`?crew=<id>`, factory_home.asked_crew) keeps the runtime it was started on
+    (launch.py: a crew never moves to another one), the one its members' sessions record (`crew_runtime`).
 
-`block(new, crew)` is the `runtime` part of the onboarding block (tares/crew_onboarding.py) that GET /api/home
-and GET /api/factory/setup both carry, so the console says what `tares factory runtime` says. Signing in to the
-coding program is a step of its own, apart from connecting the machine to this Tares (`tares login`): the
-words keep the two apart.
+`block(new, reported, pinned)` is the `runtime` part of the onboarding block (tares/crew_onboarding.py) that
+GET /api/home and GET /api/factory/setup both carry, so the console says what `tares factory runtime` says.
+Signing in to the coding program is a step of its own, apart from connecting the machine to this Tares
+(`tares login`): the words keep the two apart.
 
 GitHub Copilot CLI is a preview that is off (tares/crew/copilot.py PREVIEW_ENV): a crew starts on it only on
 a machine where TARES_COPILOT_PREVIEW=1, so its needs start with switching the preview on there.
@@ -71,11 +75,13 @@ def known(runtime: str) -> str:
     return runtime if runtime in TITLES else DEFAULT
 
 
-def crew_runtime(rows: list[dict]) -> str:
-    """The runtime the caller's own crew is on, from its members' sessions (`rows`, the caller's own
-    stations as factory_api.station_states gives them): the orchestrator's, else any member's, and of a
-    person with more than one crew (one stopped, a new one in a crew home of its own) the one heard from last.
-    "" for a crew that has not reported. A session that records no runtime is on Claude Code."""
+def crew_runtime(rows: list[dict], crew_id: str | None = None) -> str:
+    """The runtime a crew of the caller's reported on, from its members' sessions (`rows`, the caller's own
+    stations as factory_api.station_states gives them): the orchestrator's, else any member's. With `crew_id`,
+    that crew's alone; without, of a person with more than one crew (one stopped, a new one in a crew home of its
+    own) the one heard from last. "" when none reported. A session that records no runtime is on Claude Code."""
+    if crew_id is not None:
+        rows = [r for r in rows if r.get("crew_id") == crew_id]
     if not rows:
         return ""
     lead = [r for r in rows if r.get("role") == "orchestrator"] or rows
@@ -83,14 +89,20 @@ def crew_runtime(rows: list[dict]) -> str:
     return str(last.get("runtime") or CLAUDE_CODE)
 
 
-def line(new: str, crew: str) -> str:
-    """Which runtime a new crew starts on, and which one the caller's crew is on."""
-    if not crew:
-        return f"Your crew starts on {title(new)}, the factory's runtime."
-    if crew == new:
-        return f"Your crew is on {title(crew)}. A crew keeps the runtime it was started on."
-    return (f"Your crew is on {title(crew)}: a crew keeps the runtime it was started on. A new crew starts on "
-            f"{title(new)}, in a crew home of its own.")
+def line(new: str, reported: str = "", pinned: str = "") -> str:
+    """Which runtime the guidance is for, and what else is known. `pinned`: the crew the page was opened for, on
+    the runtime it was started on (a crew never moves). Else the guidance is for a crew started now, in a crew
+    home of its own, which starts on the factory's runtime (`new`), as `tares factory crew up` and
+    `tares factory spec` decide it (tares/crew/launch.py planned_runtime); `reported` is what the caller's crew
+    reported on before, said apart, since the console cannot tell which crew home a command runs in."""
+    if pinned:
+        out = f"This crew is on {title(pinned)}: a crew keeps the runtime it was started on."
+        return out if pinned == new else f"{out} A new crew starts on {title(new)}, the factory's runtime."
+    out = f"A new crew starts on {title(new)}, the factory's runtime."
+    if reported and reported != new:
+        out += (f" Your crew last reported on {title(reported)}: started again from its own crew home, it stays "
+                f"on {title(reported)}, and needs what {title(reported)} needs.")
+    return out
 
 
 def plan(runtime: str) -> dict:
@@ -102,16 +114,19 @@ def plan(runtime: str) -> dict:
             "hand_over": f"Copied. Paste it in {t} to hand the project over."}
 
 
-def block(new: str, crew: str = "") -> dict:
-    """The onboarding block's `runtime`: what new crews start on (`new`, the cell's runtime slot), what the
-    caller's crew is on (`crew`, "" before it reports), and for the one that counts (`runtime`: the crew's,
-    else the new one) its needs, its planning and how to check the machine."""
+def block(new: str, reported: str = "", pinned: str = "") -> dict:
+    """The onboarding block's `runtime`. The guidance (`runtime`, its needs and planning) is for the crew the page
+    was opened for when it names one (`pinned`, that crew's runtime), else for a crew started now: the factory's
+    runtime (`new`, the cell's runtime slot), which `tares factory crew up` and `tares factory spec` start a crew
+    with no runtime of its own on. What the caller's crew reported on before (`reported`) is said apart, and never
+    chooses the guidance: a stopped crew's history says nothing of the crew home the next command runs in."""
     new = new or DEFAULT
-    effective = crew or new
+    effective = pinned or new
     guide = known(effective)
     return {"runtime": effective, "title": title(effective), "new": new, "new_title": title(new),
-            "crew": crew or None, "crew_title": title(crew) if crew else None,
-            "preview": guide == COPILOT, "line": line(new, crew),
+            "crew": pinned or None, "crew_title": title(pinned) if pinned else None,
+            "reported": reported or None, "reported_title": title(reported) if reported else None,
+            "preview": guide == COPILOT, "line": line(new, reported, pinned),
             "needs": [dict(n) for n in NEEDS[guide]], "also": GH_NEED,
             "check": {"command": DOCTOR_COMMAND, "text": f"Says whether this machine is ready for {title(guide)}."},
             "change": {"command": RUNTIME_COMMAND,

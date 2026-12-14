@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useSearchParams } from "react-router-dom";
 
 import { Button, Input, ListSection, Toaster, useToast } from "../../components/edition";
 import { cn } from "../../lib/utils";
@@ -31,14 +32,17 @@ export const nextSteps = (app?: string) => [
   `At the end ${app ?? "it"} asks whether to hand it to the crew, who build the tickets.`,
 ];
 
-/** The crew's coding runtime, from the home's onboarding block; null until it answers or when it fails. */
+/** The coding runtime the project is planned with, from the home's onboarding block: a new crew's, the
+ *  factory's, unless the page names a crew (`?crew=<id>`). Null until it answers or when it fails. */
 function useRuntime(): RuntimeGuide | null {
   const [runtime, setRuntime] = React.useState<RuntimeGuide | null>(null);
+  const [params] = useSearchParams();
+  const crew = params.get("crew");
   React.useEffect(() => {
     let live = true;
-    getHome().then((h) => { if (live) setRuntime(h.onboarding?.runtime ?? null); }, () => {});
+    getHome(crew).then((h) => { if (live) setRuntime(h.onboarding?.runtime ?? null); }, () => {});
     return () => { live = false; };
-  }, []);
+  }, [crew]);
   return runtime;
 }
 

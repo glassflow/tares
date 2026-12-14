@@ -1223,6 +1223,57 @@ async function waitFor(url, tries = 100) {
         new URL(page.url()).searchParams.get("step") === "ci", page.url());
       await ctx.close();
     }
+    // TR-1963: a crew that reported and stopped does not choose the guidance. A new crew starts on the factory's
+    // runtime (`tares factory crew up` and `spec` from a crew home of its own), so Setup and New project say that
+    // one; the stopped crew's runtime is said apart, and a page that names the crew (?crew=<id>) follows it.
+    console.log("== a stopped crew, then the factory's runtime changes ==");
+    {
+      const report = (session, crew, runtime) => execFileSync(python, ["-c", [
+        "import sys; from datetime import datetime, timezone; from tares.store import Store",
+        "s = Store(sys.argv[1]); now = datetime.now(timezone.utc)",
+        "s.set_session_station(sys.argv[2], 'crew-orchestrator', 'orchestrator', '', None, now, sys.argv[3], runtime=sys.argv[4])",
+        "s.set_session_state(sys.argv[2], 'ended', None, now)"].join("\n"), home, session, crew, runtime],
+        { cwd: REPO, encoding: "utf8", env: { ...process.env, PYTHONPATH: REPO } });
+      const terminal = async (page, query, want, tag) => {
+        await open(page, "terminal", `/setup${query}`);
+        const pre = page.getByTestId("prerequisites");
+        await page.locator(`[data-testid=prerequisites][data-runtime=${want}]`).waitFor({ timeout: 15000 }).catch(() => {});
+        ck(`${tag}: the terminal step is ${want}'s`, (await pre.getAttribute("data-runtime")) === want, await pre.getAttribute("data-runtime"));
+        return { pre, line: await text(page.getByTestId("runtime-line")), signIn: await pre.getByTestId("runtime-need-sign_in").locator("code").innerText(),
+                 preview: (await pre.getByTestId("runtime-need-preview").count()) === 1 };
+      };
+      const planned = async (page, query, want, title, tag) => {
+        await page.goto(`${BASE}/projects/new${query}`, { waitUntil: "load" });
+        await page.locator(`[data-testid=new-project-sub][data-runtime=${want}]`).waitFor({ timeout: 15000 }).catch(() => {});
+        ck(`${tag}: New project plans in ${title}`, (await page.getByTestId("new-project-sub").getAttribute("data-runtime")) === want
+           && (await text(page.getByTestId("new-project-start"))).includes(`Start it in ${title}`));
+      };
+      const { ctx, page } = await newPage(1440);
+      report("e2e-codex", "c-e2e-codex", "codex");
+      let put = await page.request.put(`${BASE}/api/factory/integrations/runtime`, { data: { name: "github_copilot", preview: true } });
+      ck("the factory moves to Copilot", put.status() === 200, String(put.status()));
+      let t = await terminal(page, "", "github_copilot", "a fresh crew after a stopped Codex crew");
+      ck("it is told Copilot's preview and sign-in, not Codex's", t.preview && t.signIn === "copilot login", JSON.stringify(t.signIn));
+      ck("the stopped crew's Codex is said apart", t.line.includes("A new crew starts on GitHub Copilot CLI") && t.line.includes("last reported on Codex"), t.line);
+      await checkWords(page, ck, "stopped crew terminal step");
+      await shot(page, "terminal-after-stopped-codex-1440.png");
+      await planned(page, "", "github_copilot", "GitHub Copilot CLI", "a fresh crew");
+      t = await terminal(page, "?crew=c-e2e-codex", "codex", "the stopped Codex crew, named");
+      ck("named, it keeps Codex: its ChatGPT sign-in, no preview", t.signIn === "codex login" && !t.preview && t.line.startsWith("This crew is on Codex"), t.line);
+      await planned(page, "?crew=c-e2e-codex", "codex", "Codex", "the stopped Codex crew, named");
+
+      report("e2e-cop", "c-e2e-cop", "github_copilot");
+      put = await page.request.put(`${BASE}/api/factory/integrations/runtime`, { data: { name: "codex" } });
+      ck("the reverse: the factory moves to Codex", put.status() === 200, String(put.status()));
+      t = await terminal(page, "", "codex", "a fresh crew after a stopped Copilot crew");
+      ck("it is told Codex's install and sign-in, no preview", t.signIn === "codex login" && !t.preview
+         && (await t.pre.getByTestId("runtime-need-install").locator("code").innerText()) === "npm install -g @openai/codex@0.171.0", t.line);
+      await planned(page, "", "codex", "Codex", "a fresh crew on Codex");
+      t = await terminal(page, "?crew=c-e2e-cop", "github_copilot", "the stopped Copilot crew, named");
+      ck("named, it keeps Copilot, the preview first", t.preview && t.signIn === "copilot login");
+      ck("no sideways scroll", (await overflow(page)) <= 0);
+      await ctx.close();
+    }
   } finally {
     if (browser) await browser.close();
     daemon.kill();

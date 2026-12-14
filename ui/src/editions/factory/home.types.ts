@@ -152,9 +152,10 @@ export interface OnboardingMember {
 /** One thing the machine needs for the crew's runtime: a command to copy and what it is for. */
 export interface RuntimeNeed { key: string; title: string; command: string; text: string }
 
-/** runtime_guide.block: what new crews start on (`new`), what the caller's crew is on (`crew`, null before
- *  it reports), and for the one that counts (`runtime`) its needs, how to check the machine and how a
- *  project is planned. `line` says the first two in a sentence. */
+/** runtime_guide.block: what new crews start on (`new`), the crew the page named and its pinned runtime
+ *  (`crew`, null when none was named: `?crew=<id>`), what the caller's crew last reported on (`reported`,
+ *  said apart, never the guidance), and for the one that counts (`runtime`: the named crew's, else a new
+ *  crew's) its needs, how to check the machine and how a project is planned. `line` says it in words. */
 export interface RuntimeGuide {
   runtime: string;
   title: string;
@@ -162,6 +163,8 @@ export interface RuntimeGuide {
   new_title: string;
   crew: string | null;
   crew_title: string | null;
+  reported: string | null;
+  reported_title: string | null;
   preview: boolean;
   line: string;
   needs: RuntimeNeed[];

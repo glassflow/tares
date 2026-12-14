@@ -1289,7 +1289,9 @@ export default function FactorySetup() {
   const named = useSample();
   const sample = isSample(named) ? named : null;
   const [params] = useSearchParams();
-  const { data, error, reload } = usePagePolling<SetupData>(() => (sample ? sampleLoad(sample).then(withSampleAround) : setupRead()), 0);
+  // `?crew=<id>`: the terminal steps follow that crew's runtime; without it, a new crew's (TR-1963)
+  const crew = params.get("crew");
+  const { data, error, reload } = usePagePolling<SetupData>(() => (sample ? sampleLoad(sample).then(withSampleAround) : setupRead(crew)), 0);
 
   if (data) return <Setup data={data} reload={reload} first={params.get("step")} />;
   return (

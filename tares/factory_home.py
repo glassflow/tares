@@ -357,8 +357,17 @@ def _onboarding(store, fx, request, mine: list, settings: dict) -> dict:
     out = crew_onboarding.payload(store, mine, settings,
                                   mk(request) if mk else crew_onboarding.machine_key(), who)
     out["here"] = here(store, request)
-    out["runtime"] = runtime_guide.block(factory_runtime(store), runtime_guide.crew_runtime(mine))
+    crew = asked_crew(request)
+    out["runtime"] = runtime_guide.block(factory_runtime(store), runtime_guide.crew_runtime(mine),
+                                         runtime_guide.crew_runtime(mine, crew) if crew else "")
     return out
+
+
+def asked_crew(request) -> str:
+    """The crew a page asked about (`?crew=<crew id>`, one of the caller's own): its guidance follows that crew's
+    runtime. "" when none was named, and the guidance is for a new crew (runtime_guide.block)."""
+    params = getattr(request, "query_params", None) or {}
+    return str(params.get("crew") or "")[:200]
 
 
 def factory_runtime(store) -> str:
@@ -655,15 +664,16 @@ def credential_name(request) -> str:
 def _cache_key(store, request) -> tuple:
     """One kept body per cell and caller. The caller is the credential (its name, its
     person and its own id), whether it is an admin, and whether it asked to read as the public
-    (x-tares-viewer, which hides every private project from the cell's own credential): two keys of
-    one name, or a key rebound to another person, never share a body addressed to one of them.
+    (x-tares-viewer, which hides every private project from the cell's own credential), and the crew a
+    page asked about (`asked_crew`): two keys of one name, or a key rebound to another person, never share a
+    body addressed to one of them.
     `drop_cache` reads the first three."""
     state = getattr(request, "state", None)
     cred = getattr(state, "credential", None) or {}
     headers = getattr(request, "headers", None) or {}
     return (id(store), cred.get("name") or "open", (cred.get("person") or {}).get("id"),
             cred.get("id"), "admin" in (getattr(state, "scopes", None) or []),
-            headers.get("x-tares-viewer") == "public")
+            headers.get("x-tares-viewer") == "public", asked_crew(request))
 
 
 def clear_cache() -> None:
