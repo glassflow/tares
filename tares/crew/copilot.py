@@ -32,14 +32,21 @@ planned with, and how one is started.
          does not attach is stopped and its record put back;
       6. the prompt is left for the controller as the station's next turn.
 
-Not on Windows: TR-1880 ran on macOS only, and a hook there runs through PowerShell. A Copilot station is
-refused on Windows before anything of it is written (`refuse_windows`), as a Codex station is.
+On Windows a crew on Copilot is a preview of its own (TR-1961), off unless TARES_COPILOT_WINDOWS=1, until a
+signed-in Windows run has passed: without it a Copilot station is refused there before anything of it is written
+(`refuse_windows`), as a Codex station is without TARES_CODEX_WINDOWS. With it, the station runs as it does
+elsewhere, with what Windows needs of it: npm's `copilot.cmd` is passed over for the `copilot.exe` it starts
+(`native`), the guard's hook has a PowerShell command (Copilot runs a hook through PowerShell there), the
+guard reads a command as PowerShell, cmd and Git Bash would (tares.crew.shell_readings), the token file is
+made readable by the person only as it is made (perms.create_owner_only), and the station's locks, starts and
+stops are the ones of tares.crew.copilot_os.
 
 Standard library and the crew modules.
 """
 from __future__ import annotations
 
 import os
+import platform as pyplatform
 import re
 import secrets
 import shutil
@@ -63,10 +70,15 @@ PREVIEW_WHY = (f"a crew on {TITLE} is a preview that is off: its guard and lifec
 PREVIEW_FIX = (f"set {PREVIEW_ENV}=1 to try it, or set the factory's runtime to another one ({ME} runtime claude_code)")
 PREVIEW_TEXT = f"{PREVIEW_WHY}. {PREVIEW_FIX[:1].upper()}{PREVIEW_FIX[1:]}."
 
-WINDOWS_WHY = f"a crew on {TITLE} does not run on Windows: its stations were tested on macOS only"
-WINDOWS_FIX = (f"run the crew on macOS; on Windows a crew runs on Claude Code ({ME} runtime claude_code, "
-               "before its first crew up)")
+# On Windows a crew on Copilot is a preview of its own (TR-1961), off until a signed-in Windows run has passed.
+WINDOWS_ENV = "TARES_COPILOT_WINDOWS"
+WINDOWS_WHY = (f"a crew on {TITLE} on Windows is a preview, off unless it is turned on: it has not yet been run "
+               "signed in on a real Windows machine")
+WINDOWS_FIX = (f"set the variable {WINDOWS_ENV} to 1 to try it; for a tested setup run the crew on macOS or Linux, "
+               f"or on Claude Code on Windows ({ME} runtime claude_code, before its first crew up)")
 WINDOWS_TEXT = f"{WINDOWS_WHY}. {WINDOWS_FIX[:1].upper()}{WINDOWS_FIX[1:]}."
+WINDOWS_PREVIEW = (f"a crew on {TITLE} on Windows is a preview ({WINDOWS_ENV}=1): it has not yet been run signed "
+                   "in on a real Windows machine")
 
 TOKEN_ENV = "COPILOT_CONNECTION_TOKEN"   # how the server is handed its connection token: never an argument
 # The server a station is, as the cell's launch spec starts it (runtime_github_copilot.COMMAND): what a server
@@ -105,17 +117,22 @@ def on_windows(platform: str | None = None) -> bool:
     return (sys.platform if platform is None else platform) == "win32"
 
 
-def refuse_windows(platform: str | None = None) -> None:
-    """Dies on Windows, where no Copilot station starts (WINDOWS_TEXT)."""
-    if on_windows(platform):
+def windows_preview(env=None) -> bool:
+    """Has the person turned on the Windows preview (WINDOWS_ENV=1)?"""
+    return str((os.environ if env is None else env).get(WINDOWS_ENV) or "").strip() == "1"
+
+
+def refuse_windows(platform: str | None = None, env=None) -> None:
+    """Dies on Windows unless its preview is on (WINDOWS_TEXT)."""
+    if on_windows(platform) and not windows_preview(env):
         raise CrewError(WINDOWS_TEXT)
 
 
 def ready(env=None, platform: str | None = None) -> None:
     """What every start on Copilot checks first, before anything is written: the preview is on, and this is a
-    platform a station runs on."""
+    platform a station runs on (on Windows, with its own preview on)."""
     require_preview(env)
-    refuse_windows(platform)
+    refuse_windows(platform, env)
 
 
 # ---------- the station's own files ----------
@@ -207,15 +224,39 @@ def plan(spec: dict, values: dict, tares_bin: str = "") -> dict:
 # ---------- the program ----------
 
 
-def copilot_bin(env=None) -> str:
-    """The `copilot` program: COPILOT_BIN as typed, else the one on PATH."""
+def copilot_bin(env=None, platform: str | None = None) -> str:
+    """The `copilot` program: COPILOT_BIN as typed, else the one on PATH. On Windows, the `copilot.exe` that
+    npm's `copilot.cmd` would start (`native`)."""
     env = os.environ if env is None else env
     if env.get("COPILOT_BIN"):
-        return env["COPILOT_BIN"]
+        return native(env["COPILOT_BIN"], platform)
     found = shutil.which("copilot", path=env.get("PATH"))
     if not found:
         raise CrewError("copilot not found on PATH (set COPILOT_BIN to its path)")
-    return found
+    return native(found, platform)
+
+
+# npm's layout of Copilot on Windows: <prefix>/copilot.cmd (and .ps1) runs node on
+# node_modules/@github/copilot/npm-loader.js, which starts the platform's own package's copilot.exe.
+_WINDOWS_PACKAGES = {"amd64": "win32-x64", "x86_64": "win32-x64", "arm64": "win32-arm64", "aarch64": "win32-arm64"}
+
+
+def native(program: str, platform: str | None = None, machine: str | None = None) -> str:
+    """On Windows, the `copilot.exe` that npm's `copilot.cmd` (or `.ps1`, or the bare script) would start through
+    node, when it is where npm puts it: started itself, the station's server is that process, with no cmd.exe or
+    node above it to end in its place. Anything else is given back as it is. `platform` and `machine` are for
+    tests ("win32", "AMD64")."""
+    if not on_windows(platform) or os.path.splitext(program)[1].lower() not in (".cmd", ".bat", ".ps1", ""):
+        return program
+    package = _WINDOWS_PACKAGES.get(str(machine if machine is not None else pyplatform.machine()).lower())
+    if not package:
+        return program
+    modules = Path(program).parent / "node_modules" / "@github"
+    for root in (modules / "copilot" / "node_modules" / "@github" / f"copilot-{package}", modules / f"copilot-{package}"):
+        exe = root / "copilot.exe"
+        if exe.is_file():
+            return str(exe)
+    return program
 
 
 def copilot_version(binary: str, scratch: str = "") -> str:
@@ -264,7 +305,7 @@ def machine(env=None, platform: str | None = None, say=None) -> tuple:
     ready(env, platform)
     if not copilot_sdk.installed(env):
         raise CrewError(copilot_sdk.MISSING)
-    binary = copilot_bin(env)
+    binary = copilot_bin(env, platform)
     with tempfile.TemporaryDirectory(prefix="tares-copilot-version-") as scratch:
         return binary, check_version(copilot_version(binary, scratch), say)
 
@@ -352,16 +393,20 @@ def fingerprint(plan: dict, kit: str = "") -> str:
     return codex.fingerprint(plan, kit)
 
 
-def write_hook_file(hooks: Path, guard: dict) -> Path:
+def write_hook_file(hooks: Path, guard: dict, platform: str | None = None) -> Path:
     """The guard's file hook, in the station's own hooks folder: Claude Code's event name, so the hook is handed
-    Claude Code's payload (TR-1880)."""
+    Claude Code's payload (TR-1880). On Windows Copilot runs a hook's `powershell` command, and its `bash` one
+    only when it has none (`copilot help hooks`): the hook has both, the same command, which PowerShell runs
+    as written (the kit's path is a word of launch.quote_windows, which holds nothing PowerShell acts on)."""
     from . import state
     hooks.mkdir(parents=True, exist_ok=True)
     for old in hooks.glob("*.json"):   # the folder holds the guard's hook and nothing else
         if old.name != HOOK_FILE:
             old.unlink(missing_ok=True)
-    doc = {"version": 1, "hooks": {"PreToolUse": [{"type": "command", "bash": str(guard.get("hook") or ""),
-                                                   "timeoutSec": int(guard.get("timeout") or 30)}]}}
+    command = {"type": "command", "bash": str(guard.get("hook") or ""), "timeoutSec": int(guard.get("timeout") or 30)}
+    if on_windows(platform):
+        command["powershell"] = command["bash"]
+    doc = {"version": 1, "hooks": {"PreToolUse": [command]}}
     state.write_json(hooks / HOOK_FILE, doc, mode=0o600)
     return hooks / HOOK_FILE
 
@@ -373,6 +418,22 @@ def _tail(path: Path, lines: int = 8) -> str:
         return ""
 
 
+def write_token(path: Path, token: str) -> None:
+    """The server's connection token in `path`, a file only the person can read from the moment it exists
+    (perms.create_owner_only): mode 0600, or on Windows an access list made with the file that takes nothing from
+    the folder, which FACTORY_CREW_HOME may put in a shared one. Written anew, never over a file left open to
+    others. Dies when such a file cannot be made: the server is not started without its token."""
+    from . import perms
+    try:
+        path.unlink(missing_ok=True)   # on Windows a file another process still has open cannot be unlinked
+        fd = perms.create_owner_only(path)
+    except OSError as e:
+        raise CrewError(f"could not make {path} readable by you only, for the Copilot server's token: "
+                        f"{e.strerror or e}") from None
+    with os.fdopen(fd, "wb") as f:
+        f.write((token + "\n").encode("ascii"))
+
+
 def _start_server(binary: str, plan: dict, cwd: str, base: Path, drop_env, sleep, env=None,
                   quiet: bool = False) -> tuple:
     """Start the server detached and wait until it listens: (pid, start time, port). The connection token is
@@ -380,12 +441,11 @@ def _start_server(binary: str, plan: dict, cwd: str, base: Path, drop_env, sleep
     from when that is not this process's own; `quiet` keeps the tail of a server that ended at once off
     stderr (the caller says why)."""
     import psutil
+    from . import copilot_os
     from . import copilot_station as cs
-    from . import state
     port = free_port()
     token = secrets.token_hex(32)
-    (base / "token").unlink(missing_ok=True)   # written anew with its own mode, never over a file left open to others
-    state.atomic_write_text(base / "token", token + "\n", mode=0o600)
+    write_token(base / "token", token)
     env = {k: v for k, v in (os.environ if env is None else env).items() if k not in drop_env}
     env.update({k: str(v) for k, v in plan["env"].items()})
     env[TOKEN_ENV] = token
@@ -394,7 +454,7 @@ def _start_server(binary: str, plan: dict, cwd: str, base: Path, drop_env, sleep
     fd = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         proc = subprocess.Popen([binary, *args], stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, cwd=cwd or None,
-                                env=env, start_new_session=True)
+                                env=env, **copilot_os.detached())
     except OSError as e:
         raise CrewError(f"could not start the Copilot server: {e}") from None
     finally:
@@ -431,9 +491,9 @@ def start(client, station: str, plan: dict, cwd: str, prompt: str, row: dict, *,
     base = station_dir(paths, station)
     for d in (base, base / "home", base / "copilot-home"):
         d.mkdir(parents=True, exist_ok=True)
-        os.chmod(d, 0o700)
+        os.chmod(d, 0o700)   # Windows: no effect; the token file is the person's alone (write_token)
     settings = plan["settings"]
-    write_hook_file(base / "hooks", settings.get("guard") or {})
+    write_hook_file(base / "hooks", settings.get("guard") or {}, platform)
     launched = fingerprint(plan, str(row.get("kit") or ""))
     before = state.stations_load(paths).get(station)
     rec = cs.info(paths, station)

@@ -35,6 +35,10 @@ import time
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+if sys.platform == "win32":   # what Windows does is in test_crew_copilot_windows.py and test_crew_copilot_windows_live.py
+    print("skipped on Windows: the fake copilot is a script\n\n0 passed, 0 failed")
+    sys.exit(0)
+
 ROOT = Path(__file__).resolve().parent.parent
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))

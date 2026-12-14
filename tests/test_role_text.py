@@ -467,6 +467,13 @@ ck("after a turn that was cut off it looks at the remote and at the pull request
    "`gh pr list --head <branch> --state all`" in cp_manual and "Never open a second pull request for a branch that has one" in cp_manual
    and "Push only what the remote lacks." in cp_manual and "`tares factory outcome`" in cp_manual)
 
+kit = kit_copy()   # a kit checked out on Windows: git's autocrlf gives its text files \r\n (TR-1961)
+for f in [*(kit / "skills").rglob("*.md"), *(kit / "runtimes").rglob("*.toml")]:
+    f.write_bytes(f.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+crlf = {r: refused(rt.manual, kit, COPILOT, r) or rt.manual(kit, COPILOT, r) for r in cp_table}
+ck("a kit with \\r\\n line breaks renders every Copilot manual as the one with \\n does",
+   all(crlf[r] == rt.manual(KIT, COPILOT, r) for r in cp_table),
+   {r: crlf[r][:200] for r in cp_table if crlf[r] != rt.manual(KIT, COPILOT, r)})
 cp_used = {name for row in cp_table.values() for name in row["parts"] + (row.get("pages") or [])}
 cp_have = {str(p.relative_to(rt.runtime_dir(KIT, COPILOT)))[:-len(".toml")]
            for p in rt.runtime_dir(KIT, COPILOT).rglob("*.toml") if p.name != "manual.toml"}

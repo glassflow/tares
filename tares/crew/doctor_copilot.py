@@ -3,7 +3,7 @@
 A crew on Copilot is asked for what its stations start on and run with, and never for `claude`:
 
   the machine   the preview switched on (TARES_COPILOT_PREVIEW), a platform a station runs on (Windows is a
-                FIX), the SDK a station's controller talks through and its version against the one the
+                FIX, and a WARN with its own preview on: TARES_COPILOT_WINDOWS), the SDK a station's controller talks through and its version against the one the
                 station contract was measured on, the `copilot` program and its version against the oldest
                 one a station starts on, and the sign-in: Copilot is started as a station's server is, in a
                 folder that is removed again, and asked whether it is signed in (`copilot_account.probe`).
@@ -54,9 +54,12 @@ def machine(env: dict, platform: str | None = None, ask: bool = True) -> tuple:
         rows.append(("ok", "copilot_preview", f"{cp.TITLE} is a preview, switched on here ({cp.PREVIEW_ENV})", ""))
     else:
         rows.append(("fix", "copilot_preview", cp.PREVIEW_TEXT, cp.PREVIEW_FIX))
-    windows = cp.on_windows(platform)
+    windows = cp.on_windows(platform) and not cp.windows_preview(env)   # a machine no station starts on
     if windows:
         rows.append(("fix", "copilot_platform", cp.WINDOWS_TEXT, cp.WINDOWS_FIX))
+    elif cp.on_windows(platform):
+        rows.append(("warn", "copilot_platform", cp.WINDOWS_PREVIEW,
+                     "for a tested setup run the crew on macOS or Linux, or on Claude Code on Windows"))
     sdk = copilot_sdk.installed(env)
     if not sdk:
         rows.append(("fix", "copilot_sdk", copilot_sdk.MISSING,
@@ -70,7 +73,7 @@ def machine(env: dict, platform: str | None = None, ask: bool = True) -> tuple:
         else:
             rows.append(("ok", "copilot_sdk", f"Copilot SDK: {copilot_sdk.PACKAGE} {have or copilot_sdk.TESTED}", ""))
     try:
-        path = cp.copilot_bin(env)
+        path = cp.copilot_bin(env, platform)
     except CrewError as e:
         rows.append(("fix", "copilot", e.message, "install the Copilot CLI (npm install -g @github/copilot), or set "
                      "COPILOT_BIN to its path"))

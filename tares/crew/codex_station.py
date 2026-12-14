@@ -1087,10 +1087,11 @@ def _interrupt(paths: CrewPaths, station: str, wait: float, sleep) -> None:
 def _gone(pid: int, wait: float, sleep) -> bool:
     deadline = time.monotonic() + wait
     while True:
-        try:
-            os.waitpid(pid, os.WNOHANG)   # when it is this process's own child: collect it
-        except OSError:
-            pass
+        if hasattr(os, "WNOHANG"):   # when it is this process's own child: collect it (Windows has no zombies)
+            try:
+                os.waitpid(pid, os.WNOHANG)
+            except OSError:
+                pass
         try:
             if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
                 return True

@@ -150,11 +150,13 @@ def _from(kit, runtime: str, name: str) -> str:
 def render_file(kit, runtime: str, name: str) -> str:
     """The skills file `name` as a station on `runtime` reads it. For Claude Code that is the file itself. For
     another runtime: without the front matter (it tells Claude Code when to load a skill), with the runtime's
-    edits made, each passage found exactly once, and naming nothing of CLAUDE_ONLY. Raises RenderError."""
+    edits made, each passage found exactly once, and naming nothing of CLAUDE_ONLY. Its line breaks are read as
+    `\\n` whatever the file has: a kit checked out on Windows can have `\\r\\n` (git's autocrlf), and an edit's
+    passage (TOML reads its own line breaks as `\\n`) would not be found (TR-1906). Raises RenderError."""
     text = _read(Path(kit) / "skills" / name)
     if runtime == CLAUDE_CODE:
         return text
-    text = _FRONT.sub("", text, count=1)
+    text = _FRONT.sub("", text.replace("\r\n", "\n"), count=1)
     for n, row in enumerate(edits(kit, runtime, name), 1):
         found = text.count(row["find"])
         if found != 1:
