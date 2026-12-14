@@ -112,6 +112,10 @@ ck("a runtime this Tares does not know is named, with Claude Code's needs", rg.b
 ck("the crew's runtime is its orchestrator's", rg.crew_runtime([{"role": "builder", "runtime": "codex"},
                                                                  {"role": "orchestrator", "runtime": "github_copilot"}])
    == "github_copilot")
+ck("of two crews, the one heard from last", rg.crew_runtime([
+    {"role": "orchestrator", "runtime": "claude_code", "last_at": "2026-12-01T09:00:00+00:00"},
+    {"role": "orchestrator", "runtime": "codex", "last_at": "2026-12-12T09:00:00+00:00"},
+    {"role": "orchestrator", "runtime": "github_copilot", "last_at": None}]) == "codex")
 ck("a member that records none is on Claude Code; no member, no crew",
    rg.crew_runtime([{"role": "reviewer"}]) == "claude_code" and rg.crew_runtime([]) == "")
 

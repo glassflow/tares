@@ -73,12 +73,14 @@ def known(runtime: str) -> str:
 
 def crew_runtime(rows: list[dict]) -> str:
     """The runtime the caller's own crew is on, from its members' sessions (`rows`, the caller's own
-    stations as factory_api.station_states gives them): the orchestrator's, else any member's. "" for a crew
-    that has not reported. A session that records no runtime is on Claude Code."""
+    stations as factory_api.station_states gives them): the orchestrator's, else any member's, and of a
+    person with more than one crew (one stopped, a new one in a crew home of its own) the one heard from last.
+    "" for a crew that has not reported. A session that records no runtime is on Claude Code."""
     if not rows:
         return ""
     lead = [r for r in rows if r.get("role") == "orchestrator"] or rows
-    return str(lead[0].get("runtime") or CLAUDE_CODE)
+    last = max(lead, key=lambda r: str(r.get("last_at") or ""))
+    return str(last.get("runtime") or CLAUDE_CODE)
 
 
 def line(new: str, crew: str) -> str:
