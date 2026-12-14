@@ -526,6 +526,15 @@ ck("prose that names it is no merge; `gh pr create` and `gh pr view` stay open",
 ck("the controller's heartbeat is read on the machine's clock of running time: a clock set forward does not make it stale",
    cs.controller_attached(paths, REV) and isinstance(cs.controller(paths, REV).get("mono"), float)
    and not cs.controller_attached(paths, REV, now=time.time() + 3600))
+_doc_file = cs.folder(paths, REV) / "controller.json"
+_doc = _doc_file.read_text()
+_gone = subprocess.Popen([sys.executable, "-c", "pass"])
+_gone.wait()
+state.write_json(_doc_file, {**json.loads(_doc), "pid": _gone.pid})
+_dead_attached = cs.controller_attached(paths, REV)
+_doc_file.write_text(_doc)
+ck("a controller whose process is gone is not attached, though its lock still reads as held (Linux, TR-1962)",
+   not _dead_attached and cs.lease_held(paths, REV) and cs.controller_attached(paths, REV))
 ck("what a controller reads from a history: a delivery that was received, one whose turn was cut off",
    cc.received([{"type": "user.message", "data": {"clientTurnId": "a"}}, {"type": "session.idle", "data": {}},
                 {"type": "user.message", "data": {"clientTurnId": "b"}}, {"type": "session.shutdown", "data": {}}])
