@@ -709,6 +709,12 @@ def main(argv):
     if argv[:1] == ["--version"]:
         print("codex-cli " + os.environ.get("FAKE_CODEX_VERSION", "0.171.0"))
         return 0
+    if argv[:1] == ["sandbox"]:   # Codex's Linux sandbox: FAKE_CODEX_SANDBOX=fail says what bubblewrap says without
+        if os.environ.get("FAKE_CODEX_SANDBOX") == "fail":   # user namespaces; else it is as if the command ran
+            print("bwrap: No permissions to create a new namespace, likely because the kernel does not allow "
+                  "non-privileged user namespaces.", file=sys.stderr)
+            return 1
+        return 0
     if argv[:1] != ["app-server"] or "--listen" not in argv:
         print("fake codex: only --version and app-server --listen are here", file=sys.stderr)
         return 2

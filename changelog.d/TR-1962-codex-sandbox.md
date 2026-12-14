@@ -1,0 +1,2 @@
+Added
+`tares factory doctor` on Linux checks that Codex's sandbox can run a command (`codex_sandbox`, TR-1962). A Codex station runs every command in that sandbox, and where Linux does not let it create user namespaces (Docker's default seccomp profile, AppArmor on Ubuntu 24.04) every command fails. The doctor now says so with Codex's own words and what to change, instead of reporting the machine as fine.

@@ -32,6 +32,7 @@ import io
 import json
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -75,6 +76,7 @@ sys.path.insert(0, str(HERE / "factory"))
 
 import psutil  # noqa: E402
 
+from tares.crew import codex as cx  # noqa: E402
 from tares.crew import codex_station as cs  # noqa: E402
 from tares.crew import doctor, doctor_codex, lifecycle, proc, state, up, views  # noqa: E402
 from tares.crew.client import TaresClient  # noqa: E402
@@ -447,6 +449,74 @@ by, _ = checks(paths)
 ck("no login: a FIX that says how to make one", by["codex_login"].level == "fix"
    and "codex login" == by["codex_login"].fix, by["codex_login"])
 LOGIN.with_suffix(".away").rename(LOGIN)
+
+def sandbox_checks():   # Codex's sandbox on Linux (TR-1962): a station runs every command in it
+    rows, _ = doctor_codex.machine(dict(os.environ), "linux")
+    sb = {r[1]: r for r in rows}.get("codex_sandbox")
+    ck("on Linux the sandbox is asked to run a command: an OK row, after the codex one",
+       sb and sb[0] == "ok" and [r[1] for r in rows][:2] == ["codex", "codex_sandbox"], rows)
+    os.environ["FAKE_CODEX_SANDBOX"] = "fail"
+    rows, _ = doctor_codex.machine(dict(os.environ), "linux")
+    sb = {r[1]: r for r in rows}.get("codex_sandbox")
+    del os.environ["FAKE_CODEX_SANDBOX"]
+    ck("where it cannot start: a FIX that a station can run no command, in Codex's words, and what it takes",
+       sb and sb[0] == "fix" and "a station can run none" in sb[2] and "No permissions to create a new namespace" in sb[2]
+       and "user namespaces" in sb[3] and "seccomp" in sb[3], sb)
+    ck("no such row on macOS or on Windows", all("codex_sandbox" not in [r[1] for r in doctor_codex.machine(dict(os.environ), p)[0]]
+                                                 for p in ("darwin", "win32")))
+    seen = []
+
+    def answer(code=0, raises=None):
+        def run(cmd, **kw):
+            seen.append((cmd, kw, Path(kw["cwd"]).is_dir()))
+            if raises:
+                raise raises
+            return subprocess.CompletedProcess(cmd, code, "", "")
+        return run
+
+    env = {**os.environ, "CODEX_ACCESS_TOKEN": "x", "CODEX_HOME": str(SCRATCH / "person-codex")}
+    got = doctor_codex.sandbox("/x/codex", env, run=answer())
+    cmd, kw, existed = seen[-1]
+    ck("it runs `true` as a station would, in a folder and a Codex folder of its own, without the person's login or setup",
+       got[0] == "ok" and cmd == ["/x/codex", "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", "true"] and existed
+       and kw["env"]["CODEX_HOME"] == kw["cwd"] != env["CODEX_HOME"] and not any(k in kw["env"] for k in cx.LOGIN_ENV)
+       and kw["timeout"] == doctor_codex.SANDBOX_WAIT and not Path(kw["cwd"]).exists(), (cmd, kw))
+    got = doctor_codex.sandbox("/x/codex", env, run=answer(raises=subprocess.TimeoutExpired("c", 20)))
+    ck("one that hangs is said so, and is not blamed on the sandbox", got[0] == "fix"
+       and f"did not end in {doctor_codex.SANDBOX_WAIT} s" in got[1] and got[2] != doctor_codex.SANDBOX_FIX, got)
+    got = doctor_codex.sandbox("/x/codex", env, run=answer(code=3))
+    ck("one that ends with no words gives its exit", got[0] == "fix" and got[1].endswith("`true` ended with exit 3")
+       and got[2] == doctor_codex.SANDBOX_FIX, got)
+    got = doctor_codex.sandbox("/x/codex", env, run=answer(raises=FileNotFoundError(2, "No such file or directory")))
+    ck("a program that cannot be started is said so, with no word of namespaces", got[0] == "fix"
+       and got[1].startswith("could not start /x/codex to try its sandbox") and "CODEX_BIN" in got[2]
+       and got[2] != doctor_codex.SANDBOX_FIX, got)
+    # CODEX_BIN as a path from the doctor's folder (the review of #1146): found from there, not from the sandbox's
+    real = Path(cx.codex_bin(dict(os.environ)))
+    here = os.getcwd()
+    os.chdir(real.parent.parent)
+    try:
+        rows, _ = doctor_codex.machine({**os.environ, "CODEX_BIN": f"./{real.parent.name}/{real.name}"}, "linux")
+    finally:
+        os.chdir(here)
+    sb = {r[1]: r for r in rows}
+    ck("a CODEX_BIN relative to the doctor's folder: the same program is tried in the sandbox, and it runs",
+       sb["codex"][0] == "ok" and sb["codex_sandbox"][0] == "ok", (sb.get("codex"), sb.get("codex_sandbox")))
+    doctor_codex.sandbox("codex", {**env, "PATH": str(real.parent)}, run=answer())
+    ck("and a bare name is found on PATH first", seen[-1][0][0] == str(real), seen[-1][0])
+    # a bare CODEX_BIN found in a relative PATH folder (the second review of #1146): the version check finds it
+    # from the doctor's folder, and so must the sandbox's, which runs in a folder of its own
+    os.chdir(real.parent.parent)
+    try:
+        rows, _ = doctor_codex.machine({**os.environ, "CODEX_BIN": real.name,
+                                        "PATH": f"{real.parent.name}{os.pathsep}{os.environ['PATH']}"}, "linux")
+    finally:
+        os.chdir(here)
+    sb = {r[1]: r for r in rows}
+    ck("a bare CODEX_BIN found in a relative PATH folder: the version and the sandbox rows both pass",
+       sb["codex"][0] == "ok" and sb["codex_sandbox"][0] == "ok", (sb.get("codex"), sb.get("codex_sandbox")))
+
+sandbox_checks()
 d = doctor.Doctor(dict(os.environ), paths, root=str(SCRATCH / "no-kit"))
 with redirect_stderr(io.StringIO()):
     by = {c.id: c for c in d.collect()}
