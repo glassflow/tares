@@ -764,6 +764,47 @@
     "at": null,
     "name": "",
     "version": ""
+   },
+   "runtime": {
+    "also": "gh, signed in with write access to your repos. Also uv, git, jq and curl.",
+    "change": {
+     "command": "tares factory runtime",
+     "text": "Says what new crews start on and what the crew in this folder is on."
+    },
+    "check": {
+     "command": "tares factory doctor",
+     "text": "Says whether this machine is ready for Claude Code."
+    },
+    "crew": null,
+    "crew_title": null,
+    "line": "A new crew starts on Claude Code, the factory's runtime.",
+    "needs": [
+     {
+      "command": "curl -fsSL https://claude.ai/install.sh | bash",
+      "key": "install",
+      "text": "On a Claude plan that allows background sessions.",
+      "title": "Install Claude Code"
+     },
+     {
+      "command": "claude",
+      "key": "sign_in",
+      "text": "Start it once and sign in. Your crew uses this sign-in, not your Tares one.",
+      "title": "Sign in to Claude Code"
+     }
+    ],
+    "new": "claude_code",
+    "new_title": "Claude Code",
+    "plan": {
+     "app": "Claude Code",
+     "command": "tares factory spec",
+     "hand_over": "Copied. Paste it in Claude Code to hand the project over.",
+     "text": "It opens Claude Code in the repo, which asks you about the project one question at a time."
+    },
+    "preview": false,
+    "reported": null,
+    "reported_title": null,
+    "runtime": "claude_code",
+    "title": "Claude Code"
    }
   },
   "plan_command": "tares factory spec",
@@ -809,9 +850,9 @@
      ],
      "command": "tares login",
      "done": false,
-     "gets": "So the crew on your machine reports here.",
+     "gets": "So the crew on your machine reports here. Signing in to your coding program is separate.",
      "key": "login",
-     "title": "Sign your machine in",
+     "title": "Connect your machine to Tares",
      "where": "terminal"
     },
     {
