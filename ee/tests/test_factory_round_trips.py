@@ -234,7 +234,6 @@ def statement_shape(sql: str) -> str:
 # Routes that read a table in more than one statement, against rule 2 ("one statement per table per
 # request"): {route: {table: (statements, why)}}. A route reading a table more often than named here fails.
 REPEATS: dict = {
-    "home": {"projects": (2, "the private projects the caller cannot see, and the budgeted projects, each by its own filter (TR-1684)")},
     "budget_put": {"projects": (2, "the project's row to check who may change it, and its budget row again once the new budget is written (TR-1684)"),
                    "settings": (2, "the deleted private projects the replies leave out, and the kept spend (report.budgets) it adds this project's month to")},
     "project": {"merge_queue": (2, "every open row for the tickets' turns, and the project's own rows waiting for approval for its waiting list (TR-1832)"),
@@ -276,7 +275,7 @@ BUDGET: dict = {
     "brain": (5, 5),
     "setup_progress": (10, 10),
     # TR-1857: Home reads neither the Claude plan nor the 7-day usage by project (18 before);
-    # TR-1684 adds the one read of the budgeted projects
+    # TR-1684's budget notices reuse the project rows Home already read, so they add no statement
     "home": (15, 15),
     "answers": (5, 5),
     "answer_item": (5, 5),
