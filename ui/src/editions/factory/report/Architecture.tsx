@@ -14,12 +14,12 @@ import { CAPTION, CELL, Figure, HEAD, LINK, NOTE, NoValue, SUB, TABLE } from "./
 const COUNTED = [
   "A review finding counts here when its text is about how the code is divided up, such as layering, a module boundary or an import cycle. It is matched by words, so some are missed and some are put here by mistake.",
   "Findings recorded before this kind existed are not counted, so the first weeks can look like a rise.",
-  "A finding counts in the week a review first raised it (Monday to Sunday, UTC), at any severity, whether it is fixed or still open. The counts are as of the cell's last pass.",
+  "A finding counts in the week a review first raised it (Monday to Sunday, UTC), at any severity, whether it is fixed or still open. The counts are as of the workspace's last pass.",
   "A finding's repo is that of its ticket's pull request. Repo not recorded holds the findings of tickets with none, and is never marked as rising.",
   "Rising looks at the four newest finished weeks up to the end of the range, also when some are before it: each of the last three had more of these findings than the week before it. A week that is not over is left out.",
   "Decisions are all those made in these weeks, not only the ones about architecture. Merge approvals are left out, and so are decisions asked with no project.",
   "A decision is listed under each repo of its tickets' pull requests, and under Not tied to a repo when they have none. A long list shows only the newest ones, with the total.",
-  "A decision's repo is as of the cell's last pass, made about every 5 minutes, so a decision on a newer ticket or pull request is under Not tied to a repo until the next one. After an upgrade, stored weeks read Repo not recorded until the first pass, about 30 seconds after the cell starts.",
+  "A decision's repo is as of the workspace's last pass, made about every 5 minutes, so a decision on a newer ticket or pull request is under Not tied to a repo until the next one. After an upgrade, stored weeks read Repo not recorded until the first pass, about 30 seconds after the workspace starts.",
   "Only projects you can open are counted and named.",
 ];
 

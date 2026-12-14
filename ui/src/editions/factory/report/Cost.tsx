@@ -65,7 +65,7 @@ function Weeks({ d, running }: { d: CostData; running: string | null }) {
   const names = new Map(d.projects.map((p, i) => [p.project, { name: p.name, index: i }]));
   return (
     <Figure title="API-equivalent cost per project per week" data-testid="cost-weeks"
-            note="Only replies this cell received. A session that sends no usage, a deleted project and a project you cannot open are not here.">
+            note="Only replies this workspace received. A session that sends no usage, a deleted project and a project you cannot open are not here.">
       <table aria-label="API-equivalent cost per project per week" className={TABLE}>
         <thead>
           <tr>{["Week", "Projects", "Total"].map((h) => <th key={h} scope="col" className={HEAD}>{h}</th>)}</tr>
@@ -290,7 +290,7 @@ export function Cost({ data }: { data: ReportData }) {
                      key: p.project, money: p, name: <><Swatch index={i} /><span data-user-text>{p.name}</span></>,
                    }))} />
             <Split testid="cost-roles" title="API-equivalent cost by role" head="Role" total={d.total}
-                   note="Own sessions have no crew role. Other holds helpers, comms and any other role. Roles are as the cell knows them now."
+                   note="Own sessions have no crew role. Other holds helpers, comms and any other role. Roles are as the workspace knows them now."
                    rows={d.roles.map((r) => ({ key: r.role, name: ROLE[r.role], money: r }))} />
           </div>
         </>

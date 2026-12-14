@@ -89,7 +89,7 @@ export function FactoryPeopleView({ data, onAdded, note, onPeopleChanged = () =>
   return (
     <PeopleHead>
       <Collapse>{note && <Banner tone="note" data-testid="people-note">{note}</Banner>}</Collapse>
-      <ListSection title="On this cell" aside={<span className="font-mono" data-testid="people-count">{people.length}</span>} data-testid="people-list">
+      <ListSection title="On this workspace" aside={<span className="font-mono" data-testid="people-count">{people.length}</span>} data-testid="people-list">
         {people.map((p) => <Row key={p.id} p={p} canSetPicture={!data.cloud} onChanged={onPeopleChanged} />)}
       </ListSection>
       <AddSlot data={data} onAdded={onAdded} />
@@ -116,7 +116,7 @@ export default function FactoryPeople() {
   const who = useWho();
   const banner = error && (
     <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
-      <b>People did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+      <b>People did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
     </Banner>
   );
   if (!data) return <PeopleHead>{banner || <LoadingBlocks data-testid="people-loading" widths={["40%", "25%"]} />}</PeopleHead>;
@@ -133,7 +133,7 @@ function PeopleHead({ children }: { children?: React.ReactNode }) {
     <div className="grid gap-5 md:gap-6" data-testid="factory-people">
       <div>
         <h1 className="m-0 mb-1.5 text-[22px] md:text-[28px]">People</h1>
-        <p className="m-0 max-w-[640px] text-[15px] text-muted-foreground">Who works on this cell.</p>
+        <p className="m-0 max-w-[640px] text-[15px] text-muted-foreground">Who works on this workspace.</p>
       </div>
       {children}
     </div>

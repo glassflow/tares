@@ -260,7 +260,7 @@ export const isSample = (name: string | null): name is string => !!name && (name
 export function sampleCalls(name: string): Promise<ProjectCallsData> {
   const s = SAMPLES[name] ?? READY;
   if (s === "load") return new Promise(() => {});
-  if (s === "err") return Promise.reject(new Error("The cell did not answer."));
+  if (s === "err") return Promise.reject(new Error("The workspace did not answer."));
   return Promise.resolve(CALLS_OF.get(s) ?? { id: PID, name: s.name, decisions: [], calls: [], calls_past: [], now: NOW });
 }
 
@@ -268,7 +268,7 @@ export function sampleCalls(name: string): Promise<ProjectCallsData> {
 export function sampleMilestones(name: string): Promise<ProjectMilestonesData> {
   const s = SAMPLES[name] ?? READY;
   if (s === "load") return new Promise(() => {});
-  if (s === "err") return Promise.reject(new Error("The cell did not answer."));
+  if (s === "err") return Promise.reject(new Error("The workspace did not answer."));
   return Promise.resolve(MILESTONES_OF.get(s) ?? { id: PID, milestones: [] });
 }
 
@@ -276,6 +276,6 @@ export function sampleMilestones(name: string): Promise<ProjectMilestonesData> {
 export function sampleLoad(name: string): Promise<FactoryProjectData> {
   const s = SAMPLES[name] ?? READY;
   if (s === "load") return new Promise(() => {});
-  if (s === "err") return Promise.reject(new Error("The cell did not answer."));
+  if (s === "err") return Promise.reject(new Error("The workspace did not answer."));
   return Promise.resolve(s);
 }

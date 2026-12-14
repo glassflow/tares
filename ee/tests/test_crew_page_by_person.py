@@ -234,8 +234,10 @@ async def main():
         mb = [b for g in mine["builders"] for b in g["members"]]
         tb = [b for g in theirs["builders"] for b in g["members"]]
         ck("two builders of the same name each say they work on their own crew's ticket",
-           [b["doing"] for b in mb] == ["Working on Ashish's ticket"] and [b["doing"] for b in tb] == [
-               "Builds the tickets of its project."] and tb[0]["state"] == "not heard", (mb, tb))
+           [b["doing"] for b in mb] == ["Working on Ashish's ticket"]
+           and [b["ticket"]["title"] for b in tb] == ["Adam's ticket"] and tb[0]["state"] == "not heard", (mb, tb))
+        ck("a member says nothing of what it does when that is only what its role does",
+           [b["doing"] for b in tb] == [""], tb)
         ck("a quiet member says what it was last doing", tb[0]["state_text"].endswith(", last seen working"), tb)
         ck("an admin may mark another person's quiet member ended, and its crew, whose members are all quiet",
            tb[0]["can_end"] is True and theirs["all_quiet"] is True and theirs["can_end"] is True, theirs)

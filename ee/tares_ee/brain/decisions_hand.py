@@ -170,11 +170,11 @@ def register_routes(app, deps) -> None:
             found = [p for p in people if " ".join(str(p.get("name") or "").split()) == ref] \
                 or [p for p in people if " ".join(str(p.get("name") or "").split()).lower() == ref.lower()]
         if not found:
-            deps.err(ValueError(f"decided_by: nobody on this cell is {ref!r}. Name a person by their name, email or id."))
+            deps.err(ValueError(f"decided_by: nobody on this workspace is {ref!r}. Name a person by their name, email or id."))
         if len(found) > 1:
             deps.err(ValueError(f"decided_by: more than one person is called {ref!r}. Use their email or id."))
         if not display_name(found[0]):
-            deps.err(ValueError("decided_by: that person has no name on this cell yet."))
+            deps.err(ValueError("decided_by: that person has no name on this workspace yet."))
         return found[0]
 
     # -- walking lore -----------------------------------------------------------------------
@@ -297,7 +297,7 @@ def register_routes(app, deps) -> None:
             deps.err(ValueError(f"The text of a decision is at most 1 MB and this one is {size / 1048576:.1f} MB. "
                                 "Paste or upload the part that records the decision."), 413)
         added_by = _clip(" ".join(str(adder.get("name") or "").split())) if adder else ""
-        added_by = added_by or _clip(" ".join(deps.by(request).split())) or "Cell admin"
+        added_by = added_by or _clip(" ".join(deps.by(request).split())) or "Workspace admin"
         now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
         ext = PREFIX + str(uuid.uuid4())
         meta: dict[str, Any] = {"where": "by_hand", "decided_by": [display_name(decider)], "decided_at": now,
@@ -341,7 +341,7 @@ def register_routes(app, deps) -> None:
             try:
                 text = await asyncio.to_thread(pdf_text, data)
             except LookupError:
-                deps.err(RuntimeError("Reading PDF files is not set up on this cell (the pypdf package is missing). Paste the text instead."), 501)
+                deps.err(RuntimeError("Reading PDF files is not set up on this workspace (the pypdf package is missing). Paste the text instead."), 501)
             except ValueError as e:
                 deps.err(e)
             return text

@@ -114,7 +114,7 @@ export function ApiKeysPanel({ title, intro, people, admin, me }: {
         ) : live.length === 0 && !showRevoked ? (
           !adding && (
             <EmptyState data-testid="keys-empty">
-              No keys yet. Create one for each agent, script or service that talks to this cell.
+              No keys yet. Create one for each agent, script or service that talks to this workspace.
             </EmptyState>
           )
         ) : (

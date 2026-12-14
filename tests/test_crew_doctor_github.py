@@ -412,7 +412,7 @@ ck("both reasons: one warn with both, and both fixes",
 # the doctor and a station's launch decide alike whether an answer names who to commit as
 for label, body in (*NOBODY, ("a full answer", GOOD)):
     cell = SimpleNamespace(env=dict(os.environ), paths=CrewPaths(str(SCRATCH / "crew")),
-                           capabilities=lambda: ["github_token"],
+                           capabilities=lambda: ["github_token"], github_web_url=lambda: "",
                            github_token=lambda repo, seconds, b=body: (200, dict(b)))
     launch = github_access.launch_env(cell, "builder-1", "/opt/tares", lambda: [UI], False)
     ck(f"{label}: the doctor agrees with a station's launch on the identity",

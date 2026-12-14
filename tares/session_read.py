@@ -127,7 +127,7 @@ def _fetch(store, source: str, session: str, tool_needle: str | None, limit: int
             if backend is None:
                 backend = session_archive.backend_of(store)
             if backend is None:
-                raise session_archive.ArchiveError("no archive is configured for this cell")
+                raise session_archive.ArchiveError("no archive is configured for this workspace")
             old += [_archived(r) for r in session_archive.read_part(backend, p)]
         except Exception as e:
             if left_out is None:

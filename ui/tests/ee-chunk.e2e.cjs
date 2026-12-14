@@ -190,7 +190,7 @@ async function visit(browser, base, { blockChunk = false } = {}) {
         const err = page.getByTestId("row-error");
         await err.waitFor();
         const words = (await err.innerText()).trim();
-        ck(`licence read fails @${w}: ${name} says the cell did not answer`, /The cell did not answer\./.test(words), words);
+        ck(`licence read fails @${w}: ${name} says the cell did not answer`, /The workspace did not answer\./.test(words), words);
         ck(`licence read fails @${w}: ${name} does not say a licence is needed`, !/needs an enterprise licence/i.test(words), words);
         ck(`licence read fails @${w}: ${name} opens no box`, (await page.getByTestId("answer-panel").count()) === 0);
         await ctx.close();

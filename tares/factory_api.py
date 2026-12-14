@@ -925,14 +925,14 @@ def register(app, h: Deps) -> SimpleNamespace:
             if not person:
                 h.err(PermissionError("This key has no person"), 403)
             if person["id"] == "local":
-                h.err(PermissionError("The cell's settings need the admin scope"), 403)
+                h.err(PermissionError("The workspace's settings need the admin scope"), 403)
             key = personal_key(person)
             if body.get("kit") is not None:
                 # the kit (the freeze) is the crew's: settings() leaves a person's copy out, so
                 # storing it would answer 200 and change nothing. A null is no change (as
                 # crew_settings_ok reads it), so it passes.
-                h.err(PermissionError("The kit (the freeze) belongs to the whole cell: only the "
-                                      "cell's own credential, or its local admin, changes it"), 403)
+                h.err(PermissionError("The kit (the freeze) belongs to the whole workspace: only the "
+                                      "workspace's own credential, or its local admin, changes it"), 403)
         try:
             if key != CREW_SETTING:
                 factory_mod.personal_ceiling_ok(stored(CREW_SETTING), body)
@@ -953,7 +953,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         h.require_admin(request)
         deny(request, "grants")
         if body.get("kit") is not None:
-            h.err(PermissionError("The kit (the freeze) belongs to the cell's own credential: change it "
+            h.err(PermissionError("The kit (the freeze) belongs to the workspace's own credential: change it "
                                   "with PUT /api/crew/settings"), 403)
         try:
             out = factory_mod.crew_settings_ok(body, stored(CREW_SETTING))
@@ -1774,6 +1774,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         got = {x["id"]: x for x in store.tickets_by_ids(deps, always=True)}   # one statement, whatever they depend on
         notes = store.working_doc_edits([(t["project"], t.get("working_doc")) for t, _ in rows if t["holder"]])
         ready, doing, bouncing = [], [], []
+        handed = None   # each project's hand-over time, read once a ticket is ready
         for t, b in rows:
             name = projects[t["project"]]["name"]
             if t["holder"]:
@@ -1786,8 +1787,16 @@ def register(app, h: Deps) -> SimpleNamespace:
             else:
                 mine = [got[d] for d in t.get("depends_on") or [] if d in got and got[d]["project"] == t["project"]]
                 if factory_mod.readiness([t, *mine])[t["id"]]["ready"]:
+                    # when it could start: the latest of its own last change, its dependencies' (the last one
+                    # delivered made it ready) and the hand-over. The watch's first look at a new orchestrator
+                    # wakes it for a ticket made ready after it last looked (TR-1861).
+                    if handed is None:
+                        handed = {u: as_utc(h.get("at")) for u, h in store.handovers_by_project(crew).items()}
+                    since = [x for x in [as_utc(t.get("updated_at")), handed.get(t["project"]),
+                                         *(as_utc(d.get("updated_at")) for d in mine)] if x]
                     ready.append({"project": name, "ticket": factory_mod.label(t),
-                                  "title": t["title"], "repo": t.get("repo") or ""})
+                                  "title": t["title"], "repo": t.get("repo") or "",
+                                  "ready_since": max(since).isoformat() if since else None})
             if b["step"] >= merge_queue.LADDER[0]:
                 bouncing.append({
                     "project": name, "ticket": factory_mod.label(t), "title": t["title"],
@@ -1823,7 +1832,8 @@ def register(app, h: Deps) -> SimpleNamespace:
     @reads.route(reads.HANDED)
     def my_work(request: Request, crew: str | None = None, project: str | None = None):
         """What belongs to the caller's person (TR-633), across the projects that have an open
-        hand-over and that the caller can see: `ready` (their tickets that can start),
+        hand-over and that the caller can see: `ready` (their tickets that can start, each with
+        `ready_since`, when it could start: TR-1861),
         `in_progress` (their tickets a station holds, each with its pull request's `head` and
         `updated_at`, the later of the ticket's last change and its working doc's, so a stage change or a
         check; a ticket with no assignee is its project
@@ -3159,7 +3169,7 @@ def register(app, h: Deps) -> SimpleNamespace:
         if said:
             person = store.get_person(said) or store.find_person_by_email(said)
             if person is None:
-                h.err(KeyError(f"no person {said!r} on this cell: give a person id or an email "
+                h.err(KeyError(f"no person {said!r} on this workspace: give a person id or an email "
                                "(list_people shows who is here)"), 404)
             if not team_mod.enabled():
                 # addressing a second person is a team feature; the caller, or `local` on a
@@ -3270,7 +3280,9 @@ def register(app, h: Deps) -> SimpleNamespace:
     def desk_list(request: Request, state: str = "open", project: str = "",
                         mine: bool = False):
         """The desk, blockers first, then oldest. `mine=1` keeps the items addressed to the
-        caller's person (TR-634)."""
+        caller's person (TR-634). An answered item says how it was answered, `answered_in`:
+        "session" (a station recorded the person's words from their session) or "console" (any
+        other way); the orchestrator's idle wake reads it (TR-1896)."""
         st = state.strip().lower() or None
         if st and st not in factory_mod.DESK_STATES:
             h.err(ValueError("state is one of: " + ", ".join(factory_mod.DESK_STATES)))
@@ -3278,8 +3290,12 @@ def register(app, h: Deps) -> SimpleNamespace:
         hidden = h.hidden_ids()
         me = work_person(request)["id"] if mine else None
         o = owners_mod.Owners(store)
-        return {"desk": [desk_out(d) for d in store.list_desk(st, uid)
-                         if d["project"] not in hidden and (me is None or desk_is_mine(d, me, o))]}
+        items = [desk_out(d) for d in store.list_desk(st, uid)
+                 if d["project"] not in hidden and (me is None or desk_is_mine(d, me, o))]
+        if st == "answered":
+            how = store.answered_in([d["id"] for d in items])
+            items = [{**d, "answered_in": how.get(d["id"])} for d in items]
+        return {"desk": items}
 
     @app.get("/api/desk/answered")
     @reads.route(reads.OPEN)

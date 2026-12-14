@@ -43,7 +43,7 @@ TIMEOUT = 10.0        # seconds, every call but a deep ask and a sync
 DEEP_TIMEOUT = 120.0  # seconds, `ask(mode="deep")`
 SYNC_TIMEOUT = 600.0  # seconds, `sync_repo`: lore replies once the whole index run is done (A6)
 ASK_MODES = ("fast", "deep")
-NOT_CONFIGURED = "The brain is not configured on this cell."
+NOT_CONFIGURED = "The brain is not configured on this workspace."
 HIDDEN = "[hidden]"
 
 # GitHub tokens by shape (ghp_, gho_, ghu_, ghs_, ghr_, github_pat_) and a token inside a URL.
@@ -327,9 +327,9 @@ def _status_words(res: httpx.Response) -> str:
     if code >= 300 and code < 400:
         return f"The brain answered with a redirect (status {code}). Check TARES_BRAIN_URL."
     if code == 401:
-        return "The brain refused this cell's key."
+        return "The brain refused this workspace's key."
     if code == 403:
-        return "This cell's key may not do that."
+        return "This workspace's key may not do that."
     if code == 404:
         return "The brain has nothing there: no such repo or document, or the address is wrong."
     if code == 429:

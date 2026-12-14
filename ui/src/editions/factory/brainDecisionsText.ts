@@ -1,6 +1,7 @@
 // The words and small rules of the Decisions page (TR-1444), kept apart from the page so a script can
 // run them without a browser. No JSX and no imports beyond lib/time and lib/number.
 
+import { githubUrl } from "../../githubUrl";
 import { formatCount } from "../../lib/number";
 import { ageWords } from "../../lib/time";
 import type { DecisionCounts, DecisionRow, DecisionTab } from "./BrainDecisions.api";
@@ -90,7 +91,7 @@ export interface Origin { label: string; name?: string; href?: string }
 export function repoHref(repo: string | null | undefined): string {
   const r = (repo ?? "").trim();
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r)) return "";
-  return `https://github.com/${r.split("/").map(encodeURIComponent).join("/")}`;
+  return githubUrl(r.split("/").map(encodeURIComponent).join("/"));
 }
 
 /** The project's page on this cell, from its id; "" without one. */
@@ -157,8 +158,8 @@ export function fileProblem(file: { name: string; size: number }): string {
 }
 
 export const WHO_MISSING_WORDS = "Choose who decided.";
-export const PEOPLE_FAILED_WORDS = "The people on this cell did not load. Reload the page to choose who decided.";
-export const PDF_WORDS = "This cell can't read PDF files yet. Paste the text or upload a Markdown file.";
+export const PEOPLE_FAILED_WORDS = "The people on this workspace did not load. Reload the page to choose who decided.";
+export const PDF_WORDS = "This workspace can't read PDF files yet. Paste the text or upload a Markdown file.";
 export const SAVE_FAILED_WORDS = "Couldn't save it. Try again.";
 export const TOO_BIG_WORDS = "That is too big to keep. Upload a file under 5 MB, or paste less than 1 MB of text.";
 export const NO_WRITE_WORDS = READ_ONLY_LINE;
@@ -207,6 +208,6 @@ export function rangeWords(first: number, last: number, total: number | null): s
 
 export const EMPTY_PAGE_MORE = "No decisions on this page. Next looks further back.";
 export const EMPTY_PAGE_END = "No more decisions.";
-export const LOADING_WORDS = "Loading decisions. On a big cell this takes a few seconds.";
+export const LOADING_WORDS = "Loading decisions. On a big workspace this takes a few seconds.";
 export const LOAD_FAILED_WORDS = "Decisions did not load.";
-export const NOT_SET_UP_WORDS = "The second brain is not set up on this cell.";
+export const NOT_SET_UP_WORDS = "The second brain is not set up on this workspace.";

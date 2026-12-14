@@ -117,7 +117,7 @@ async def main():
 
         r = await call("reader", "GET", "/api/factory/people")
         ck("a read key may look, and is told it cannot add", r.status_code == 200 and not r.json()["can_add"]
-           and r.json()["add_text"] == "Only an admin can add people to this cell.", r.text)
+           and r.json()["add_text"] == "Only an admin can add people to this workspace.", r.text)
 
         print("== adding a person on a self-hosted cell ==")
         r = await call("alex", "POST", "/api/factory/people", {"email": "Sam@Example.com", "name": "  Sam  Doe "})
@@ -127,7 +127,7 @@ async def main():
         sam = next((p for p in r.json()["people"] if p["email"] == "sam@example.com"), None)
         ck("listed as invited", sam and sam["state"] == "invited", sam)
         r = await call("alex", "POST", "/api/factory/people", {"email": "sam@example.com"})
-        ck("the same email twice: 409", r.status_code == 409 and "already on this cell" in r.text, r.text)
+        ck("the same email twice: 409", r.status_code == 409 and "already on this workspace" in r.text, r.text)
         r = await call("alex", "POST", "/api/factory/people", {"email": "not-an-email"})
         ck("a bad email: 400", r.status_code == 400, r.text)
         r = await call("alex", "POST", "/api/factory/people", {"email": ""})

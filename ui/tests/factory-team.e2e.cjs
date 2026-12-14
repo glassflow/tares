@@ -55,7 +55,7 @@ const ck = (label, cond, detail = "") => { cond ? pass++ : fail++; console.log((
     const kim = rows.filter({ hasText: "kim@example.com" });
     const lee = rows.filter({ hasText: "lee@example.com" });
     ck("an invited person says so", /invited/i.test(await lee.innerText()));
-    ck("someone not on the cell yet has nothing to edit", (await lee.getByRole("button", { name: /^Edit/ }).count()) === 0);
+    ck("someone not on the workspace yet has nothing to edit", (await lee.getByRole("button", { name: /^Edit/ }).count()) === 0);
     await checkWords(page, ck, "people");
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, "team-people-1440.png"), fullPage: true });
 
@@ -67,7 +67,7 @@ const ck = (label, cond, detail = "") => { cond ? pass++ : fail++; console.log((
     await edit.waitFor({ state: "detached" });
     await page.waitForFunction(() => document.body.innerText.includes("kim-gh"));
     const saved = (await cellPeople()).find((p) => p.email === "kim@example.com");
-    ck("Edit saves the GitHub login and admin on the cell", saved.github === "kim-gh" && saved.is_admin === true, JSON.stringify(saved));
+    ck("Edit saves the GitHub login and admin on the workspace", saved.github === "kim-gh" && saved.is_admin === true, JSON.stringify(saved));
 
     const stray = page.getByTestId("team-stray");
     ck("a person who is not on the team shows apart", (await stray.count()) === 1 && /sam@example.com/.test(await stray.innerText()));

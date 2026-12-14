@@ -226,7 +226,7 @@ async def main():
             r = await add({"title": "By ref", "text": "Ref.", "decided_by": ref})
             ck(f"decided_by {ref!r} finds the person (id, email or name)", r.status_code == 201 and r.json()["decided_by"] == [want], r.text[:200])
         n = len(puts())
-        for ref, why in (("Nobody Here", "nobody on this cell"), ("Twin", "more than one person")):
+        for ref, why in (("Nobody Here", "nobody on this workspace"), ("Twin", "more than one person")):
             r = await add({"title": "X", "text": "x", "decided_by": ref})
             ck(f"decided_by {ref!r} is a 400 in plain words", r.status_code == 400 and why in r.text, f"{r.status_code} {r.text[:200]}")
         r = await add({"title": "X", "text": "x", "decided_by": 5})

@@ -13,6 +13,7 @@ import {
   type MorningResult, type MorningStatus, type StandupSend, type StandupSends, type StandupTab,
 } from "./CrewStandup.api";
 import { MorningStatusPane } from "./MorningStatus";
+import { TabLead } from "./CrewTabLead";
 import { SAMPLE_PEOPLE, sampleSends, sampleStandup } from "./standupSamples";
 
 // The Crew page's Standup tab (TR-1858), an admin's: the morning status as Settings had it (on or off, where
@@ -107,16 +108,15 @@ export function StandupSendsView({ data, more, error, moreError, reload, onMore,
     <section className="grid gap-3" data-testid="standup-sends">
       <div className="min-w-0">
         <h2 className="m-0 text-xl">Standups sent</h2>
-        <p className="m-0 text-[13px] text-muted-foreground">Every morning status that went out, newest first, as it was sent.</p>
       </div>
       <Collapse>{error && (
         <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
-          <b>The standups sent did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+          <b>The standups sent did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
         </Banner>
       )}</Collapse>
       <Collapse>{moreError && (
         <Banner tone="error" data-testid="standup-sends-older-failed" action={onMore && <Button variant="secondary" onClick={onMore}>Retry</Button>}>
-          <b>The older standups did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+          <b>The older standups did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
         </Banner>
       )}</Collapse>
       {!data && !error && <LoadingBlocks data-testid="standup-sends-loading" count={3} widths={["60%", "45%", "70%"]} />}
@@ -198,9 +198,11 @@ export function StandupTabLoad({ sample }: { sample: string | null }) {
   };
   return (
     <div className="grid max-w-[900px] gap-8" data-testid="crew-standup-tab">
+      <div>
+      <TabLead data-testid="standup-lead">A short report each weekday morning: what got done, what is moving and what waits for you.</TabLead>
       <Collapse>{tab.error && (
         <Banner tone="error" action={<Button variant="secondary" onClick={tab.reload}>Retry</Button>}>
-          <b>The morning status did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+          <b>The morning status did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
         </Banner>
       )}</Collapse>
       {!tab.data && !tab.error && <LoadingBlocks data-testid="standup-loading" count={4} widths={["35%", "60%", "80%"]} />}
@@ -208,6 +210,7 @@ export function StandupTabLoad({ sample }: { sample: string | null }) {
         <MorningStatusPane value={tab.data.morning} dim={false} slackConnected={tab.data.slack_connected}
                            people={people} onSave={onSave} onSendNow={onSendNow} />
       )}
+      </div>
       <StandupSendsView data={sends.data} more={more} error={sends.error} moreError={moreError} reload={sends.reload}
                         onMore={next ? () => void onMore() : undefined} moreBusy={busy} />
     </div>

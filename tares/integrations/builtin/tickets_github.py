@@ -46,7 +46,8 @@ from ... import factory as factory_mod
 from ... import github_tickets as gt
 from ...github_repo import normalize_repo as _normalize_repo
 from ...envelope import now_utc
-from ...github_credentials import API_DEFAULT, credential_name, get_token, resolve_api_url
+from ... import github_hosts
+from ...github_credentials import credential_name, get_token, resolve_api_url
 
 log = logging.getLogger("tares.integrations.tickets_github")
 
@@ -144,10 +145,7 @@ class _Ctx:
 
     @property
     def graphql(self) -> str:
-        if self.api == API_DEFAULT:
-            return gt.API_URL
-        return (self.api[:-len("/api/v3")] + "/api/graphql") if self.api.endswith("/api/v3") \
-            else self.api + "/graphql"
+        return github_hosts.graphql_url(self.api)
 
 
 class TicketsGithub(tickets.TicketBackend):
@@ -158,7 +156,7 @@ class TicketsGithub(tickets.TicketBackend):
               "The repository that holds the issues, as owner/name, for example glassflow/tares. "
               "A pasted GitHub address works too."),
         Field("credential", "GitHub credential", "text", False,
-              "The name of a GitHub credential stored on this cell. It needs to write issues. "
+              "The name of a GitHub credential stored on this workspace. It needs to write issues. "
               "Left empty, every stored credential is tried."),
         Field("issue_label", "Issue label", "text", False,
               "The label every issue of the project carries. Left empty it is tares: followed by "
@@ -179,7 +177,7 @@ class TicketsGithub(tickets.TicketBackend):
         except ValueError:
             return False, "Enter the repository as owner/name, for example glassflow/tares."
         if self.store is None:
-            return False, "The cell's stored GitHub credentials are needed to test the connection."
+            return False, "The workspace's stored GitHub credentials are needed to test the connection."
         given = credential_name(str(s.get("credential") or "").strip())
         try:
             names = [given] if given else [c["name"] for c in
@@ -187,12 +185,12 @@ class TicketsGithub(tickets.TicketBackend):
         except Exception as e:  # noqa: BLE001 - a connection test returns its answer, never raises
             return False, f"GitHub could not be tested: {type(e).__name__}"
         if not names:
-            return False, "No GitHub credential is stored on this cell. Add one first."
+            return False, "No GitHub credential is stored on this workspace. Add one first."
         said: list[str] = []
         for name in names:
             try:
                 token = await get_token(self.store, name, repo)
-                api = await asyncio.to_thread(resolve_api_url, self.store, name) or API_DEFAULT
+                api = await asyncio.to_thread(resolve_api_url, self.store, name) or github_hosts.api_url()
                 ok, msg = await self._probe(api, token, repo, name)
             except ValueError as e:
                 ok, msg = False, str(e)
@@ -344,7 +342,7 @@ class TicketsGithub(tickets.TicketBackend):
         await asyncio.to_thread(
             self.store.set_project_github, uid,
             {**(cur or {}), "repo": repo, "issue_label": issue_label,
-             "url": f"https://github.com/{repo}", "credential": info["credential"]})
+             "url": github_hosts.repo_url(repo), "credential": info["credential"]})
         return await asyncio.to_thread(self.store.get_project_github, uid)
 
     def _link_refusals(self, uid: str, repo: str, issue_label: str) -> dict | None:
@@ -616,9 +614,9 @@ class TicketsGithub(tickets.TicketBackend):
         if name and await asyncio.to_thread(self.store.get_github_credential, credential_name(name)):
             token = await get_token(self.store, name, repo)
             api = await asyncio.to_thread(resolve_api_url, self.store, name)
-            return _Ctx(api or API_DEFAULT, token, repo, label)
-        for cred_name, token in await gt._candidates(self.store, link, repo):
-            return _Ctx(API_DEFAULT, token, repo, label)
+            return _Ctx(api or github_hosts.api_url(), token, repo, label)
+        for cred_name, token, api in await gt._candidates(self.store, link, repo):
+            return _Ctx(api, token, repo, label)
         raise gt.GitHubTicketsError(f"no stored GitHub credential can be used for {repo}; "
                                     "add one in the GitHub credentials")
 

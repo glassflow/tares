@@ -138,7 +138,7 @@ const gone = async (base) => { for (let i = 0; i < 50; i++) { try { await fetch(
       await page.getByTestId("licence-save").click();
       await page.getByTestId("licence-error").waitFor({ timeout: 10000 });
       const reason = await text(page, "licence-error");
-      ck(t("a garbled key shows the reason the cell gave"), reason.length > 0 && !reason.includes(GARBLED), reason);
+      ck(t("a garbled key shows the reason the workspace gave"), reason.length > 0 && !reason.includes(GARBLED), reason);
       const lic1 = await api(none, "/api/licence");
       ck(t("and nothing was stored"), lic1.body.stored === false && lic1.body.source === "none", JSON.stringify(lic1.body));
       ck(t("the source still reads None"), (await text(page, "licence-source")) === "None");
@@ -226,7 +226,7 @@ const gone = async (base) => { for (let i = 0; i < 50; i++) { try { await fetch(
       }
       const { ctx, page } = await open(none, "/settings/advanced?tab=licence", 1440, TOKEN, setup);
       await page.getByTestId("licence-panel").waitFor({ timeout: 15000 });
-      const said = await until(async () => /The cell did not answer\./.test(await text(page, "licence-panel")), 10000);
+      const said = await until(async () => /The workspace did not answer\./.test(await text(page, "licence-panel")), 10000);
       ck(t("the panel says the cell did not answer"), said, (await text(page, "licence-panel")).slice(0, 200));
       ck(t("and does not stay on loading"), !/loading…/.test(await text(page, "licence-panel")));
       await ctx.close();
@@ -305,7 +305,7 @@ const gone = async (base) => { for (let i = 0; i < 50; i++) { try { await fetch(
         for (const p of ["/", "/settings/advanced"]) {
           const { ctx, page, errors } = await open(over, p, w, TOKEN);
           const words = await banner(page);
-          ck(t(`${p} @${w}: the banner counts people and seats`), words.includes(`This cell has ${st.used} people and the licence covers ${st.seats}. Adding people is paused.`), words);
+          ck(t(`${p} @${w}: the banner counts people and seats`), words.includes(`This workspace has ${st.used} people and the licence covers ${st.seats}. Adding people is paused.`), words);
           if (!words) { await ctx.close(); continue; }
           ck(t(`${p} @${w}: it is not the expired wording`), !/ended on/.test(words));
           ck(t(`${p} @${w}: no page error, no crash screen, no sideways scroll`), errors.length === 0 && (await page.getByText("Unexpected Application Error").count()) === 0 && (await overflow(page)) <= 0, `${errors.join(" ")} ${await overflow(page)}px over`);

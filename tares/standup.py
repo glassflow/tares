@@ -10,6 +10,7 @@ import json
 from datetime import datetime
 
 from . import factory as factory_mod
+from . import github_hosts
 from . import factory_owners as owners_mod
 from . import status_words
 
@@ -37,7 +38,7 @@ def _pr_url(t: dict) -> str | None:
     if pr.get("url"):
         return pr["url"]
     if pr.get("repo") and pr.get("number"):
-        return f"https://github.com/{pr['repo']}/pull/{pr['number']}"
+        return github_hosts.pr_url(pr["repo"], pr["number"])
     return None
 
 

@@ -4,6 +4,7 @@ import type {
   ModelProviders,
 } from "./types";
 import { ENTERPRISE_URL, licenceSentence, licenceWordsOn } from "./licenceWords";
+import { setGithubWeb } from "./githubUrl";
 
 const TOKEN_KEY = "tares_token";
 export const auth = {
@@ -204,10 +205,10 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-/** A repo as `owner/name`: a pasted GitHub address (https://github.com/o/n, .git, git@github.com:o/n)
+/** A repo as `owner/name`: a pasted GitHub address (a web link, .git, git@host:o/n)
  *  is cut down to it, so it fits the area routes. The daemon checks the rest. */
 export function ownerName(repo: string): string {
-  const m = repo.trim().match(/^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|git@github\.com:)([^/]+)\/([^/?#]+)/i);
+  const m = repo.trim().match(/^(?:(?:https?:\/\/)?[\w-]+(?:\.[\w-]+)+\/|git@[\w.-]+:)([^/]+)\/([^/?#]+)/i);
   const r = m ? `${m[1]}/${m[2].replace(/\.git$/i, "")}` : repo.trim();
   if (r.split("/").length !== 2) throw new Error(`${repo.trim()} is not a repo: write it as owner/name, like glassflow/tares`);
   return r;
@@ -236,7 +237,8 @@ export const api = {
     workspace_api_url?: string;    // cloud only: this workspace in the control plane (Settings > Workspace)
     logout_url?: string;           // cloud only: Sign out ends the Tares Cloud session there
     detail?: string; pct_used?: number | null;
-  }>("/health"),
+    github_web_url?: string;       // the GitHub this cell links to: github.com, a ghe.com tenant or Enterprise Server
+  }>("/health").then((h) => { setGithubWeb(h.github_web_url); return h; }),
   // The control plane's list of the person's workspaces (Tares Cloud). A plain cross-origin GET
   // with the control-plane session cookie and NO custom headers, so it stays a simple request with
   // no preflight. Never the `request` helper: a 401 here means "signed out of the control plane",

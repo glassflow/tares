@@ -46,7 +46,7 @@ export default function LicenceNeeded({ what, variant = "inline", url = ENTERPRI
     return (
       <Banner tone="note" data-testid="licence-needed" className={cn("items-start", className)} style={style}>
         <strong className="block font-medium">Teams need an enterprise licence</strong>
-        <span className="block text-muted-foreground">This page is for cells with more than one person.</span>
+        <span className="block text-muted-foreground">This page is for workspaces with more than one person.</span>
         <span className="mt-1 block">{link}</span>
       </Banner>
     );

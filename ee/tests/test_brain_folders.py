@@ -201,10 +201,11 @@ async def main():
     github_credentials.list_repos_for = readable_repos
 
     trees = {}   # repo -> what the fake GitHub answers for its tree, or an exception to raise
-    asked = []
+    asked, apis = [], []
 
     async def fake_tree(token, repo, ref="HEAD", api_url=None):
         asked.append(repo)
+        apis.append(api_url)
         got = trees.get(repo, {"entries": make_tree(), "truncated": False})
         if isinstance(got, Exception):
             raise got
@@ -292,6 +293,7 @@ async def main():
            and set(j["folders"][0]) == {"path", "chosen_by", "chosen_by_name", "chosen_at", "files"} and j["folders"][0]["chosen_at"], str(j["folders"]))
         ck("not partial, scanned, no error", (j["partial"], j["scanned"], j["scan_error"]) == (False, True, None), r.text[:300])
         ck("the scan read the tree of this repo once", asked.count("acme/web") == 1, str(asked))
+        ck("... on the host of the credential that reads it", apis == ["https://api.github.com"], str(apis))
         r = await cx.get("/api/brain/repos/Acme/WEB/folders")
         ck("the repo name is matched in any case", r.status_code == 200 and r.json()["repo"] == "acme/web", f"{r.status_code}")
 

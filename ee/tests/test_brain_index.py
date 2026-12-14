@@ -78,6 +78,15 @@ def unit():
     from tares.store import Store
     s = Store(os.path.join(tempfile.mkdtemp(dir=TMP), "unit"))   # its own folder: the session store is one file per data folder
     s.add_brain_repo("acme/web", "src-1", None, day(1))
+    s.upsert_github_credential("com", "tok-" + "com", api_url="https://api.acme.ghe.com")
+    real, github_credentials.list_repos_for = github_credentials.list_repos_for, lambda cred: asyncio.sleep(0, [{"full_name": "acme/web"}])
+    os.environ["TARES_GITHUB_API_URL"] = "https://ghe.example.com/api/v3"
+    try:
+        got = asyncio.run(index_mod.Indexer(s, lambda: None).github_target("acme/web"))
+    finally:
+        github_credentials.list_repos_for = real
+        del os.environ["TARES_GITHUB_API_URL"]
+    ck("github_target gives the token with the API base of the credential that reads the repo", got == ("tok-com", "https://api.acme.ghe.com"), str(got))
     ck("update_brain_repo changes the fields it is given", s.update_brain_repo("acme/web", {"state": "indexing", "files_done": 3,
        "files_total": 9, "place": 2}) and (s.get_brain_repo("acme/web")["state"], s.get_brain_repo("acme/web")["files_done"],
        s.get_brain_repo("acme/web")["files_total"], s.get_brain_repo("acme/web")["place"]) == ("indexing", 3, 9, 2))
@@ -366,7 +375,7 @@ async def main():
         await state_is("acme/c1", "cloning")
         cp.set(src("acme/c1"), "done")
         await state_is("acme/c1", "ready")
-        await failed_connect("acme/c2", "refused this cell's brain token", lambda: cp.fail("start_index", 401, "invalid cell token"), "refused")
+        await failed_connect("acme/c2", "refused this workspace's brain token", lambda: cp.fail("start_index", 401, "invalid cell token"), "refused")
         await failed_connect("acme/c3", "did not answer within", lambda: cp.raise_next("start_index", httpx.ReadTimeout("slow")), "timeout")
         await failed_connect("acme/c4", "could not run the index job", lambda: cp.fail(
             "start_index", 502, f"clone of https://x:{T1}@github.com/a/b failed for token {T1}"), "a 502 that echoes the token")
@@ -379,11 +388,11 @@ async def main():
         await failed_connect("acme/leak", "Could not start the index", lambda: None, "an error that holds the token")
         index_mod.cp_client = cp.client
         index_mod.cp_client = real_cp_client
-        await failed_connect("acme/nocp", "This cell cannot start an index", lambda: None, "not configured")
+        await failed_connect("acme/nocp", "This workspace cannot start an index", lambda: None, "not configured")
         e = row("acme/nocp")["error"]
         ck("not configured: all three settings are named", all(n in e for n in ("TARES_BRAIN_CP_URL", "TARES_BRAIN_CP_TOKEN", "TARES_CELL_SLUG")), e)
         os.environ["TARES_BRAIN_CP_URL"] = "http://cp.invalid"
-        await failed_connect("acme/nocp2", "This cell cannot start an index", lambda: None, "token missing")
+        await failed_connect("acme/nocp2", "This workspace cannot start an index", lambda: None, "token missing")
         e = row("acme/nocp2")["error"]
         ck("only the missing settings are named", "TARES_BRAIN_CP_URL" not in e and "TARES_BRAIN_CP_TOKEN" in e, e)
         os.environ.pop("TARES_BRAIN_CP_URL")
@@ -426,7 +435,7 @@ async def main():
         await connect("acme/inprog")
         await state_is("acme/inprog", "failed")
         e = row("acme/inprog")["error"]
-        ck("the error names the repo and what to do", "No GitHub connection on this cell can read acme/inprog" in e and "Settings, GitHub" in e, e)
+        ck("the error names the repo and what to do", "No GitHub connection on this workspace can read acme/inprog" in e and "Settings, GitHub" in e, e)
         ck("no control plane job was asked for it", not jobs_for("acme/inprog"))
         readable.append({"full_name": "acme/inprog"})
         store.delete_github_credential("setup")

@@ -1,5 +1,6 @@
 # Tests CI runs, one per line, in sorted order. Add your test's name on its own line in its sorted place. On a merge conflict keep both sides.
 test_answers
+test_api_key_expiry
 test_api_keys
 test_areas_single
 test_auth
@@ -43,6 +44,7 @@ test_crew_codex_login
 test_crew_codex_mail
 test_crew_codex_pace
 test_crew_codex_planning
+test_crew_codex_port
 test_crew_codex_prompts
 test_crew_codex_station
 test_crew_codex_up
@@ -176,7 +178,12 @@ test_factory_windows_paths
 test_factory_work_reads
 test_github_app
 test_github_credentials
+test_github_crew_hosts
+test_github_graphql_schema
+test_github_hosts
+test_github_links
 test_github_tickets
+test_github_tickets_hosts
 test_github_token_endpoint
 test_github_webhooks
 test_grants_single
@@ -239,6 +246,7 @@ test_people_single
 test_person_attribution
 test_personal_docs
 test_pickup
+test_platform_provider_kind
 test_plugin_challenger
 test_plugin_resume_ship
 test_plugin_shims

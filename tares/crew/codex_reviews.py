@@ -141,10 +141,58 @@ def reviews(path: str):
                 continue   # still running
             decision = {"outcome": "none"}   # it ended without one (timed out, or cut off): nothing was allowed
         out.append({"file": os.path.basename(path), "turn": turn, "at": str(meta.get("timestamp") or ""),
+                    "when": str(lines[i].get("timestamp") or meta.get("timestamp") or ""),   # this review's own start
                     "parent": str(meta.get("parent_thread_id") or ""), "outcome": decision["outcome"],
                     "risk": str(decision.get("risk_level") or ""),
                     "authorization": str(decision.get("user_authorization") or ""),
                     "why": " ".join(str(decision.get("rationale") or "").split()), "command": _command(action)})
+    return out
+
+
+SLACK = 2.0   # seconds a review may seem to start before the guard let the call through (two clocks, rounding)
+
+
+def _secs(text: str):
+    """Epoch seconds of an ISO time as Codex writes it, None when it is not one."""
+    from datetime import datetime
+    try:
+        return datetime.fromisoformat(str(text).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _same(a: str, b: str) -> bool:
+    return " ".join(str(a or "").split()) == " ".join(str(b or "").split())
+
+
+def never_ran(paths: CrewPaths, station: str, rows: list) -> set:
+    """The calls among `rows` (as `codex_station.unknown_of` gives them: call, command, at) that Codex's own
+    approval reviewer refused, or ended on without a decision: the command never ran (TR-1893). The guard lets a
+    call through before the reviewer is asked, and a refused command is never listed as an item, so without this
+    a refusal reads as a call cut off with an unknown outcome. A call's review is the first one, in the station's
+    Codex folder, of the same command started when or after the guard let it through; a call whose review
+    allowed it may have run and is not here, nor is one with no review, nor one with no command (a tool's call).
+    A call with no time takes every review of its command: it is here only when none of them allowed it."""
+    wanted = [r for r in rows if isinstance(r, dict) and r.get("call") and str(r.get("command") or "").strip()]
+    if not wanted:
+        return set()
+    found = []
+    for path in _files(str(cx.station_home(paths, station))):
+        if not _parent(path):
+            continue
+        got = reviews(path)
+        if got is not NOT_A_REVIEW:
+            found += got
+    out = set()
+    for r in wanted:
+        mine = [(_secs(v.get("when")) or 0.0, v) for v in found if _same(v.get("command"), r["command"])]
+        at = r.get("at")
+        if isinstance(at, (int, float)) and not isinstance(at, bool):
+            later = sorted((w for w in mine if w[0] >= at - SLACK), key=lambda w: w[0])
+            if later and later[0][1]["outcome"] in ("deny", "none"):
+                out.add(r["call"])
+        elif mine and all(v["outcome"] in ("deny", "none") for _, v in mine):
+            out.add(r["call"])
     return out
 
 

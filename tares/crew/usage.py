@@ -52,6 +52,8 @@ tares factory: one crew of connected Claude Code sessions for all your projects,
                                             a frozen crew moves too, since you asked; with pace
                                             on, neither moves one while a plan limit is full
   tares factory crew restart [--wait <s>]   the same, for stations that already run it too
+                                            (both are for Claude Code stations: on Codex, restart
+                                            a station with tares factory restart <station>)
   tares factory crew halt ["<reason>"]      stop risky actions on every station until resume
   tares factory crew resume                 lift a halt
   tares factory crew freeze                 keep the crew on today's plugin kit: a station that starts

@@ -139,7 +139,7 @@ function Reviews({ project }: { project: string }) {
 
   const banner = error && (
     <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
-      <b>Reviews did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+      <b>Reviews did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
     </Banner>
   );
   if (!data) return <ReviewsHead>{banner || <LoadingBlocks data-testid="reviews-loading" widths={["55%", "35%", "70%"]} />}</ReviewsHead>;

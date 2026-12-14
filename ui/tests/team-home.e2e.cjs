@@ -1077,7 +1077,7 @@ const overflow = (page) => page.evaluate(() => document.documentElement.scrollWi
       await row(page, secondCmd).waitFor({ state: "detached" });
       ck(t("a second one in a row, with no trip back"), page.url() === here && ctl.posts.some((x) => x.path === `/api/desk/${second}/allow`), page.url());
       const answered = (await api("GET", "/api/desk?state=answered")).body.desk.map((d) => d.label);
-      ck(t("both are answered on the cell"), answered.includes(first) && answered.includes(second), answered.join());
+      ck(t("both are answered on the workspace"), answered.includes(first) && answered.includes(second), answered.join());
       const grants = await api("GET", `/api/grants?project=${ids.project}`);
       // TR-1651: kept as grants that wait for Shop's lead, since Alex is neither lead nor admin
       ck(t("both grants are kept, each waiting for the lead"),

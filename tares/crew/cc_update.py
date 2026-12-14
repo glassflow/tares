@@ -637,6 +637,18 @@ def _wait_limit(args: list) -> tuple:
     return force, int(limit)
 
 
+def _on_codex(force: bool) -> str:
+    """What `crew update` (force False) and `crew restart` (force True) say on a crew that runs on Codex
+    (TR-1863): both are about Claude Code stations, which such a crew has none of; a Codex station is restarted
+    by name, in the same conversation."""
+    if force:
+        return (f"{ME} crew restart restarts Claude Code stations on the Claude Code installed now, and this crew "
+                f"runs on Codex; restart a Codex station with {ME} restart <station>, which keeps its conversation")
+    return (f"{ME} crew update moves Claude Code stations onto the Claude Code installed now, and this crew runs "
+            f"on Codex, so there is nothing to move; {ME} restart <station> restarts a Codex station with fresh "
+            "settings in the same conversation")
+
+
 def _poll(env) -> float:
     try:
         return float(env.get("FACTORY_UPDATE_POLL") or DEFAULT_POLL)
@@ -666,6 +678,8 @@ def crew_update(client: TaresClient, paths: CrewPaths, args: list, claude_bin=No
     another session. A refusal ends it with exit 1."""
     state.require_crew(paths)
     force, limit = _wait_limit(args)
+    if proc.planned_runtime(client, paths) == proc.CODEX:   # before `claude` is looked for: Codex needs none
+        raise CrewError(_on_codex(force))
     env = client.env
     mine = env.get("FACTORY_STATION") or ""
     if state.halted(paths):
