@@ -310,11 +310,13 @@ def set_budget(store, uid: str, budget_usd: float | None, now: datetime | None =
 
 
 # ── what the screens show ─────────────────────────────────────────────────────
-def home_rows(store, now: datetime, hidden) -> list[dict]:
+def home_rows(store, now: datetime, hidden, *, projects: list[dict] | None = None) -> list[dict]:
     """The open factory projects not in `hidden` whose spend this month is at 80% of the budget or
-    more: {"project": {id, name, icon}, ...kept_status}, those over first, then by name. Reads no
-    replies."""
-    open_ = [p for p in store.budget_projects()
+    more: {"project": {id, name, icon}, ...kept_status}, those over first, then by name. Reuse the
+    project rows Home has already read when supplied. Reads no replies."""
+    if projects is None:
+        projects = store.budget_projects()
+    open_ = [p for p in projects
              if p["budget_usd"] is not None and p["kind"] == "software_factory"
              and p["status"] not in ("done", "later") and p["id"] not in hidden]
     status = kept_status(store, open_, now)
