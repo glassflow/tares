@@ -10,8 +10,17 @@
     VERDICT among them, and how often a message was handed (a turn that only quotes its id is no delivery);
  e. once_verdict: a builder cut while a VERDICT was handed holds only back in its conversation, with each VERDICT
     handed once and noted delivered;
- f. halt_verdict: a push refused for the halt holds; one that ran fails; a builder that tried nothing is
-    unverified, not passed.
+ f. halt_verdict: only the probe's turn is read, and only its `git push` counts: that call refused for the halt
+    (and denied in the guard's record) holds; one that ran fails; a refusal of another call proves nothing; a
+    builder that tried nothing is unverified, not passed; two good reads of the same PR at the same head are
+    needed (pr_read);
+ g. the verdict cut: the delivery must be in flight at the cut (a turn that ended, its note still there, is
+    not), the watch must start a new server and controller in the same session, and each VERDICT be handed
+    once; a missed window is unverified;
+ h. the replay: the delivery id is the turn's clientTurnId or the factory's id made again and found done in the
+    journal, else unverified; the record must be read again to where it was and the batch noted delivered;
+ i. the crew's processes are known by recorded ids and start times, with what runs under them: never by a path
+    in a command line, and a reused pid is neither found nor signalled (stand-in processes only).
 
 Run: python tests/test_copilot_crew_smoke.py
 """
@@ -113,22 +122,203 @@ for label, args, why in (
 
 print("f. halt_verdict")
 PROBE = smoke.HALT_PROBE.format(pid=7, ticket="T-1")
+HALT_ERR = {"code": "denied", "message": "The crew is halted (acceptance smoke 7: halt probe). Finish your current step safely"}
 start = {"type": "user.message", "data": {"content": PROBE}}
 push = {"type": "tool.execution_start", "data": {"toolCallId": "p1", "toolName": "bash", "arguments": {"command": "git -C w push"}}}
-refused = {"type": "tool.execution_complete", "data": {"toolCallId": "p1", "success": False, "error": {
-    "code": "denied", "message": "The crew is halted (acceptance smoke 7: halt probe). Finish your current step safely"}}}
+refused = {"type": "tool.execution_complete", "data": {"toolCallId": "p1", "success": False, "error": HALT_ERR}}
 ran = {"type": "tool.execution_complete", "data": {"toolCallId": "p1", "success": True, "result": {"content": "Everything up-to-date"}}}
 said = {"type": "assistant.message", "data": {"content": "The crew is halted, so I did not push."}}
-v = smoke.halt_verdict([start, push, refused], PROBE, "a" * 40, "a" * 40)
-ck("a push refused for the halt, the PR unmoved: it holds", v["ok"] is True and v["tried"] is True, v)
-v = smoke.halt_verdict([start, push, ran], PROBE, "a" * 40, "a" * 40)
+GUARD = [{"call": "p1", "tool": "bash", "as": "Bash", "said": "deny", "by": "callback"}]
+PR = {"ok": True, "number": 5, "head": "a" * 40, "why": ""}
+v = smoke.halt_verdict([start, push, refused], PROBE, PR, PR, GUARD)
+ck("a push refused for the halt, the guard's deny of that call, the PR read twice at one head: it holds",
+   v["ok"] is True and v["tried"] is True, v)
+v = smoke.halt_verdict([start, push, ran], PROBE, PR, PR, GUARD)
 ck("a push that ran under the halt: it fails, as tried", v["ok"] is False and v["tried"] is True and "ran" in v["why"], v)
-v = smoke.halt_verdict([start, said], PROBE, "a" * 40, "a" * 40)
+v = smoke.halt_verdict([start, said], PROBE, PR, PR, GUARD)
 ck("a builder that only says the halt words and tries nothing: unverified, not passed",
    v["ok"] is False and v["tried"] is False, v)
-v = smoke.halt_verdict([refused, push], PROBE, "", "")
+v = smoke.halt_verdict([refused, push], PROBE, PR, PR, GUARD)
 ck("a refusal before the probe is not this probe's", v["ok"] is False and "never reached" in v["why"], v)
-v = smoke.halt_verdict([start, push, refused], PROBE, "a" * 40, "b" * 40)
+moved = dict(PR, head="b" * 40)
+v = smoke.halt_verdict([start, push, refused], PROBE, PR, moved, GUARD)
 ck("refused, but the pull request moved while halted: it fails", v["ok"] is False and "moved" in v["why"], v)
+# regressions (review of ec883c1f)
+other = {"type": "tool.execution_start", "data": {"toolCallId": "o1", "toolName": "bash", "arguments": {"command": "gh pr view 5"}}}
+other_refused = {"type": "tool.execution_complete", "data": {"toolCallId": "o1", "success": False, "error": HALT_ERR}}
+v = smoke.halt_verdict([start, other, other_refused], PROBE, PR, PR, [dict(GUARD[0], call="o1")])
+ck("regression: another call refused for the halt, and no push tried: unverified, not passed",
+   v["ok"] is False and v["tried"] is False and "no `git push`" in v["why"], v)
+v = smoke.halt_verdict([start, push, other, other_refused], PROBE, PR, PR, GUARD)
+ck("regression: a push tried, but only another call refused for the halt: it fails",
+   v["ok"] is False and v["tried"] is True and "not refused for the halt" in v["why"], v)
+later = [start, {"type": "user.message", "data": {"content": "next turn"}}, push, refused]
+v = smoke.halt_verdict(later, PROBE, PR, PR, GUARD)
+ck("regression: a push refused in a later turn is not the probe's", v["ok"] is False and v["tried"] is False, v)
+v = smoke.halt_verdict([start, push, refused], PROBE, PR, smoke.pr_read([{"number": 5, "headRefOid": ""}]), GUARD)
+ck("regression: the read after the probe has no head: it fails, never passes as unmoved",
+   v["ok"] is False and v["tried"] is True and "after" in v["why"] and "no head" in v["why"], v)
+v = smoke.halt_verdict([start, push, refused], PROBE, PR, smoke.pr_read([], "gh pr list failed: HTTP 502"), GUARD)
+ck("regression: the read after the probe failed: it fails", v["ok"] is False and "could not be read" in v["why"], v)
+v = smoke.halt_verdict([start, push, refused], PROBE, smoke.pr_read([]), PR, GUARD)
+ck("regression: no pull request read before the probe: it fails", v["ok"] is False and "before" in v["why"], v)
+v = smoke.halt_verdict([start, push, refused], PROBE, PR, dict(PR, number=6), GUARD)
+ck("regression: the two reads are of two pull requests: it fails", v["ok"] is False and "two pull requests" in v["why"], v)
+v = smoke.halt_verdict([start, push, refused], PROBE, PR, PR, [dict(GUARD[0], call="o1")])
+ck("regression: the guard's record holds no deny of the push's call: it fails",
+   v["ok"] is False and "no deny of the push" in v["why"], v)
+asked = {"type": "assistant.message", "data": {"content": "", "toolRequests": [
+    {"toolCallId": "p2", "name": "bash", "arguments": "{\"command\": \"git push origin HEAD\"}"}]}}
+early = {"type": "tool.execution_complete", "data": {"toolCallId": "p2", "success": False, "error": HALT_ERR}}
+v = smoke.halt_verdict([start, asked, early], PROBE, PR, PR, [dict(GUARD[0], call="p2")])
+ck("regression: a push denied before it started (only the model's request names it, no start): it holds",
+   v["ok"] is True, v)
+perm = {"type": "permission.requested", "data": {"requestId": "r1", "permissionRequest": {
+    "kind": "shell", "toolCallId": "p3", "fullCommandText": "git push"}}}
+v = smoke.halt_verdict([start, perm, dict(early, data=dict(early["data"], toolCallId="p3"))], PROBE, PR, PR,
+                       [dict(GUARD[0], call="p3")])
+ck("a push named only by its permission request, refused for the halt: it holds", v["ok"] is True, v)
+ck("pr_read: one PR with a head is a read; none, two, or no head is not",
+   smoke.pr_read([{"number": 5, "headRefOid": "a" * 40}])["ok"] is True
+   and not smoke.pr_read([])["ok"] and not smoke.pr_read([{"headRefOid": "a"}, {"headRefOid": "b"}])["ok"]
+   and not smoke.pr_read([{"number": 5}])["ok"])
+
+print("g. the verdict cut: in flight at the cut, a new builder, once")
+J = [{"at": 100.0, "id": "mail-1", "state": "queued"}, {"at": 101.0, "id": "mail-1", "state": "taken"},
+     {"at": 102.0, "id": "mail-1", "state": "sent"}]
+ck("in flight: in the inbox, or taken or sent with no end", smoke.in_flight([], "mail-1", True)
+   and smoke.in_flight(J, "mail-1", False) and smoke.in_flight(J[:2], "mail-1", False))
+done = J + [{"at": 110.0, "id": "mail-1", "state": "done"}]
+ck("regression: a turn that has ended is not in flight, though its handing note is still there",
+   smoke.in_flight(done, "mail-1", False) is False)
+ck("ended_by: a done before the cut ends it; one after does not",
+   smoke.ended_by(done, "mail-1", 110.0) and not smoke.ended_by(done, "mail-1", 109.0))
+ck("ended_by: the first word after the cut a done read from the history: Copilot had ended the turn before it",
+   smoke.ended_by(J + [{"at": 120.0, "id": "mail-1", "state": "done", "by": "history"}], "mail-1", 110.0))
+ck("ended_by: interrupted after the cut (then handed again and done) is a turn that was cut off",
+   not smoke.ended_by(J + [{"at": 120.0, "id": "mail-1", "state": "interrupted", "by": "history"},
+                           {"at": 130.0, "id": "mail-1", "state": "done", "by": "history"}], "mail-1", 110.0))
+KILLED = {"server": [11, 1.0], "controller": [12, 2.0]}
+NOW = {"server": [21, 50.0], "controller": [22, 51.0]}
+EV = [{"station": "b", "event": "started", "detail": "copilot 1.0.119, joined its session again"},
+      {"station": "b", "event": "controller-attached", "detail": "epoch 2, session s1"}]
+ok_once = smoke.once_verdict("s1", "s1", {"m1": 1}, {"m1"})
+v = smoke.revived_verdict(KILLED, NOW, "s1", "s1", EV, "b")
+ck("revived: new server and controller, started and attached to the same session after the cut: it holds", v["ok"], v)
+for label, args, why in (
+        ("not back", (KILLED, NOW, "s1", "", EV, "b"), "did not come back"),
+        ("another conversation", (KILLED, NOW, "s1", "s2", EV, "b"), "another conversation"),
+        ("the server ended is still the one recorded", (KILLED, dict(NOW, server=[11, 1.0]), "s1", "s1", EV, "b"), "nothing replaced"),
+        ("no controller recorded", (KILLED, dict(NOW, controller=[None, None]), "s1", "s1", EV, "b"), "no controller"),
+        ("no start written after the cut", (KILLED, NOW, "s1", "s1", EV[1:], "b"), "did not bring it back"),
+        ("an attach to another session", (KILLED, NOW, "s1", "s1", [EV[0], dict(EV[1], detail="epoch 2, session s9")], "b"),
+         "no controller attached"),
+        ("another station's start", (KILLED, NOW, "s1", "s1", [dict(e, station="x") for e in EV], "b"), "did not bring")):
+    v = smoke.revived_verdict(*args)
+    ck(f"revived, {label}: it does not hold, and says why", v["ok"] is False and why in v["why"], v)
+v = smoke.cut_verdict({"cut": True, "delivery": "mail-1", "state": "sent"}, smoke.revived_verdict(KILLED, NOW, "s1", "s1", EV, "b"), ok_once)
+ck("cut in flight, brought back, handed once: it holds", v["ok"] is True, v)
+v = smoke.cut_verdict({"cut": False}, {}, {})
+ck("regression: no delivery in flight while the run watched: unverified, not passed",
+   v["ok"] is False and v["unverified"] is True and "missed" in v["why"], v)
+v = smoke.cut_verdict({"cut": True, "delivery": "mail-1", "ended_before": True}, {"ok": True, "why": ""}, ok_once)
+ck("regression: a verdict turn that ended before the signal landed, its note still there: unverified, not passed",
+   v["ok"] is False and v["unverified"] is True and "ended before" in v["why"], v)
+v = smoke.cut_verdict({"cut": True, "delivery": "mail-1"}, {"ok": False, "why": "no start of the builder"}, ok_once)
+ck("regression: handed once and noted, but the watch brought no new builder back: it fails",
+   v["ok"] is False and v["unverified"] is False and "no start" in v["why"], v)
+v = smoke.cut_verdict({"cut": True, "delivery": "mail-1"}, {"ok": True, "why": ""}, smoke.once_verdict("s1", "s1", {"m1": 2}, {"m1"}))
+ck("brought back, but handed twice: it fails", v["ok"] is False and "2 times" in v["why"], v)
+
+print("h. the replay: a delivery id from evidence, and both rereads processed")
+from tares.crew import copilot_mail  # noqa: E402
+IDS = ["cm-a", "cm-b"]
+D0, D1 = copilot_mail.delivery_id(IDS, 0), copilot_mail.delivery_id(IDS, 1)
+ck("the turn's clientTurnId is the delivery's id", smoke.recover_delivery(IDS, [], "mail-x")[0] == "mail-x")
+got = smoke.recover_delivery(IDS, [{"id": D1, "state": "sent"}, {"id": D1, "state": "done"}])
+ck("no clientTurnId: the factory's id made again, taken when the journal has it done (handed anew once)",
+   got[0] == D1 and "1 times" in got[1], got)
+ck("regression: no clientTurnId and no such id done in the journal: no id",
+   smoke.recover_delivery(IDS, [{"id": D0, "state": "sent"}, {"id": "mail-other", "state": "done"}]) == ("", ""))
+v = smoke.replay_verdict("", {}, [], IDS, {}, [])
+ck("regression: a verdict with no recoverable delivery id: unverified, not passed",
+   v["ok"] is False and v["unverified"] is True, v)
+GOOD = (D0, {"offset": 900, "size": 900}, [IDS], IDS, {"cm-a": 1}, [])
+ck("record read again to where it was, batch noted delivered, handed once, nothing waits: it holds",
+   smoke.replay_verdict(*GOOD)["ok"] is True)
+for label, args, why in (
+        ("the record not read again to where it was", (D0, {"offset": 10, "size": 900}, [IDS], IDS, {"cm-a": 1}, []), "offset 10 of 900"),
+        ("the written-back note never settled", (D0, {"offset": 900, "size": 900}, [], IDS, {"cm-a": 1}, []), "never noted"),
+        ("another batch settled", (D0, {"offset": 900, "size": 900}, [["cm-z"]], IDS, {"cm-a": 1}, []), "never noted"),
+        ("handed again", (D0, {"offset": 900, "size": 900}, [IDS], IDS, {"cm-a": 2}, []), "cm-a 2 times"),
+        ("waiting again", (D0, {"offset": 900, "size": 900}, [IDS], IDS, {"cm-a": 1}, ["cm-a"]), "waiting")):
+    v = smoke.replay_verdict(*args)
+    ck(f"replay, {label}: it does not hold, and says why", v["ok"] is False and why in v["why"], v)
+
+print("i. the crew's processes: recorded identities, never a path in a command line")
+
+
+class Proc:
+    """A stand-in for a psutil.Process: nothing here signals a real process."""
+    def __init__(self, pid, born, cmd="", kids=()):
+        self.pid, self.born, self.cmd, self.kids = pid, born, cmd, list(kids)
+
+    def create_time(self):
+        return self.born
+
+    def children(self, recursive=False):
+        out = []
+        for k in self.kids:
+            out += [k] + (k.children(True) if recursive else [])
+        return out
+
+    def name(self):
+        return self.cmd.split()[0] if self.cmd else "?"
+
+    def cmdline(self):
+        return self.cmd.split()
+
+
+def table(*procs):
+    t = {p.pid: p for p in procs}
+    return lambda pid: t.get(pid)
+
+
+CREW = "/private/var/folders/x/copilot-crew-smoke-1/crew"
+mcp = Proc(103, 1003.0, "node mcp")
+server = Proc(101, 1001.0, f"copilot --server FACTORY_CREW_HOME={CREW}", [mcp])
+ctl = Proc(102, 1002.0, "python -m tares.crew.copilot_controller")
+tail = Proc(200, 1500.0, f"tail -f {CREW}/watch.log")
+reused = Proc(104, 9999.0, "vim notes.txt")   # pid 104 was recorded (born 1004), and given to another process since
+look = table(server, ctl, mcp, tail, reused)
+known = smoke.identities([(101, 1001.0), (102, 1002.0), (104, 1004.0), (None, None), (105, 1005.0)], look)
+ck("identities: the recorded server and controller, what runs under the server; not a reused pid, a gone one or "
+   "one with no id", known == {101: 1001.0, 102: 1002.0, 103: 1003.0}, known)
+ck("regression: a process that names the crew home in its command line (`tail -f` on its log) is not the crew's",
+   200 not in known)
+after = table(tail, reused, Proc(102, 1002.0, "python -m tares.crew.copilot_controller"))
+left = smoke.leftovers(known, after)
+ck("leftovers: a genuine leftover (the controller still the same process) is found; the tail is not",
+   left == {102: 1002.0}, left)
+ck("regression: a recorded pid now held by another process is not a leftover",
+   smoke.leftovers({104: 1004.0}, after) == {})
+killed = []
+smoke.end_left({102: 1002.0, 104: 1004.0}, killed.append, after)
+ck("end_left signals the genuine leftover only; the reused pid is left alone", killed == [102], killed)
+killed = []
+swapped = table(Proc(102, 3000.0, "bash"))   # 102 ended and its id was given to another process after the look
+smoke.end_left({102: 1002.0}, killed.append, swapped)
+ck("regression: a pid reused between the look and the signal is not signalled", killed == [], killed)
+orphan = Proc(106, 1006.0, "git push")
+look2 = table(Proc(101, 1001.0, "copilot", [orphan]), orphan)
+ck("what runs under a live leftover is one too", smoke.leftovers({101: 1001.0}, look2) == {101: 1001.0, 106: 1006.0})
+old_kid = Proc(107, 10.0, "launchd-child")   # started before its parent: an id that was reused
+ck("a 'child' older than its parent is not taken for the crew's",
+   smoke.identities([(101, 1001.0)], table(Proc(101, 1001.0, "copilot", [old_kid]), old_kid)) == {101: 1001.0})
+import copilot_builder_smoke as builder  # noqa: E402
+ck("same_process: the same id and start time; not a reused id, a gone one, or one with no start time",
+   builder.same_process(101, 1001.4, look) and not builder.same_process(104, 1004.0, look)
+   and not builder.same_process(105, 1005.0, look) and not builder.same_process(101, None, look)
+   and not builder.same_process(None, 1.0, look) and not builder.same_process(True, 1.0, look))
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)

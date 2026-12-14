@@ -84,6 +84,34 @@ EXPECTED = ("words.py", "test_words.py")   # the files the ticket asks for, in t
 PASSED = re.compile(r"\b3 passed\b")
 
 
+BORN_SLACK = 1.0   # seconds two readings of one process's start time may differ by (codex_station.BORN_SLACK)
+
+
+def find_process(pid):
+    """The live process with this id (psutil), or None: gone, a zombie, or not to be read."""
+    import psutil
+    try:
+        p = psutil.Process(pid)
+        return None if p.status() == psutil.STATUS_ZOMBIE else p
+    except (psutil.Error, OSError, TypeError, ValueError):
+        return None
+
+
+def same_process(pid, born, lookup=None) -> bool:
+    """Is the process with id `pid` still the one that started at `born` (an epoch time)? An id alone is not
+    enough: the system gives a dead process's id to a new one. No id or no start time is never the same.
+    `lookup` (pid -> process or None) is for tests."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not isinstance(born, (int, float)):
+        return False
+    p = (lookup or find_process)(pid)
+    if p is None:
+        return False
+    try:
+        return abs(p.create_time() - born) <= BORN_SLACK
+    except Exception:  # noqa: BLE001 - ended between the look and this one
+        return False
+
+
 def _words(command) -> str:
     return " ".join(str(command or "").split())
 
@@ -380,31 +408,30 @@ class BuilderSmoke(base.Smoke):
                 return line
         return ""
 
+    def halves(self) -> dict:
+        """{server: [pid, born], controller: [pid, born]} of the builder, as the scratch crew home records them."""
+        from tares.crew import copilot_station as cs
+        return {"server": [cs.info(self.paths, self.builder).get("pid"), cs.info(self.paths, self.builder).get("born")],
+                "controller": [cs.controller(self.paths, self.builder).get("pid"),
+                               cs.controller(self.paths, self.builder).get("born")]}
+
     def cut(self, command: str) -> None:
-        """End this run's builder under `command`: its server and its controller, as the scratch crew home
-        records them, and nothing else."""
-        server, ctl = self.pids()
+        """End this run's builder under `command`: its server and its controller, the processes the scratch crew
+        home records (each by its id and start time), and nothing else. Each is asked again right before its
+        signal, so an id the system gave to another process since is left alone."""
+        halves = self.halves()
         session = self.session()
-        homes = {str(self.crew_home), os.path.realpath(str(self.crew_home))}   # /var/... and /private/var/... on macOS
-        import psutil
-        for pid in (server, ctl):
-            try:
-                if not pid:
-                    raise TypeError("no pid recorded")   # psutil.Process(None) is this script itself
-                proc = psutil.Process(pid)
-                seen = " ".join(proc.cmdline()) + "\n" + "\n".join(proc.environ().values())
-                mine = any(h in seen for h in homes)
-            except (psutil.Error, TypeError):
-                mine = False
-            if not mine:
-                raise Failed(f"process {pid} is not this run's builder (its crew home is not {self.crew_home}): nothing was ended")
-        for pid in (server, ctl):
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except OSError:
-                pass
-        self.result.update(cut_under=command[:200], session_before=session, cut_at=time.time())
-        say(f"ended {self.builder} (server {server}, controller {ctl}) under: {command[:120]}")
+        for half, (pid, born) in halves.items():
+            if not same_process(pid, born):
+                raise Failed(f"the builder's {half} ({pid}) is not the process its record names: nothing was ended")
+        for half, (pid, born) in halves.items():
+            if same_process(pid, born):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        self.result.update(cut_under=command[:200], session_before=session, cut_at=time.time(), cut_killed=halves)
+        say(f"ended {self.builder} (server {halves['server'][0]}, controller {halves['controller'][0]}) under: {command[:120]}")
 
     def after_cut(self) -> bool:
         """Once the builder is back: the same conversation, and a turn that begins with the call that was cut off."""

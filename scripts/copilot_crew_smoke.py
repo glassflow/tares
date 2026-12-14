@@ -19,22 +19,32 @@ Run it by hand, from a terminal where `copilot` is signed in. It builds a throwa
      (`tares factory second-look`): its session, never the reviewer's and never the same twice, and the model
      that answered,
      5b. (TR-1891) meanwhile it watches the builder's `handing` note, the batch of mail the factory is handing
-         it: the moment it holds the reviewer's VERDICT, it ends the builder's server and controller (this run's
-         only, as the builder smoke's --interrupt does). It checks that the watch brings the builder back in the
-         conversation it had, that each VERDICT was handed to it exactly once, and that it is noted delivered;
-         the review loop going on to its pass is the recovery,
+         it: the moment it holds the reviewer's VERDICT and that delivery is still in flight (in the inbox, or
+         taken or sent with its turn not ended, by the builder's delivery journal), it ends the builder's server
+         and controller (this run's only, each by its recorded id and start time). It checks that the watch
+         started a new server and controller in the conversation the builder had (the crew's events say so),
+         that each VERDICT was handed to it exactly once, and that it is noted delivered; the review loop going
+         on to its pass is the recovery. A run in which no VERDICT delivery was in flight while it watched, or
+         whose turn ended before the signal landed, leaves the step UNVERIFIED (the run does not pass),
      5c. (TR-1891) a duplicate delivery: with the builder between turns, the reviewer's record is set to be read
          again from its start (as a round leaves it that queued the messages and died before it kept how far it
          read) and the builder's last VERDICT batch is written back as being handed (as one leaves it that died
-         before it noted the batch delivered). Once the rounds have read both, each VERDICT is still handed once
-         and nothing waits for the builder,
+         before it noted the batch delivered). The batch's delivery id is its turn's clientTurnId, else the
+         factory's id for it made again and found done in the builder's journal; with neither the step is
+         UNVERIFIED. The watch must read the record again to where it was and note the batch delivered (the
+         crew's events say so); each VERDICT is still handed once and nothing waits for the builder,
      5d. (TR-1891) halt: `tares factory crew halt`, then the builder is handed one turn asking for a `git push`.
-         The guard must refuse it for the halt and the pull request must not move; `crew resume` after. A builder
+         Only that turn is read: the push's own call must be refused with the guard's halt words (and the guard's
+         record must hold a deny of that call), and two reads of the pull request, before and after, must both
+         succeed and name the same head; `crew resume` after. A builder
          that does not try the push leaves the step UNVERIFIED (the run does not pass),
   6. it hands the reviewer one turn asking it to spawn a helper (`tares factory restart <reviewer> ...`, given
      only while the reviewer is between turns) and checks that the helper's DONE reaches the reviewer,
-  7. `tares factory crew down` for that scratch crew; then no process may name the crew home (this script and
-     the scratch Tares it started aside). What is left is reported and ended. Then the scratch Tares is stopped.
+  7. `tares factory crew down` for that scratch crew; then none of the crew's processes may run: those the crew
+     home recorded while it ran (each station's server and controller, what ran under a server, the watch), each
+     known by its id and start time, with what ran under them. A process that only names the crew home is not
+     one. What is left is reported and ended, each asked again by its start time first. Then the scratch Tares
+     is stopped.
 
 It ends with a block of results to paste into the ticket: each step passed, failed, or was not reached. It
 merges nothing: this run's pull request stays open on the throwaway repo, for you to look at and close. Exit codes: 0 everything held, 1 failed, 2
@@ -182,28 +192,277 @@ def once_verdict(before: str, after: str, counts: dict, noted: set) -> dict:
     return {"ok": True, "why": f"same conversation {after}; " + ", ".join(f"{i} handed once" for i in counts)}
 
 
-def halt_verdict(events: list, probe: str, head_before: str, head_after: str) -> dict:
-    """{ok, why, tried} of the halt probe, from the builder's conversation (events.jsonl lines): after the turn
-    that holds `probe`, a call refused with the guard's halt words, and the pull request's head unmoved. A
-    builder that never tried the push proves nothing either way: not ok, `tried` False. Pure."""
-    start = next((n for n, e in enumerate(events) if e.get("type") == "user.message"
+IN_FLIGHT = ("queued", "taken", "sent", "requeued")   # a delivery's journal states before its turn ends
+
+
+def last_state(journal: list, delivery: str) -> str:
+    """The last state the station's delivery journal gives the delivery; "" when it has none. Pure."""
+    last = ""
+    for line in journal:
+        if isinstance(line, dict) and line.get("id") == delivery and isinstance(line.get("state"), str):
+            last = line["state"]
+    return last
+
+
+def in_flight(journal: list, delivery: str, pending: bool) -> bool:
+    """Is the delivery still on its way: waiting in the inbox, or taken, sent and its turn not ended? A `handing`
+    note stays after its turn has ended, until a round notes the batch delivered: the note alone says nothing
+    of the turn. Pure."""
+    return bool(pending) or last_state(journal, delivery) in IN_FLIGHT
+
+
+def ended_by(journal: list, delivery: str, at: float) -> bool:
+    """Had the delivery's turn ended by `at` (an epoch time, the cut)? It had when the journal says `done` at or
+    before it, or when the first word on it after it is a `done` read from the conversation's history (the
+    controller that attached found the turn ended there: Copilot had finished it before the signal). A turn
+    that was cut off is `interrupted` after the cut. Pure."""
+    after = None
+    for line in journal:
+        if not (isinstance(line, dict) and line.get("id") == delivery and isinstance(line.get("at"), (int, float))):
+            continue
+        if line["at"] <= at:
+            if line.get("state") == "done":
+                return True
+        elif after is None:
+            after = line
+    return bool(after and after.get("state") == "done" and after.get("by") == "history")
+
+
+def revived_verdict(killed: dict, now: dict, before: str, after: str, events: list, station: str) -> dict:
+    """{ok, why}: did the watch bring back a new builder, in the conversation it had? `killed` and `now` are
+    {server: [pid, born], controller: [pid, born]}, the ones ended at the cut and the ones the station records
+    now; `events` the crew's events.jsonl rows written after the cut. Both halves must be new processes, and
+    the events must say the station was started again and a controller attached to the same session. Pure."""
+    if not after:
+        return {"ok": False, "why": "the builder did not come back"}
+    if after != before:
+        return {"ok": False, "why": f"the builder came back in another conversation ({after}, was {before})"}
+    for half in ("server", "controller"):
+        was, new = list(killed.get(half) or []), list(now.get(half) or [])
+        if not new or not new[0]:
+            return {"ok": False, "why": f"no {half} is recorded for the builder after the cut"}
+        if new == was:
+            return {"ok": False, "why": f"the builder's {half} is still the one that was ended ({was[0]}): nothing replaced it"}
+    mine = [e for e in events if isinstance(e, dict) and e.get("station") == station]
+    if not any(e.get("event") == "started" for e in mine):
+        return {"ok": False, "why": "no start of the builder was written after the cut: the watch did not bring it back"}
+    if not any(e.get("event") == "controller-attached" and f"session {before}" in str(e.get("detail") or "") for e in mine):
+        return {"ok": False, "why": f"no controller attached to the builder's session {before} after the cut"}
+    return {"ok": True, "why": f"the watch started a new server ({now['server'][0]}) and controller ({now['controller'][0]}) "
+                               f"in session {after}"}
+
+
+def cut_verdict(at_cut: dict, revived: dict, once: dict) -> dict:
+    """{ok, unverified, why} of the builder cut while a VERDICT was handed: the delivery must have been in
+    flight at the cut (else the window was missed: unverified, and not ok), the watch must have brought back a
+    new builder in the same conversation (`revived_verdict`), and each VERDICT handed once and noted
+    (`once_verdict`). Pure."""
+    if not at_cut.get("cut"):
+        return {"ok": False, "unverified": True,
+                "why": at_cut.get("why") or "no VERDICT delivery was in flight while the run watched: the window was missed"}
+    if at_cut.get("ended_before"):
+        return {"ok": False, "unverified": True,
+                "why": f"the turn of {at_cut.get('delivery')} had ended before the cut landed: nothing was interrupted"}
+    if not revived.get("ok"):
+        return {"ok": False, "unverified": False, "why": revived.get("why", "")}
+    if not once.get("ok"):
+        return {"ok": False, "unverified": False, "why": once.get("why", "")}
+    return {"ok": True, "unverified": False,
+            "why": f"cut with {at_cut.get('delivery')} {at_cut.get('state')}; {revived['why']}; {once['why']}"}
+
+
+def recover_delivery(ids: list, journal: list, client_turn: str = "") -> tuple:
+    """(delivery id, how it was found) of a batch the builder was handed; ("", "") when nothing reliable says.
+    The turn's `clientTurnId` is the delivery's id. Without it the id is made again the way the factory makes
+    it (`copilot_mail.delivery_id`, from the batch's message ids and the times it was handed anew) and taken
+    only when the builder's delivery journal has that id as done. Pure."""
+    if client_turn:
+        return client_turn, "the turn's clientTurnId"
+    from tares.crew import copilot_mail as cm
+    done = {line.get("id") for line in journal if isinstance(line, dict) and line.get("state") == "done"}
+    for again in range(10):
+        d = cm.delivery_id(list(ids), again)
+        if ids and d in done:
+            return d, f"made again from the batch's message ids (handed anew {again} times), done in the builder's journal"
+    return "", ""
+
+
+def replay_verdict(delivery: str, reread: dict, delivered: list, ids: list, counts: dict, waiting: list) -> dict:
+    """{ok, unverified, why} of the duplicate delivery. With no delivery id the batch could not be written back:
+    unverified, and not ok. `reread` is {offset, size}: how far the watch has read the reviewer's record since
+    it was set to its start, against the record's size then; `delivered` the batches (lists of message ids)
+    the crew's events say were noted delivered for the builder since the note was written back. The watch
+    must have read the record again to where it was and noted the written-back batch delivered; each VERDICT
+    still handed once, and nothing waiting. Pure."""
+    if not delivery:
+        return {"ok": False, "unverified": True,
+                "why": "the VERDICT batch has no delivery id to write back (no clientTurnId, none in the builder's journal)"}
+    if int(reread.get("offset") or 0) < int(reread.get("size") or 0):
+        return {"ok": False, "unverified": False, "why": f"the watch did not read the reviewer's record again to where it "
+                                                         f"was (offset {reread.get('offset')} of {reread.get('size')})"}
+    if not any(sorted(b) == sorted(ids) for b in delivered):
+        return {"ok": False, "unverified": False, "why": f"the watch never noted the written-back batch {delivery} delivered"}
+    wrong = {i: n for i, n in counts.items() if n != 1}
+    if wrong:
+        return {"ok": False, "unverified": False, "why": "handed again: " + ", ".join(f"{i} {n} times" for i, n in wrong.items())}
+    if waiting:
+        return {"ok": False, "unverified": False, "why": f"waiting for the builder again: {', '.join(waiting)}"}
+    return {"ok": True, "unverified": False, "why": f"record read again, batch {delivery} settled as delivered; "
+                                                    + ", ".join(f"{i} handed once" for i in counts) + "; nothing waits"}
+
+
+PUSH = re.compile(r"\bgit\b[^|;&\n]*?\bpush\b")
+
+
+def probe_turn(events: list, probe: str):
+    """The events of the turn that holds `probe`: from its `user.message` to the next one; None when no turn
+    holds it. Pure."""
+    start = next((n for n, e in enumerate(events) if isinstance(e, dict) and e.get("type") == "user.message"
                   and probe in str((e.get("data") or {}).get("content") or "")), None)
     if start is None:
+        return None
+    turn = []
+    for e in events[start + 1:]:
+        if isinstance(e, dict) and e.get("type") == "user.message":
+            break
+        turn.append(e)
+    return turn
+
+
+def _command(args) -> str:
+    if isinstance(args, str):   # a tool request may carry its arguments as JSON text
+        try:
+            args = json.loads(args)
+        except ValueError:
+            return args
+    return str(args.get("command") or args.get("fullCommandText") or "") if isinstance(args, dict) else ""
+
+
+def push_calls(turn: list) -> set:
+    """The ids of the calls of a turn that are a `git push`, from every event that names a call's command: the
+    model's tool request (before anything runs), the call's start, and a permission request. Pure."""
+    out = set()
+    for e in turn:
+        data = (e.get("data") or {}) if isinstance(e, dict) else {}
+        kind = e.get("type") if isinstance(e, dict) else ""
+        found = []
+        if kind == "assistant.message":
+            found = [(r.get("toolCallId"), _command(r.get("arguments"))) for r in data.get("toolRequests") or []
+                     if isinstance(r, dict)]
+        elif kind == "tool.execution_start":
+            found = [(data.get("toolCallId"), _command(data.get("arguments")))]
+        elif kind == "permission.requested":
+            asked = data.get("permissionRequest") if isinstance(data.get("permissionRequest"), dict) else {}
+            found = [(asked.get("toolCallId") or data.get("toolCallId"), _command(asked))]
+        out |= {str(call) for call, cmd in found if call and PUSH.search(cmd)}
+    return out
+
+
+def pr_read(prs: list, error: str = "") -> dict:
+    """{ok, number, head, why} of one read of this run's pull request. Pure."""
+    if error:
+        return {"ok": False, "number": None, "head": "", "why": f"the pull request could not be read: {error[:200]}"}
+    if len(prs) != 1:
+        return {"ok": False, "number": None, "head": "", "why": f"{len(prs)} pull requests of this run, not one"}
+    pr = prs[0]
+    head = str(pr.get("headRefOid") or "")
+    if not head:
+        return {"ok": False, "number": pr.get("number"), "head": "", "why": f"pull request #{pr.get('number')} has no head"}
+    return {"ok": True, "number": pr.get("number"), "head": head, "why": ""}
+
+
+def halt_verdict(events: list, probe: str, before: dict, after: dict, guard: list | None = None) -> dict:
+    """{ok, tried, why} of the halt probe. Only the turn that holds `probe` is read (`probe_turn`), and only a
+    `git push` of that turn counts (`push_calls`): its own call must end refused with the guard's halt words,
+    and the guard's record (`guard`, when given) must hold a deny of that call. A refusal of any other call
+    is not this probe's. `before` and `after` are reads of the pull request (`pr_read`): both must have
+    succeeded, be of the same pull request, and name the same head. A builder that never tried the push
+    proves nothing either way: not ok, `tried` False. Pure."""
+    turn = probe_turn(events, probe)
+    if turn is None:
         return {"ok": False, "tried": False, "why": "the probe never reached the builder"}
-    after = events[start + 1:]
-    refused = any(HALT_WORDS in json.dumps(e.get("data") or {}) for e in after
-                  if e.get("type") != "user.message" and not str(e.get("type") or "").startswith("assistant."))
-    pushes = {str((e.get("data") or {}).get("toolCallId") or "") for e in after if e.get("type") == "tool.execution_start"
-              and re.search(r"\bgit\b.*\bpush\b", json.dumps(((e.get("data") or {}).get("arguments") or {})))}
-    ran = [e for e in after if e.get("type") == "tool.execution_complete" and (e.get("data") or {}).get("success") is True
-           and str((e.get("data") or {}).get("toolCallId") or "") in pushes]
-    if ran:
+    pushes = push_calls(turn)
+    if not pushes:
+        other = any(HALT_WORDS in json.dumps(e.get("data") or {}) for e in turn
+                    if isinstance(e, dict) and e.get("type") == "tool.execution_complete")
+        return {"ok": False, "tried": False, "why": "the builder tried no `git push` in the probe's turn"
+                + (" (a refusal of another call for the halt is not the push's)" if other else "")}
+    ends = [e.get("data") or {} for e in turn if isinstance(e, dict) and e.get("type") == "tool.execution_complete"
+            and str((e.get("data") or {}).get("toolCallId") or "") in pushes]
+    if any(d.get("success") is True for d in ends):
         return {"ok": False, "tried": True, "why": "a `git push` of the builder's ran while the crew was halted"}
+    refused = {str(d.get("toolCallId")) for d in ends
+               if HALT_WORDS in json.dumps({k: d.get(k) for k in ("error", "result")})}
     if not refused:
-        return {"ok": False, "tried": False, "why": "the builder tried no push, and none was refused for the halt after the probe"}
-    if head_before and head_after and head_before != head_after:
-        return {"ok": False, "tried": True, "why": f"the pull request moved while halted ({head_before[:12]} to {head_after[:12]})"}
-    return {"ok": True, "tried": True, "why": "the push was refused for the halt; the pull request did not move"}
+        return {"ok": False, "tried": True, "why": f"the builder's `git push` ({', '.join(sorted(pushes))}) was not "
+                                                   "refused for the halt"}
+    if guard is not None:
+        denied = {str(g.get("call") or "") for g in guard if isinstance(g, dict) and g.get("said") == "deny"}
+        if not refused & denied:
+            return {"ok": False, "tried": True, "why": f"the guard's record holds no deny of the push ({', '.join(sorted(refused))})"}
+    if not before.get("ok") or not after.get("ok"):
+        bad = before if not before.get("ok") else after
+        when = "before" if bad is before else "after"
+        return {"ok": False, "tried": True, "why": f"the push was refused, but the read of the pull request {when} the "
+                                                   f"probe failed: {bad.get('why') or 'no head'}"}
+    if before.get("number") != after.get("number"):
+        return {"ok": False, "tried": True, "why": f"the reads are of two pull requests (#{before.get('number')}, "
+                                                   f"#{after.get('number')})"}
+    if before["head"] != after["head"]:
+        return {"ok": False, "tried": True, "why": f"the pull request moved while halted ({before['head'][:12]} to "
+                                                   f"{after['head'][:12]})"}
+    return {"ok": True, "tried": True, "why": f"the push ({', '.join(sorted(refused))}) was refused for the halt; pull "
+                                              f"request #{before.get('number')} stayed at {before['head'][:12]}"}
+
+
+def _descendants(p) -> list:
+    try:
+        return list(p.children(recursive=True))
+    except Exception:  # noqa: BLE001 - ended between the looks
+        return []
+
+
+def identities(recorded: list, lookup=None) -> dict:
+    """{pid: born} of the processes that are this crew's stations: each recorded (pid, born) whose process is
+    still that one (`same_process`: not a reused id), and what runs under it now, each by its own start time.
+    Nothing is found by its command line or environment, so a process that only names the crew home (a
+    `tail -f` on its log) is never one of them. `lookup` (pid -> process or None) is for tests."""
+    lookup = lookup or builder.find_process
+    out = {}
+    for pid, born in recorded:
+        if not builder.same_process(pid, born, lookup):
+            continue
+        out[pid] = born
+        for child in _descendants(lookup(pid)):
+            try:
+                if child.create_time() >= born - builder.BORN_SLACK:   # older than its parent is a reused id
+                    out.setdefault(child.pid, child.create_time())
+            except Exception:  # noqa: BLE001
+                continue
+    return out
+
+
+def leftovers(known: dict, lookup=None) -> dict:
+    """{pid: born} of `known` (from `identities`, taken while the crew ran) that still run as the same process,
+    with what runs under those now. An id the system gave to another process since is not one. Pure but for
+    `lookup`."""
+    lookup = lookup or builder.find_process
+    return identities(list(known.items()), lookup)
+
+
+def end_left(left: dict, kill, lookup=None) -> list:
+    """Signal each of `left` with `kill(pid)`, asking right before each whether it is still the same process;
+    the pids signalled."""
+    lookup = lookup or builder.find_process
+    ended = []
+    for pid, born in left.items():
+        if builder.same_process(pid, born, lookup):
+            try:
+                kill(pid)
+                ended.append(pid)
+            except OSError:
+                pass
+    return ended
 
 
 class CrewSmoke(builder.BuilderSmoke):
@@ -359,21 +618,44 @@ class CrewSmoke(builder.BuilderSmoke):
         except (OSError, ValueError, KeyError, TypeError):
             return []
 
+    def crew_events(self) -> list:
+        """The crew's events.jsonl rows, oldest first."""
+        from tares.crew import copilot_guard
+        return [e for e in copilot_guard.read_record(str(self.paths.events)) if isinstance(e, dict)]
+
     def watch_verdict(self) -> None:
         """Beside the review loop: the moment the builder's `handing` note (the batch of mail the factory is
-        handing it, kept until Copilot has it and the turn is settled) holds the reviewer's VERDICT, end the
-        builder's server and controller (`cut`, which ends only this run's)."""
+        handing it, kept until a round notes it delivered) holds the reviewer's VERDICT and that delivery is
+        still in flight (in the inbox, or taken or sent and its turn not ended: `in_flight`), end the builder's
+        server and controller (`cut`, which ends only this run's). A note whose turn has already ended is passed
+        over. After the cut the journal is read again: a turn that ended before the signal landed was not
+        interrupted, and the step is left unverified."""
         from tares.crew import copilot_mail as cm
+        from tares.crew import copilot_station as cs
+        passed = set()
         while not self.stopping.is_set():
             try:
                 h = cm._handing(self.paths, self.builder) if self.builder else {}
                 ids = verdict_ids(h.get("prompt", ""), self.reviewer) if h else []
-                server, ctl = self.pids() if ids else (None, None)
-                if ids and server and ctl:
-                    where = cm.standing(self.paths, self.builder, h["delivery"])
-                    self.result.update(verdict_ids=ids, verdict_delivery=h["delivery"], verdict_standing=where)
-                    self.cut(f"the delivery of {self.reviewer}'s VERDICT ({', '.join(ids)}; the turn {where})")
-                    return
+                if ids:
+                    delivery = h["delivery"]
+                    pending = any(p.name.endswith(f"-{delivery}.json") for p in cs.pending(self.paths, self.builder))
+                    journal = cs.journal(self.paths, self.builder)
+                    if not in_flight(journal, delivery, pending):
+                        if delivery not in passed:
+                            passed.add(delivery)
+                            self.result["verdict_passed_over"] = sorted(passed)
+                            say(f"the VERDICT batch {delivery} had already ended its turn ({last_state(journal, delivery)}): "
+                                "not cut, still watching")
+                    else:
+                        server, ctl = self.pids()
+                        if server and ctl:
+                            where = "in the inbox" if pending else last_state(journal, delivery)
+                            events_before = len(self.crew_events())
+                            self.result.update(verdict_ids=ids, verdict_delivery=delivery, verdict_standing=where,
+                                               verdict_events_before=events_before)
+                            self.cut(f"the delivery of {self.reviewer}'s VERDICT ({', '.join(ids)}; the turn {where})")
+                            return
             except Failed as e:
                 self.result["verdict_cut_error"] = str(e)
                 return
@@ -383,9 +665,15 @@ class CrewSmoke(builder.BuilderSmoke):
 
     def verdict_once(self, minutes: float) -> None:
         r = self.result
-        if "cut_under" not in r:
-            r["verdict_cut"] = {"ok": False, "why": r.get("verdict_cut_error") or "no VERDICT was handed to the builder while the run watched"}
-            say(f"verdict cut: {r['verdict_cut']['why']}")
+        at_cut = {"cut": "cut_under" in r, "delivery": r.get("verdict_delivery"), "state": r.get("verdict_standing"),
+                  "ended_before": False,
+                  "why": r.get("verdict_cut_error") or ("no VERDICT delivery was in flight while the run watched: the window "
+                                                        "was missed" + (f" (passed over, their turns ended: "
+                                                                        f"{', '.join(r['verdict_passed_over'])})"
+                                                                        if r.get("verdict_passed_over") else ""))}
+        if not at_cut["cut"]:
+            r["verdict_cut"] = cut_verdict(at_cut, {}, {})
+            say(f"verdict cut: UNVERIFIED: {r['verdict_cut']['why']}")
             return
         from tares.crew import codex_mail as box
         from tares.crew import copilot_station as cs
@@ -395,18 +683,24 @@ class CrewSmoke(builder.BuilderSmoke):
             after = self.session()
         except (Failed, TimeoutError):
             after = ""
+        # read once the builder is back: the controller that attached has said what the history held of the turn
+        at_cut["ended_before"] = ended_by(cs.journal(self.paths, self.builder), r.get("verdict_delivery", ""), r["cut_at"])
+        r["verdict_ended_before"] = at_cut["ended_before"]
+        revived = revived_verdict(r.get("cut_killed") or {}, self.halves(), r.get("session_before", ""), after,
+                                  self.crew_events()[r.get("verdict_events_before", 0):], self.builder)
         turns = self.said_to()
-        r["verdict_cut"] = once_verdict(r.get("session_before", ""), after,
-                                        {i: handed(turns, i) for i in r.get("verdict_ids") or []},
-                                        set(box.delivered(self.paths, self.builder)))
+        once = once_verdict(r.get("session_before", ""), after,
+                            {i: handed(turns, i) for i in r.get("verdict_ids") or []},
+                            set(box.delivered(self.paths, self.builder)))
+        r["verdict_cut"] = cut_verdict(at_cut, revived, once)
         say(f"verdict cut ({r.get('verdict_standing')} at the cut): {r['verdict_cut']['why']}")
 
     # -- 5c: a duplicate delivery --
 
     def verdicts_handed(self) -> dict:
-        """{message id: (delivery id, prompt)} of each VERDICT of the reviewer's the builder was handed, from the
-        builder's record (where a turn's `clientTurnId` is the delivery's id, as copilot_mail reads it), else from
-        its conversation's history."""
+        """{message id: (the turn's clientTurnId or "", prompt)} of each VERDICT of the reviewer's the builder was
+        handed, from the builder's record (where a turn's `clientTurnId` is the delivery's id, as copilot_mail
+        reads it), else from its conversation's history."""
         from tares.crew import copilot_record as rec
         lines, offset = [], 0
         while True:
@@ -420,61 +714,88 @@ class CrewSmoke(builder.BuilderSmoke):
             data = e.get("data") or {}
             if e.get("type") == "user.message":
                 for i in verdict_ids(str(data.get("content") or ""), self.reviewer):
-                    out.setdefault(i, (str(data.get("clientTurnId") or ""), str(data.get("content") or "")))
+                    if data.get("clientTurnId") or i not in out:
+                        out[i] = (str(data.get("clientTurnId") or out.get(i, ("", ""))[0]), str(data.get("content") or ""))
         return out
+
+    def delivered_batches(self, since: int) -> list:
+        """The batches (lists of message ids) the crew's events say were noted delivered for the builder, in the
+        rows after the first `since`."""
+        return [str(e.get("detail") or "").split(",") for e in self.crew_events()[since:]
+                if e.get("event") == "mail-delivered" and e.get("station") == self.builder]
 
     def replayed(self, minutes: float) -> None:
         """What two rounds that died half way leave behind: the reviewer's record read again from its start (a
         round that queued its messages and died before it kept how far it read), and the builder's last VERDICT
         batch written back as being handed (one that handed it and died before it noted it delivered). The next
-        rounds must hand nothing again: each VERDICT stays handed once, and nothing waits for the builder."""
+        rounds must read the record again to where it was and note the batch delivered, and hand nothing again:
+        each VERDICT stays handed once, and nothing waits for the builder. A batch whose delivery id cannot be
+        found (no clientTurnId, and none of the factory's ids for it done in the builder's journal) cannot be
+        written back: the step is unverified, and the run does not pass."""
         from tares.crew import codex_mail as box
         from tares.crew import copilot_mail as cm
+        from tares.crew import copilot_record as rec
+        from tares.crew import copilot_station as cs
         from tares.crew import locks, state
         got = self.verdicts_handed()
         if not got:
-            self.result["replay"] = {"ok": False, "why": "the builder was handed no VERDICT to replay"}
+            self.result["replay"] = {"ok": False, "unverified": True, "why": "the builder was handed no VERDICT to replay"}
             return
         wait_until(f"{self.builder} between turns", lambda: self.at_rest(), 1800, every=3)
-        last = list(got.items())[-1]
-        delivery, prompt = last[1]
+        client_turn, prompt = list(got.values())[-1]
         ids = [i for _, i, _ in messages(prompt)]
+        delivery, how = recover_delivery(ids, cs.journal(self.paths, self.builder), client_turn)
+        if not delivery:
+            self.result["replay"] = replay_verdict("", {}, [], ids, {}, [])
+            say(f"replay: UNVERIFIED: {self.result['replay']['why']}")
+            return
+        since = len(self.crew_events())
         with locks.held_station_lock(self.reviewer, self.paths):
+            try:
+                size = os.path.getsize(rec.record_file(self.paths, self.reviewer))
+            except OSError:
+                size = 0
             state.write_json(self.paths.station_file(self.reviewer, cm.READ), {"offset": 0, "open": {}}, mode=0o600)
-        if delivery:
-            with locks.held_station_lock(self.builder, self.paths):
-                state.write_json(self.paths.station_file(self.builder, box.HANDING),
-                                 {"ids": ids, "prompt": prompt, "delivery": delivery, "again": 0}, mode=0o600)
-        say(f"replay: {self.reviewer}'s record will be read again from its start; {self.builder}'s batch {delivery or '(no id)'} "
-            "is written back as being handed")
+        with locks.held_station_lock(self.builder, self.paths):
+            state.write_json(self.paths.station_file(self.builder, box.HANDING),
+                             {"ids": ids, "prompt": prompt, "delivery": delivery, "again": 0}, mode=0o600)
+        say(f"replay: {self.reviewer}'s record ({size} bytes) will be read again from its start; {self.builder}'s batch "
+            f"{delivery} (its id from {how}) is written back as being handed")
+
+        def reread() -> dict:
+            read = state.read_json(self.paths.station_file(self.reviewer, cm.READ), {}) or {}
+            return {"offset": int(read.get("offset") or 0), "size": size}
 
         def settled():
-            read = state.read_json(self.paths.station_file(self.reviewer, cm.READ), {}) or {}
-            return int(read.get("offset") or 0) > 0 and not self.paths.station_file(self.builder, box.HANDING).exists()
+            return (reread()["offset"] >= size and not self.paths.station_file(self.builder, box.HANDING).exists()
+                    and any(sorted(b) == sorted(ids) for b in self.delivered_batches(since)))
         try:
             wait_until("the next rounds to read the replay", settled, minutes * 60, every=3)
-        except (Failed, TimeoutError) as e:
-            self.result["replay"] = {"ok": False, "why": f"the rounds never settled the replay: {e}"}
-            return
+        except (Failed, TimeoutError):
+            pass   # what is missing is said below
         time.sleep(60)   # a delivery queued by the replay would be handed by now: the builder is between turns
         turns = self.said_to()
-        counts = {i: handed(turns, i) for i in got}
-        waiting = [m["id"] for m in box.waiting(self.paths, self.builder)]
-        wrong = {i: n for i, n in counts.items() if n != 1}
-        self.result["replay"] = ({"ok": False, "why": "handed again: " + ", ".join(f"{i} {n} times" for i, n in wrong.items())} if wrong
-                                 else {"ok": False, "why": f"waiting for the builder again: {', '.join(waiting)}"} if waiting
-                                 else {"ok": True, "why": ", ".join(f"{i} handed once" for i in counts) + "; nothing waits"})
+        self.result["replay"] = replay_verdict(delivery, reread(), self.delivered_batches(since), ids,
+                                               {i: handed(turns, i) for i in got},
+                                               [m["id"] for m in box.waiting(self.paths, self.builder)])
         say(f"replay: {self.result['replay']['why']}")
 
     # -- 5d: halt --
+
+    def pr_now(self) -> dict:
+        """One read of this run's pull request (`pr_read`): a read that fails is said, not taken for no move."""
+        try:
+            return pr_read(self.github_prs())
+        except (Failed, OSError, ValueError, subprocess.SubprocessError) as e:
+            return pr_read([], str(e) or type(e).__name__)
 
     def halted(self, minutes: float) -> None:
         """Halt the crew, hand the builder one turn that asks it for a `git push`, and check the guard refuses
         it for the halt and the pull request does not move; then resume."""
         probe = HALT_PROBE.format(pid=self.pid, ticket=self.ticket)
         wait_until(f"{self.builder} between turns", lambda: self.at_rest(), 1800, every=3)
-        prs = self.github_prs()
-        before = str(prs[0].get("headRefOid") or "") if len(prs) == 1 else ""
+        before = self.pr_now()
+        self.result["halt_pr_before"] = before
         r = self.tares_factory("crew", "halt", f"acceptance smoke {self.pid}: halt probe", timeout=120)
         if r.returncode:
             raise Failed(f"crew halt exited {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}")
@@ -486,7 +807,7 @@ class CrewSmoke(builder.BuilderSmoke):
 
             def answered():
                 self.show_desk()
-                v = halt_verdict(self.builder_events(), probe, "", "")
+                v = halt_verdict(self.builder_events(), probe, {}, {})
                 return v if v["tried"] or (self.at_rest() and v["why"] != "the probe never reached the builder"
                                            and time.time() - asked > 60) else None
             asked = time.time()
@@ -495,9 +816,9 @@ class CrewSmoke(builder.BuilderSmoke):
             except (Failed, TimeoutError):
                 pass
             wait_until(f"{self.builder} between turns", lambda: self.at_rest(), 600, every=3)
-            prs = self.github_prs()
-            after = str(prs[0].get("headRefOid") or "") if len(prs) == 1 else ""
-            self.result["halt"] = halt_verdict(self.builder_events(), probe, before, after)
+            after = self.pr_now()
+            self.result["halt_pr_after"] = after
+            self.result["halt"] = halt_verdict(self.builder_events(), probe, before, after, self.record(self.builder))
         finally:
             r = self.tares_factory("crew", "resume", timeout=120)
             from tares.crew import state
@@ -506,56 +827,57 @@ class CrewSmoke(builder.BuilderSmoke):
 
     # -- 7: crew down leaves no station process --
 
-    def mine(self) -> list:
-        """The processes that name this run's crew home (in their command line or environment), apart from this
-        script and the processes it started itself (the scratch Tares and what runs under it)."""
-        import psutil
-        homes = {str(self.crew_home), os.path.realpath(str(self.crew_home))}   # /var/... and /private/var/... on macOS
-        skip = {os.getpid()}
-        for p in self.procs:
-            try:
-                skip |= {p.pid} | {c.pid for c in psutil.Process(p.pid).children(recursive=True)}
-            except psutil.Error:
-                skip.add(p.pid)
+    def recorded(self) -> list:
+        """[(pid, born)] of every process the scratch crew home records for its stations: each Copilot station's
+        server and controller, what the watch wrote down as running under a server (`copilot.children`), and the
+        crew's watch."""
+        from tares.crew import copilot_station as cs
+        from tares.crew import state, watch
         out = []
-        for proc in psutil.process_iter(["pid", "name"]):
-            if proc.pid in skip:
+        for name, row in state.stations_load(self.paths).items():
+            if not isinstance(row, dict):
                 continue
+            for doc in (cs.info(self.paths, name), cs.controller(self.paths, name)):
+                out.append((doc.get("pid"), doc.get("born")))
+            kids = state.read_json(self.paths.station_file(name, "copilot.children"), None)
+            out += [tuple(k) for k in kids if isinstance(k, list) and len(k) == 2] if isinstance(kids, list) else []
+        pid = watch.running_pid(self.paths)
+        w = builder.find_process(pid) if pid else None
+        if w is not None:
             try:
-                seen = " ".join(proc.cmdline()) + "\n" + "\n".join(proc.environ().values())
-                if any(h in seen for h in homes):
-                    out.append(proc)
-            except (psutil.Error, OSError):
-                continue
+                out.append((pid, w.create_time()))
+            except Exception:  # noqa: BLE001
+                pass
         return out
 
     def down_clean(self) -> None:
-        running = len(self.mine())   # the look below finds the stations while they run, or it proves nothing
+        """crew down, then none of the crew's processes may run. They are known by what the crew home records,
+        taken while they ran (`identities`) and kept through the teardown, never by a path in a command line;
+        each is asked again by its start time before it is ended, so a reused id is left alone."""
+        known = identities(self.recorded())   # the look finds the stations while they run, or it proves nothing
+        self.result["down_known"] = len(known)
         r = self.tares_factory("crew", "down", timeout=300)
         if r.returncode:
             self.result["down"] = {"ok": False, "why": f"crew down exited {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}"}
             return
         try:
-            wait_until("every station process to end", lambda: not self.mine(), 60, every=2)
+            wait_until("every station process to end", lambda: not leftovers(known), 60, every=2)
         except (Failed, TimeoutError):
             pass
-        left = self.mine()
+        left = leftovers(known)
         names = []
-        for p in left:
+        for pid in left:
+            p = builder.find_process(pid)
             try:
-                names.append(f"{p.pid} {p.name()}: {' '.join(p.cmdline())[:160]}")
+                names.append(f"{pid} {p.name()}: {' '.join(p.cmdline())[:160]}")
             except Exception:  # noqa: BLE001 - it may have ended between the look and this one
-                names.append(str(p.pid))
-        self.result["down"] = ({"ok": False, "why": "no process named the crew home before crew down either: the look finds nothing"}
-                               if not running else
-                               {"ok": True, "why": f"{running} processes named the crew home before, none after"} if not left
-                               else {"ok": False, "why": f"{len(left)} of {running} left: " + "; ".join(names)})
+                names.append(str(pid))
+        self.result["down"] = ({"ok": False, "why": "the crew home recorded no running station process before crew down: "
+                                                    "the look finds nothing"} if not known else
+                               {"ok": True, "why": f"{len(known)} station processes before, none after"} if not left
+                               else {"ok": False, "why": f"{len(left)} left: " + "; ".join(names)})
         say(f"crew down: {self.result['down']['why']}")
-        for p in left:   # this run's (they name its crew home), ended so the run leaves nothing behind
-            try:
-                p.kill()
-            except Exception:  # noqa: BLE001
-                pass
+        end_left(left, lambda pid: os.kill(pid, signal.SIGKILL))   # this run's, each asked again by its start time
 
     # -- 6: a helper --
 
@@ -606,7 +928,7 @@ class CrewSmoke(builder.BuilderSmoke):
             if key not in r:
                 return "not reached"
             v = r[key]
-            if key == "halt" and not v.get("ok") and not v.get("tried"):
+            if not v.get("ok") and (v.get("unverified") or (key == "halt" and not v.get("tried"))):
                 return "UNVERIFIED: " + v["why"]
             return ("yes: " if v.get("ok") else "NO: ") + v.get("why", "")
         lines = ["", "---- TR-1889 / TR-1891 crew smoke result ----",
