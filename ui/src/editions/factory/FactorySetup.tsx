@@ -1284,13 +1284,19 @@ export function FactoryIntegrations() {
   ) : <Loading />;
 }
 
+// `?crew=<id>`: the terminal steps follow that crew's runtime; without it, a new crew's (TR-1963). The page
+// is read again from nothing when the crew in the address changes, so one crew's guidance never stays on another's.
 export default function FactorySetup() {
+  const [params] = useSearchParams();
+  const crew = params.get("crew");
+  return <SetupPage key={crew ?? ""} crew={crew} />;
+}
+
+function SetupPage({ crew }: { crew: string | null }) {
   useOwnMenu();
   const named = useSample();
   const sample = isSample(named) ? named : null;
   const [params] = useSearchParams();
-  // `?crew=<id>`: the terminal steps follow that crew's runtime; without it, a new crew's (TR-1963)
-  const crew = params.get("crew");
   const { data, error, reload } = usePagePolling<SetupData>(() => (sample ? sampleLoad(sample).then(withSampleAround) : setupRead(crew)), 0);
 
   if (data) return <Setup data={data} reload={reload} first={params.get("step")} />;

@@ -40,6 +40,7 @@ function useRuntime(): RuntimeGuide | null {
   const crew = params.get("crew");
   React.useEffect(() => {
     let live = true;
+    setRuntime(null);   // another crew in the address: nothing of the last one's stays while it is read
     getHome(crew).then((h) => { if (live) setRuntime(h.onboarding?.runtime ?? null); }, () => {});
     return () => { live = false; };
   }, [crew]);

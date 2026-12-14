@@ -357,17 +357,30 @@ def _onboarding(store, fx, request, mine: list, settings: dict) -> dict:
     out = crew_onboarding.payload(store, mine, settings,
                                   mk(request) if mk else crew_onboarding.machine_key(), who)
     out["here"] = here(store, request)
-    crew = asked_crew(request)
+    crew = asked_crew(store, request)
     out["runtime"] = runtime_guide.block(factory_runtime(store), runtime_guide.crew_runtime(mine),
                                          runtime_guide.crew_runtime(mine, crew) if crew else "")
     return out
 
 
-def asked_crew(request) -> str:
-    """The crew a page asked about (`?crew=<crew id>`, one of the caller's own): its guidance follows that crew's
-    runtime. "" when none was named, and the guidance is for a new crew (runtime_guide.block)."""
+def asked_crew(store, request) -> str:
+    """The crew a page asked about (`?crew=<crew id>`): its guidance follows that crew's runtime. Only a crew the
+    cell has seen and that is the caller's counts (a credential with no person, the cell's own or auth off, may
+    name any); any other id is "", as is no id, and the guidance is for a new crew (runtime_guide.block). The
+    Home cache keys on this, not on what the address says, so ids that name nothing share one kept body."""
     params = getattr(request, "query_params", None) or {}
-    return str(params.get("crew") or "")[:200]
+    crew_id = str(params.get("crew") or "")
+    if not crew_id or len(crew_id) > 200:
+        return ""
+    try:
+        crew = store.get_crew(crew_id)
+    except Exception:   # noqa: BLE001 - a store that cannot say: the new crew's guidance
+        return ""
+    if not crew:
+        return ""
+    cred = getattr(getattr(request, "state", None), "credential", None) or {}
+    person = (cred.get("person") or {}).get("id")
+    return crew_id if person is None or crew.get("person_id") == person else ""
 
 
 def factory_runtime(store) -> str:
@@ -673,7 +686,7 @@ def _cache_key(store, request) -> tuple:
     headers = getattr(request, "headers", None) or {}
     return (id(store), cred.get("name") or "open", (cred.get("person") or {}).get("id"),
             cred.get("id"), "admin" in (getattr(state, "scopes", None) or []),
-            headers.get("x-tares-viewer") == "public", asked_crew(request))
+            headers.get("x-tares-viewer") == "public", asked_crew(store, request))
 
 
 def clear_cache() -> None:
@@ -705,7 +718,11 @@ def _cached(store, request, make, hidden=frozenset()) -> dict:
     with _cache_lock:
         # a clear_cache() that landed while this was building means the body may be stale
         if gen == _GEN[0]:
-            _cache[key] = (time.monotonic(), out)
+            now = time.monotonic()
+            # what has run out is never read again: it goes, so the kept bodies stay those of the last few seconds
+            for k in [k for k, (at, _) in _cache.items() if now - at >= CACHE_SECONDS]:
+                _cache.pop(k, None)
+            _cache[key] = (now, out)
     return out
 
 

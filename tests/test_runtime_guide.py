@@ -166,11 +166,11 @@ async def cell():
                (slot, rs["new"]))
             ck(f"{tag}: the runtime that counts is {want_runtime}", rs["runtime"] == want_runtime
                and rs["crew"] == want_crew and rs == rg.block(want_new, reported, want_crew or ""), rs)
-            return rs
             step = [st for st in s["steps"] if st["slot"] == "runtime"]
             default = [c.get("id") for st in step for c in st["connected"]
                        if any(t.get("key") == "default" for t in c.get("tags") or [])]
             ck(f"{tag}: the setup runtime step's default is the same", default == [want_new], (default, step))
+            return rs
 
         print("== a fresh cell: Claude Code ==")
         await read("fresh", "claude_code", "claude_code")
@@ -208,7 +208,8 @@ async def cell():
 
         print("== a Codex crew reported, then stopped; the factory moves to Copilot; a fresh crew home ==")
         now = datetime.now(timezone.utc)
-        store.set_session_station("s-codex", "crew-orchestrator", "orchestrator", "", None, now, "c-codex",
+        c_codex = store.resolve_crew("crew-codex", None, "mac", now)
+        store.set_session_station("s-codex", "crew-orchestrator", "orchestrator", "", None, now, c_codex,
                                   runtime="codex")
         store.set_session_state("s-codex", "ended", None, now)
         await cx.put("/api/factory/integrations/runtime", json={"name": "github_copilot", "preview": True})
@@ -224,7 +225,7 @@ async def cell():
                                       tares_http=lambda method, path: slot_doc)
         ck("a fresh crew home's crew up and spec start it on the same (launch.planned_runtime)",
            launch.planned_runtime(fresh) == rs["runtime"] == "github_copilot", launch.planned_runtime(fresh))
-        rs = await read("the stopped crew, named", "codex", "github_copilot", "codex", "codex", crew="c-codex")
+        rs = await read("the stopped crew, named", "codex", "github_copilot", "codex", "codex", crew=c_codex)
         ck("named, it keeps Codex: its install and ChatGPT sign-in", [n["command"] for n in rs["needs"]]
            == ["npm install -g @openai/codex@0.171.0", "codex login"] and "ChatGPT" in rs["needs"][1]["text"],
            rs["needs"])
@@ -233,13 +234,35 @@ async def cell():
         print("== the home keeps a page that names a crew apart from one that does not ==")
         fh.clear_cache()
         plain = (await cx.get("/api/home")).json()["onboarding"]["runtime"]["runtime"]
-        named = (await cx.get("/api/home?crew=c-codex")).json()["onboarding"]["runtime"]["runtime"]
+        named = (await cx.get(f"/api/home?crew={c_codex}")).json()["onboarding"]["runtime"]["runtime"]
         ck("both read within the kept seconds, each its own", (plain, named) == ("github_copilot", "codex"),
            (plain, named))
 
+        print("== crew ids that name nothing share one kept home, and what has run out goes ==")
+        fh.clear_cache()
+        made_up = [(await cx.get(f"/api/home?crew=c-made-up-{i}")).json()["onboarding"]["runtime"] for i in range(30)]
+        ck("made-up ids: the new crew's guidance", all(r["crew"] is None and r["runtime"] == "github_copilot"
+                                                      for r in made_up))
+        kept = [k for k in fh._cache if k[0] == id(store)]
+        ck("thirty made-up ids keep one body, the one a page that names no crew reads",
+           len(kept) == 1 and kept[0][6] == "", [k[6] for k in kept])
+        req = types.SimpleNamespace(query_params={"crew": c_codex}, headers={},
+                                    state=types.SimpleNamespace(credential={"name": "k", "person": {"id": "p-other"}}, scopes=[]))
+        ck("another person's crew is not theirs to name: it keys as none", fh.asked_crew(store, req) == ""
+           and fh._cache_key(store, req)[6] == "")
+        req.state.credential = {"name": "k", "person": None}
+        ck("a credential with no person may name any crew the cell has seen", fh.asked_crew(store, req) == c_codex)
+        ck("an id too long to be one is none", fh.asked_crew(store, types.SimpleNamespace(query_params={"crew": "x" * 300})) == "")
+        fh._cache[("stale",)] = (time.monotonic() - fh.CACHE_SECONDS - 1, {})
+        await cx.get("/api/home?crew=c-made-up-after")   # a hit on the kept body: nothing is stored
+        fh._cache.pop(next(k for k in fh._cache if k[0] == id(store)), None)
+        await cx.get("/api/home")                          # stores again, and drops what ran out
+        ck("storing a body drops what has run out", ("stale",) not in fh._cache, list(fh._cache)[:3])
+
         print("== the reverse: a Copilot crew reported last, the factory moves to Codex ==")
         later = datetime.now(timezone.utc)
-        store.set_session_station("s-cop", "crew-orchestrator", "orchestrator", "", None, later, "c-cop",
+        c_cop = store.resolve_crew("crew-copilot", None, "mac", later)
+        store.set_session_station("s-cop", "crew-orchestrator", "orchestrator", "", None, later, c_cop,
                                   runtime="github_copilot")
         store.set_session_state("s-cop", "ended", None, later)
         await cx.put("/api/factory/integrations/runtime", json={"name": "codex"})
@@ -248,9 +271,9 @@ async def cell():
            [n["command"] for n in rs["needs"]] == ["npm install -g @openai/codex@0.171.0", "codex login"]
            and not rs["preview"] and rs["plan"]["app"] == "Codex", rs["needs"])
         rs = await read("the Copilot crew, named", "github_copilot", "codex", "github_copilot", "github_copilot",
-                        crew="c-cop")
+                        crew=c_cop)
         ck("named, it keeps Copilot, the preview first", rs["preview"] and rs["needs"][0]["key"] == "preview")
-        await read("the Codex crew, named", "codex", "codex", "codex", "github_copilot", crew="c-codex")
+        await read("the Codex crew, named", "codex", "codex", "codex", "github_copilot", crew=c_codex)
 
         print("== Claude Code is the factory's again ==")
         await cx.put("/api/factory/integrations/runtime", json={"name": "claude_code"})
