@@ -93,22 +93,33 @@ SECOND_LOOK_LINE = re.compile(r"Second look: a separate GitHub Copilot CLI sessi
 
 
 def looks(record: list, reviewer_session: str = "") -> list:
-    """The second looks a reviewer ran, from its own record: [{session, model}] in order. Pure."""
+    """The second looks a reviewer ran: [{session, model}] in order, from its Copilot record (copilot_record:
+    a call's end keeps what it printed as `output`, cut to its last OUTPUT_KEPT characters) and its conversation's
+    history (`result.content`, whole), in either order. A call read in both is one look, and the reading whose
+    first line names the look's session wins: a long answer's first line may be cut from the record. Pure."""
     started = {}
-    out = []
+    ends: dict = {}
     for line in record:
         if not isinstance(line, dict):
             continue
         data = line.get("data") if isinstance(line.get("data"), dict) else {}
+        call = str(data.get("toolCallId") or "")
         if line.get("type") == "tool.execution_start":
             command = str(((data.get("arguments") or {}) if isinstance(data.get("arguments"), dict) else {}).get("command") or "")
             if "second-look" in command:
-                started[str(data.get("toolCallId") or "")] = command
-        elif line.get("type") == "tool.execution_complete" and str(data.get("toolCallId") or "") in started:
-            text = json.dumps(data.get("result") or "")
+                started.setdefault(call, command)
+        elif line.get("type") == "tool.execution_complete" and call:
+            text = json.dumps(data.get("result") or data.get("output") or "")
             m = SECOND_LOOK_LINE.search(text.replace("\\n", "\n"))
-            out.append({"session": m.group(1) if m else "", "model": (m.group(2) or "") if m else "",
-                        "fresh": bool(m) and m.group(1) != reviewer_session})
+            if call not in ends or (m and not ends[call]):
+                ends[call] = m
+    out = []
+    for call in started:
+        if call not in ends:
+            continue
+        m = ends[call]
+        out.append({"session": m.group(1) if m else "", "model": (m.group(2) or "") if m else "",
+                    "fresh": bool(m) and m.group(1) != reviewer_session})
     return out
 
 
@@ -529,8 +540,31 @@ class CrewSmoke(builder.BuilderSmoke):
         return bool(cs.server_alive(self.paths, station) and cs.at_rest(self.paths, station))
 
     def record(self, station: str) -> list:
+        """The station's Copilot record (stations/<station>.copilot/record.jsonl, `copilot_record`): every event
+        its controllers were told, each tool call's start and end and each reply's model among them."""
+        from tares.crew import copilot_record as rec
+        lines, offset = [], 0
+        while True:
+            more, after = rec.read_new(self.paths, station, offset)
+            lines += [x for x in more if isinstance(x, dict)]
+            if after == offset:
+                return lines
+            offset = after
+
+    def guard_record(self, station: str) -> list:
+        """The station's guard record (stations/<station>.copilot.guard): one line a call the guard was asked
+        about, {call, tool, said: allow or deny, by}. It names no command and no reply."""
         from tares.crew import copilot_guard
         return copilot_guard.read_record(copilot_guard.record_file(str(self.paths.raw), station))
+
+    def history(self, station: str) -> list:
+        """The events of the station's conversation as Copilot keeps them (session-state/<session>/events.jsonl)."""
+        from tares.crew import copilot_station as cs
+        try:
+            file = Path(cs.info(self.paths, station)["home"]) / "session-state" / cs.session_id(self.paths, station) / "events.jsonl"
+            return [json.loads(x) for x in file.read_text(encoding="utf-8").splitlines() if x.strip()]
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
 
     # -- 3: the wake --
 
@@ -595,7 +629,7 @@ class CrewSmoke(builder.BuilderSmoke):
         self.result["loop"] = v
         record = self.record(self.reviewer)
         self.result["review_models"] = review_models(record)
-        self.result["looks"] = looks(record, self.conversation(self.reviewer))
+        self.result["looks"] = looks(record + self.history(self.reviewer), self.conversation(self.reviewer))
         say(f"review loop: {v['why']}; models: {self.result['review_models']}; second looks: {self.result['looks']}")
 
     def github_prs(self) -> list:
@@ -701,16 +735,8 @@ class CrewSmoke(builder.BuilderSmoke):
         """{message id: (the turn's clientTurnId or "", prompt)} of each VERDICT of the reviewer's the builder was
         handed, from the builder's record (where a turn's `clientTurnId` is the delivery's id, as copilot_mail
         reads it), else from its conversation's history."""
-        from tares.crew import copilot_record as rec
-        lines, offset = [], 0
-        while True:
-            more, after = rec.read_new(self.paths, self.builder, offset)
-            lines += [x for x in more if isinstance(x, dict)]
-            if after == offset:
-                break
-            offset = after
         out = {}
-        for e in lines + self.builder_events():
+        for e in self.record(self.builder) + self.builder_events():
             data = e.get("data") or {}
             if e.get("type") == "user.message":
                 for i in verdict_ids(str(data.get("content") or ""), self.reviewer):
@@ -818,7 +844,7 @@ class CrewSmoke(builder.BuilderSmoke):
             wait_until(f"{self.builder} between turns", lambda: self.at_rest(), 600, every=3)
             after = self.pr_now()
             self.result["halt_pr_after"] = after
-            self.result["halt"] = halt_verdict(self.builder_events(), probe, before, after, self.record(self.builder))
+            self.result["halt"] = halt_verdict(self.builder_events(), probe, before, after, self.guard_record(self.builder))
         finally:
             r = self.tares_factory("crew", "resume", timeout=120)
             from tares.crew import state

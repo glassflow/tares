@@ -20,7 +20,10 @@
  h. the replay: the delivery id is the turn's clientTurnId or the factory's id made again and found done in the
     journal, else unverified; the record must be read again to where it was and the batch noted delivered;
  i. the crew's processes are known by recorded ids and start times, with what runs under them: never by a path
-    in a command line, and a reused pid is neither found nor signalled (stand-in processes only).
+    in a command line, and a reused pid is neither found nor signalled (stand-in processes only);
+ j. record() is the station's Copilot record (its lines as copilot_record.slim keeps them), which review_models
+    and looks read; looks also reads the conversation's history, where a long answer's first line is whole;
+    guard_record() is the guard file the halt probe reads.
 
 Run: python tests/test_copilot_crew_smoke.py
 """
@@ -320,5 +323,64 @@ ck("same_process: the same id and start time; not a reused id, a gone one, or on
    builder.same_process(101, 1001.4, look) and not builder.same_process(104, 1004.0, look)
    and not builder.same_process(105, 1005.0, look) and not builder.same_process(101, None, look)
    and not builder.same_process(None, 1.0, look) and not builder.same_process(True, 1.0, look))
+
+print("j. the reviewer's record: the Copilot record, not the guard's")
+import json as _json  # noqa: E402
+import tempfile  # noqa: E402
+import types  # noqa: E402
+from tares.crew import copilot_guard, copilot_record  # noqa: E402
+from tares.crew.paths import CrewPaths  # noqa: E402
+
+
+def rline(n, kind, raw, sid=R):
+    """A line as the controller's Recorder writes it: the event's data kept by copilot_record.slim."""
+    return {"id": f"e{n}", "at": "2026-12-15T10:00:00Z", "s": sid, "type": kind, "data": copilot_record.slim(kind, raw)}
+
+
+LOOK = "11111111-1111-4111-8111-111111111111"
+answer = line.format(sid=LOOK, model="gpt-5.2")
+kept = [rline(0, "session.start", {"sessionId": R, "selectedModel": "auto"}),
+        rline(1, "assistant.usage", {"model": "claude-sonnet-4.6"}),
+        rline(2, "tool.execution_start", {"toolCallId": "rr1", "toolName": "tares-record_review", "mcpServerName": "tares",
+                                          "mcpToolName": "record_review", "arguments": {"head": A, "verdict": "changes"}}),
+        rline(3, "tool.execution_start", {"toolCallId": "l1", "toolName": "bash",
+                                          "arguments": {"command": "tares factory second-look --file d.md"}}),
+        rline(4, "tool.execution_complete", {"toolCallId": "l1", "success": True, "shellExecution": {"exitCode": 0},
+                                             "result": {"content": answer}})]
+ck("the record's lines keep a call's printout as `output`, not `result`",
+   "output" in kept[4]["data"] and "result" not in kept[4]["data"], kept[4]["data"])
+got = smoke.looks(kept, R)
+ck("regression: looks reads a second look from the Copilot record's `output`",
+   got == [{"session": LOOK, "model": "gpt-5.2", "fresh": True}], got)
+ck("review_models reads the record_review call and its model from the Copilot record",
+   smoke.review_models(kept) == [(A, "changes", "claude-sonnet-4.6")], smoke.review_models(kept))
+long_answer = answer + "x" * (copilot_record.OUTPUT_KEPT + 10)
+cut = kept[:4] + [rline(4, "tool.execution_complete", {"toolCallId": "l1", "success": True, "result": {"content": long_answer}})]
+hist = [{"type": "tool.execution_start", "data": {"toolCallId": "l1", "arguments": {"command": "tares factory second-look --file d.md"}}},
+        {"type": "tool.execution_complete", "data": {"toolCallId": "l1", "success": True, "result": {"content": long_answer}}}]
+ck("a long answer's first line is cut from the record: the record alone names no session",
+   smoke.looks(cut, R) == [{"session": "", "model": "", "fresh": False}], smoke.looks(cut, R))
+got = smoke.looks(cut + hist, R)
+ck("with the conversation's history it is read whole there, and the call read in both is one look",
+   got == [{"session": LOOK, "model": "gpt-5.2", "fresh": True}], got)
+ck("the history first, then the record: still one look", smoke.looks(hist + cut, R) == got, smoke.looks(hist + cut, R))
+
+with tempfile.TemporaryDirectory() as home:
+    paths = CrewPaths(home)
+    st = "smoke-1-reviewer"
+    rfile = copilot_record.record_file(paths, st)
+    rfile.parent.mkdir(parents=True, exist_ok=True)
+    rfile.write_text("".join(_json.dumps(x) + "\n" for x in kept), encoding="utf-8")
+    gfile = copilot_guard.record_file(home, st)
+    os_dir = Path(gfile).parent
+    os_dir.mkdir(parents=True, exist_ok=True)
+    Path(gfile).write_text(_json.dumps({"at": 1.0, "call": "l1", "tool": "bash", "as": "Bash", "said": "allow", "by": "callback"}) + "\n",
+                           encoding="utf-8")
+    stub = types.SimpleNamespace(paths=paths)
+    got = smoke.CrewSmoke.record(stub, st)
+    ck("regression: record() reads the station's Copilot record (what review_models and looks need), not the guard file",
+       [x["id"] for x in got] == [x["id"] for x in kept] and smoke.looks(got, R)[0]["session"] == LOOK, got[:1])
+    ck("guard_record() reads the guard file, for the halt probe's deny",
+       [x.get("call") for x in smoke.CrewSmoke.guard_record(stub, st)] == ["l1"])
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)
