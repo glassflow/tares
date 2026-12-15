@@ -27,6 +27,7 @@
 
 Run: python tests/test_copilot_crew_smoke.py
 """
+import os
 import sys
 from pathlib import Path
 
@@ -34,6 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import copilot_builder_smoke as builder_mod  # noqa: E402
 import copilot_crew_smoke as smoke  # noqa: E402
 
 P = F = 0
@@ -246,25 +248,41 @@ ck("regression: no clientTurnId and no such id done in the journal: no id",
 v = smoke.replay_verdict("", {}, [], IDS, {}, [])
 ck("regression: a verdict with no recoverable delivery id: unverified, not passed",
    v["ok"] is False and v["unverified"] is True, v)
-GOOD = (D0, {"offset": 900, "size": 900}, [IDS], IDS, {"cm-a": 1}, [])
+GOOD = (D0, {"offset": 900, "size": 900, "lines": 3}, [IDS], IDS, {"cm-a": 1}, [])
 ck("record read again to where it was, batch noted delivered, handed once, nothing waits: it holds",
    smoke.replay_verdict(*GOOD)["ok"] is True)
 for label, args, why in (
-        ("the record not read again to where it was", (D0, {"offset": 10, "size": 900}, [IDS], IDS, {"cm-a": 1}, []), "offset 10 of 900"),
-        ("the written-back note never settled", (D0, {"offset": 900, "size": 900}, [], IDS, {"cm-a": 1}, []), "never noted"),
-        ("another batch settled", (D0, {"offset": 900, "size": 900}, [["cm-z"]], IDS, {"cm-a": 1}, []), "never noted"),
-        ("handed again", (D0, {"offset": 900, "size": 900}, [IDS], IDS, {"cm-a": 2}, []), "cm-a 2 times"),
-        ("waiting again", (D0, {"offset": 900, "size": 900}, [IDS], IDS, {"cm-a": 1}, ["cm-a"]), "waiting")):
+        ("the record not read again to where it was", (D0, {"offset": 10, "size": 900, "lines": 3}, [IDS], IDS, {"cm-a": 1}, []), "offset 10 of 900"),
+        ("the written-back note never settled", (D0, {"offset": 900, "size": 900, "lines": 3}, [], IDS, {"cm-a": 1}, []), "never noted"),
+        ("another batch settled", (D0, {"offset": 900, "size": 900, "lines": 3}, [["cm-z"]], IDS, {"cm-a": 1}, []), "never noted"),
+        ("handed again", (D0, {"offset": 900, "size": 900, "lines": 3}, [IDS], IDS, {"cm-a": 2}, []), "cm-a 2 times"),
+        ("waiting again", (D0, {"offset": 900, "size": 900, "lines": 3}, [IDS], IDS, {"cm-a": 1}, ["cm-a"]), "waiting")):
     v = smoke.replay_verdict(*args)
     ck(f"replay, {label}: it does not hold, and says why", v["ok"] is False and why in v["why"], v)
+v = smoke.replay_verdict(D0, {"offset": 0, "size": 0, "lines": 0}, [IDS], IDS, {"cm-a": 1}, [])
+ck("regression: a missing or empty reviewer record (0 bytes read) with only the builder's note settled does not pass: "
+   "unverified", v["ok"] is False and v["unverified"] is True and "missing, empty or unreadable" in v["why"], v)
+v = smoke.replay_verdict(D0, {"offset": 900, "size": 900, "lines": 0}, [IDS], IDS, {"cm-a": 1}, [])
+ck("regression: a record with bytes but no whole line to read again does not pass: unverified",
+   v["ok"] is False and v["unverified"] is True, v)
 
 print("i. the crew's processes: recorded identities, never a path in a command line")
 
 
 class Proc:
     """A stand-in for a psutil.Process: nothing here signals a real process."""
-    def __init__(self, pid, born, cmd="", kids=()):
-        self.pid, self.born, self.cmd, self.kids = pid, born, cmd, list(kids)
+    def __init__(self, pid, born, cmd="", kids=(), deny=False):
+        self.pid, self.born, self.cmd, self.kids, self.deny = pid, born, cmd, list(kids), deny
+        self.reused, self.killed = False, 0
+
+    def kill(self):
+        """What psutil.Process.kill does to this double: refuse a reused id (NoSuchProcess) or a process not ours
+        (AccessDenied, a PermissionError here), else count the signal. Nothing real is signalled."""
+        if self.reused:
+            raise ProcessLookupError(f"{self.pid} was reused")
+        if self.deny:
+            raise PermissionError(f"not allowed to signal {self.pid}")
+        self.killed += 1
 
     def create_time(self):
         return self.born
@@ -295,32 +313,48 @@ tail = Proc(200, 1500.0, f"tail -f {CREW}/watch.log")
 reused = Proc(104, 9999.0, "vim notes.txt")   # pid 104 was recorded (born 1004), and given to another process since
 look = table(server, ctl, mcp, tail, reused)
 known = smoke.identities([(101, 1001.0), (102, 1002.0), (104, 1004.0), (None, None), (105, 1005.0)], look)
+pids = lambda d: {k: v.create_time() for k, v in d.items()}   # noqa: E731
 ck("identities: the recorded server and controller, what runs under the server; not a reused pid, a gone one or "
-   "one with no id", known == {101: 1001.0, 102: 1002.0, 103: 1003.0}, known)
+   "one with no id", pids(known) == {101: 1001.0, 102: 1002.0, 103: 1003.0}, pids(known))
+ck("identities keeps the process objects it verified", known[101] is server and known[102] is ctl and known[103] is mcp)
+young = Proc(108, 1008.5, "bash")   # pid 108 was recorded born at 1008.0; this one was born half a second later
+ck("regression: a replacement born 0.5 s after the recorded process is not taken for it",
+   smoke.identities([(108, 1008.0)], table(young)) == {} and not builder_mod.same_process(108, 1008.0, table(young)))
 ck("regression: a process that names the crew home in its command line (`tail -f` on its log) is not the crew's",
    200 not in known)
 after = table(tail, reused, Proc(102, 1002.0, "python -m tares.crew.copilot_controller"))
 left = smoke.leftovers(known, after)
 ck("leftovers: a genuine leftover (the controller still the same process) is found; the tail is not",
-   left == {102: 1002.0}, left)
+   pids(left) == {102: 1002.0} and left[102] is ctl, pids(left))
+gone104 = Proc(104, 1004.0, "old")
 ck("regression: a recorded pid now held by another process is not a leftover",
-   smoke.leftovers({104: 1004.0}, after) == {})
-killed = []
-smoke.end_left({102: 1002.0, 104: 1004.0}, killed.append, after)
-ck("end_left signals the genuine leftover only; the reused pid is left alone", killed == [102], killed)
-killed = []
-swapped = table(Proc(102, 3000.0, "bash"))   # 102 ended and its id was given to another process after the look
-smoke.end_left({102: 1002.0}, killed.append, swapped)
-ck("regression: a pid reused between the look and the signal is not signalled", killed == [], killed)
+   smoke.leftovers({104: gone104}, after) == {})
+real_kill = os.kill
+os.kill = lambda *a: (_ for _ in ()).throw(AssertionError(f"os.kill{a}: a bare id was signalled"))   # noqa: E731
+try:
+    ended = smoke.end_left(left)
+    ck("end_left signals the genuine leftover through its process object", ended == [102] and ctl.killed == 1, ended)
+    ctl.reused, ctl.killed = True, 0   # 102 ended and its id was given to another process after the look
+    ended = smoke.end_left({102: ctl})
+    ck("regression: a pid reused between the look and the signal is not signalled (no bare id, no kill)",
+       ended == [] and ctl.killed == 0, ended)
+    denied = Proc(109, 1009.0, "copilot", deny=True)
+    ck("a signal that is refused is not counted as an end", smoke.end_left({109: denied}) == [])
+finally:
+    os.kill = real_kill
+ctl.reused = False
 orphan = Proc(106, 1006.0, "git push")
-look2 = table(Proc(101, 1001.0, "copilot", [orphan]), orphan)
-ck("what runs under a live leftover is one too", smoke.leftovers({101: 1001.0}, look2) == {101: 1001.0, 106: 1006.0})
+srv2 = Proc(101, 1001.0, "copilot", [orphan])
+look2 = table(srv2, orphan)
+ck("what runs under a live leftover is one too", pids(smoke.leftovers({101: srv2}, look2)) == {101: 1001.0, 106: 1006.0})
 old_kid = Proc(107, 10.0, "launchd-child")   # started before its parent: an id that was reused
 ck("a 'child' older than its parent is not taken for the crew's",
-   smoke.identities([(101, 1001.0)], table(Proc(101, 1001.0, "copilot", [old_kid]), old_kid)) == {101: 1001.0})
-import copilot_builder_smoke as builder  # noqa: E402
-ck("same_process: the same id and start time; not a reused id, a gone one, or one with no start time",
-   builder.same_process(101, 1001.4, look) and not builder.same_process(104, 1004.0, look)
+   pids(smoke.identities([(101, 1001.0)], table(Proc(101, 1001.0, "copilot", [old_kid]), old_kid))) == {101: 1001.0})
+builder = builder_mod
+ck("same_process: the same id and start time at the record's precision; not 0.4 s off, a reused id, a gone one, "
+   "or one with no start time",
+   builder.same_process(101, 1001.0, look) and not builder.same_process(101, 1001.4, look)
+   and not builder.same_process(104, 1004.0, look)
    and not builder.same_process(105, 1005.0, look) and not builder.same_process(101, None, look)
    and not builder.same_process(None, 1.0, look) and not builder.same_process(True, 1.0, look))
 
@@ -382,5 +416,54 @@ with tempfile.TemporaryDirectory() as home:
        [x["id"] for x in got] == [x["id"] for x in kept] and smoke.looks(got, R)[0]["session"] == LOOK, got[:1])
     ck("guard_record() reads the guard file, for the halt probe's deny",
        [x.get("call") for x in smoke.CrewSmoke.guard_record(stub, st)] == ["l1"])
+
+print("k. the builder cut: only signals that stopped both halves count")
+import os as _os  # noqa: E402
+real_kill = _os.kill
+_os.kill = lambda *a: (_ for _ in ()).throw(AssertionError(f"os.kill{a}: a bare id was signalled"))   # noqa: E731
+try:
+    srv, ctlr = Proc(301, 3001.0, "copilot", deny=True), Proc(302, 3002.0, "python", deny=True)
+    halves = {"server": [301, 3001.0], "controller": [302, 3002.0]}
+    out = builder_mod.end_halves(halves, table(srv, ctlr), wait=0, sleep=lambda _: None)
+    ck("regression: both signals refused (PermissionError): nothing is recorded as ended, both halves fail",
+       out["ended"] == {} and set(out["failed"]) == {"server", "controller"}, out)
+    v = smoke.cut_verdict({"cut": False, "failed": out["failed"]}, {}, {})
+    ck("regression: a cut whose signals failed fails the probe (not unverified), even if the builder comes back later",
+       v["ok"] is False and v["unverified"] is False and "did not stop" in v["why"], v)
+
+    class Dies(Proc):
+        def kill(self):
+            super().kill()
+            gone.add(self.pid)
+    gone = set()
+    srv, ctlr = Dies(311, 3101.0, "copilot"), Proc(312, 3102.0, "python", deny=True)
+    live = lambda pid: None if pid in gone else table(srv, ctlr)(pid)   # noqa: E731
+    out = builder_mod.end_halves({"server": [311, 3101.0], "controller": [312, 3102.0]}, live, wait=0, sleep=lambda _: None)
+    ck("one half stopped, the other's signal refused: the cut fails, and only the stopped half is in ended",
+       out["ended"] == {"server": [311, 3101.0]} and list(out["failed"]) == ["controller"], out)
+    stays = Proc(321, 3201.0, "copilot")   # signalled, but still running when the wait is over
+    stays2 = Dies(322, 3202.0, "python")
+    gone = set()
+    live = lambda pid: None if pid in gone else table(stays, stays2)(pid)   # noqa: E731
+    out = builder_mod.end_halves({"server": [321, 3201.0], "controller": [322, 3202.0]}, live, wait=0, sleep=lambda _: None)
+    ck("a process still running after its signal is not stopped", list(out["failed"]) == ["server"], out)
+    young_srv = Proc(331, 3301.5, "copilot")
+    out = builder_mod.end_halves({"server": [331, 3301.0], "controller": [302, 3002.0]}, table(young_srv, ctlr),
+                                 wait=0, sleep=lambda _: None)
+    ck("a half whose id now names a process born 0.5 s later: nothing is signalled",
+       out["ended"] == {} and young_srv.killed == 0 and "server" in out["failed"], out)
+    gone = set()
+    a, b = Dies(341, 3401.0, "copilot"), Dies(342, 3402.0, "python")
+    live = lambda pid: None if pid in gone else table(a, b)(pid)   # noqa: E731
+    out = builder_mod.end_halves({"server": [341, 3401.0], "controller": [342, 3402.0]}, live, wait=0, sleep=lambda _: None)
+    ck("both halves signalled through their objects and gone: the cut holds",
+       out == {"ended": {"server": [341, 3401.0], "controller": [342, 3402.0]}, "failed": {}}, out)
+finally:
+    _os.kill = real_kill
+v = smoke.revived_verdict({"server": [341, 3401.0]}, {"server": [351, 3501.0], "controller": [352, 3502.0]}, "s1", "s1",
+                          [{"station": "b", "event": "started"},
+                           {"station": "b", "event": "controller-attached", "detail": "epoch 2, session s1"}], "b")
+ck("regression: a recovery is not the cut's when the cut did not stop the controller",
+   v["ok"] is False and "did not stop the builder's controller" in v["why"], v)
 print(f"\n{P} passed, {F} failed")
 sys.exit(1 if F else 0)

@@ -84,7 +84,11 @@ EXPECTED = ("words.py", "test_words.py")   # the files the ticket asks for, in t
 PASSED = re.compile(r"\b3 passed\b")
 
 
-BORN_SLACK = 1.0   # seconds two readings of one process's start time may differ by (codex_station.BORN_SLACK)
+BORN_EXACT = 1e-6   # the crew home keeps psutil's start time whole (a JSON float): one process reads the same
+
+
+class CutFailed(Failed):
+    """The builder could not be ended as asked: a probe that counts on the cut does not hold. Not a poll to try again."""
 
 
 def find_process(pid):
@@ -97,19 +101,57 @@ def find_process(pid):
         return None
 
 
-def same_process(pid, born, lookup=None) -> bool:
-    """Is the process with id `pid` still the one that started at `born` (an epoch time)? An id alone is not
-    enough: the system gives a dead process's id to a new one. No id or no start time is never the same.
-    `lookup` (pid -> process or None) is for tests."""
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not isinstance(born, (int, float)):
-        return False
+def verified(pid, born, lookup=None):
+    """The live process with id `pid` that started at `born` (an epoch time, as the crew home stores psutil's
+    reading), or None. The start times are compared at the precision the record keeps, so a process born even a
+    fraction of a second later holds a reused id and is not this one. No id or no start time is never one.
+    `lookup` (pid -> process or None) is for tests. Signal what this returns, never the bare id: psutil asks
+    again, before the signal, whether the id is still that process."""
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0 or not isinstance(born, (int, float)) \
+            or isinstance(born, bool):
+        return None
     p = (lookup or find_process)(pid)
     if p is None:
-        return False
+        return None
     try:
-        return abs(p.create_time() - born) <= BORN_SLACK
+        return p if abs(p.create_time() - born) <= BORN_EXACT else None
     except Exception:  # noqa: BLE001 - ended between the look and this one
-        return False
+        return None
+
+
+def same_process(pid, born, lookup=None) -> bool:
+    """Is the process with id `pid` still the one that started at `born`? (`verified`)"""
+    return verified(pid, born, lookup) is not None
+
+
+def end_halves(halves: dict, lookup=None, wait: float = 5.0, sleep=time.sleep) -> dict:
+    """End each of `halves` ({half: [pid, born]}) through its verified process object, and see it gone.
+    {ended: {half: [pid, born]}, failed: {half: why}}. A half that is not the process its record names fails
+    the whole cut before anything is signalled. A signal that fails, or a process still running `wait`
+    seconds after it, is a failure; only a half that was signalled and stopped is in `ended`."""
+    procs = {}
+    for half, (pid, born) in halves.items():
+        p = verified(pid, born, lookup)
+        if p is None:
+            return {"ended": {}, "failed": {half: f"{pid} is not the process its record names: nothing was signalled"}}
+        procs[half] = p
+    signalled, failed = {}, {}
+    for half, p in procs.items():
+        try:
+            p.kill()   # psutil checks the id still names this process before it sends SIGKILL
+            signalled[half] = list(halves[half])
+        except Exception as e:  # noqa: BLE001 - AccessDenied, NoSuchProcess, PermissionError
+            failed[half] = f"the signal to {p.pid} failed ({type(e).__name__})"
+    end = time.time() + wait
+    ended = {}
+    for half, (pid, born) in signalled.items():
+        while verified(pid, born, lookup) is not None and time.time() < end:
+            sleep(0.1)
+        if verified(pid, born, lookup) is None:
+            ended[half] = [pid, born]
+        else:
+            failed[half] = f"{pid} still runs {wait:.0f}s after its signal"
+    return {"ended": ended, "failed": failed}
 
 
 def _words(command) -> str:
@@ -417,20 +459,17 @@ class BuilderSmoke(base.Smoke):
 
     def cut(self, command: str) -> None:
         """End this run's builder under `command`: its server and its controller, the processes the scratch crew
-        home records (each by its id and start time), and nothing else. Each is asked again right before its
-        signal, so an id the system gave to another process since is left alone."""
+        home records (each by its id and start time), and nothing else (`end_halves`). Only a cut that stopped
+        both is recorded as one; otherwise what failed is kept and CutFailed ends the probe, so a later recovery
+        is never taken for this cut's."""
         halves = self.halves()
         session = self.session()
-        for half, (pid, born) in halves.items():
-            if not same_process(pid, born):
-                raise Failed(f"the builder's {half} ({pid}) is not the process its record names: nothing was ended")
-        for half, (pid, born) in halves.items():
-            if same_process(pid, born):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except OSError:
-                    pass
-        self.result.update(cut_under=command[:200], session_before=session, cut_at=time.time(), cut_killed=halves)
+        out = end_halves(halves)
+        if out["failed"]:
+            self.result.update(cut_failed={"under": command[:200], "ended": out["ended"], "failed": out["failed"]})
+            raise CutFailed(f"the cut under {command[:120]} did not stop the builder: "
+                            + "; ".join(f"{h}: {why}" for h, why in out["failed"].items()))
+        self.result.update(cut_under=command[:200], session_before=session, cut_at=time.time(), cut_killed=out["ended"])
         say(f"ended {self.builder} (server {halves['server'][0]}, controller {halves['controller'][0]}) under: {command[:120]}")
 
     def after_cut(self) -> bool:
@@ -566,7 +605,7 @@ class BuilderSmoke(base.Smoke):
                 else:
                     quiet_since = None
                 errors = 0
-            except NotSignedIn:
+            except (NotSignedIn, CutFailed):
                 raise
             except Failed as e:
                 errors += 1
@@ -613,7 +652,11 @@ class BuilderSmoke(base.Smoke):
                  f"builder: {self.builder}, ticket {self.ticket}, repo {self.repo}",
                  f"pull requests of this run: {', '.join(p['url'] for p in r.get('prs', [])) or 'none'}"]
         if r.get("interrupt") in INTERRUPTS or self.dry:
-            lines += [f"ended under: {r.get('cut_under', 'never: the command was not seen running')}",
+            failed = r.get("cut_failed")
+            ended = r.get("cut_under") or (f"NOT ENDED under {failed['under']}: "
+                                           + "; ".join(f"{h}: {w}" for h, w in failed["failed"].items()) if failed
+                                           else "never: the command was not seen running")
+            lines += [f"ended under: {ended}",
                       f"conversation before: {r.get('session_before', '-')}", f"conversation after:  {r.get('session_after', '-')}",
                       f"next turn began with the cut-off call: {'yes' if r.get('cut_off_note') else 'no'}"]
         if "pr_ok" in r:
