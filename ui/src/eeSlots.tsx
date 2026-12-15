@@ -108,7 +108,7 @@ export function useEeFailed(): boolean {
 export const EE_FAILED_WORDS = "This part of the console did not load. Reload the page to try again.";
 
 /** The plain line for a licence read the cell did not answer, the same wherever it shows. */
-export const LICENCE_NO_ANSWER_WORDS = "The cell did not answer. Try again in a moment.";
+export const LICENCE_NO_ANSWER_WORDS = "The workspace did not answer. Try again in a moment.";
 
 /** True when the licence read failed and there is no answer to go on: whether the cell is licensed is
  *  not known, so a fallback must not say a licence is needed. */

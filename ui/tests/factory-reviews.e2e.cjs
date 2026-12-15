@@ -160,7 +160,7 @@ function cleanEnv(extra) {
       await open("load");
       ck(`load @${width}: placeholder, no rows`, (await page.getByRole("status", { name: "Loading" }).count()) === 1 && (await rows.count()) === 0);
       await open("err");
-      ck(`err @${width}: the banner says what failed`, (await page.getByRole("alert").innerText()).replace(/\s+/g, " ").startsWith("Reviews did not load. The cell did not answer. Try again in a moment."));
+      ck(`err @${width}: the banner says what failed`, (await page.getByRole("alert").innerText()).replace(/\s+/g, " ").startsWith("Reviews did not load. The workspace did not answer. Try again in a moment."));
       ck(`err @${width}: with a Retry button`, (await page.getByRole("button", { name: "Retry" }).count()) === 1);
       await ctx.close();
     }

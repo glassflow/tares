@@ -478,14 +478,14 @@ const isBrainApi = (u) => u.pathname === "/api/brain" || u.pathname.startsWith("
       for (const [what, m] of [["200 and not configured", brainMock([], { configured: false })], ["404", brainMock([], { readStatus: 404 })]]) {
         const o = await open({ mock: m });
         await o.page.getByTestId("brain-not-set-up").waitFor({ timeout: 15000 });
-        ck(`not set up (${what}): the words, and no Connect`, (await text(o.page.getByTestId("brain-not-set-up"))).includes("The second brain is not set up on this cell.") && (await o.page.getByTestId("brain-connect").count()) === 0);
+        ck(`not set up (${what}): the words, and no Connect`, (await text(o.page.getByTestId("brain-not-set-up"))).includes("The second brain is not set up on this workspace.") && (await o.page.getByTestId("brain-connect").count()) === 0);
         if (what === "404") await shot(o.page, "brain-repos-not-set-up-1280.png");
         await o.ctx.close();
       }
       // a cell with no licence answers 404 for real
       const nl = await open({ base: bare.base, token: "" });
       await nl.page.getByTestId("brain-not-set-up").waitFor({ timeout: 15000 });
-      ck("no licence: the real 404 reads as not set up", (await text(nl.page.getByTestId("brain-not-set-up"))).includes("The second brain is not set up on this cell."));
+      ck("no licence: the real 404 reads as not set up", (await text(nl.page.getByTestId("brain-not-set-up"))).includes("The second brain is not set up on this workspace."));
       await nl.ctx.close();
       // a failed read: a Banner with Retry, then the cards
       const bad = brainMock([READY("acme/api")], { readStatus: 500 });

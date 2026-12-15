@@ -40,7 +40,7 @@ KEY_ENV = "TARES_SECRETS_KEY"
 NAME_RE = re.compile(r"^[A-Z_][A-Z0-9_]{0,63}$")
 MAX_VALUE = 16384
 MIN_SCRUB = 6          # a shorter value is not replaced in sessions: it would mangle ordinary text
-OFF = (f"Secrets are off on this cell: it has no {KEY_ENV}. Set it to a long random string in the cell's "
+OFF = (f"Secrets are off on this workspace: it has no {KEY_ENV}. Set it to a long random string in the workspace's "
        "environment and restart it.")
 
 

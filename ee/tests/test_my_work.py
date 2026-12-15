@@ -195,8 +195,9 @@ async def main():
            and wp["person"] == {"id": pid["P"], "name": "P"} and wp["crew"] == "a", r.text)
         ck("P's ready are P's two tickets, and only those", names(wp["ready"]) == ["T1", "T2"]
            and {x["project"] for x in wp["ready"]} == {"Shop"}, wp["ready"])
-        ck("a ready row carries project, ticket, title and repo",
-           set(wp["ready"][0]) == {"project", "ticket", "title", "repo"}, wp["ready"][0])
+        ck("a ready row carries project, ticket, title, repo and when it could start (ready_since, TR-1861)",
+           set(wp["ready"][0]) == {"project", "ticket", "title", "repo", "ready_since"}
+           and datetime.fromisoformat(wp["ready"][0]["ready_since"]).tzinfo is not None, wp["ready"][0])
         wq = (await work("Q")).json()
         ck("Q's ready holds the one that waits on nobody; the one waiting on P's T1 is not ready",
            [x["ticket"] for x in wq["ready"] if x["project"] == "Shop"] == ["T4"], wq["ready"])

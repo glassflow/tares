@@ -210,6 +210,7 @@ class TaresClient:
         self.tares_state = ""      # TARES_STATE: "on", "off" or "" (not asked yet)
         self.mcp_state = ""        # MCP_STATE
         self._caps = None          # CAPS: what /health lists, read once per command
+        self._web = ""             # the GitHub address /health gives, "" when it gives none
         self._projects = None      # CREW_PROJECTS
         # a command that prints each project's progress (status, projects, session) asks for it with the list
         # itself, so the list stays one request (TR-1846); the watch never does
@@ -395,14 +396,21 @@ class TaresClient:
         answers or the list cannot be read. Never stops a command."""
         return self._read_caps() if self.tares_on() else []
 
+    def github_web_url(self) -> str:
+        """The web address of the GitHub the cell is set to, from the same single read as capabilities();
+        "" when it says none (a cell before this, or none answers)."""
+        self.capabilities()
+        return self._web
+
     def _read_caps(self) -> list:
         if self._caps is None:
             self._caps = []
             try:
                 r = self._request("GET", f"{self.tares}/health", {}, None, 5)
                 if r.status_code < 400:
-                    caps = json.loads(r.text).get("capabilities") or []
-                    self._caps = [c for c in caps if isinstance(c, str)]
+                    data = json.loads(r.text)
+                    self._caps = [c for c in data.get("capabilities") or [] if isinstance(c, str)]
+                    self._web = data.get("github_web_url") if isinstance(data.get("github_web_url"), str) else ""
             except (TaresHTTPError, ValueError, AttributeError, TypeError):
                 pass
         return self._caps

@@ -11,7 +11,7 @@ troubleshooting.
 | -- | -- |
 | Codex CLI | 0.171.0, the version the crew was tested on. An older one is refused at a station's start; a newer one starts with a note. |
 | Codex login | A ChatGPT sign-in, saved in the login file `codex login` writes (`~/.codex/auth.json`, or `$CODEX_HOME/auth.json`). An API key (`codex login --with-api-key`), an access token (`codex login --with-access-token`), a login kept in the system keyring and an API key in the environment are not supported. |
-| Platforms | Measured on macOS (arm64) and on Linux (Debian 13, arm64, in a container). Windows is not supported in this version: a station listens on a Unix socket. On Windows, `crew up` for a crew on Codex stops before its setup: it asks no question and writes no crew home, key, settings or station file. `spawn`, `revive` and `restart` stop before they write any file of the station, and `tares factory doctor` says so with a FIX. |
+| Platforms | Measured on macOS (arm64) and on Linux (Debian 13, arm64, in a container). Windows is a preview, off unless `TARES_CODEX_WINDOWS=1` is set: it has not yet been tested on a real Windows machine (see Windows below). With it off, `crew up` for a crew on Codex on Windows stops before its setup: it asks no question and writes no crew home, key, settings or station file. `spawn`, `revive` and `restart` stop before they write any file of the station, and `tares factory doctor` says so with a FIX. |
 | Challenger | Not supported on Codex crews in this version. The optional challenger (the second model that checks every commit) does not run on a Codex station, and the setup of a Codex crew does not offer it. If your own crew settings turn it on, `tares factory crew up` warns once that the crew reviewer is the only check before the merge gate, and starts the crew. If your team requires it, `crew up` refuses to start a Codex crew before any station starts, and `tares factory doctor` says the same: the team can use Claude Code to meet the requirement. The reviewer's second look (see Planning and review) is a different feature and does not replace it. |
 | Runtime per crew | A crew keeps the runtime it was started on. A crew whose stations recorded no runtime is on Claude Code. |
 
@@ -43,7 +43,8 @@ Codex account gives by default; a Claude model's name is not handed to Codex.
 
 ## What a Codex station is
 
-Each station is one `codex app-server` of its own, started detached on a private Unix socket in the crew home.
+Each station is one `codex app-server` of its own, started detached on a private Unix socket in the crew home
+(on Windows, on a port of 127.0.0.1 with a token; see Windows below).
 Nobody stays connected to it: the crew's watch visits it briefly, once a round, to hand it a prompt, record what it
 did and look at what it asks.
 
@@ -52,6 +53,32 @@ and nothing else of yours: none of your plugins, MCP servers, skills, notify pro
 account's connectors and remote plugins are switched off, and the station's working folder is marked not trusted,
 so a repository's own `.codex/config.toml` adds nothing to it. Its one MCP server is the crew's Tares endpoint,
 reached with the crew's key through the plugin's headers helper; the key is in no environment or argument list.
+
+## Windows (preview)
+
+A crew on Codex on Windows is off until a real Windows run has passed. To try it, set `TARES_CODEX_WINDOWS=1` in the
+environment of every `tares` command of the crew; `tares factory doctor` then shows a warning instead of the FIX.
+What is different there:
+
+- **The app-server listens on a port of 127.0.0.1**, since Python has no Unix sockets on Windows:
+  `--listen ws://127.0.0.1:<port> --ws-auth capability-token --ws-token-file <file>`. The token is new at every start,
+  in `stations/<station>.codex/tares-ws-token`, a file only you can read from the moment it exists, also when the
+  crew home is in a shared folder; it is in no argument list, record or log. Tares sends it only on a connection
+  the station's app-server holds the other end of, so a program that took the port gets nothing. Codex refuses a
+  connection without it, and any request from a web page. `TARES_CODEX_TRANSPORT=ws` runs a macOS or Linux crew
+  this way too.
+- **Codex's Windows sandbox is on, unelevated** (`[windows] sandbox = "unelevated"` in the station's own
+  `config.toml`): it keeps the station's `workspace-write` policy and needs no administrator's setup.
+- **Commands run through PowerShell**, Codex's shell there. A station has no `unified_exec`, so it cannot type into a
+  command after it started, and every command runs with its input closed. A station may name cmd or Git Bash for a
+  command instead, and the guard is not told which, so it reads every command as PowerShell, cmd and Git Bash would
+  and refuses what any of them would run against its rules, by any Windows spelling of a program (`git.exe`,
+  `& "C:\Program Files\Git\cmd\git.exe"`, `Start-Process`). Prose in double quotes is read as prose by all
+  three; a single-quoted message that names a refused command is refused, since cmd reads it as words.
+- **The login link needs Developer Mode** (Settings, System, For developers), or an administrator: Windows makes a
+  symbolic link for no one else. `tares factory doctor` says so with a FIX.
+- **npm's `codex.cmd`**: the station starts the `codex.exe` it would start through node, and a stop ends what runs
+  under the app-server too.
 
 ## What a station may do
 
@@ -121,7 +148,8 @@ says which.
 
 | What you see | What to do |
 | -- | -- |
-| "a crew on Codex does not run on Windows" | Run the crew on macOS or Linux. On Windows a crew runs on Claude Code: `tares factory runtime claude_code`, before the crew's first `crew up`. |
+| "a crew on Codex on Windows is a preview" | Set `TARES_CODEX_WINDOWS=1` to try it (see Windows). For a tested setup run the crew on macOS or Linux, or on Claude Code on Windows: `tares factory runtime claude_code`, before the crew's first `crew up`. |
+| "cannot link ... to the person's Codex login" (Windows) | Turn on Developer Mode (Settings, System, For developers), then run the command again. |
 | `codex` not found | Install it, or set `CODEX_BIN`. |
 | An older Codex is refused | Install 0.171.0 or newer. |
 | No Codex login | Run `codex login` and sign in with ChatGPT. An API key or a keyring login is not supported. |

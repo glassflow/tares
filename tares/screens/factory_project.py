@@ -40,7 +40,7 @@ from fastapi import HTTPException, Request
 from .. import budget as budget_mod
 from .. import factory as factory_mod
 from .. import factory_api
-from .. import factory_github
+from .. import factory_github, github_hosts
 from .. import factory_home as fh
 from .. import factory_waiting as fw
 from .. import licence
@@ -249,7 +249,7 @@ def pr_card(t: dict, ref: str, uid: str, review: str | None, now, clean=str) -> 
     if pr.get("changed_files") is not None:
         size = {"files": pr["changed_files"], "additions": pr.get("additions") or 0,
                 "deletions": pr.get("deletions") or 0, "commits": pr.get("commits")}
-    return {"number": number, "url": pr.get("url") or (f"https://github.com/{repo}/pull/{number}"
+    return {"number": number, "url": pr.get("url") or (github_hosts.pr_url(repo, number)
                                                        if repo and number else None),
             "repo": repo, "title": clean(pr.get("title") or t["title"]), "ticket": ref,
             "ticket_title": clean(t["title"]), "ticket_href": f"/projects/{uid}/tickets/{ref}",
@@ -701,7 +701,7 @@ def register(app, h: Deps):
                 c.pop("_at")
             merged = [c for c in prs if c["state"] == "merged"]
             repos.append({"name": name or None,
-                          "url": f"https://github.com/{name}" if name else None,
+                          "url": github_hosts.repo_url(name) if name else None,
                           "counts": {"open": sum(c["state"] in ("open", "draft") for c in prs),
                                      "merged": len(merged),
                                      "closed": sum(c["state"] == "closed" for c in prs)},

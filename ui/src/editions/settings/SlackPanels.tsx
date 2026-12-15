@@ -166,7 +166,7 @@ const SIGNING_SECRET: SecretSpec = {
 
 /** What stops the message reaching the person, in the order they would fix it; null when nothing does. */
 function blocker(st: MySlack): string | null {
-  if (!st.connected) return "Slack is not connected on this cell yet, so nothing is sent.";
+  if (!st.connected) return "Slack is not connected on this workspace yet, so nothing is sent.";
   if (!st.has_email) return "Tares finds you on Slack by your email, and your account has none, so nothing is sent.";
   if (st.found === false) return "Slack knows no one by your email, so nothing is sent. Use the email you sign in to Slack with.";
   return null;

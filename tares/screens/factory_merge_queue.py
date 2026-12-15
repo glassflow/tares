@@ -43,6 +43,7 @@ import re
 from fastapi import HTTPException, Request
 
 from .. import factory as factory_mod
+from .. import factory_github, github_hosts
 from .. import merge_queue
 from .. import status_words
 from ..envelope import now_utc
@@ -176,6 +177,10 @@ def register(app, h: Deps):
         pr = t.get("pr") or {}
         state = pr.get("ci")
         checks = pr.get("ci_checks") or []
+        if pr.get("ci_partial") and state != "failure":
+            # part of CI could not be read: not "running" and not "no checks" (TR-1862)
+            said = factory_github.ci_unread_text(pr.get("ci_unread"))
+            return f"{status_words.CI_UNREAD}: {said}" if said else status_words.CI_UNREAD
         if state == "success":
             return status_words.CI["success"]
         if state == "none":
@@ -412,8 +417,7 @@ def register(app, h: Deps):
             return {
                 "id": row["id"], "position": pos, "state": state, "chip": chip,
                 "ticket": {"ref": factory_mod.label(t) if t else "", "title": t.get("title") or pr.get("title") or ""},
-                "pr": {"number": pr_n, "url": pr.get("url") or
-                       f"https://github.com/{row['repo']}/pull/{pr_n}"},
+                "pr": {"number": pr_n, "url": pr.get("url") or github_hosts.pr_url(row["repo"], pr_n)},
                 "branch": pr.get("branch") or "",
                 "builder": builder_of(t) if t else None,
                 "review": review_text(t, reviews, gate) if t else "Not reviewed yet",

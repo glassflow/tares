@@ -95,11 +95,6 @@ export function MorningStatusPane({ value, slackConnected, people, dim, onSave, 
 
   return (
     <div className="grid min-w-0 gap-4" data-testid="morning-status">
-      <div className="min-w-0">
-        <h2 className="m-0 text-xl">Morning status</h2>
-        <p className="m-0 text-[13px] text-muted-foreground">A short report each weekday morning: what got done, what is moving, and what is waiting for you.</p>
-      </div>
-
       <div className={"border border-border bg-card" + (off ? " opacity-60" : "")}>
         <div className="flex items-center justify-between gap-4 border-b border-border px-4 py-3.5">
           <div className="min-w-0">
@@ -135,7 +130,7 @@ export function MorningStatusPane({ value, slackConnected, people, dim, onSave, 
             <div className="grid gap-2">
               <Checkbox label="Email" className={TICK} checked={draft.to_email && emailAvailable}
                         disabled={off || !emailAvailable}
-                        hint={emailAvailable ? undefined : "Not available on this cell"}
+                        hint={emailAvailable ? undefined : "Not available on this workspace"}
                         onCheckedChange={(v) => set({ to_email: v === true })} data-testid="morning-to-email" />
               {draft.to_email && emailAvailable && (
                 <div className="ml-7 grid gap-1.5" data-testid="morning-recipients" data-user-text>

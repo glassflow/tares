@@ -215,6 +215,11 @@ def unit():
        and dr.title_of("a/notes.mdx", "") == "notes")
     ck("the uri is the file at HEAD, path segments quoted", dr.file_uri("acme/web", "docs/adr/0004 a#b.md")
        == "https://github.com/acme/web/blob/HEAD/docs/adr/0004%20a%23b.md")
+    os.environ["TARES_GITHUB_WEB_URL"] = "https://ghe.example.com"
+    try:
+        ck("on another GitHub the uri is on its web host", dr.file_uri("acme/web", "a.md") == "https://ghe.example.com/acme/web/blob/HEAD/a.md")
+    finally:
+        del os.environ["TARES_GITHUB_WEB_URL"]
     ck("an id is the repo, a colon and the path", dr.external_id("acme/web", "docs/a.md") == "acme/web:docs/a.md")
     ck("a name: the person, else the git name, else the login, else Unknown",
        dr.author_name({"login": "a", "name": "Git A"}, "Person A") == "Person A"

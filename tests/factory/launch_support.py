@@ -267,7 +267,8 @@ class FakeTares:
                 u = urlparse(self.path)
                 outer.log.append({"path": self.path, "auth": self.headers.get("Authorization")})
                 if u.path == "/health":
-                    return self._send(200 if w["health"] else 503, {"status": "ok", "capabilities": list(w["capabilities"])})
+                    return self._send(200 if w["health"] else 503, {"status": "ok", "capabilities": list(w["capabilities"]),
+                                                                          **({"github_web_url": w["github_web_url"]} if "github_web_url" in w else {})})
                 if u.path == "/mcp":   # the endpoint keeps no stream open for a client (tares/mcp_server.py: stateless)
                     return self._send(405, {"detail": "Method Not Allowed"})
                 if w["token"] and self.headers.get("Authorization") != f"Bearer {w['token']}":

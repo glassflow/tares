@@ -238,7 +238,7 @@ function cleanEnv(extra) {
       ck(`loading @${width}: placeholder rows, no real rows`, (await page.getByRole("status", { name: "Loading" }).count()) >= 2 && (await rows.count()) === 0);
       await open(page, "error");
       ck(`error @${width}: the banner says exactly what failed`,
-         (await page.getByRole("alert").innerText()).replace(/\s+/g, " ").startsWith("Home did not load. The cell did not answer, so nothing here is current. Try again in a moment."));
+         (await page.getByRole("alert").innerText()).replace(/\s+/g, " ").startsWith("Home did not load. The workspace did not answer, so nothing here is current. Try again in a moment."));
       ck(`error @${width}: with a Retry button`, (await page.getByRole("button", { name: "Retry" }).count()) === 1);
       await ctx.close();
     }

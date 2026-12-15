@@ -144,7 +144,7 @@ async def main():
         print("== any other repo is 404 ==")
         before = list(asked)
         r = await cx.get(AV.format("acme/secret"))
-        ck("a repo the GitHub connection cannot read is 404, the same words as the folder routes", r.status_code == 404 and "not a repo this cell's GitHub connection can read" in r.text, f"{r.status_code} {r.text[:200]}")
+        ck("a repo the GitHub connection cannot read is 404, the same words as the folder routes", r.status_code == 404 and "not a repo this workspace's GitHub connection can read" in r.text, f"{r.status_code} {r.text[:200]}")
         ck("... and its tree was never read", asked == before, str(asked))
         r = await cx.get(AV.format("other/web"))
         ck("a repo with the same name under another owner is 404", r.status_code == 404, f"{r.status_code}")

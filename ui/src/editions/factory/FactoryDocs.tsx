@@ -340,7 +340,7 @@ export default function FactoryDocs() {
 
       <Collapse>{error && (
         <Banner tone="error" action={<Button variant="secondary" onClick={reload}>Retry</Button>}>
-          <b>Documents did not load.</b> <span className="text-foreground">The cell did not answer. Try again in a moment.</span>
+          <b>Documents did not load.</b> <span className="text-foreground">The workspace did not answer. Try again in a moment.</span>
         </Banner>
       )}</Collapse>
       {!data && !error && <DocsSkeleton />}

@@ -6,6 +6,7 @@ import hashlib
 import os
 import secrets
 import uuid
+from datetime import timedelta
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -14,6 +15,7 @@ from .. import factory_home, licence
 from .. import providers as providers_mod
 from .. import team as team_mod
 from ..deps import Deps
+from ..envelope import now_utc
 from ..providers import resolve_api_base, resolve_provider
 from ..slack import resolve_token as resolve_slack_token
 
@@ -70,13 +72,14 @@ def router(deps: Deps) -> APIRouter:
     _PROJECT_SCOPES = {"read"}
 
     def _make_key(name: str, scopes: list[str], project: str | None,
-                  person_id: str | None = None) -> dict:
+                  person_id: str | None = None, ttl: int | None = None) -> dict:
         kid = uuid.uuid4().hex[:8]
+        expires = now_utc() + timedelta(seconds=ttl) if ttl else None
         secret = f"nvf_{kid}_{secrets.token_urlsafe(24)}"
         store.insert_api_key(kid, name, f"nvf_{kid}", hashlib.sha256(secret.encode()).hexdigest(),
-                             scopes, project=project, person_id=person_id)
+                             scopes, project=project, person_id=person_id, expires_at=expires)
         # the secret exists only in this response; the store keeps its hash
-        out = {"id": kid, "name": name, "scopes": scopes, "secret": secret}
+        out = {"id": kid, "name": name, "scopes": scopes, "secret": secret, "expires_at": expires}
         if project:
             out["project"] = project
         p = store.get_person(person_id) if person_id else None
@@ -123,22 +126,26 @@ def router(deps: Deps) -> APIRouter:
 
     @r.post("/api/keys", status_code=201)
     def create_key(request: Request, body: dict = Body(...)):
-        """{name, scopes, project?, person_id? | person?: {email, name}}. With `project` (an id
+        """{name, scopes, project?, person_id? | person?: {email, name}, ttl_seconds?}. `ttl_seconds`
+        (60 to 2592000) makes the key stop working that long from now; without it the key never expires. With `project` (an id
         or a name) it is a project key: scope `read` (the default), over that project only. `person_id` or `person` binds the key to a person (made by email when new)."""
         name = str(body.get("name") or "").strip()
         scopes = sorted(set(body.get("scopes") or []))
         if not name:
             _err(ValueError("name is required"))
+        ttl = body.get("ttl_seconds")
+        if ttl is not None and (type(ttl) is not int or not 60 <= ttl <= 2592000):
+            _err(ValueError("ttl_seconds is a whole number from 60 to 2592000"))
         project = str(body.get("project") or "").strip()
         if project:
             uid = _resolve_project(project)
             scopes = scopes or sorted(_PROJECT_SCOPES)
             if not set(scopes) <= _PROJECT_SCOPES:
                 _err(ValueError(f"a project key's scopes are a subset of {sorted(_PROJECT_SCOPES)}"))
-            return _make_key(name, scopes, uid, _body_person(request, body))
+            return _make_key(name, scopes, uid, _body_person(request, body), ttl)
         if not scopes or not set(scopes) <= _SCOPES:
             _err(ValueError(f"scopes must be a non-empty subset of {sorted(_SCOPES)}"))
-        return _make_key(name, scopes, None, _body_person(request, body))
+        return _make_key(name, scopes, None, _body_person(request, body), ttl)
 
     @r.put("/api/keys/{kid}/person")
     def set_key_person(kid: str, request: Request, body: dict = Body(...)):

@@ -16,6 +16,7 @@ export interface CrewMember {
   state: MemberState;
   /** The state in words with its length: "Working", "Idle for 8 minutes", "Not heard from in 2 hours, last seen working". */
   state_text: string;
+  /** What it is doing; empty when that would only say what its role does. */
   doing: string;
   /** "12 seconds ago", or null when the station was never heard from. */
   heard: string | null;

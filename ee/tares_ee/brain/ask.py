@@ -48,7 +48,7 @@ MAX_QUESTION = 2000      # characters: lore refuses a question or a search over 
 MAX_HITS = 50
 KEPT_QUESTION = 1000     # characters of the question kept in brain_calls
 
-NO_REPOS = ("No repo is connected to the brain on this cell yet. "
+NO_REPOS = ("No repo is connected to the brain on this workspace yet. "
             "Connect one on the Second Brain page. Use grep for now.")
 
 
@@ -146,7 +146,7 @@ def register_routes(app, deps) -> None:
             what = "deep answers" if deep else "answers"
             tip = " Ask without looking deeper, or try again after midnight UTC." if deep else \
                 " Search instead, or try again after midnight UTC."
-            deps.err(ValueError(f"This cell has used its {cap} {what} for today.{tip}"), 429)
+            deps.err(ValueError(f"This workspace has used its {cap} {what} for today.{tip}"), 429)
         return call["id"]
 
     def lore_error(e: LoreError):

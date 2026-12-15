@@ -644,10 +644,11 @@ def check_station_model(client: TaresClient, model: str, station: str) -> None:
 
 
 def refuse_codex_on_windows(client: TaresClient, platform: str | None = None) -> None:
-    """Dies on Windows for a crew on Codex (planned_runtime), before anything of a station is written (TR-1852).
-    Asks Tares nothing off Windows. `platform` is for tests ("win32")."""
-    if cx.on_windows(platform) and planned_runtime(client) == cx.RUNTIME:
-        cx.refuse_windows(platform)
+    """Dies on Windows for a crew on Codex (planned_runtime), before anything of a station is written (TR-1852),
+    unless the person turned the preview on (TR-1906). Asks Tares nothing off Windows, nor with the preview on.
+    `platform` is for tests ("win32")."""
+    if cx.on_windows(platform) and not cx.windows_preview(client.env) and planned_runtime(client) == cx.RUNTIME:
+        cx.refuse_windows(platform, client.env)
 
 
 def refuse_unready(client: TaresClient, platform: str | None = None) -> None:

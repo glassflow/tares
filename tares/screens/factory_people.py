@@ -68,7 +68,7 @@ def register(app, h: Deps):
             used = seen.get(p["id"])
             first = p["id"] == "local" and not p.get("email")
             if first:     # the cell's first person, before anyone signed in (its stored name is "You")
-                state, words = "active", "Uses this cell without signing in"
+                state, words = "active", "Uses this workspace without signing in"
             elif used:
                 state, words = "active", f"Last active {plain_ago(used, now)}"
             else:
@@ -92,12 +92,12 @@ def register(app, h: Deps):
         cloud = _cloud()
         can_add = cloud or admin(request)    # on Cloud the workspace decides (only its owner)
         if not can_add:
-            text = "Only an admin can add people to this cell."
+            text = "Only an admin can add people to this workspace."
         elif cloud:
             text = ("Add a teammate by email. Tares Cloud sends them an invite, and they join this "
                     "workspace when they sign in.")
         else:
-            text = ("Add a teammate by email. They sign in to this cell the way you do, and their "
+            text = ("Add a teammate by email. They sign in to this workspace the way you do, and their "
                     "keys and crew are their own.")
         if can_add and not cloud:    # on Cloud the workspace decides, not the cell's licence
             ok, why = team_mod.get().can_add_person(store)
@@ -122,7 +122,7 @@ def register(app, h: Deps):
             raise HTTPException(400, "enter an email address")
         name = " ".join(str((body or {}).get("name") or "").split())[:120] or None
         if store.find_person_by_email(email):
-            raise HTTPException(409, f"{email} is already on this cell")
+            raise HTTPException(409, f"{email} is already on this workspace")
         with team_mod.ADD_LOCK:   # the seat check and the insert are one step
             ok, why = team_mod.get().can_add_person(store)
             if not ok:

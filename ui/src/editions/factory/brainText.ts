@@ -42,7 +42,7 @@ export const STATE_WORDS: Record<CardKind, string> = {
 };
 
 export const REMOVING_WORDS = "Removing. This takes a minute or two.";
-export const NOT_SET_UP_WORDS = "The second brain is not set up on this cell.";
+export const NOT_SET_UP_WORDS = "The second brain is not set up on this workspace.";
 export const EMPTY_WORDS = "Connect a repo so the crew can ask about its code instead of searching it.";
 export const NO_ROOM_WORDS = "Starts when the brain has room.";
 export const REMOVE_WORDS = "Removes its index and decisions from the brain.";

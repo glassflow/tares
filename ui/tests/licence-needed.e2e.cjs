@@ -259,7 +259,7 @@ async function fakeHome(page) {
           await page.goto(base + route);
           const said = await page.getByTestId("licence-no-answer").first().waitFor({ timeout: 15000 }).then(() => true, () => false);
           ck(`licence read fails, ${label} @${w}: the page says the cell did not answer`, said
-             && /The cell did not answer\./.test(await page.getByTestId("licence-no-answer").first().innerText()));
+             && /The workspace did not answer\./.test(await page.getByTestId("licence-no-answer").first().innerText()));
           for (const [when, ms] of [["early", 0], ["late", 6000]]) {
             if (ms) await page.waitForTimeout(ms);
             ck(`licence read fails, ${label} @${w}, ${when}: no licence line`, (await page.getByTestId("licence-needed").count()) === 0

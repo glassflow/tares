@@ -1,11 +1,12 @@
-"""A crew on Codex on Windows is refused before anything is set up (TR-1852).
+"""A crew on Codex on Windows is refused before anything is set up (TR-1852), unless its preview is on (TR-1906).
 
-Codex v1 runs on macOS and Linux only (TR-1789): a Codex station listens on a Unix socket. Each case runs against a
+Codex on Windows is a preview, off until a real Windows run has passed (TR-1897); TARES_CODEX_WINDOWS=1 turns it
+on, and tests/test_crew_codex_port.py runs a station that way. Here it is off. Each case runs against a
 fake Tares whose runtime slot holds Codex, in a throwaway crew home, with no `claude` and no `codex` on PATH. The
 platform is passed in as "win32", the way tares/crew/claude.py takes it, so every case runs on any OS. On Windows
 (the windows-crew job) each section runs a second time with no platform passed in, as the commands run there.
 
- a. the refusal itself: it says why and what to do, and only Windows is refused;
+ a. the refusal itself: it says why and what to do (the preview among it), and only Windows is refused;
  b. `crew up`: exits 1 with the refusal before any setup question, and leaves no crew home, key, crew.json
     change, settings on Tares or station file; with --json it is the error document; a machine with Claude Code
     on it is refused the same; with another platform it goes on to the codex checks, still before anything is
@@ -176,7 +177,7 @@ try:
 except CrewError as e:
     said = e.message
 ck("on win32 a Codex start is refused, with why and what to do", said == cx.WINDOWS_TEXT
-   and "does not run on Windows" in said and "Unix socket" in said and "macOS or Linux" in said
+   and "preview" in said and "TARES_CODEX_WINDOWS to 1" in said and "macOS or Linux" in said
    and "runtime claude_code" in said, said)
 ck("its words have no em dash", "\u2014" not in cx.WINDOWS_TEXT + cx.WINDOWS_FIX)
 ck("macOS and Linux are not refused", refused(cx.refuse_windows, "darwin").startswith("went on")

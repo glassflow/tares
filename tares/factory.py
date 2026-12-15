@@ -17,7 +17,7 @@ import posixpath
 import re
 from datetime import datetime, timedelta, timezone
 
-from . import status_words
+from . import github_hosts, status_words
 from .docs import DocError, title_ok
 
 MAX_GOAL = 500
@@ -238,8 +238,7 @@ def depends_ok(depends_on) -> list[str]:
 
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_GITHUB_RE = re.compile(r"^(?:https?://github\.com/|git@github\.com:|ssh://git@github\.com/)"
-                        r"([^/\s]+/[^/\s]+?)(?:\.git)?/?$")
+_GITHUB_RE = r"^(?:https?://{host}/|git@{host}:|ssh://git@{host}/)([^/\s]+/[^/\s]+?)(?:\.git)?/?$"
 
 
 def repo_ok(repo) -> str | None:
@@ -248,7 +247,7 @@ def repo_ok(repo) -> str | None:
     r = str(repo or "").strip()
     if not r:
         return None
-    m = _GITHUB_RE.match(r)
+    m = github_hosts.url_pattern(_GITHUB_RE).match(r)
     if m:
         r = m.group(1)
     if r.endswith(".git"):
@@ -260,7 +259,7 @@ def repo_ok(repo) -> str | None:
 
 _NORM_REPO = re.compile(r"^[a-z0-9][a-z0-9._-]*/[a-z0-9._-]+$")
 # a pasted GitHub address: https://github.com/o/n(.git)(/...), github.com/o/n, git@github.com:o/n.git
-_NORM_GITHUB = re.compile(r"^(?:(?:https?://)?(?:www\.)?github\.com/|git@github\.com:)([^/]+)/([^/?#]+)")
+_NORM_GITHUB = r"^(?:(?:https?://)?(?:www\.)?{host}/|git@{host}:)([^/]+)/([^/?#]+)"
 
 
 def norm_repo(repo) -> str:
@@ -268,7 +267,7 @@ def norm_repo(repo) -> str:
     into `owner/name`. ValueError unless it comes out as `owner/name`. Grants, sign-offs and
     the area owners (ee) all match repos this way."""
     r = str(repo or "").strip().lower()
-    m = _NORM_GITHUB.match(r)
+    m = github_hosts.url_pattern(_NORM_GITHUB).match(r)
     if m:
         name = m.group(2)
         r = f"{m.group(1)}/{name[:-4] if name.endswith('.git') else name}"

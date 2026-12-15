@@ -4,7 +4,7 @@
 import { ApiError, request } from "../../api";
 
 /** One entry of the answer's `citations`, as lore gives it. `url` is the address of the cited lines on
- *  GitHub (https://github.com/<owner>/<repo>/blob/<ref>/<path>#L12-L20), or null for a note or a doc. */
+ *  GitHub (<web host>/<owner>/<repo>/blob/<ref>/<path>#L12-L20), or null for a note or a doc. */
 export interface BrainCitation {
   label: string | number | null;
   title?: string | null;

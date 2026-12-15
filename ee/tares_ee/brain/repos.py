@@ -121,7 +121,7 @@ def register_routes(app, deps) -> None:
     syncer.attach(app)
     decisions = decisions_mod.Decisions(store, lambda: lore_client())   # shared projects' specs, plans and notes (TR-1211)
     decisions.attach(app)   # a repo connected or removed wakes it, so the docs follow at once (TR-1220)
-    repo_decisions = decisions_repo_mod.RepoDecisions(store, lambda: lore_client(), indexer.github_token)   # the files of the chosen decision folders (TR-1210)
+    repo_decisions = decisions_repo_mod.RepoDecisions(store, lambda: lore_client(), indexer.github_target)   # the files of the chosen decision folders (TR-1210)
     repo_decisions.attach(app)
     syncer.push_listeners.append(repo_decisions.on_push)   # a push to a chosen folder updates its documents (TR-1219)
     removals: dict[str, asyncio.Task] = {}   # repo -> its running removal (also keeps the task referenced)
@@ -411,8 +411,8 @@ def register_routes(app, deps) -> None:
         """The repo's git tree as `github_credentials.git_tree` answers it. Raises ValueError in plain
         words when no GitHub connection can read the repo or GitHub did not answer in time."""
         async def run():
-            token = await indexer.github_token(repo)
-            return await github_credentials.git_tree(token, repo)
+            token, api = await indexer.github_target(repo)
+            return await github_credentials.git_tree(token, repo, api_url=api)
         try:
             return await asyncio.wait_for(run(), SCAN_TIMEOUT)
         except asyncio.TimeoutError:
@@ -477,7 +477,7 @@ def register_routes(app, deps) -> None:
         repo = repo_from(owner, name)
         _, seen, failures, answered = await visible_repos()
         if repo not in seen and not (failures and not answered):
-            deps.err(KeyError(f"{repo} is not a repo this cell's GitHub connection can read"), 404)
+            deps.err(KeyError(f"{repo} is not a repo this workspace's GitHub connection can read"), 404)
         chosen = await asyncio.to_thread(store.list_brain_folders, repo)
         entries, partial, scanned, scan_error, suggested = [], False, False, None, []
         if repo not in seen:   # GitHub did not answer the list, so the repo cannot be told apart from another

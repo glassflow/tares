@@ -87,7 +87,9 @@ deleted (TR-1820).
 
 - **Build from the kit.** Import from `@/components/edition` (barrel `index.ts`): `Button`,
   `Input`, `Select`, `Textarea`, `Checkbox`, `Switch`, `Dialog`, `Panel`, `ListSection`, `ListRow`,
-  `StatusLabel`, `EmptyState`, `Loading`, `Skeleton`, `Stat`, `Tabs`, `Banner`, `Toaster`. Look at
+  `StatusLabel`, `EmptyState`, `Loading`, `Skeleton`, `Stat`, `Tabs`, `LinkTabs`, `Banner`, `Toaster`.
+  A tab row whose tabs each have an address (`?tab=`, a path) is `LinkTabs`, a row of links; `Tabs` is for
+  panels that switch inside one view with no address of their own. Look at
   `/dev/components` (`ui/src/pages/dev/Components.tsx`) before writing a component. A new shared
   component goes in `components/edition`, with a gallery section and a check in
   `ui/tests/component-gallery.e2e.cjs` in the same PR. `components/ui` holds the primitives the kit
@@ -168,7 +170,8 @@ Every knob is a `TARES_*` variable read at start. The ones you will meet most:
 | `ANTHROPIC_AUTH_TOKEN` | a bearer token instead of the key, for a gateway that wants `Authorization: Bearer`; beats the key when both are set |
 | `ANTHROPIC_BASE_URL` | an Anthropic-compatible gateway (LiteLLM, Portkey, a Bedrock or Vertex proxy) instead of api.anthropic.com; `TARES_ANTHROPIC_BASE` is the old name, still read |
 | `OPENAI_API_KEY`, `OPENAI_BASE_URL` | seed an OpenAI provider entry; a provider saved in the console wins |
-| `TARES_PLATFORM_PROVIDER_URL`, `TARES_PLATFORM_PROVIDER_KEY`, `TARES_PLATFORM_PROVIDER_NAME` | seed an OpenAI-compatible provider entry the deployment hands the cell (Tares Cloud's LiteLLM with a per-cell key); the default unless a console choice or `TARES_MODEL_PROVIDER` says otherwise; not editable in the console |
+| `TARES_PLATFORM_PROVIDER_URL`, `TARES_PLATFORM_PROVIDER_KEY`, `TARES_PLATFORM_PROVIDER_NAME` | seed a provider entry the deployment hands the cell (Tares Cloud's LiteLLM with a per-cell key); the default unless a console choice or `TARES_MODEL_PROVIDER` says otherwise; not editable in the console |
+| `TARES_PLATFORM_PROVIDER_KIND`, `TARES_PLATFORM_PROVIDER_MODEL` | the platform entry's kind, `openai_compatible` (default) or `anthropic` (a Messages API gateway: the URL has no `/v1`, since calls go to `<url>/v1/messages`; the key is sent as `x-api-key`; any other value logs a warning and keeps the default), and the model it runs summaries on (default: the first the endpoint lists, or `TARES_MODEL` on Anthropic) |
 | `TARES_MODEL_PROVIDER` | id of the default provider (`anthropic`, `openai`, or a saved endpoint's id) when none is chosen in the console |
 | `TARES_MODEL` | model the summaries use on the default provider; `TARES_AGENT_MODEL` is the old name, still read |
 | `TARES_ARCHIVE_URL` | where the hourly job archives sessions idle for a week: `file:///path` or `s3://bucket/prefix/`; unset gives `<data dir>/archive/` on SQLite and nothing on Postgres |
@@ -180,6 +183,7 @@ Every knob is a `TARES_*` variable read at start. The ones you will meet most:
 | `TARES_TRACING_ENABLED` | station telemetry on/off: where the crew stations' Claude Code sends its OTLP logs, traces and metrics (the monitoring choice saved on the cell wins over it) |
 | `TARES_TRACING_PROVIDER`, `TARES_TRACING_ENDPOINT` | the station telemetry backend: `rius` (endpoint preset) or `otlp` (any OTLP/HTTP endpoint) |
 | `TARES_TRACING_API_KEY`, `TARES_TRACING_HEADERS` | bearer key, or `k=v,k2=v2` headers, the stations send to that backend |
+| `TARES_GITHUB_API_URL`, `TARES_GITHUB_WEB_URL` | where GitHub is, as a pair: the API address (`https://api.acme.ghe.com`, or `https://ghe.example.com/api/v3` for Enterprise Server) and the web address (`https://acme.ghe.com`). Default github.com. A credential saved with its own API address keeps it. Enterprise Server needs 3.19 or newer (`github_hosts.GHES_MINIMUM`; `tests/test_github_graphql_schema.py` checks every query against that release's schema) |
 | `TARES_GITHUB_USER_LINK_URL` | Tares Cloud's POST route that answers a person's own GitHub user token (`<app>/api/github/user-token`), not a page; set, with `TARES_GITHUB_CONNECT_URL` ending in `/api/github/connect`, a person can set "Commit as" to themselves. The cell sends a broker credential's secret there only when the address has the origin of that credential's `token_url` (else 502, nothing sent) and never follows a redirect; the token is never stored or logged. Unset, the crew commits as the Tares bot |
 | `TARES_PUBLIC_URL` | the address people reach the cell at, for a GitHub App's webhook URL and the links in Slack; default the request's own |
 | `TARES_FACTORY_MCP_URL` | the crew's shared MCP endpoint, set by `tares factory` for stations and the spec session; the plugin connects there (default: local Tares gives 127.0.0.1:8788/mcp, a remote one its own `/mcp`) |

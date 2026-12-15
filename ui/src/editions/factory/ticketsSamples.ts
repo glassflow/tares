@@ -3,6 +3,7 @@
 // A sample answers the page's read the way the cell does: it filters, sorts, pages and
 // counts the same invented tickets, so the filters, the layouts and Show more all work on it.
 
+import { githubUrl } from "../../githubUrl";
 import type { TicketTurn, TurnWhose } from "./FactoryProject.api";
 import type { FactoryTicketsData, StateKey, TicketRow, TicketsQuery } from "./FactoryTickets.api";
 import { ageWords, MIN } from "../../lib/time";
@@ -123,7 +124,7 @@ function build(long: boolean): { rows: TicketRow[]; mins: Map<TicketRow, number>
         assignee, assignee_raw,
         pr: withPr ? {
           number: ++pr,
-          url: `https://github.com/${REPO}/pull/${pr}`,
+          url: githubUrl(`${REPO}/pull/${pr}`),
           state_text: kind === "merged" ? "merged" : kind === "changes" ? "open, checks failing" : i % 2 ? "open, checks passed" : "open, checks running",
         } : null,
         blocked_by: waits,
@@ -159,7 +160,7 @@ const MOVING = new Set(["in_progress", "in_review", "changes_asked"]);
 export function sampleLoad(name: string, q: TicketsQuery): Promise<FactoryTicketsData> {
   const s = SETS[name];
   if (s === "load") return new Promise(() => {});
-  if (s === "err") return Promise.reject(new Error("The cell did not answer."));
+  if (s === "err") return Promise.reject(new Error("The workspace did not answer."));
   const want = q.state ? q.state.replace(/-/g, "_") : "";
   const needle = (q.q ?? "").trim().toLowerCase();
   const inScope = s.rows.filter((r) =>

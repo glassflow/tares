@@ -27,10 +27,10 @@ from tares.session_store.types import UTCDateTime  # noqa: E402
 from tares.store import Store, StoreUnavailable  # noqa: E402
 
 PG = os.environ.get("TARES_TEST_PG")
-HEAD = "0010_desk_filed_by"        # the newest revision: tests that count revisions move with it
-REVISIONS = 10                    # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
+HEAD = "0011_api_key_expiry"       # the newest revision: tests that count revisions move with it
+REVISIONS = 11                    # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
                                   # 0005_grants_rows, 0006_standup_sends, 0007_project_budget, 0008_plan_by_person,
-                                  # 0009_linear_on_slot, 0010_desk_filed_by
+                                  # 0009_linear_on_slot, 0010_desk_filed_by, 0011_api_key_expiry
 FAILS = []
 
 

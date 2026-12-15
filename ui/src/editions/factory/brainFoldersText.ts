@@ -1,6 +1,7 @@
 // The words and small rules of decision folders (TR-1454) and of a repo's update history (TR-1463), kept
 // apart from the pages so a script can run them without a browser. No JSX and no imports beyond lib/.
 
+import { githubUrl } from "../../githubUrl";
 import { formatCount } from "../../lib/number";
 import { ageWords } from "../../lib/time";
 
@@ -55,7 +56,7 @@ export function commitHref(repo: string, commit: string | null | undefined): str
   const r = (repo ?? "").trim();
   const c = (commit ?? "").trim();
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(r) || !/^[0-9a-f]{7,64}$/i.test(c)) return "";
-  return `https://github.com/${r.split("/").map(encodeURIComponent).join("/")}/commit/${c}`;
+  return githubUrl(`${r.split("/").map(encodeURIComponent).join("/")}/commit/${c}`);
 }
 
 // ---- the update history
