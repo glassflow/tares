@@ -15,6 +15,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
 from .. import linear as _linear
+from .. import outbound
 from .. import providers as providers_mod
 from ..deps import Deps
 from ..providers import DEFAULT_API_BASE, resolve_anthropic_headers, resolve_api_base
@@ -477,6 +478,10 @@ def router(deps: Deps) -> APIRouter:
         if parts.scheme not in ("http", "https") or not parts.hostname:
             _err(ValueError("gateway url must be an http(s) URL with a host, e.g. "
                             "https://llm-gateway.internal"))
+        try:
+            outbound.check_provider_url(url)
+        except ValueError as e:
+            _err(e)
         store.set_setting("gateway_url", url)
         if body.token.strip():
             store.set_setting("gateway_token", body.token.strip())
@@ -512,6 +517,8 @@ def router(deps: Deps) -> APIRouter:
         """`new` as the id creates an entry (its id is the kind, or the slug of the name for an
         OpenAI-compatible endpoint)."""
         try:
+            # a name lookup, so off the event loop; only a hosted cell checks (outbound.py)
+            await asyncio.to_thread(outbound.check_provider_url, body.base_url.strip())
             pid = providers_mod.save_provider(store, "" if provider_id == "new" else provider_id,
                                              body.kind.strip(), body.name, body.key, body.base_url)
         except ValueError as e:

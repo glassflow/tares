@@ -31,6 +31,8 @@ import httpx
 
 import contextlib
 
+from . import outbound
+
 
 class _NoSpan:
     """What a model call reported to agent tracing, now nothing: Tares 2.0 removes agent tracing
@@ -164,10 +166,12 @@ class AnthropicProvider(Provider):
     proxy). `headers` carry the credential and the API version; `base_url` is where the calls go."""
     kind = "anthropic"
 
-    def __init__(self, base_url: str, headers: dict, timeout: float = 120):
+    def __init__(self, base_url: str, headers: dict, timeout: float = 120,
+                 public_only: bool = False):
         self.base_url = base_url.rstrip("/")
         self.headers = dict(headers)
         self.timeout = timeout
+        self.public_only = public_only     # call public addresses only (outbound.py)
 
     # neutral -> wire
     @staticmethod
@@ -222,7 +226,8 @@ class AnthropicProvider(Provider):
                        tools_allowed=True, tracer=None, tool_choice=None) -> ModelReply:
         body = self._body(model, system, tools, messages, max_tokens, tools_allowed, tool_choice)
         with _no_span() as gen:
-            async with httpx.AsyncClient(timeout=self.timeout) as cx:
+            async with httpx.AsyncClient(timeout=self.timeout,
+                                         **outbound.client_options(self.public_only)) as cx:
                 r = await cx.post(f"{self.base_url}/v1/messages", headers=self.headers, json=body)
             if r.status_code >= 400:
                 raise ModelError(f"anthropic {r.status_code}: {r.text[:300]}")
@@ -235,6 +240,15 @@ class AnthropicProvider(Provider):
         return reply
 
     async def stream(self, *, model, system, tools, messages, max_tokens, tracer=None):
+        if self.public_only:
+            # The SDK makes its own connections (over httpx or httpx2, by its version), which the
+            # address check does not see. So the answer comes in one piece, over the checked client.
+            reply = await self.complete(model=model, system=system, tools=tools, messages=messages,
+                                        max_tokens=max_tokens)
+            if reply.text:
+                yield reply.text
+            yield reply
+            return
         try:
             import anthropic
         except ImportError:
@@ -270,10 +284,12 @@ class OpenAIProvider(Provider):
     (an OpenRouter app header, say). `label` names the provider in error messages."""
     kind = "openai"
 
-    def __init__(self, base_url: str, headers: dict, timeout: float = 120, label: str = "openai"):
+    def __init__(self, base_url: str, headers: dict, timeout: float = 120, label: str = "openai",
+                 public_only: bool = False):
         self.base_url = base_url.rstrip("/")
         self.headers = dict(headers)
         self.timeout = timeout
+        self.public_only = public_only     # call public addresses only (outbound.py)
         self.label = label
 
     # neutral -> wire
@@ -381,7 +397,8 @@ class OpenAIProvider(Provider):
         body = self._body(model, system, tools, messages, max_tokens, tools_allowed, False,
                           tool_choice)
         with _no_span() as gen:
-            async with httpx.AsyncClient(timeout=self.timeout) as cx:
+            async with httpx.AsyncClient(timeout=self.timeout,
+                                         **outbound.client_options(self.public_only)) as cx:
                 r = await cx.post(f"{self.base_url}/chat/completions", headers=self.headers,
                                   json=body)
             if r.status_code >= 400:
@@ -400,7 +417,8 @@ class OpenAIProvider(Provider):
             finish = resp_model = None
             usage_block: dict = {}
             cost_header = None
-            async with httpx.AsyncClient(timeout=self.timeout) as cx:
+            async with httpx.AsyncClient(timeout=self.timeout,
+                                         **outbound.client_options(self.public_only)) as cx:
                 async with cx.stream("POST", f"{self.base_url}/chat/completions",
                                      headers=self.headers, json=body) as r:
                     if r.status_code >= 400:

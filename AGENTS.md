@@ -179,6 +179,7 @@ Every knob is a `TARES_*` variable read at start. The ones you will meet most:
 | `TARES_MAX_DB_SIZE` | storage limit `/api/usage`, `/health` and the metrics measure against: the session store (`tares.sqlite` and its WAL, or the tables of the cell's Postgres schema) plus the archive; unset = the volume the data directory sits on |
 | `TARES_INGEST_PAUSE_PCT` | share of the limit at which ingest is refused (507); default 95 |
 | `TARES_SLACK_BOT_TOKEN`, `TARES_SLACK_SIGNING_SECRET` | the Slack surface |
+| `TARES_PROVIDER_PUBLIC_ONLY` | `1` refuses a model provider or gateway URL typed into the console that points at an internal address, when it is saved and on every call; for a deployment that hosts cells for other people. Off by default, so a self-hosted cell can use Ollama or vLLM on its own network. URLs from the environment are not checked |
 | `TARES_WEBHOOK_ALLOW_PRIVATE` | let an integration's URL point at an internal address (loopback, private, link-local); off by default |
 | `TARES_TRACING_ENABLED` | station telemetry on/off: where the crew stations' Claude Code sends its OTLP logs, traces and metrics (the monitoring choice saved on the cell wins over it) |
 | `TARES_TRACING_PROVIDER`, `TARES_TRACING_ENDPOINT` | the station telemetry backend: `rius` (endpoint preset) or `otlp` (any OTLP/HTTP endpoint) |
