@@ -5,6 +5,12 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- `TARES_PROVIDER_PUBLIC_ONLY=1` makes a cell refuse a model provider or gateway URL, typed into the console, that points at an internal address (loopback, private, link-local). It is checked when the URL is saved and on every call, so an entry saved earlier is covered too (TR-1968). Off by default: a self-hosted cell can still use Ollama or vLLM on localhost or its own network. A URL the deployment sets in the environment is not checked.
+
+### Changed
+- When a model provider does not list its models, the error shows the status it answered with and no longer the text of the answer.
+
 ## [2.1.5] - 2026-12-04
 
 A fresh install works again: Tares holds opentelemetry-api and opentelemetry-sdk below 1.46, whose release on 2026-12-04 made every request answer 500.

@@ -27,6 +27,7 @@ import os
 import re
 from urllib.parse import urlsplit
 
+from . import outbound
 from .config import API_BASE
 
 # The cell's default model on Anthropic (TARES_MODEL, or TARES_AGENT_MODEL, its old name), and the
@@ -169,6 +170,7 @@ def _entries(store) -> list[dict]:
     base, base_origin = resolve_api_base(store)
     out.append({"id": "anthropic", "kind": "anthropic", "name": "Anthropic", "headers": headers,
                 "base_url": base, "base_source": base_origin, "source": origin,
+                "typed_url": base_origin == "console",
                 "stored": bool(store.get_setting("anthropic_key")),
                 "gateway_stored": bool(store.get_setting("gateway_url")),
                 "gateway_token_stored": bool(store.get_setting("gateway_token"))})
@@ -184,7 +186,7 @@ def _entries(store) -> list[dict]:
         if e["id"] == "openai" and not e.get("key") and env:
             # a stored OpenAI row holding only a model list: the env key is still the credential
             out.append({**e, "key": env["key"], "base_url": e.get("base_url") or env["base_url"],
-                        "source": env["source"], "stored": False})
+                        "typed_url": bool(e.get("base_url")), "source": env["source"], "stored": False})
             continue
         if e["id"] == PLATFORM_ID:
             # the platform entry is the environment's; a stored row holds only its model list,
@@ -193,7 +195,8 @@ def _entries(store) -> list[dict]:
                 out.append({**platform, **{k: e.get(k) for k in ("models", "models_error", "models_at") if k in e},
                             "stored": False})
             continue
-        out.append({**e, "source": "console" if e.get("key") else "", "stored": True})
+        out.append({**e, "typed_url": bool(e.get("base_url")),
+                    "source": "console" if e.get("key") else "", "stored": True})
     if not any(e["id"] == "openai" for e in stored) and env:
         out.append({**env, "stored": False})
     if platform and not any(e["id"] == PLATFORM_ID for e in stored):
@@ -262,13 +265,21 @@ def _headers(entry: dict) -> dict:
     return headers
 
 
+def _public_only(entry: dict) -> bool:
+    """Whether this entry may call public addresses only: its URL was typed into the console
+    (`typed_url`) and the deployment asks for it. A URL from the environment is the deployment's
+    own, the platform's entry included."""
+    return bool(entry.get("typed_url")) and outbound.providers_public_only()
+
+
 def build(entry: dict) -> Provider | None:
     if not _configured(entry):
         return None
     if entry["kind"] == "anthropic":
-        return AnthropicProvider(entry["base_url"], entry["headers"], timeout=TIMEOUT)
+        return AnthropicProvider(entry["base_url"], entry["headers"], timeout=TIMEOUT,
+                                 public_only=_public_only(entry))
     return OpenAIProvider(entry.get("base_url") or OPENAI_API_BASE, _headers(entry),
-                          timeout=TIMEOUT, label=entry["id"])
+                          timeout=TIMEOUT, label=entry["id"], public_only=_public_only(entry))
 
 
 def _problem(error: str) -> str:
@@ -276,6 +287,10 @@ def _problem(error: str) -> str:
     if not error:
         return ""
     low = error.lower()
+    if "is an internal address" in low:
+        return "this is an internal address; use a public URL"
+    if "cannot resolve" in low:
+        return "this host name does not resolve; check the URL"
     if "rejected the key" in low or " 401" in low or " 403" in low:
         return "the endpoint rejected the key; check it and save again"
     if "connect" in low or "refused" in low or "timed out" in low or "timeout" in low:
@@ -304,7 +319,8 @@ def _openai_chat_model(mid: str) -> bool:
 async def discover_models(entry: dict, timeout: float = 8.0) -> list[str]:
     """What an OpenAI-format endpoint serves: `GET <base>/models`, the ids of `data`. LiteLLM
     restricts the answer to what the key may use; OpenRouter, Ollama and vLLM list everything
-    they hold. Raises on any failure so the caller can show why."""
+    they hold. Raises on any failure so the caller can show why: the status, never the body, which
+    is whatever the address answered with."""
     import httpx
     if entry["kind"] == "anthropic":
         base = (entry.get("base_url") or DEFAULT_API_BASE).rstrip("/")
@@ -312,12 +328,13 @@ async def discover_models(entry: dict, timeout: float = 8.0) -> list[str]:
     else:
         base = (entry.get("base_url") or OPENAI_API_BASE).rstrip("/")
         url, headers = f"{base}/models", _headers(entry)
-    async with httpx.AsyncClient(timeout=timeout) as cx:
+    async with httpx.AsyncClient(timeout=timeout,
+                                 **outbound.client_options(_public_only(entry))) as cx:
         r = await cx.get(url, headers=headers)
     if r.status_code in (401, 403):
-        raise ValueError(f"the endpoint rejected the key ({r.status_code}): {r.text[:200]}")
+        raise ValueError(f"the endpoint rejected the key ({r.status_code})")
     if r.status_code >= 400:
-        raise ValueError(f"{url} answered {r.status_code}: {r.text[:200]}")
+        raise ValueError(f"{url} answered {r.status_code}")
     try:
         data = r.json()
     except ValueError:
@@ -357,9 +374,10 @@ async def refresh_models(store, provider_id: str) -> dict:
         live = await asyncio.to_thread(entry, store, "anthropic") or {}
         if not live.get("headers"):
             raise ValueError("no Anthropic key configured yet")
-        probe = {"kind": "anthropic", "headers": live["headers"], "base_url": live.get("base_url")}
+        probe = {"kind": "anthropic", "headers": live["headers"], "base_url": live.get("base_url"),
+                 "typed_url": live.get("typed_url")}
     else:
-        probe = {**current}
+        probe = {**current, "typed_url": bool(current.get("base_url"))}
     if current["id"] == "openai" and not current.get("key"):
         env = _openai_env()
         if env:
@@ -367,7 +385,8 @@ async def refresh_models(store, provider_id: str) -> dict:
     if current["id"] == PLATFORM_ID:
         platform = _platform_env()
         if platform:
-            probe = {**probe, **{k: platform.get(k) for k in ("kind", "key", "base_url", "headers")}}
+            probe = {**probe, **{k: platform.get(k) for k in ("kind", "key", "base_url", "headers")},
+                     "typed_url": False}
     try:
         models = await discover_models(probe)
         current["models"], current["models_error"] = models, ""
