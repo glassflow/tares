@@ -5,6 +5,14 @@ the project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-15
+
+A deployment that hosts cells for other people can require model provider URLs to be public addresses.
+
+### Added
+- `TARES_PROVIDER_PUBLIC_ONLY=1` makes a cell refuse a model provider or gateway URL, typed into the console, that points at an internal address (loopback, private, link-local). It is checked when the URL is saved and on every call, so an entry saved earlier is covered too (TR-1968). Off by default: a self-hosted cell can still use Ollama or vLLM on localhost or its own network. A URL the deployment sets in the environment is not checked.
+  When a model provider does not list its models, the error on every cell now shows the status it answered with and no longer the text of the answer.
+
 ## [2.2.0] - 2026-12-15
 
 A cell works with GitHub Enterprise Server or a ghe.com tenant, takes an Anthropic Messages API gateway as its model provider, and its API keys can expire. GitHub Copilot CLI is a runtime a crew can be set to, as a preview that is off, and a crew on Codex can be tried on Windows. The merge gate says which GitHub permission is missing when a CI read is refused.
