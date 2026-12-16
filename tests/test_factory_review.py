@@ -638,8 +638,8 @@ async def outside_gate_cases(store, mf, m, as_station, shop):
     asked = len(FakeGate.calls)
     await refresh()
     ck("a second read of the same commit adds none", len(records()) == 1, records())
-    ck("and does not ask the tool about a commit it has answered", len(FakeGate.calls) == asked,
-       (asked, len(FakeGate.calls)))
+    ck("the tool is asked again, since it can take the verdict back on the same commit (TR-1971)",
+       len(FakeGate.calls) == asked + 1, (asked, len(FakeGate.calls)))
     q = factory_api_queue_all(store)
     row = [x for x in q if x["project_name"] == "Gated"][0]
     ck("the row's verdict is the pass", row["verdict"] and row["verdict"].get("verdict") == "pass", row["verdict"])

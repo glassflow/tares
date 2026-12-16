@@ -160,7 +160,7 @@ def register(app, h: Deps):
     def review_text(t: dict, reviews: list[dict], gate) -> str:
         last = factory_mod.standing_round(reviews)
         who = ((last or {}).get("person") or {}).get("name") or (gate[1] if gate else "the crew reviewer")
-        if not last:
+        if not last or last.get("withdrawn_at") or last.get("gate_left"):
             return f"Waiting for {gate[1]}" if gate else "Not reviewed yet"
         head = (t.get("pr") or {}).get("head")
         old = bool(head and last.get("head") and not factory_mod.same_commit(head, last["head"]))

@@ -795,7 +795,10 @@ def _ticket_gist(t: dict) -> dict:
     out["reviews"] = [{"round": v.get("round"), "verdict": v.get("verdict"),
                        "head": str(v.get("head") or "")[:12], "at": v.get("at"), "by": v.get("by"),
                        "findings": [_finding(f) for f in v.get("findings") or []],
-                       "fixed": v.get("fixed")}
+                       "fixed": v.get("fixed"),
+                       # an outside review tool gave it, and whether it still counts (TR-1971)
+                       **({"gate": v["gate"], "withdrawn_at": v.get("withdrawn_at"),
+                           "gate_left": bool(v.get("gate_left"))} if v.get("gate") else {})}
                       for v in t.get("reviews") or []]
     out["checks"] = [{k: v for k, v in {
         "command": _clip(c.get("command"), 120), "result": _clip(c.get("result"), 100),

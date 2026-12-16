@@ -21,6 +21,7 @@ test_brain_repos
 test_brain_sync
 test_brain_sync_retry
 test_coderabbit
+test_coderabbit_wait
 test_console_answers
 test_crew_page_by_person
 test_crew_plan_by_person

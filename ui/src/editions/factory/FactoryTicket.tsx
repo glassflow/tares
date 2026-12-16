@@ -87,7 +87,7 @@ function Round({ r, startOpen }: { r: TicketReview; startOpen: boolean }) {
               className="flex w-full flex-wrap items-center gap-2.5 border-0 bg-transparent px-0 py-2 text-left text-sm font-normal text-foreground hover:bg-transparent">
         <i aria-hidden className={cn("size-[7px] flex-none border-b-2 border-r-2 border-foreground", open ? "rotate-45" : "-rotate-45")} />
         <b className="text-sm">Round {r.round}</b>
-        <StatusLabel tone={toneOf("verdict", r.verdict_text)}>{r.verdict_text}</StatusLabel>
+        <StatusLabel tone={r.verdict_text === "taken back" ? "quiet" : toneOf("verdict", r.verdict_text)}>{r.verdict_text}</StatusLabel>
         <span className="ml-auto text-[12.5px] text-muted-foreground">{[r.by, r.when].filter(Boolean).join(", ")}</span>
       </button>
       {open && (

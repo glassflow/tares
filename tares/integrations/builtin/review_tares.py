@@ -78,7 +78,8 @@ class TaresReview(ReviewGate):
         """(the ticket, the review round that stands, its open findings from every round, whether
         only the merge queue wrote rounds). (None, None, [], False) when the PR reference names no
         ticket of a project, or the project has no such ticket. The round that stands is
-        `factory.standing_round`'s."""
+        `factory.standing_round`'s, of the rounds no outside tool gave: an approval of another
+        reviewer, from before this one was chosen, is never the Tares reviewer's (TR-1971)."""
         if self.store is None:
             raise RuntimeError("the Tares review gate needs the cell's store")
         uid = str(getattr(pr, "project_uid", "") or "").strip()
@@ -92,6 +93,7 @@ class TaresReview(ReviewGate):
         # a finding stays open across rounds until a later round fixes it, so the open ones come
         # from every round, not only the latest
         open_ = [f for r in rounds for f in r["findings"] if f["state"] == "open"]
+        rounds = factory_mod.crew_rounds(rounds)
         return (ticket, factory_mod.standing_round(rounds), open_,
                 factory_mod.reviewer_last(rounds) is None)
 
