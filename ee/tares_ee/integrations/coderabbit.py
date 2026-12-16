@@ -13,6 +13,7 @@ What opens the gate (the contract verified in TR-1969), all of it on the exact h
     does not say the commit was reviewed: `@coderabbitai approve` and "approve skipped reviews" give
     the same empty `APPROVED` review on a commit whose review was skipped, paused or rate limited;
   - no CodeRabbit review running on that commit.
+A pull request merges on it only once the approval has stood for `approval_wait` seconds (merge_ready).
 
 A green check, a summary or a comment without the formal approval never opens it. What GitHub
 cannot show: an approval someone asked for by command after a finished review looks like any other.
@@ -139,6 +140,7 @@ class CodeRabbitReview(ReviewGate):
     name = "coderabbit"
     title = TITLE
     ee = True
+    approval_wait = 60         # it withdrew its own approval 13 s and 40 s after giving it (TR-1969)
     # not empty: an integration without settings counts as connected on every cell, and a project's
     # lead could then pick this one before an admin connected it
     settings_schema: list = [

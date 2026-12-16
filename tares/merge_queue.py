@@ -927,7 +927,7 @@ async def _merge(store, row: dict, t: dict, level: str | None = None) -> None:
         return
     # an outside reviewer can take its approval back while CI and the guardrails are read: asked
     # once more, as the last thing before GitHub is (TR-1971)
-    gone = await review_gone(store, ans, row["project_uid"], str(t.get("id") or ""))
+    gone = await review_gone(store, ans, t)
     if gone:
         await asyncio.to_thread(back, gone)
         return

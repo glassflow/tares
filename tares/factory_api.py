@@ -522,7 +522,7 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
     line with it (TR-857, TR-1971). The tool is asked again for a head it has answered, because it
     can change its mind on the same commit.
 
-      approved  a pass on record; a ticket the tool had sent to `changes` is back in review;
+      approved  a pass on record, once per review of the tool; a ticket the tool had sent to `changes` is back in review;
       changes   the tool's findings on record, once per review of the tool, and the ticket in
                 `changes` (`_refresh_one` moves it back to review when new commits land);
       none      a verdict the tool gave on this head and took back is marked withdrawn, and the
@@ -530,7 +530,7 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
 
     `pending` and `stale`, a tool that cannot be read, and a tool that only says it has nothing yet
     change nothing."""
-    name, title = gate
+    name = gate[0]
     head = str(pr.get("head") or "").strip().lower()
     cls = integrations_registry.get("review", name)
     if cls is None or not head or not re.match(r"^[0-9a-f]{7,64}$", head):
@@ -550,7 +550,13 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
         vhead = str(getattr(v, "head", "") or "").strip()
         if vhead and not factory_mod.same_commit(vhead, head):
             return
-        stage = await asyncio.to_thread(_keep_verdict, store, uid, t["id"], pr, head, name, title, v)
+        await keep_verdict(store, {**t, "project": uid}, pr, head, name, v)
+
+
+async def keep_verdict(store, t: dict, pr: dict, head: str, name: str, v) -> None:
+    """Bring the ticket's record in line with `v`, what the outside gate `name` says of `head`."""
+    uid = t["project"]
+    stage = await asyncio.to_thread(_keep_verdict, store, uid, t["id"], pr, head, name, gate_title(name), v)
     if stage:
         await write_status(store, uid, (await asyncio.to_thread(store.get_ticket, uid, t["id"])) or t, stage)
 
@@ -582,7 +588,9 @@ def _keep_verdict(store, uid: str, tid: str, pr: dict, head: str, name: str, tit
             merge_queue.climb(store, uid, tid, rv["bounce"])    # a bounce, or a pass clears it (TR-1847)
 
         if state == "approved":
-            if not (stands and last["verdict"] == "pass"):
+            # another approval of the same commit is a round of its own: a merge waits from when each
+            # was first seen (merge_ready.approval_hold)
+            if not (stands and last["verdict"] == "pass" and (last["source_id"] or "") == rid):
                 add("pass", f"{title} approved this commit", [],
                     {f["label"]: "fixed" for r in rounds if name in (r["gate"], r["by"])
                      for f in r["findings"] if f["state"] == "open"})
