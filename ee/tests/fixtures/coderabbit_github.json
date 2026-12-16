@@ -50,7 +50,9 @@
     "app": {
      "id": 347564,
      "slug": "coderabbitai"
-    }
+    },
+    "details_url": "https://coderabbit.ai?utm_source=cr_app&utm_medium=github",
+    "pull_requests": []
    }
   ],
   "comments": [],
@@ -278,7 +280,9 @@
     "app": {
      "id": 347564,
      "slug": "coderabbitai"
-    }
+    },
+    "details_url": "https://app.coderabbit.ai/change-stack/acme/widgets/pull/41",
+    "pull_requests": []
    },
    {
     "id": 8000000002,
@@ -294,7 +298,9 @@
     "app": {
      "id": 347564,
      "slug": "coderabbitai"
-    }
+    },
+    "details_url": "https://coderabbit.ai?utm_source=cr_app&utm_medium=github",
+    "pull_requests": []
    }
   ],
   "comments": [],
@@ -452,7 +458,9 @@
     "app": {
      "id": 347564,
      "slug": "coderabbitai"
-    }
+    },
+    "details_url": "https://app.coderabbit.ai/change-stack/acme/widgets/pull/41",
+    "pull_requests": []
    },
    {
     "id": 8000000002,
@@ -468,7 +476,9 @@
     "app": {
      "id": 347564,
      "slug": "coderabbitai"
-    }
+    },
+    "details_url": "https://app.coderabbit.ai/change-stack/acme/widgets/pull/41",
+    "pull_requests": []
    }
   ],
   "comments": [
@@ -627,7 +637,9 @@
     "app": {
      "id": 347564,
      "slug": "coderabbitai"
-    }
+    },
+    "details_url": "https://coderabbit.ai?utm_source=cr_app&utm_medium=github",
+    "pull_requests": []
    }
   ],
   "comments": [],
@@ -785,7 +797,9 @@
     "app": {
      "id": 347564,
      "slug": "coderabbitai"
-    }
+    },
+    "details_url": "https://app.coderabbit.ai/change-stack/acme/widgets/pull/41",
+    "pull_requests": []
    },
    {
     "id": 8000000002,
@@ -801,7 +815,9 @@
     "app": {
      "id": 347564,
      "slug": "coderabbitai"
-    }
+    },
+    "details_url": "https://app.coderabbit.ai/change-stack/acme/widgets/pull/41",
+    "pull_requests": []
    }
   ],
   "comments": [],
@@ -857,7 +873,9 @@
     "app": {
      "id": 347564,
      "slug": "coderabbitai"
-    }
+    },
+    "details_url": "https://coderabbit.ai?utm_source=cr_app&utm_medium=github",
+    "pull_requests": []
    }
   ],
   "comments": [],
@@ -1032,7 +1050,9 @@
     "app": {
      "id": 347564,
      "slug": "coderabbitai"
-    }
+    },
+    "details_url": "https://app.coderabbit.ai/change-stack/acme/widgets/pull/41",
+    "pull_requests": []
    }
   ],
   "comments": [],
@@ -1207,7 +1227,14 @@
     "app": {
      "id": 347564,
      "slug": "coderabbitai"
-    }
+    },
+    "details_url": "https://app.coderabbit.ai/change-stack/acme/widgets/pull/41",
+    "pull_requests": [
+     {
+      "number": 41,
+      "url": "https://api.github.com/repos/acme/widgets/pulls/41"
+     }
+    ]
    }
   ],
   "comments": [],

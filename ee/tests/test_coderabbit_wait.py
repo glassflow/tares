@@ -97,7 +97,8 @@ def handler(req: httpx.Request):
     if what == "commits" and p[-1] == "check-runs":
         runs = [{"id": 1, "name": "build", "status": "completed", "conclusion": "success", "head_sha": p[4]},
                 {"id": 2, "name": cr.CHECK_NAME, "status": "completed", "conclusion": "success", "head_sha": p[4],
-                 "app": {"id": cr.APP_ID}, "output": {"title": "Finished"}}]
+                 "app": {"id": cr.APP_ID}, "output": {"title": "Finished"},
+                 "pull_requests": [{"number": 1, "url": f"https://api.github.com/repos/{repo}/pulls/1"}]}]
         if "check_name" in req.url.params:
             runs = runs[1:]
         return httpx.Response(200, json={"total_count": len(runs), "check_runs": runs})
