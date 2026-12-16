@@ -148,6 +148,11 @@ ck("one finding per line comment, with its file, line and link",
    and c["comments"][0]["html_url"] in v.findings[0], v.findings)
 ck("a finding is plain text", "The retry counter is never reset." in v.findings[0]
    and not any(x in " ".join(v.findings) for x in ("<", "**", "Prompt for AI", "@coderabbitai")), v.findings)
+for hunk, want in (("@@ -80,6 +85,7 @@ def f():\n a\n-b\n+c\n d\n+e", "src/queue.py:88: "), ("@@ -0,0 +1 @@\n+a", "src/queue.py:1: "),
+                   ("", "src/queue.py: ")):
+    c["comments"][0].update(line=1, original_line=1, diff_hunk=hunk)
+    v, _ = ask(c)
+    ck(f"GitHub says line 1: the comment's diff decides ({want.strip()})", v.findings[0].startswith(want), v.findings[0])
 
 c = case("approval_withdrawn_same_head")
 v, _ = ask(c)

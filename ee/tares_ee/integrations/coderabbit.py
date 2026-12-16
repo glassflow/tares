@@ -78,6 +78,18 @@ def _by_coderabbit(item: dict) -> bool:
     return user.get("id") == BOT_USER_ID and user.get("type") == "Bot"
 
 
+def _line(c: dict) -> int:
+    """The line a comment is on, 0 when that is not known. GitHub now and then answers 1 for every
+    comment (seen on 16 Dec 2026, right again a second later), so a 1 is believed only when the
+    comment's diff, which ends at its line, says so too."""
+    line = _int(c.get("line")) or _int(c.get("original_line"))
+    if line != 1:
+        return line
+    hunk = str(c.get("diff_hunk") or "").split("\n")
+    at = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", hunk[0])
+    return int(at.group(1)) - 1 + sum(not x.startswith("-") for x in hunk[1:]) if at else 0
+
+
 def _sha(v) -> str:
     return str(v or "").strip().lower()
 
@@ -200,7 +212,7 @@ class CodeRabbitReview(ReviewGate):
                 continue
             text = plain(c.get("body"))
             where = plain(c.get("path"), 300)
-            line = _int(c.get("line")) or _int(c.get("original_line"))
+            line = _line(c)
             if where and line:
                 where += f":{line}"
             found.append(f"{where + ': ' if where else ''}{text or 'see the comment'} "
