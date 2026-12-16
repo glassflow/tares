@@ -8,11 +8,14 @@ between calls, so a result read with one cell's credentials can never answer for
 What opens the gate (the contract verified in TR-1969), all of it on the exact head:
   - a formal `APPROVED` review by CodeRabbit's account, known by its numeric user id and not by its
     name. It must be CodeRabbit's newest decision on that commit: a later request for changes
-    replaces it, and a dismissed newest decision leaves none, whatever stood before it;
-  - a check run by CodeRabbit's app that finished with `success` on that commit. An approval alone
+    replaces it, and a dismissed newest decision leaves none, whatever stood before it. Rows whose
+    order is not certain close the gate (newest_decision);
+  - a check run by CodeRabbit's app that finished with `success` on that commit, for this pull
+    request (pull_of): two pull requests can share a commit. An approval alone
     does not say the commit was reviewed: `@coderabbitai approve` and "approve skipped reviews" give
     the same empty `APPROVED` review on a commit whose review was skipped, paused or rate limited;
-  - no CodeRabbit review running on that commit.
+  - no CodeRabbit review running on that commit, whichever started first. One that names no pull
+    request may be this one's and counts.
 
 A green check, a summary or a comment without the formal approval never opens it. What GitHub
 cannot show: an approval someone asked for by command after a finished review looks like any other.
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from datetime import datetime
 
 import httpx
 
@@ -49,6 +53,11 @@ FINDINGS_MAX = 50
 
 _FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 _DECISIONS = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
+_NO_DECISION = ("COMMENTED", "PENDING")
+# the link CodeRabbit puts on its check run, when it names the pull request. Only the app that owns a
+# check run can write it. In every one of 60 public runs that had both, it named the pull request
+# GitHub lists (TR-1970)
+_PULL_LINK = re.compile(r"^https://app\.coderabbit\.ai/change-stack/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)(?:[?#]|$)")
 _DETAILS = re.compile(r"<details\b(?:(?!<details\b).)*?</details\s*>", re.S | re.I)
 # control characters and the invisible ones that reorder or hide text
 _UNSEEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏‪-‮⁠-⁩﻿]")
@@ -95,31 +104,78 @@ def _sha(v) -> str:
     return str(v or "").strip().lower()
 
 
+def _when(r: dict) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(r.get("submitted_at") or ""))
+    except ValueError:
+        return None
+    return at if at.tzinfo else None
+
+
 def newest_decision(reviews: list[dict], head: str) -> dict | None:
     """CodeRabbit's newest formal decision on `head`, dismissed ones included. GitHub rewrites a
     dismissed review's state in place, so a dismissed newest decision is returned as it is and
-    nothing older stands in for it."""
-    mine = [r for r in reviews if _by_coderabbit(r) and _sha(r.get("commit_id")) == head
-            and r.get("state") in _DECISIONS]
-    return max(mine, key=lambda r: (str(r.get("submitted_at") or ""), _int(r.get("id"))), default=None)
+    nothing older stands in for it.
+
+    Raises GateUnreadable when the rows do not say which one is newest: one that may be a decision on
+    this commit has no time or id, or the newest has no commit or state."""
+    mine = [r for r in reviews if _by_coderabbit(r) and r.get("state") not in _NO_DECISION
+            and _sha(r.get("commit_id")) in ("", head)]
+    if not mine:
+        return None
+    if len(mine) > 1 and not all(_when(r) and _int(r.get("id")) for r in mine):
+        raise GateUnreadable("partial", "GitHub's answer does not say which of CodeRabbit's reviews is the newest")
+    last = max(mine, key=lambda r: (_when(r), _int(r.get("id")))) if len(mine) > 1 else mine[0]
+    if last.get("state") not in _DECISIONS or _sha(last.get("commit_id")) != head:
+        raise GateUnreadable("partial", "GitHub's answer about CodeRabbit's newest review was not complete")
+    return last
 
 
-def check_state(runs: list[dict]) -> tuple[str, str]:
-    """(state, title) of CodeRabbit's check runs on one commit. `running` when the newest has not
-    finished, `reviewed` when any finished with success, else the newest one's `skipped`, `limited`,
-    `failed` or `cancelled`; `none` without a run. `title` is the newest run's own words."""
+def pull_of(run: dict, repo: str) -> int:
+    """The pull request of `repo` a check run is for, 0 when that is not certain. GitHub lists every
+    pull request with the run's branch, and none for a fork; CodeRabbit's link names the one it
+    reviewed. The link decides unless GitHub's list leaves it out; without a link the list must hold
+    exactly one."""
+    listed = run.get("pull_requests") or []
+    if not isinstance(listed, list) or not all(isinstance(p, dict) for p in listed):
+        return 0
+    here = f"{github_hosts.API_GITHUB_COM}/repos/{repo}/pulls/".lower()
+    numbers = [_int(p.get("number")) if str(p.get("url") or "").lower() == f"{here}{p.get('number')}" else 0
+               for p in listed]
+    m = _PULL_LINK.match(str(run.get("details_url") or ""))
+    if m:
+        number = int(m.group(2)) if m.group(1).lower() == repo.lower() else 0
+        return number if not numbers or number in numbers else 0
+    return numbers[0] if len(numbers) == 1 else 0
+
+
+def check_state(runs: list[dict], repo: str, number: int) -> tuple[str, str]:
+    """(state, title) of CodeRabbit's check runs on one commit, for one pull request. `running` when
+    any that is or may be this pull request's has not finished, `reviewed` when one that is its own
+    finished with success, else the newest one's `skipped`, `limited`, `failed`, `cancelled` or
+    `unnamed` (a success that names no pull request); `other` when every run is another pull
+    request's; `none` without a run. `title` is the words of the run that decided."""
     if not runs:
         return "none", ""
-    newest = max(runs, key=lambda r: (str(r.get("started_at") or ""), _int(r.get("id"))))
-    title = plain((newest.get("output") or {}).get("title"), 160)
-    if newest.get("status") != "completed":
-        return "running", title
-    if any(r.get("status") == "completed" and r.get("conclusion") == "success" for r in runs):
-        return "reviewed", title
-    conclusion = newest.get("conclusion")
-    if conclusion == "neutral" and "rate limit" in title.lower():
-        return "limited", title
-    return {"skipped": "skipped", "cancelled": "cancelled"}.get(conclusion, "failed"), title
+    of = [(r, pull_of(r, repo)) for r in runs]
+    of = sorted(((r, n) for r, n in of if n in (0, number)),
+                key=lambda x: (str(x[0].get("started_at") or ""), _int(x[0].get("id"))))
+    if not of:
+        return "other", ""
+
+    def title(r: dict) -> str:
+        return plain((r.get("output") or {}).get("title"), 160)
+
+    going = [r for r, _ in of if r.get("status") != "completed"]
+    if going:
+        return "running", title(going[-1])
+    newest = of[-1][0]
+    if any(n == number and r.get("conclusion") == "success" for r, n in of):
+        return "reviewed", title(newest)
+    conclusion, words = newest.get("conclusion"), title(newest)
+    if conclusion == "neutral" and "rate limit" in words.lower():
+        return "limited", words
+    return {"skipped": "skipped", "cancelled": "cancelled", "success": "unnamed"}.get(conclusion, "failed"), words
 
 
 # why CodeRabbit did not review the commit, by check_state
@@ -128,6 +184,8 @@ _NOT_REVIEWED = {
     "limited": ("rate_limited", "CodeRabbit's review limit stopped the review of this commit"),
     "cancelled": ("cancelled", "CodeRabbit's review of this commit was cancelled"),
     "failed": ("failed", "CodeRabbit's review of this commit ended with an error"),
+    "unnamed": ("unnamed_check", "a CodeRabbit check finished on this commit, but neither GitHub nor CodeRabbit "
+                                 "says which pull request it is for"),
 }
 
 
@@ -175,7 +233,7 @@ class CodeRabbitReview(ReviewGate):
             return say("pending", "head_moved", "The pull request got a new commit while its review was read")
         last = newest_decision(reviews, head)
         decided = (last or {}).get("state")
-        check, title = check_state(got["runs"])
+        check, title = check_state(got["runs"], *got["of"])
         said = f" ({title})" if title else ""
         if decided == "CHANGES_REQUESTED":
             return say("changes", "", *self._asked_for(last, got["comments"]))
@@ -185,6 +243,7 @@ class CodeRabbitReview(ReviewGate):
             return say("approved", "", "CodeRabbit reviewed and approved this commit", last)
         if decided == "APPROVED":
             why = (f"{_NOT_REVIEWED[check][1]}{said}" if check in _NOT_REVIEWED else
+                   "CodeRabbit's check on it is for another pull request" if check == "other" else
                    "no finished CodeRabbit check is on it (reviews.review_progress must be on)")
             return say("none", "approved_unreviewed",
                        f"CodeRabbit approved this commit without a finished review: {why}. "
@@ -194,7 +253,7 @@ class CodeRabbitReview(ReviewGate):
                        "review", last)
         if check in _NOT_REVIEWED:
             cause, words = _NOT_REVIEWED[check]
-            return say("none", cause, f"{words}{said}")
+            return say("none", cause, f"{words[0].upper()}{words[1:]}{said}")
         if check == "reviewed":
             return say("none", "no_decision", "CodeRabbit finished its review without approving this commit or asking "
                        "for changes. Open findings or a failing pre-merge check can hold its approval; "
@@ -280,7 +339,7 @@ class CodeRabbitReview(ReviewGate):
         if (_int(pull.get("number")) != number
                 or str(((pull.get("base") or {}).get("repo") or {}).get("full_name") or "").lower() != repo.lower()):
             raise GateUnreadable("error", f"GitHub answered with another pull request than {repo}#{number}")
-        return {"reviews": reviews, "runs": runs, "comments": comments, "pull": pull}
+        return {"reviews": reviews, "runs": runs, "comments": comments, "pull": pull, "of": (repo, number)}
 
     async def _pages(self, cx, url: str, repo: str, what: str, params: dict | None = None,
                      key: str = "") -> list[dict]:

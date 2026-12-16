@@ -125,7 +125,24 @@ def review(c, state, at, rid, **more):
             "html_url": f"https://github.com/{REPO}/pull/{N}#pullrequestreview-{rid}", **more}
 
 
+def of_pr(*numbers, repo=REPO):
+    """GitHub's list of the pull requests a check run is for."""
+    return [{"number": n, "url": f"https://api.github.com/repos/{repo}/pulls/{n}"} for n in numbers]
+
+
+def link(number, repo=REPO):
+    """CodeRabbit's own link on a check run, when it names the pull request."""
+    return f"https://app.coderabbit.ai/change-stack/{repo}/pull/{number}"
+
+
+NO_LINK = "https://coderabbit.ai?utm_source=cr_app&utm_medium=github"
+
 print("captured payloads")
+v, _ = ask(case("approved_clean"))        # a pull request from a fork: no list from GitHub, and a link without a number
+ck("an approval whose finished check names no pull request does not open the gate, and says so",
+   is_(v, "none", "approved_unreviewed") and "which pull request" in v.summary, v)
+for _r in CAPTURED["approved_clean"]["check_runs"]:
+    _r["pull_requests"] = of_pr(N)        # as GitHub gives it for a branch of the repository itself
 c = case("approved_clean")
 v, gh = ask(c)
 ok = next(r for r in c["reviews"] if r["state"] == "APPROVED")
@@ -214,6 +231,83 @@ c["pull"]["draft"] = False
 c["reviews"] = [review(base, "APPROVED", at.format(1), 11, commit_id="b" * 40)]
 v, _ = ask(c)
 ck("only an older head was approved, no check yet: stale", is_(v, "stale", "old_head") and v.review_id == "11", v)
+
+print("which pull request a check is for")
+for label, prs, url, opens in (
+        ("GitHub lists this one", of_pr(N), NO_LINK, True),
+        ("CodeRabbit's link names this one, GitHub lists none (a fork)", [], link(N) + "?scope=x", True),
+        ("both name this one", of_pr(N), link(N), True),
+        ("GitHub lists two, CodeRabbit's link names this one", of_pr(N, 22), link(N), True),
+        ("GitHub lists another one", of_pr(22), NO_LINK, False),
+        ("CodeRabbit's link names another one", [], link(22), False),
+        ("GitHub lists two, CodeRabbit's link names the other", of_pr(N, 22), link(22), False),
+        ("GitHub lists two and nothing says which", of_pr(N, 22), NO_LINK, False),
+        ("the two disagree", of_pr(22), link(N), False),
+        ("the same number in another repository", of_pr(N, repo="acme/other"), NO_LINK, False),
+        ("a link to another repository", [], link(N, "acme/other"), False),
+        ("a link on another site", [], link(N).replace("app.coderabbit.ai", "app.coderabbit.ai.example.com"), False),
+        ("a number that only starts the same", [], link(f"{N}2"), False),
+        ("nothing names one", [], NO_LINK, False),
+        ("the fields are missing", None, None, False)):
+    c = copy.deepcopy(base)
+    for r in c["check_runs"]:
+        r.update(pull_requests=prs, details_url=url)
+    v, _ = ask(c)
+    ck(f"{label}: {'approved' if opens else 'held'}",
+       is_(v, "approved") if opens else is_(v, "none", "approved_unreviewed"), v)
+
+print("reviews that overlap")
+T1, T2 = "2026-12-16T08:00:00Z", "2026-12-16T08:01:00Z"
+
+
+def two(first, second):
+    """The approval with two check runs: `first` started before `second`."""
+    c = copy.deepcopy(base)
+    row = c["check_runs"][0]
+    going = {"status": "in_progress", "conclusion": None, "completed_at": None, "output": {"title": "Review in progress"}}
+    c["check_runs"] = [{**row, **(going if x == "running" else {}), **more, "id": 8000000100 + i, "started_at": at_}
+                       for i, (at_, (x, more)) in enumerate(((T1, first), (T2, second)))]
+    return c
+
+
+mine, theirs, unknown = ({"pull_requests": of_pr(N)}, {"pull_requests": of_pr(22)},
+                         {"pull_requests": [], "details_url": NO_LINK})
+ck("the later review finished, the earlier one runs: pending",
+   is_(ask(two(("running", mine), ("done", mine)))[0], "pending", "running"))
+ck("the earlier review finished, the later one runs: pending",
+   is_(ask(two(("done", mine), ("running", mine)))[0], "pending", "running"))
+for first, second in ((("running", unknown), ("done", mine)), (("done", mine), ("running", unknown))):
+    ck("one that runs and names no pull request could be this one's: pending",
+       is_(ask(two(first, second))[0], "pending", "running"))
+for first, second in ((("running", theirs), ("done", mine)), (("done", mine), ("running", theirs))):
+    ck("one that runs for another pull request does not hold this one", is_(ask(two(first, second))[0], "approved"))
+ck("both finished: approved", is_(ask(two(("done", mine), ("done", mine)))[0], "approved"))
+
+print("reviews with a field missing")
+for state in ("CHANGES_REQUESTED", "DISMISSED"):
+    for label, gone in (("no time", {"submitted_at": None}), ("an unreadable time", {"submitted_at": "soon"}),
+                        ("no commit", {"commit_id": None}), ("no state", {"state": None})):
+        c = copy.deepcopy(base)
+        c["reviews"] = [review(base, "APPROVED", at.format(1), 11), {**review(base, state, at.format(2), 12), **gone}]
+        v, _ = ask(c)
+        ck(f"an approval, then {state} with {label}: unreadable, not approved",
+           isinstance(v, GateUnreadable) and v.cause == "partial", v)
+c = copy.deepcopy(base)
+c["reviews"] = [review(base, "APPROVED", at.format(1), 11), review(base, "CHANGES_REQUESTED", at.format(2), 12)]
+del c["reviews"][1]["submitted_at"]
+v, _ = ask(c)
+ck("the field left out altogether: the same", isinstance(v, GateUnreadable) and v.cause == "partial", v)
+c["reviews"] = [review(base, "APPROVED", None, 11)]
+ck("a single decision needs no order: approved", is_(ask(c)[0], "approved"))
+c["reviews"] = [review(base, "CHANGES_REQUESTED", at.format(1), 11, commit_id=None), review(base, "APPROVED", at.format(2), 12)]
+ck("a row without a commit that is older than the decision changes nothing", is_(ask(c)[0], "approved"))
+c["reviews"] = [review(base, "APPROVED", at.format(1), 11), review(base, "COMMENTED", None, 12),
+                review(base, "CHANGES_REQUESTED", None, 13, commit_id="b" * 40)]
+ck("a comment or another commit's review without a time changes nothing", is_(ask(c)[0], "approved"))
+c["reviews"] = [review(base, "CHANGES_REQUESTED", at.format(2), 12), review(base, "APPROVED", at.format(1), 11)]
+ck("complete rows go by time, whatever their order", is_(ask(c)[0], "changes"))
+c["reviews"] = [review(base, "APPROVED", at.format(2), 12), review(base, "CHANGES_REQUESTED", at.format(2), 11)]
+ck("and by id within one second", is_(ask(c)[0], "approved"))
 
 print("identity")
 for label, user in (("a person with the bot's name", {"login": "coderabbitai", "id": 5, "type": "User"}),
