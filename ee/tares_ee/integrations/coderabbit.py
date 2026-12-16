@@ -1,0 +1,398 @@
+# Tares enterprise licence, see ee/LICENSE
+"""CodeRabbit Cloud as a review gate (TR-1970).
+
+`CodeRabbitReview(store).verdict(pr)` reads GitHub with the cell's own credentials and answers for
+one repository, one pull request and one full commit SHA. It only reads, and it keeps nothing
+between calls, so a result read with one cell's credentials can never answer for another cell.
+
+What opens the gate (the contract verified in TR-1969), all of it on the exact head:
+  - a formal `APPROVED` review by CodeRabbit's account, known by its numeric user id and not by its
+    name. It must be CodeRabbit's newest decision on that commit: a later request for changes
+    replaces it, and a dismissed newest decision leaves none, whatever stood before it. Rows whose
+    order is not certain close the gate (newest_decision);
+  - a check run by CodeRabbit's app that finished with `success` on that commit, for this pull
+    request (pull_of): two pull requests can share a commit. An approval alone
+    does not say the commit was reviewed: `@coderabbitai approve` and "approve skipped reviews" give
+    the same empty `APPROVED` review on a commit whose review was skipped, paused or rate limited;
+  - no CodeRabbit review running on that commit, whichever started first. One that names no pull
+    request may be this one's and counts.
+
+A green check, a summary or a comment without the formal approval never opens it. What GitHub
+cannot show: an approval someone asked for by command after a finished review looks like any other.
+Only CodeRabbit's own settings stop that (`allow_author_approval: false` in the organisation's
+global overrides).
+
+V1 reads github.com only. The user id below belongs to another account on any other GitHub.
+
+Text from CodeRabbit is data: it is stripped to plain text, cut short and never decides anything.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+from datetime import datetime
+
+import httpx
+
+from tares import factory_github as fg
+from tares import github_hosts
+from tares.integrations.review import GateUnreadable, ReviewGate
+from tares.integrations.types import Field, PRRef, Verdict
+
+BOT_USER_ID = 136622811        # coderabbitai[bot] on github.com
+APP_ID = 347564                # the GitHub App `coderabbitai`
+CHECK_NAME = "CodeRabbit"
+TITLE = "CodeRabbit"
+WAIT_MINUTES = 30              # CodeRabbit's public reviews took 5 minutes at the median, 23 at most (TR-1969)
+
+PER_PAGE = 100
+MAX_PAGES = 20                 # more than this is not read, and the gate says so
+TRIES = 2                      # one more try after no answer or a 5xx
+FINDING_MAX = 600
+FINDINGS_MAX = 50
+
+_FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+_DECISIONS = ("APPROVED", "CHANGES_REQUESTED", "DISMISSED")
+_NO_DECISION = ("COMMENTED", "PENDING")
+# the link CodeRabbit puts on its check run, when it names the pull request. Only the app that owns a
+# check run can write it. In every one of 60 public runs that had both, it named the pull request
+# GitHub lists (TR-1970)
+_PULL_LINK = re.compile(r"^https://app\.coderabbit\.ai/change-stack/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)(?:[?#]|$)")
+_DETAILS = re.compile(r"<details\b(?:(?!<details\b).)*?</details\s*>", re.S | re.I)
+# control characters and the invisible ones that reorder or hide text
+_UNSEEN = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f​-‏‪-‮⁠-⁩﻿]")
+
+
+def plain(text, limit: int = FINDING_MAX) -> str:
+    """CodeRabbit's markdown as one line of plain text. Folded sections go with everything in them
+    (they hold prompts for AI agents), and so do comments, images, tags and emphasis."""
+    s = re.sub(r"<!--.*?(?:-->|$)", " ", str(text or "")[:60_000], flags=re.S)
+    for _ in range(20):                                  # innermost first, so nested ones go too
+        s, n = _DETAILS.subn(" ", s)
+        if not n:
+            break
+    s = re.split(r"<details\b", s, maxsplit=1, flags=re.I)[0]          # one that never closes
+    s = re.sub(r"!\[[^\]\n]*\]\([^)\n]*\)", " ", s)
+    s = re.sub(r"\[([^\]\n]+)\]\([^)\n]*\)", r"\1", s)
+    s = re.sub(r"</?[A-Za-z][^<>]{0,1000}>", " ", s)
+    s = " ".join(_UNSEEN.sub(" ", s.replace("**", "")).split())
+    return s if len(s) <= limit else s[:limit - 1].rstrip() + "…"
+
+
+def _int(v) -> int:
+    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
+def _by_coderabbit(item: dict) -> bool:
+    user = item.get("user") or {}
+    return user.get("id") == BOT_USER_ID and user.get("type") == "Bot"
+
+
+def _line(c: dict) -> int:
+    """The line a comment is on, 0 when that is not known. GitHub now and then answers 1 for every
+    comment (seen on 16 Dec 2026, right again a second later), so a 1 is believed only when the
+    comment's diff, which ends at its line, says so too."""
+    line = _int(c.get("line")) or _int(c.get("original_line"))
+    if line != 1:
+        return line
+    hunk = str(c.get("diff_hunk") or "").split("\n")
+    at = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", hunk[0])
+    return int(at.group(1)) - 1 + sum(not x.startswith("-") for x in hunk[1:]) if at else 0
+
+
+def _sha(v) -> str:
+    return str(v or "").strip().lower()
+
+
+def _when(r: dict) -> datetime | None:
+    try:
+        at = datetime.fromisoformat(str(r.get("submitted_at") or ""))
+    except ValueError:
+        return None
+    return at if at.tzinfo else None
+
+
+def newest_decision(reviews: list[dict], head: str) -> dict | None:
+    """CodeRabbit's newest formal decision on `head`, dismissed ones included. GitHub rewrites a
+    dismissed review's state in place, so a dismissed newest decision is returned as it is and
+    nothing older stands in for it.
+
+    Raises GateUnreadable when the rows do not say which one is newest: one that may be a decision on
+    this commit has no time or id, or the newest has no commit or state."""
+    mine = [r for r in reviews if _by_coderabbit(r) and r.get("state") not in _NO_DECISION
+            and _sha(r.get("commit_id")) in ("", head)]
+    if not mine:
+        return None
+    if len(mine) > 1 and not all(_when(r) and _int(r.get("id")) for r in mine):
+        raise GateUnreadable("partial", "GitHub's answer does not say which of CodeRabbit's reviews is the newest")
+    last = max(mine, key=lambda r: (_when(r), _int(r.get("id")))) if len(mine) > 1 else mine[0]
+    if last.get("state") not in _DECISIONS or _sha(last.get("commit_id")) != head:
+        raise GateUnreadable("partial", "GitHub's answer about CodeRabbit's newest review was not complete")
+    return last
+
+
+def pull_of(run: dict, repo: str) -> int:
+    """The pull request of `repo` a check run is for, 0 when that is not certain. GitHub lists every
+    pull request with the run's branch, and none for a fork; CodeRabbit's link names the one it
+    reviewed. The link decides unless GitHub's list leaves it out; without a link the list must hold
+    exactly one."""
+    listed = run.get("pull_requests") or []
+    if not isinstance(listed, list) or not all(isinstance(p, dict) for p in listed):
+        return 0
+    here = f"{github_hosts.API_GITHUB_COM}/repos/{repo}/pulls/".lower()
+    numbers = [_int(p.get("number")) if str(p.get("url") or "").lower() == f"{here}{p.get('number')}" else 0
+               for p in listed]
+    m = _PULL_LINK.match(str(run.get("details_url") or ""))
+    if m:
+        number = int(m.group(2)) if m.group(1).lower() == repo.lower() else 0
+        return number if not numbers or number in numbers else 0
+    return numbers[0] if len(numbers) == 1 else 0
+
+
+def check_state(runs: list[dict], repo: str, number: int) -> tuple[str, str]:
+    """(state, title) of CodeRabbit's check runs on one commit, for one pull request. `running` when
+    any that is or may be this pull request's has not finished, `reviewed` when one that is its own
+    finished with success, else the newest one's `skipped`, `limited`, `failed`, `cancelled` or
+    `unnamed` (a success that names no pull request); `other` when every run is another pull
+    request's; `none` without a run. `title` is the words of the run that decided."""
+    if not runs:
+        return "none", ""
+    of = [(r, pull_of(r, repo)) for r in runs]
+    of = sorted(((r, n) for r, n in of if n in (0, number)),
+                key=lambda x: (str(x[0].get("started_at") or ""), _int(x[0].get("id"))))
+    if not of:
+        return "other", ""
+
+    def title(r: dict) -> str:
+        return plain((r.get("output") or {}).get("title"), 160)
+
+    going = [r for r, _ in of if r.get("status") != "completed"]
+    if going:
+        return "running", title(going[-1])
+    newest = of[-1][0]
+    if any(n == number and r.get("conclusion") == "success" for r, n in of):
+        return "reviewed", title(newest)
+    conclusion, words = newest.get("conclusion"), title(newest)
+    if conclusion == "neutral" and "rate limit" in words.lower():
+        return "limited", words
+    return {"skipped": "skipped", "cancelled": "cancelled", "success": "unnamed"}.get(conclusion, "failed"), words
+
+
+# why CodeRabbit did not review the commit, by check_state
+_NOT_REVIEWED = {
+    "skipped": ("skipped", "CodeRabbit skipped this commit"),
+    "limited": ("rate_limited", "CodeRabbit's review limit stopped the review of this commit"),
+    "cancelled": ("cancelled", "CodeRabbit's review of this commit was cancelled"),
+    "failed": ("failed", "CodeRabbit's review of this commit ended with an error"),
+    "unnamed": ("unnamed_check", "a CodeRabbit check finished on this commit, but neither GitHub nor CodeRabbit "
+                                 "says which pull request it is for"),
+}
+
+
+class _Denied(Exception):
+    pass
+
+
+class CodeRabbitReview(ReviewGate):
+    name = "coderabbit"
+    title = TITLE
+    ee = True
+    # not empty: an integration without settings counts as connected on every cell, and a project's
+    # lead could then pick this one before an admin connected it
+    settings_schema: list = [
+        Field("wait_minutes", "Minutes to wait for a review", "select",
+              help="How long CodeRabbit may take on a new commit before Tares asks a person. "
+                   f"Left empty, {WAIT_MINUTES}.",
+              options=["15", "30", "45", "60", "90", "120", "240"])]
+
+    def __init__(self, store=None):
+        self.store = store
+
+    async def check_connection(self, settings: dict) -> tuple[bool, str]:
+        return False, ("Not verified. CodeRabbit is read through this workspace's GitHub credentials; a pull "
+                       "request it has reviewed is what shows that it works on a repository")
+
+    # ── the interface ─────────────────────────────────────────────────────────
+    async def verdict(self, pr: PRRef) -> Verdict:
+        repo, number, head = self._asked(pr)
+        got = await self._read(repo, number, head)
+        return self._judge(got, head, str(getattr(pr, "url", "") or "") or github_hosts.pr_url(repo, number))
+
+    async def findings(self, pr: PRRef) -> list[str]:
+        return (await self.verdict(pr)).findings
+
+    # ── the answer ────────────────────────────────────────────────────────────
+    def _judge(self, got: dict, head: str, url: str) -> Verdict:
+        def say(state: str, cause: str, summary: str, at: dict | None = None, findings=()) -> Verdict:
+            return Verdict(state, head=head, by=TITLE, summary=summary, findings=list(findings),
+                           url=str((at or {}).get("html_url") or "") or url,
+                           review_id=str((at or {}).get("id") or ""), cause=cause)
+
+        pull, reviews = got["pull"], got["reviews"]
+        if _sha((pull.get("head") or {}).get("sha")) != head:
+            return say("pending", "head_moved", "The pull request got a new commit while its review was read")
+        last = newest_decision(reviews, head)
+        decided = (last or {}).get("state")
+        check, title = check_state(got["runs"], *got["of"])
+        said = f" ({title})" if title else ""
+        if decided == "CHANGES_REQUESTED":
+            return say("changes", "", *self._asked_for(last, got["comments"]))
+        if check == "running":
+            return say("pending", "running", f"CodeRabbit is reviewing this commit{said}", last)
+        if decided == "APPROVED" and check == "reviewed":
+            return say("approved", "", "CodeRabbit reviewed and approved this commit", last)
+        if decided == "APPROVED":
+            why = (f"{_NOT_REVIEWED[check][1]}{said}" if check in _NOT_REVIEWED else
+                   "CodeRabbit's check on it is for another pull request" if check == "other" else
+                   "no finished CodeRabbit check is on it (reviews.review_progress must be on)")
+            return say("none", "approved_unreviewed",
+                       f"CodeRabbit approved this commit without a finished review: {why}. "
+                       "Ask for one with @coderabbitai full review", last)
+        if decided == "DISMISSED":
+            return say("none", "dismissed", "CodeRabbit's decision on this commit was dismissed; it needs a new "
+                       "review", last)
+        if check in _NOT_REVIEWED:
+            cause, words = _NOT_REVIEWED[check]
+            return say("none", cause, f"{words[0].upper()}{words[1:]}{said}")
+        if check == "reviewed":
+            return say("none", "no_decision", "CodeRabbit finished its review without approving this commit or asking "
+                       "for changes. Open findings or a failing pre-merge check can hold its approval; "
+                       "reviews.auto_approvals.enabled must be on")
+        if pull.get("draft"):
+            return say("none", "draft", "The pull request is a draft, which CodeRabbit does not review by default")
+        older = [r for r in reviews if _by_coderabbit(r) and r.get("state") in _DECISIONS]
+        if older:
+            return say("stale", "old_head", "CodeRabbit reviewed an older commit; this one has no review yet",
+                       max(older, key=lambda r: str(r.get("submitted_at") or "")))
+        return say("none", "not_started", "CodeRabbit has not reported on this commit")
+
+    @staticmethod
+    def _asked_for(review: dict, comments: list[dict] | None) -> tuple[str, dict, list[str]]:
+        """(summary, the review, its findings) for a request for changes. One finding per comment the
+        review put on a line; with none, one that points at the review, so a missing detail never
+        reads as a clean review."""
+        link = str(review.get("html_url") or "")
+        found = []
+        for c in comments or []:
+            if not _by_coderabbit(c) or c.get("pull_request_review_id") != review.get("id"):
+                continue
+            text = plain(c.get("body"))
+            where = plain(c.get("path"), 300)
+            line = _line(c)
+            if where and line:
+                where += f":{line}"
+            found.append(f"{where + ': ' if where else ''}{text or 'see the comment'} "
+                         f"({c.get('html_url') or link})")
+        more = len(found) - FINDINGS_MAX
+        if more > 0:
+            found = found[:FINDINGS_MAX] + [f"{more} more findings are in the review ({link})"]
+        if found:
+            n = len(found) if more <= 0 else more + FINDINGS_MAX
+            return f"CodeRabbit asked for changes: {n} finding{'' if n == 1 else 's'}", review, found
+        body = plain(review.get("body"), 300)
+        why = ("its line comments could not be read" if comments is None else "it put no comment on a line")
+        return (f"CodeRabbit asked for changes; {why}", review,
+                [f"CodeRabbit asked for changes and {why}" + (f". It says: {body}" if body else "")
+                 + f". Read the review ({link})"])
+
+    # ── GitHub ────────────────────────────────────────────────────────────────
+    def _asked(self, pr: PRRef) -> tuple[str, int, str]:
+        if self.store is None:
+            raise RuntimeError("the CodeRabbit review gate needs the cell's store")
+        repo, number, head = str(pr.repo or "").strip(), int(pr.number or 0), _sha(pr.head)
+        if not re.match(r"^[\w.-]+/[\w.-]+$", repo) or number < 1 or not _FULL_SHA.match(head):
+            raise GateUnreadable("error", "CodeRabbit's review is read for a repository, a pull request number and "
+                                          "a full commit SHA")
+        return repo, number, head
+
+    async def _read(self, repo: str, number: int, head: str) -> dict:
+        """Everything the answer needs, read with one credential: a credential GitHub refuses any
+        part to is passed over for the next one. Raises GateUnreadable when none can read it all."""
+        tokens = [tok for tok, api in await fg._tokens(self.store, repo) if api == github_hosts.API_GITHUB_COM]
+        if not tokens:
+            raise GateUnreadable("denied", "no GitHub.com credential on this Tares can read the review "
+                                           "(Settings, GitHub)")
+        refused = ""
+        for tok in tokens:
+            async with httpx.AsyncClient(timeout=8, transport=fg._transport, headers=fg._headers(tok)) as cx:
+                try:
+                    return await self._read_all(cx, repo, number, head)
+                except _Denied as e:
+                    refused = str(e)
+        raise GateUnreadable("denied", refused)
+
+    async def _read_all(self, cx, repo: str, number: int, head: str) -> dict:
+        base = f"{github_hosts.API_GITHUB_COM}/repos/{repo}"
+        reviews = await self._pages(cx, f"{base}/pulls/{number}/reviews", repo, "pr")
+        runs = [r for r in await self._pages(cx, f"{base}/commits/{head}/check-runs", repo, "check-runs",
+                                             {"check_name": CHECK_NAME, "filter": "all"}, "check_runs")
+                if (r.get("app") or {}).get("id") == APP_ID and r.get("name") == CHECK_NAME
+                and _sha(r.get("head_sha")) == head]
+        comments: list[dict] | None = []
+        if (newest_decision(reviews, head) or {}).get("state") == "CHANGES_REQUESTED":
+            try:      # the decision stands without its details; what is missing is said
+                comments = await self._pages(cx, f"{base}/pulls/{number}/comments", repo, "pr")
+            except (GateUnreadable, _Denied):
+                comments = None
+        # the pull request last: a push during the reads above shows as another head
+        pull = self._json(await self._get(cx, f"{base}/pulls/{number}", repo, "pr"), dict)
+        if (_int(pull.get("number")) != number
+                or str(((pull.get("base") or {}).get("repo") or {}).get("full_name") or "").lower() != repo.lower()):
+            raise GateUnreadable("error", f"GitHub answered with another pull request than {repo}#{number}")
+        return {"reviews": reviews, "runs": runs, "comments": comments, "pull": pull, "of": (repo, number)}
+
+    async def _pages(self, cx, url: str, repo: str, what: str, params: dict | None = None,
+                     key: str = "") -> list[dict]:
+        """Every entry of a list GitHub gives in pages. A page that fails, or more pages than
+        MAX_PAGES, raises: part of the list is never taken for all of it."""
+        out: list[dict] = []
+        for page in range(1, MAX_PAGES + 1):
+            r = await self._get(cx, url, repo, what, {**(params or {}), "per_page": PER_PAGE, "page": page})
+            got = self._json(r, dict if key else list)
+            items = got.get(key) if key else got
+            if not isinstance(items, list) or not all(isinstance(x, dict) for x in items):
+                raise GateUnreadable("partial", "GitHub's answer about the review was not complete")
+            out += items
+            if 'rel="next"' not in r.headers.get("link", "") and len(items) < PER_PAGE:
+                if key and _int(got.get("total_count")) > len(out):
+                    raise GateUnreadable("partial", "GitHub gave only part of the checks on this commit")
+                return out
+        raise GateUnreadable("partial", f"GitHub holds more than the {MAX_PAGES * PER_PAGE} entries Tares reads for "
+                                        "one pull request")
+
+    @staticmethod
+    def _json(r, kind: type):
+        try:
+            got = r.json()
+        except ValueError:
+            got = None
+        if not isinstance(got, kind):
+            raise GateUnreadable("partial", "GitHub's answer about the review was not complete")
+        return got
+
+    async def _get(self, cx, url: str, repo: str, what: str, params: dict | None = None):
+        """A 200 from GitHub. Raises _Denied when this credential may not read it, GateUnreadable for
+        a spent rate limit and, after TRIES, for no answer or a server error. Messages never hold the
+        token or GitHub's own text."""
+        said = ""
+        for n in range(TRIES):
+            if n:
+                await asyncio.sleep(0.2)
+            try:
+                r = await cx.get(url, params=params)
+            except httpx.HTTPError as e:
+                said = f"GitHub did not answer ({type(e).__name__})"
+                continue
+            fg.note_rate(github_hosts.API_GITHUB_COM, r)
+            if r.status_code == 200:
+                return r
+            if r.status_code == 429 or fg._unread("", r)["limited"]:
+                raise GateUnreadable("transient", "GitHub's rate limit is spent; the review is read again later")
+            if fg._refused(r):
+                more = (". A fine-grained personal token cannot hold Checks; use the Tares GitHub App or a classic "
+                        "token" if what == "check-runs" else "")
+                raise _Denied(fg.denied_read(r.status_code, repo, what) + more)
+            said = f"GitHub answered HTTP {r.status_code}"
+            if r.status_code < 500:
+                break
+        raise GateUnreadable("transient", f"{said}; the review is read again later")
