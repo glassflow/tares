@@ -98,6 +98,7 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
         eff = resolve.effective("review", uid, store=store)
         review["integration"] = eff.integration
         cls = registry.get("review", eff.integration)
+        mark = await before_read(store, t, cls)
         with metrics.phase(ROUTE, "review"):
             v = await cls(store).verdict(ref)
         review.update({"state": v.state, "by": v.by, "summary": v.summary,
@@ -108,7 +109,7 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
             review["state"] = "stale"
             reasons.append(f"The review was for an older commit; {short} is not reviewed yet")
         elif v.state == "approved":
-            held = await approval_hold(store, t, eff.integration, cls, v, head)
+            held = await approval_hold(store, t, eff.integration, cls, v, head, mark)
             if held:
                 reasons.append(held)
         elif v.state == "changes":
@@ -184,14 +185,23 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
                    guardrails=rails, **base)
 
 
-async def approval_hold(store, t: dict, name: str, cls, v, head: str) -> str:
+async def before_read(store, t: dict, cls) -> tuple:
+    """What `approval_hold` needs from before the gate `cls` is asked about `t`."""
+    if not getattr(cls, "approval_wait", 0):
+        return ()
+    from . import factory_api       # here: factory_api imports this module
+    return await asyncio.to_thread(factory_api.rounds_mark, store, t["id"])
+
+
+async def approval_hold(store, t: dict, name: str, cls, v, head: str, mark: tuple) -> str:
     """Why the approval `v` of an outside gate is not old enough to merge `t`'s pull request on, or ""
     (TR-1971). A gate with no `approval_wait` never holds one.
 
     The wait runs from the ticket's review round: the tool's review id, the full head and when Tares
     first saw it, so reading it again and a restart change nothing. An approval with no such round is
     being seen for the first time and gets one now. Another approval, also of the same commit, has
-    another id and so a round and a wait of its own; so has one that was withdrawn and given again."""
+    another id and so a round and a wait of its own; so has one that was withdrawn and given again.
+    `mark` is `before_read`: an answer that another one overtook starts nothing, and holds."""
     wait = int(getattr(cls, "approval_wait", 0) or 0)
     if not wait:
         return ""
@@ -208,7 +218,7 @@ async def approval_hold(store, t: dict, name: str, cls, v, head: str) -> str:
 
     at = await asyncio.to_thread(seen)
     if at is None:
-        await factory_api.keep_verdict(store, t, t.get("pr") or {}, head, name, v)
+        await factory_api.keep_verdict(store, t, t.get("pr") or {}, head, name, v, mark)
         at = await asyncio.to_thread(seen)
     by, short = v.by or name, head[:7]
     if at is None:
@@ -234,11 +244,12 @@ async def review_gone(store, ans: dict, t: dict) -> str:
         if name != was:
             return "The project's reviewer changed while the pull request was about to merge"
         cls = registry.get("review", name)
+        mark = await before_read(store, t, cls)
         v = await cls(store).verdict(
             PRRef(repo=pr.get("repo") or "", number=int(pr.get("number") or 0), head=head,
                   base=pr.get("base") or "", url=pr.get("url") or "", ticket=t["id"], project_uid=uid))
         if v.state == "approved" and (not v.head or factory_mod.same_commit(v.head, head)):
-            return await approval_hold(store, t, name, cls, v, head)
+            return await approval_hold(store, t, name, cls, v, head, mark)
         return (f"{v.by or name} no longer approves {head[:7]}"
                 + (f": {v.summary}" if v.cause and v.summary else ""))
     except Exception as e:  # noqa: BLE001 - no answer is no approval

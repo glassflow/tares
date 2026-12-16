@@ -25,6 +25,7 @@ _TMP = tempfile.mkdtemp(prefix="tares-coderabbit-wait-")
 os.environ["TARES_HOME"] = os.path.join(_TMP, "home")
 
 import httpx  # noqa: E402
+from sqlalchemy import event  # noqa: E402
 
 from tares import factory, factory_api, factory_github, licence, merge_queue  # noqa: E402
 from tares.integrations import hooks, registry  # noqa: E402
@@ -56,13 +57,21 @@ for _name, _mod in list(sys.modules.items()):
 
 
 # ── the fake GitHub ──────────────────────────────────────────────────────────
-PRS = {}            # repo -> {head, state, merged, reviews, down}
+PRS = {}            # repo -> {head, state, merged, reviews, down, checks}; checks is None for one finished check
 MERGES = []         # (repo, sha, second), every merge GitHub made
 ASKED = []          # (repo, sha), every merge call, also a refused one
 ON_READ = {}        # repo -> a function called at each read of the reviews
+SLOW = {}           # repo -> an Event the next read of the reviews waits for, with the answer it already has
 
 
-def handler(req: httpx.Request):
+def check(head, number=1, status="completed", started="2026-12-16T09:00:00Z", rid=2):
+    """A check run of CodeRabbit for a pull request, as GitHub gives it."""
+    return {"id": rid, "name": cr.CHECK_NAME, "status": status, "head_sha": head, "started_at": started,
+            "conclusion": "success" if status == "completed" else None, "app": {"id": cr.APP_ID},
+            "output": {"title": "Finished" if status == "completed" else "Review in progress"}, "pull": number}
+
+
+async def handler(req: httpx.Request):
     p, method = req.url.path.strip("/").split("/"), req.method
     if len(p) < 4 or p[0] != "repos" or f"{p[1]}/{p[2]}" not in PRS:
         return httpx.Response(404, json={})
@@ -79,7 +88,10 @@ def handler(req: httpx.Request):
     if what == "pulls" and p[-1] == "reviews":
         if repo in ON_READ:
             ON_READ[repo]()
-        return httpx.Response(502, json={}) if pr["down"] else httpx.Response(200, json=pr["reviews"])
+        got = httpx.Response(502, json={}) if pr["down"] else httpx.Response(200, json=pr["reviews"])
+        if repo in SLOW:
+            await SLOW.pop(repo).wait()
+        return got
     if what == "pulls" and p[-1] in ("files", "comments"):
         return httpx.Response(200, json=[])
     if what == "pulls" and len(p) == 5:
@@ -95,10 +107,9 @@ def handler(req: httpx.Request):
     if what == "commits" and p[-1] == "status":
         return httpx.Response(200, json={"statuses": []})
     if what == "commits" and p[-1] == "check-runs":
-        runs = [{"id": 1, "name": "build", "status": "completed", "conclusion": "success", "head_sha": p[4]},
-                {"id": 2, "name": cr.CHECK_NAME, "status": "completed", "conclusion": "success", "head_sha": p[4],
-                 "app": {"id": cr.APP_ID}, "output": {"title": "Finished"},
-                 "pull_requests": [{"number": 1, "url": f"https://api.github.com/repos/{repo}/pulls/1"}]}]
+        runs = [{"id": 1, "name": "build", "status": "completed", "conclusion": "success", "head_sha": p[4]}]
+        runs += [{**r, "pull_requests": [{"number": r["pull"], "url": f"https://api.github.com/repos/{repo}/pulls/{r['pull']}"}]}
+                 for r in (pr["checks"] if pr["checks"] is not None else [check(p[4])])]
         if "check_name" in req.url.params:
             runs = runs[1:]
         return httpx.Response(200, json={"total_count": len(runs), "check_runs": runs})
@@ -139,7 +150,6 @@ class Cell:
 
     def restart(self):
         self.store.close()
-        factory_api._GATE_READS.clear()
         registry.load(refresh=True)
         self.store = Store(self.path)
 
@@ -153,7 +163,7 @@ def ticket(cell, name, gate="coderabbit", autonomy="L4-ship"):
     s.set_project_choice(uid, "ci", "github", {}, by="test")
     s.set_project_choice(uid, "review", gate, {}, by="test")
     tid = s.create_ticket(uid, "tares", "Work", repo=repo)
-    PRS[repo] = {"head": head, "state": "open", "merged": False, "reviews": [], "down": False}
+    PRS[repo] = {"head": head, "state": "open", "merged": False, "reviews": [], "down": False, "checks": None}
     s.update_ticket(tid, stage="review", pr={"url": f"https://github.com/{repo}/pull/1", "number": 1, "repo": repo,
                                              "head": head})
     CLOCK["s"] = 0
@@ -339,6 +349,161 @@ async def main(cell):
     CLOCK["s"] = 7
     await asyncio.gather(*(merge_queue.merge_ready(cell.store, f"{repo}#1") for _ in range(5)))
     ck("the wait starts there, with one round", [(r[0], r[3]) for r in rounds(cell, tid)] == [(rid, 7)], rounds(cell, tid))
+
+    print("== what does not open the gate does not reach the merge call ==")
+
+    def other_check(repo, head):
+        PRS[repo]["checks"] = [check(head, number=22)]
+
+    def overlap(repo, head):
+        PRS[repo]["checks"] = [check(head, status="in_progress", started="2026-12-16T09:00:00Z", rid=2),
+                               check(head, started="2026-12-16T09:01:00Z", rid=3)]
+
+    def untimed(repo, head):
+        approve(repo, "CHANGES_REQUESTED")
+        del PRS[repo]["reviews"][-1]["submitted_at"]
+
+    def untimed_dismissal(repo, head):
+        approve(repo, "DISMISSED")
+        del PRS[repo]["reviews"][-1]["submitted_at"]
+
+    for name, act in (("the only finished check is for pull request 22", other_check),
+                      ("an earlier review of the commit still runs", overlap),
+                      ("changes asked for after the approval, without a time", untimed),
+                      ("a dismissal after the approval, without a time", untimed_dismissal)):
+        for when in ("from the start", "after the approval was seen"):
+            uid, tid, repo = ticket(cell, f"p1-{act.__name__.replace('_', '-')}-{when.split()[0]}")
+            approve(repo)
+            if when == "from the start":
+                act(repo, PRS[repo]["head"])
+            await at(cell, 0, uid, tid)
+            if when != "from the start":
+                act(repo, PRS[repo]["head"])
+            for s in (60, 180, 600):
+                await at(cell, s, uid, tid)
+            ck(f"{name}, {when}: no merge call", [x for x in ASKED if x[0] == repo] == [], ASKED[-1:])
+    PRS[repo]["reviews"].pop()
+    await at(cell, 720, uid, tid)
+    ck("the same pull request with complete data merges", [s for _, s in merged(repo)] == [720], MERGES[-1:])
+
+    print("== a slow read of an approval that was replaced meanwhile ==")
+
+    async def refresh(second, uid, tid):
+        CLOCK["s"] = second
+        t = cell.store.get_ticket(uid, tid)
+        await factory_api._refresh_one(cell.store, uid, {**t, "pr": {**t["pr"], "checked_at": None}}, asyncio.Semaphore(4),
+                                       factory_api.outside_gate(cell.store, uid), cell.store.last_reviews([tid]).get(tid))
+
+    async def ready(second, uid, tid):
+        CLOCK["s"] = second
+        return await merge_queue.merge_ready(cell.store, f"{cell.store.get_ticket(uid, tid)['repo']}#1")
+
+    async def paused(read, uid, tid, repo):
+        """`read` started at second 0, stopped once GitHub has answered it."""
+        gate = SLOW[repo] = asyncio.Event()
+        going = asyncio.create_task(read(0, uid, tid))
+        while repo in SLOW:
+            await asyncio.sleep(0.01)
+        return going, gate
+
+    for slow, quick in ((refresh, ready), (ready, refresh), (refresh, refresh), (ready, ready)):
+        names = f"{slow.__name__} slow, {quick.__name__} quick"
+        for before in (False, True):
+            uid, tid, repo = ticket(cell, f"slow-{slow.__name__}-{quick.__name__}-{before}".lower())
+            a = approve(repo)
+            if before:
+                await refresh(0, uid, tid)
+            going, gate = await paused(slow, uid, tid, repo)
+            CLOCK["s"] = 1
+            b = approve(repo)
+            other = asyncio.create_task(quick(1, uid, tid))
+            await asyncio.wait({other}, timeout=5)       # done at once, unless it waits for the slow one
+            CLOCK["s"] = 5
+            gate.set()
+            await asyncio.gather(going, other)
+            ck(f"{names}{', the first approval on record' if before else ''}: the late answer is not recorded",
+               [(r[0], r[3]) for r in rounds(cell, tid)] == ([(a, 0)] if before else []) + [(b, 1)], rounds(cell, tid))
+            for s in (10, 30, 60.9):
+                await at(cell, s, uid, tid)
+            held = merged(repo) == []
+            got = await ready(61, uid, tid)
+            ck("at second 61 its one round is from second 1 and its wait is over, not before", held and got["ready"]
+               and [r[3] for r in rounds(cell, tid) if r[0] == b] == [1], (got["reasons"], rounds(cell, tid)))
+            c = approve(repo)
+            await refresh(62, uid, tid)
+            got = await ready(121, uid, tid)
+            ck("a new approval after it has a timer of its own", not got["ready"] and rounds(cell, tid)[-1][0] == c
+               and rounds(cell, tid)[-1][3] == 62 and (await ready(122, uid, tid))["ready"], rounds(cell, tid))
+
+    print("== a crash while the ticket moves ==")
+
+    class Crash(Exception):
+        pass
+
+    def crash_on(stage):
+        """The next line of the ticket history about a move to `stage` fails, as a process that ends
+        there would: what was committed before it stays."""
+        hit = []
+
+        def stop(conn, cursor, statement, params, context, many):
+            if statement.startswith("INSERT INTO ticket_history") and "'stage'" in repr(params) and repr(stage) in repr(params):
+                hit.append(1)
+                raise Crash()
+        event.listen(cell.store.sessions_db.engine, "before_cursor_execute", stop)
+        return hit
+
+    def moves(tid):
+        return [h["value"] for h in cell.store.ticket_history(tid) if h["field"] == "stage"]
+
+    async def crashed(second, uid, tid, hit):
+        try:
+            await refresh(second, uid, tid)
+        except Crash:
+            pass
+        assert hit, "the fault was not reached"
+        cell.restart()
+
+    uid, tid, repo = ticket(cell, "crash-changes")
+    approve(repo, "CHANGES_REQUESTED")
+    await crashed(0, uid, tid, crash_on("changes"))
+    ck("the stage and who moved it are written together or not at all",
+       (cell.store.get_ticket(uid, tid)["stage"], moves(tid)) in (("review", []), ("changes", ["changes"])),
+       (cell.store.get_ticket(uid, tid)["stage"], moves(tid)))
+    await refresh(10, uid, tid)
+    ck("after a restart the ticket is in changes, with one round", cell.store.get_ticket(uid, tid)["stage"] == "changes"
+       and moves(tid) == ["changes"] and len(rounds(cell, tid)) == 1, (moves(tid), rounds(cell, tid)))
+    CLOCK["s"] = 20
+    approve(repo)
+    await refresh(20, uid, tid)
+    await refresh(30, uid, tid)
+    ck("an approval of the same commit brings it back to review, once",
+       cell.store.get_ticket(uid, tid)["stage"] == "review" and moves(tid) == ["changes", "review"],
+       (cell.store.get_ticket(uid, tid)["stage"], moves(tid)))
+    await at(cell, 80, uid, tid)
+    ck("and it merges after its wait", [s for _, s in merged(repo)] == [80], MERGES[-1:])
+
+    uid, tid, repo = ticket(cell, "crash-review")
+    approve(repo, "CHANGES_REQUESTED")
+    await refresh(0, uid, tid)
+    CLOCK["s"] = 10
+    approve(repo)
+    await crashed(10, uid, tid, crash_on("review"))
+    await refresh(20, uid, tid)
+    await refresh(30, uid, tid)
+    ck("a crash on the way back: it is in review after the next read, moved once",
+       cell.store.get_ticket(uid, tid)["stage"] == "review" and moves(tid) == ["changes", "review"]
+       and len(rounds(cell, tid)) == 2, (cell.store.get_ticket(uid, tid)["stage"], moves(tid), rounds(cell, tid)))
+
+    for who, role in (("priya", "person"), ("reviewer-1", "reviewer"), ("merge queue", "merge_queue")):
+        uid, tid, repo = ticket(cell, f"by-{role.replace('_', '-')}")
+        cell.store.update_ticket(tid, stage="changes", stage_reason="please fix")
+        cell.store.add_ticket_history(tid, uid, "stage", "changes", "please fix", who, role, now())
+        approve(repo)
+        await refresh(0, uid, tid)
+        cell.restart()
+        await refresh(10, uid, tid)
+        ck(f"a ticket sent to changes by {who} stays there", cell.store.get_ticket(uid, tid)["stage"] == "changes"
+           and moves(tid) == ["changes"] and rounds(cell, tid) == [], moves(tid))
 
     print("== a project with the Tares reviewer ==")
     uid, tid, repo = ticket(cell, "crew", gate="tares")

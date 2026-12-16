@@ -1628,19 +1628,27 @@ class FactoryStore:
         """`holder_crew_id` and `holder_session` go on a `holder` line (TR-1856): the crew whose station
         took the ticket, and that station's session when it had one."""
         with self._swrite, self.sessions_db.begin() as conn:
-            conn.execute(insert(history_table).values(
-                ticket=ticket, project=project, changed_at=at, field=field, value=value,
-                reason=reason or None, by_station=by_station or None, by_role=by_role or None,
-                person_id=person_id or None, holder_crew_id=holder_crew_id or None,
-                holder_session=holder_session or None))
-            if field == "stage" and value == "review" and at is not None:
-                # the ticket moved to review: its pull requests wait from now (TR-1849), the
-                # latest move as the history says, so a move written with an older time keeps it
-                p = prs_table
-                at = literal(at, UTCDateTime())
-                conn.execute(update(p).where(p.c.ticket == ticket).values(in_review_since=case(
-                    (or_(p.c.in_review_since.is_(None), p.c.in_review_since < at), at),
-                    else_=p.c.in_review_since)))
+            self._history_line(conn, ticket, project, field, value, reason, by_station, by_role, at,
+                               person_id, holder_crew_id, holder_session)
+
+    @staticmethod
+    def _history_line(conn, ticket: str, project: str, field: str, value: str | None, reason: str | None,
+                      by_station: str | None, by_role: str | None, at, person_id: str | None = None,
+                      holder_crew_id: str | None = None, holder_session: str | None = None) -> None:
+        """`add_ticket_history` in the caller's transaction."""
+        conn.execute(insert(history_table).values(
+            ticket=ticket, project=project, changed_at=at, field=field, value=value,
+            reason=reason or None, by_station=by_station or None, by_role=by_role or None,
+            person_id=person_id or None, holder_crew_id=holder_crew_id or None,
+            holder_session=holder_session or None))
+        if field == "stage" and value == "review" and at is not None:
+            # the ticket moved to review: its pull requests wait from now (TR-1849), the
+            # latest move as the history says, so a move written with an older time keeps it
+            p = prs_table
+            at = literal(at, UTCDateTime())
+            conn.execute(update(p).where(p.c.ticket == ticket).values(in_review_since=case(
+                (or_(p.c.in_review_since.is_(None), p.c.in_review_since < at), at),
+                else_=p.c.in_review_since)))
 
     def ticket_history(self, ticket: str) -> list[dict]:
         rows = self._rows("ticket_history", self._ticket_projects([ticket])).where("ticket", ticket)

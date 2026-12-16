@@ -1199,7 +1199,7 @@ class Store(FactoryStore, ClaudeUsageStore):
         return tid
 
     def update_ticket(self, tid: str, touch: bool = True, why: str | None = None,
-                      unless_pending: bool = False, **fields) -> bool:
+                      unless_pending: bool = False, line: dict | None = None, **fields) -> bool:
         """Set the given columns (title, status, position, working_doc, identifier, url,
         external_id, milestone, depends_on); None clears working_doc or milestone only when passed
         explicitly. `touch=False` leaves updated_at alone: a re-read that found nothing new is
@@ -1212,7 +1212,10 @@ class Store(FactoryStore, ClaudeUsageStore):
         `unless_pending` (TR-845) leaves the ticket alone when a status change of it is waiting to
         reach the ticket system (a pending_writeback row), and returns False. The row is looked
         for under the same lock as the write, so one added a moment ago is seen. Returns True
-        when the ticket was written."""
+        when the ticket was written.
+
+        `line` (TR-1971) is the history line of a move to `stage` (project, reason, by_station,
+        by_role, at), written in the same transaction: the stage never stands without who set it."""
         allowed = {"title", "status", "position", "working_doc", "identifier", "url",
                    "external_id", "milestone", "depends_on", "holder", "stage", "stage_reason",
                    "pr", "repo", "assignee_person_id", "assignee_raw", "holder_crew_id", "holder_session"}
@@ -1256,6 +1259,8 @@ class Store(FactoryStore, ClaudeUsageStore):
                     self._pr_from_ticket(conn, tid, values["pr"])
                 if moves:
                     self._keep_milestones_done(conn, [was_in, fields.get("milestone", was_in)])
+                if line:
+                    self._history_line(conn, tid, field="stage", value=fields["stage"], **line)
         if was and was[1] in OPEN_STAGES:
             self.add_ticket_history(tid, was[0], "stage", None,
                                     why or f"the ticket was marked {fields['status']}",

@@ -15,7 +15,6 @@ import os
 import json
 import re
 import threading
-import weakref
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -480,9 +479,13 @@ def warm_gates(store, uids, cache: dict) -> None:
             cache[u] = found
 
 
-# one read and write of the outside gate's verdict at a time for a ticket, so an older answer is
-# never written over a newer one; an entry lives while a refresh holds it
-_GATE_READS: "weakref.WeakValueDictionary[tuple, asyncio.Lock]" = weakref.WeakValueDictionary()
+def rounds_mark(store, tid: str) -> tuple:
+    """The ticket's review rounds as they are now, to compare with later. Whoever asks an outside gate
+    takes it before the read and gives it to `keep_verdict`: when the rounds changed while the gate was
+    read, that answer may be older than what is on record, so it is dropped and the next read decides
+    (TR-1971). It is on the rows, so it holds for every path that writes and after a restart."""
+    with store._swrite:         # a fresh read, after any write that is under way
+        return tuple((r["id"], bool(r["withdrawn_at"])) for r in store.ticket_reviews(tid))
 
 
 def gate_moved_it(store, t: dict, gate: str | None) -> bool:
@@ -509,11 +512,13 @@ def _lets_go(last: dict | None) -> str:
 def _back_in_review(store, uid: str, t: dict, why: str, by: str) -> None:
     """The ticket goes from `changes` to `review` on the same commit, and the merge queue's row that
     was sent back when the ticket left review goes, so the pull request can enter again."""
-    store.update_ticket(t["id"], stage="review", stage_reason=None)
-    store.add_ticket_history(t["id"], uid, "stage", "review", why, by, "github", now_utc())
+    # the row first: cut short after it, the ticket is still the tool's in `changes` and is moved by
+    # the next read; the other way round nothing would take the row away
     for row in store.merge_queue_sent_back():
         if row["ticket"] == t["id"]:
             store.merge_queue_delete(row["id"])
+    store.update_ticket(t["id"], stage="review", stage_reason=None, line={
+        "project": uid, "reason": why, "by_station": by, "by_role": "github", "at": now_utc()})
 
 
 async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, str]) -> None:
@@ -522,7 +527,8 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
     line with it (TR-857, TR-1971). The tool is asked again for a head it has answered, because it
     can change its mind on the same commit.
 
-      approved  a pass on record, once per review of the tool; a ticket the tool had sent to `changes` is back in review;
+      approved  a pass on record, once per review of the tool; a ticket the tool had sent to
+                `changes` is back in review;
       changes   the tool's findings on record, once per review of the tool, and the ticket in
                 `changes` (`_refresh_one` moves it back to review when new commits land);
       none      a verdict the tool gave on this head and took back is marked withdrawn, and the
@@ -535,38 +541,39 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
     cls = integrations_registry.get("review", name)
     if cls is None or not head or not re.match(r"^[0-9a-f]{7,64}$", head):
         return
-    key = (id(store), t["id"])
-    lock = _GATE_READS.get(key)
-    if lock is None:
-        lock = _GATE_READS[key] = asyncio.Lock()
-    async with lock:
-        try:
-            v = await cls(store).verdict(PRRef(
-                repo=pr.get("repo") or "", number=int(pr.get("number") or 0), head=head,
-                base=pr.get("base") or "", url=pr.get("url") or "", ticket=t["id"], project_uid=uid))
-        except Exception as e:  # noqa: BLE001 - a gate that cannot be reached leaves the ticket as it is
-            print(f"[tares] review gate {name} for {t['id']} failed: {type(e).__name__}: {e}", flush=True)
-            return
-        vhead = str(getattr(v, "head", "") or "").strip()
-        if vhead and not factory_mod.same_commit(vhead, head):
-            return
-        await keep_verdict(store, {**t, "project": uid}, pr, head, name, v)
+    mark = await asyncio.to_thread(rounds_mark, store, t["id"])
+    try:
+        v = await cls(store).verdict(PRRef(
+            repo=pr.get("repo") or "", number=int(pr.get("number") or 0), head=head,
+            base=pr.get("base") or "", url=pr.get("url") or "", ticket=t["id"], project_uid=uid))
+    except Exception as e:  # noqa: BLE001 - a gate that cannot be reached leaves the ticket as it is
+        print(f"[tares] review gate {name} for {t['id']} failed: {type(e).__name__}: {e}", flush=True)
+        return
+    vhead = str(getattr(v, "head", "") or "").strip()
+    if vhead and not factory_mod.same_commit(vhead, head):
+        return
+    await keep_verdict(store, {**t, "project": uid}, pr, head, name, v, mark)
 
 
-async def keep_verdict(store, t: dict, pr: dict, head: str, name: str, v) -> None:
-    """Bring the ticket's record in line with `v`, what the outside gate `name` says of `head`."""
+async def keep_verdict(store, t: dict, pr: dict, head: str, name: str, v, mark: tuple) -> None:
+    """Bring the ticket's record in line with `v`, what the outside gate `name` says of `head`. `mark`
+    is `rounds_mark` from before the gate was read."""
     uid = t["project"]
-    stage = await asyncio.to_thread(_keep_verdict, store, uid, t["id"], pr, head, name, gate_title(name), v)
+    stage = await asyncio.to_thread(_keep_verdict, store, uid, t["id"], pr, head, name, gate_title(name), v,
+                                    mark)
     if stage:
         await write_status(store, uid, (await asyncio.to_thread(store.get_ticket, uid, t["id"])) or t, stage)
 
 
-def _keep_verdict(store, uid: str, tid: str, pr: dict, head: str, name: str, title: str, v) -> str | None:
+def _keep_verdict(store, uid: str, tid: str, pr: dict, head: str, name: str, title: str, v,
+                  mark: tuple) -> str | None:
     """The store's part of `_outside_verdict`, under the write lock so that nothing it decides on
     changes before it is written. The stage the ticket moved to, None when it did not move."""
     from . import merge_queue       # here: merge_queue imports this module
     state, rid = getattr(v, "state", ""), str(getattr(v, "review_id", "") or "")
     with store._swrite:
+        if rounds_mark(store, tid) != mark:
+            return None         # another answer was recorded while this one was read
         cur = store.get_ticket(uid, tid)
         now_pr = (cur or {}).get("pr") or {}
         if (cur is None or (now_pr.get("repo"), now_pr.get("number")) != (pr.get("repo"), pr.get("number"))
@@ -618,8 +625,9 @@ def _keep_verdict(store, uid: str, tid: str, pr: dict, head: str, name: str, tit
             if cur["stage"] == "changes":
                 return None
             reason = " ".join(str(getattr(v, "summary", "") or "").split())[:500] or f"{title} asked for changes"
-            store.update_ticket(tid, stage="changes", stage_reason=reason)
-            store.add_ticket_history(tid, uid, "stage", "changes", reason, name, "github", now_utc())
+            # who moved it goes with the move: `gate_moved_it` needs it to bring the ticket back
+            store.update_ticket(tid, stage="changes", stage_reason=reason, line={
+                "project": uid, "reason": reason, "by_station": name, "by_role": "github", "at": now_utc()})
             return "changes"
         if state == "none" and stands and getattr(v, "cause", "") in WITHDRAWN:
             why = " ".join(str(getattr(v, "summary", "") or "").split())[:500] or f"{title} took its verdict back"
