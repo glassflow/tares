@@ -17,6 +17,7 @@ import copy
 import json
 import os
 import sys
+import tempfile
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -314,6 +315,11 @@ class Choice:
 
 registry.load(refresh=True)
 ck("the installed package registers it as the review slot's coderabbit", registry.get("review", "coderabbit") is cr.CodeRabbitReview)
+from tares.store import Store  # noqa: E402
+with tempfile.TemporaryDirectory() as d:
+    cell = Store(os.path.join(d, "cell"))
+    ck("no cell has it connected before an admin connects it", not cell.is_connected("review", "coderabbit"))
+    cell.close()
 licence._cache = None
 got = resolve.effective("review", None, store=Choice())
 ck("without a licence the slot is the Tares reviewer, and says why",

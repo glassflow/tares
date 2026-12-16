@@ -33,12 +33,13 @@ import httpx
 from tares import factory_github as fg
 from tares import github_hosts
 from tares.integrations.review import GateUnreadable, ReviewGate
-from tares.integrations.types import PRRef, Verdict
+from tares.integrations.types import Field, PRRef, Verdict
 
 BOT_USER_ID = 136622811        # coderabbitai[bot] on github.com
 APP_ID = 347564                # the GitHub App `coderabbitai`
 CHECK_NAME = "CodeRabbit"
 TITLE = "CodeRabbit"
+WAIT_MINUTES = 30              # CodeRabbit's public reviews took 5 minutes at the median, 23 at most (TR-1969)
 
 PER_PAGE = 100
 MAX_PAGES = 20                 # more than this is not read, and the gate says so
@@ -138,7 +139,13 @@ class CodeRabbitReview(ReviewGate):
     name = "coderabbit"
     title = TITLE
     ee = True
-    settings_schema: list = []
+    # not empty: an integration without settings counts as connected on every cell, and a project's
+    # lead could then pick this one before an admin connected it
+    settings_schema: list = [
+        Field("wait_minutes", "Minutes to wait for a review", "select",
+              help="How long CodeRabbit may take on a new commit before Tares asks a person. "
+                   f"Left empty, {WAIT_MINUTES}.",
+              options=["15", "30", "45", "60", "90", "120", "240"])]
 
     def __init__(self, store=None):
         self.store = store
