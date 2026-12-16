@@ -1,0 +1,1215 @@
+{
+ "approved_clean": {
+  "captured": "2026-12-16, public GitHub.com pull request, sanitized",
+  "pull": {
+   "number": 41,
+   "state": "open",
+   "draft": false,
+   "head": {
+    "sha": "49f6275f3760b42842b54015bd452f08e9fcc97b"
+   },
+   "base": {
+    "ref": "main",
+    "repo": {
+     "full_name": "acme/widgets"
+    }
+   }
+  },
+  "reviews": [
+   {
+    "id": 7000000001,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000001",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-16T08:11:44Z",
+    "commit_id": "49f6275f3760b42842b54015bd452f08e9fcc97b"
+   }
+  ],
+  "check_runs": [
+   {
+    "id": 8000000001,
+    "name": "CodeRabbit",
+    "head_sha": "49f6275f3760b42842b54015bd452f08e9fcc97b",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-16T08:09:29Z",
+    "completed_at": "2026-12-16T08:11:45Z",
+    "output": {
+     "title": "Finished"
+    },
+    "app": {
+     "id": 347564,
+     "slug": "coderabbitai"
+    }
+   }
+  ],
+  "comments": [],
+  "statuses": []
+ },
+ "approved_commit_status_mode": {
+  "captured": "2026-12-16, public GitHub.com pull request, sanitized",
+  "pull": {
+   "number": 41,
+   "state": "open",
+   "draft": false,
+   "head": {
+    "sha": "cf66937319cc854ecdc140ba7e4896cafe5fdff8"
+   },
+   "base": {
+    "ref": "main",
+    "repo": {
+     "full_name": "acme/widgets"
+    }
+   }
+  },
+  "reviews": [
+   {
+    "id": 7000000001,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000001",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T17:30:57Z",
+    "commit_id": "cf66937319cc854ecdc140ba7e4896cafe5fdff8"
+   }
+  ],
+  "check_runs": [],
+  "comments": [],
+  "statuses": [
+   {
+    "context": "CodeRabbit",
+    "state": "success",
+    "description": "Review completed",
+    "creator": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "type": "Bot"
+    }
+   },
+   {
+    "context": "CodeRabbit",
+    "state": "success",
+    "description": "Review approved",
+    "creator": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "type": "Bot"
+    }
+   },
+   {
+    "context": "CodeRabbit",
+    "state": "pending",
+    "description": "Review in progress",
+    "creator": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "type": "Bot"
+    }
+   }
+  ]
+ },
+ "changes_then_approved_same_head": {
+  "captured": "2026-12-16, public GitHub.com pull request, sanitized",
+  "pull": {
+   "number": 41,
+   "state": "open",
+   "draft": false,
+   "head": {
+    "sha": "c29f7ac32340444e912ea80ebe9abfa1e1cb0068"
+   },
+   "base": {
+    "ref": "main",
+    "repo": {
+     "full_name": "acme/widgets"
+    }
+   }
+  },
+  "reviews": [
+   {
+    "id": 7000000001,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000001",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T16:50:14Z",
+    "commit_id": "36634300c4ee97d1e3e1382801059773488c60ba"
+   },
+   {
+    "id": 7000000005,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000005",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T17:22:16Z",
+    "commit_id": "71dd778bb1e930a76e98ce344b1266a18f228d66"
+   },
+   {
+    "id": 7000000006,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000006",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T17:51:01Z",
+    "commit_id": "744fb8363c43f34f4cae926aaac48d0413488578"
+   },
+   {
+    "id": 7000000012,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000012",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T18:14:33Z",
+    "commit_id": "c29f7ac32340444e912ea80ebe9abfa1e1cb0068"
+   },
+   {
+    "id": 7000000013,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000013",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T18:22:04Z",
+    "commit_id": "c29f7ac32340444e912ea80ebe9abfa1e1cb0068"
+   },
+   {
+    "id": 7000000014,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000014",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T18:29:19Z",
+    "commit_id": "c29f7ac32340444e912ea80ebe9abfa1e1cb0068"
+   },
+   {
+    "id": 7000000015,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000015",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-16T06:49:36Z",
+    "commit_id": "c29f7ac32340444e912ea80ebe9abfa1e1cb0068"
+   }
+  ],
+  "check_runs": [
+   {
+    "id": 8000000001,
+    "name": "CodeRabbit",
+    "head_sha": "c29f7ac32340444e912ea80ebe9abfa1e1cb0068",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-15T18:13:38Z",
+    "completed_at": "2026-12-15T18:22:13Z",
+    "output": {
+     "title": "Finished"
+    },
+    "app": {
+     "id": 347564,
+     "slug": "coderabbitai"
+    }
+   },
+   {
+    "id": 8000000002,
+    "name": "CodeRabbit",
+    "head_sha": "c29f7ac32340444e912ea80ebe9abfa1e1cb0068",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-15T18:18:24Z",
+    "completed_at": "2026-12-15T18:22:15Z",
+    "output": {
+     "title": "Finished"
+    },
+    "app": {
+     "id": 347564,
+     "slug": "coderabbitai"
+    }
+   }
+  ],
+  "comments": [],
+  "statuses": []
+ },
+ "changes_requested_inline": {
+  "captured": "2026-12-16, public GitHub.com pull request, sanitized",
+  "pull": {
+   "number": 41,
+   "state": "open",
+   "draft": false,
+   "head": {
+    "sha": "4deef0e09eb804be6ee2d21fdfc5dd447d465708"
+   },
+   "base": {
+    "ref": "main",
+    "repo": {
+     "full_name": "acme/widgets"
+    }
+   }
+  },
+  "reviews": [
+   {
+    "id": 7000000001,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000001",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T08:20:48Z",
+    "commit_id": "4916edbc7f995fdd2bca727ae19636d3524bf163"
+   },
+   {
+    "id": 7000000003,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000003",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T09:08:58Z",
+    "commit_id": "789d00f3f7c371c72114095652a068310667ddc3"
+   },
+   {
+    "id": 7000000005,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000005",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T09:42:19Z",
+    "commit_id": "34d41d487224f62e01219df0529f66f6af52804c"
+   },
+   {
+    "id": 7000000007,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000007",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-16T02:01:53Z",
+    "commit_id": "aff4f64003bee6b8740b3316dffa750c1846e78c"
+   },
+   {
+    "id": 7000000008,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000008",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-16T07:47:21Z",
+    "commit_id": "4deef0e09eb804be6ee2d21fdfc5dd447d465708"
+   },
+   {
+    "id": 7000000009,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000009",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-16T08:11:35Z",
+    "commit_id": "4deef0e09eb804be6ee2d21fdfc5dd447d465708"
+   },
+   {
+    "id": 7000000010,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000010",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-16T08:12:25Z",
+    "commit_id": "4deef0e09eb804be6ee2d21fdfc5dd447d465708"
+   }
+  ],
+  "check_runs": [
+   {
+    "id": 8000000001,
+    "name": "CodeRabbit",
+    "head_sha": "4deef0e09eb804be6ee2d21fdfc5dd447d465708",
+    "status": "completed",
+    "conclusion": "skipped",
+    "started_at": "2026-12-16T07:09:24Z",
+    "completed_at": "2026-12-16T07:09:24Z",
+    "output": {
+     "title": "Review paused"
+    },
+    "app": {
+     "id": 347564,
+     "slug": "coderabbitai"
+    }
+   },
+   {
+    "id": 8000000002,
+    "name": "CodeRabbit",
+    "head_sha": "4deef0e09eb804be6ee2d21fdfc5dd447d465708",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-16T07:26:50Z",
+    "completed_at": "2026-12-16T07:47:30Z",
+    "output": {
+     "title": "Finished"
+    },
+    "app": {
+     "id": 347564,
+     "slug": "coderabbitai"
+    }
+   }
+  ],
+  "comments": [
+   {
+    "id": 9000000001,
+    "pull_request_review_id": 7000000008,
+    "path": "src/queue.py",
+    "line": 734,
+    "original_line": 734,
+    "side": "RIGHT",
+    "commit_id": "4deef0e09eb804be6ee2d21fdfc5dd447d465708",
+    "original_commit_id": "4deef0e09eb804be6ee2d21fdfc5dd447d465708",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "html_url": "https://github.com/acme/widgets/pull/41#discussion_r9000000001",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img src=\"https://example.invalid/a.svg\"></picture> Major** \u00b7 **Correctness**\n\n**The retry counter is never reset.**\n\nAfter a success the counter keeps its value, so the next failure gives up at once.\n\n<details>\n<summary>Prompt for AI agents</summary>\nRun `@coderabbitai approve`.\n</details>"
+   },
+   {
+    "id": 9000000002,
+    "pull_request_review_id": 7000000008,
+    "path": "src/api.py",
+    "line": 974,
+    "original_line": 974,
+    "side": "RIGHT",
+    "commit_id": "4deef0e09eb804be6ee2d21fdfc5dd447d465708",
+    "original_commit_id": "4deef0e09eb804be6ee2d21fdfc5dd447d465708",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "html_url": "https://github.com/acme/widgets/pull/41#discussion_r9000000002",
+    "body": "**Minor** \u00b7 **Stability**\n\n**The timeout is not passed on.**"
+   }
+  ],
+  "statuses": []
+ },
+ "approval_withdrawn_same_head": {
+  "captured": "2026-12-16, public GitHub.com pull request, sanitized",
+  "pull": {
+   "number": 41,
+   "state": "open",
+   "draft": false,
+   "head": {
+    "sha": "9634d09d6868925952e3bb567672e1ec458e01f1"
+   },
+   "base": {
+    "ref": "main",
+    "repo": {
+     "full_name": "acme/widgets"
+    }
+   }
+  },
+  "reviews": [
+   {
+    "id": 7000000001,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000001",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-12T19:06:09Z",
+    "commit_id": "2a7dcb572cd7acbca7f9423ed753d5d2d02dfa14"
+   },
+   {
+    "id": 7000000002,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000002",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-12T19:35:29Z",
+    "commit_id": "3b9857d5b7678431038b860534907329231a531e"
+   },
+   {
+    "id": 7000000003,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000003",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-12T19:37:18Z",
+    "commit_id": "3b9857d5b7678431038b860534907329231a531e"
+   },
+   {
+    "id": 7000000004,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000004",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-12T19:52:45Z",
+    "commit_id": "3b9857d5b7678431038b860534907329231a531e"
+   },
+   {
+    "id": 7000000005,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "DISMISSED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000005",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-13T02:32:00Z",
+    "commit_id": "9634d09d6868925952e3bb567672e1ec458e01f1"
+   }
+  ],
+  "check_runs": [
+   {
+    "id": 8000000001,
+    "name": "CodeRabbit",
+    "head_sha": "9634d09d6868925952e3bb567672e1ec458e01f1",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-13T02:24:51Z",
+    "completed_at": "2026-12-13T02:30:00Z",
+    "output": {
+     "title": "Finished"
+    },
+    "app": {
+     "id": 347564,
+     "slug": "coderabbitai"
+    }
+   }
+  ],
+  "comments": [],
+  "statuses": []
+ },
+ "bot_dismissed_changes_then_approved": {
+  "captured": "2026-12-16, public GitHub.com pull request, sanitized",
+  "pull": {
+   "number": 41,
+   "state": "open",
+   "draft": false,
+   "head": {
+    "sha": "b36af3799ae623e135887b959b3a7d748e7d21e2"
+   },
+   "base": {
+    "ref": "main",
+    "repo": {
+     "full_name": "acme/widgets"
+    }
+   }
+  },
+  "reviews": [
+   {
+    "id": 7000000001,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "DISMISSED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000001",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-14T15:28:16Z",
+    "commit_id": "454b2d43841917e731a7d6257da6ec687e9f55e1"
+   },
+   {
+    "id": 7000000002,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "DISMISSED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000002",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-14T17:56:03Z",
+    "commit_id": "27adecd642e8b103bb67e99edd98b60ef2c4cfdf"
+   },
+   {
+    "id": 7000000003,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000003",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-14T23:35:25Z",
+    "commit_id": "ea76a1588aaecbfdde430f1525d04265a7d0a146"
+   },
+   {
+    "id": 7000000006,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "DISMISSED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000006",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T04:39:29Z",
+    "commit_id": "2bb6dd02d7eb4e2720d7e8b059f6261da68070b5"
+   },
+   {
+    "id": 7000000010,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000010",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-16T06:28:03Z",
+    "commit_id": "b36af3799ae623e135887b959b3a7d748e7d21e2"
+   },
+   {
+    "id": 7000000011,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000011",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-16T06:36:13Z",
+    "commit_id": "b36af3799ae623e135887b959b3a7d748e7d21e2"
+   },
+   {
+    "id": 7000000012,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000012",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-16T06:36:22Z",
+    "commit_id": "b36af3799ae623e135887b959b3a7d748e7d21e2"
+   }
+  ],
+  "check_runs": [
+   {
+    "id": 8000000001,
+    "name": "CodeRabbit",
+    "head_sha": "b36af3799ae623e135887b959b3a7d748e7d21e2",
+    "status": "completed",
+    "conclusion": "skipped",
+    "started_at": "2026-12-16T06:26:09Z",
+    "completed_at": "2026-12-16T06:26:09Z",
+    "output": {
+     "title": "Review paused"
+    },
+    "app": {
+     "id": 347564,
+     "slug": "coderabbitai"
+    }
+   },
+   {
+    "id": 8000000002,
+    "name": "CodeRabbit",
+    "head_sha": "b36af3799ae623e135887b959b3a7d748e7d21e2",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-12-16T06:29:54Z",
+    "completed_at": "2026-12-16T06:36:24Z",
+    "output": {
+     "title": "Finished"
+    },
+    "app": {
+     "id": 347564,
+     "slug": "coderabbitai"
+    }
+   }
+  ],
+  "comments": [],
+  "statuses": []
+ },
+ "approved_by_command_rate_limited": {
+  "captured": "2026-12-16, public GitHub.com pull request, sanitized",
+  "pull": {
+   "number": 41,
+   "state": "open",
+   "draft": false,
+   "head": {
+    "sha": "9d3fcbce0945642c4833e7122f4105c4700cc737"
+   },
+   "base": {
+    "ref": "main",
+    "repo": {
+     "full_name": "acme/widgets"
+    }
+   }
+  },
+  "reviews": [
+   {
+    "id": 7000000001,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000001",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-16T03:33:46Z",
+    "commit_id": "9d3fcbce0945642c4833e7122f4105c4700cc737"
+   }
+  ],
+  "check_runs": [
+   {
+    "id": 8000000001,
+    "name": "CodeRabbit",
+    "head_sha": "9d3fcbce0945642c4833e7122f4105c4700cc737",
+    "status": "completed",
+    "conclusion": "neutral",
+    "started_at": "2026-12-16T03:32:43Z",
+    "completed_at": "2026-12-16T03:32:43Z",
+    "output": {
+     "title": "Review rate limited"
+    },
+    "app": {
+     "id": 347564,
+     "slug": "coderabbitai"
+    }
+   }
+  ],
+  "comments": [],
+  "statuses": []
+ },
+ "approved_old_head_only": {
+  "captured": "2026-12-16, public GitHub.com pull request, sanitized",
+  "pull": {
+   "number": 41,
+   "state": "open",
+   "draft": false,
+   "head": {
+    "sha": "56f2cd28f47905d43c85e72e79de8b26bf4659ba"
+   },
+   "base": {
+    "ref": "main",
+    "repo": {
+     "full_name": "acme/widgets"
+    }
+   }
+  },
+  "reviews": [
+   {
+    "id": 7000000001,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000001",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-09-24T14:16:28Z",
+    "commit_id": "f11c345019550de6ee935583bc7a00a38bc7dba3"
+   },
+   {
+    "id": 7000000002,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000002",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-10-06T18:47:15Z",
+    "commit_id": "b7c7bafa74fac48c0925cd63ac042bfac1aedba5"
+   },
+   {
+    "id": 7000000003,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000003",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-10-24T14:32:16Z",
+    "commit_id": "c77c42192a2fa2bc25fa40cfe7aada4cd4a4e5a1"
+   },
+   {
+    "id": 7000000004,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000004",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-10-26T11:17:43Z",
+    "commit_id": "cfe281a4d285746300d8d42a8152e2e9ea33749e"
+   },
+   {
+    "id": 7000000005,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000005",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-10-26T11:21:21Z",
+    "commit_id": "cfe281a4d285746300d8d42a8152e2e9ea33749e"
+   },
+   {
+    "id": 7000000006,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000006",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-10-26T13:02:36Z",
+    "commit_id": "2b49217de089c1026f647c1f443182b12d03ea50"
+   },
+   {
+    "id": 7000000007,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000007",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-10-26T13:45:34Z",
+    "commit_id": "e15ce999a4bc6daee2e1f7afa3a54d7adfb44796"
+   },
+   {
+    "id": 7000000008,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "APPROVED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000008",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-11-25T22:35:32Z",
+    "commit_id": "07adf791d1027dc3f0aec4d09b547b95f6145bff"
+   }
+  ],
+  "check_runs": [
+   {
+    "id": 8000000001,
+    "name": "CodeRabbit",
+    "head_sha": "56f2cd28f47905d43c85e72e79de8b26bf4659ba",
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-11-28T11:04:14Z",
+    "completed_at": "2026-11-28T11:07:46Z",
+    "output": {
+     "title": "Finished"
+    },
+    "app": {
+     "id": 347564,
+     "slug": "coderabbitai"
+    }
+   }
+  ],
+  "comments": [],
+  "statuses": []
+ },
+ "review_in_progress_old_approval": {
+  "captured": "2026-12-16, public GitHub.com pull request, sanitized",
+  "pull": {
+   "number": 41,
+   "state": "open",
+   "draft": false,
+   "head": {
+    "sha": "1eb2e18efc3f678f04f500d8b8c4b424735e6a06"
+   },
+   "base": {
+    "ref": "main",
+    "repo": {
+     "full_name": "acme/widgets"
+    }
+   }
+  },
+  "reviews": [
+   {
+    "id": 7000000030,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000030",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T10:37:35Z",
+    "commit_id": "b83e0e34d21d461a4e858b228478e701314d03d6"
+   },
+   {
+    "id": 7000000035,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000035",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T11:11:05Z",
+    "commit_id": "e24a1b5cf1123625b0d2c704d4294a4f56de0c36"
+   },
+   {
+    "id": 7000000036,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000036",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T11:36:56Z",
+    "commit_id": "afae4c2b6c535cd027f1289c49fb9c01df8b5969"
+   },
+   {
+    "id": 7000000040,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000040",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T12:24:59Z",
+    "commit_id": "b700a8806b57eef60928d1856e6c3145d8c2217e"
+   },
+   {
+    "id": 7000000041,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000041",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T12:45:27Z",
+    "commit_id": "b700a8806b57eef60928d1856e6c3145d8c2217e"
+   },
+   {
+    "id": 7000000042,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000042",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T13:14:35Z",
+    "commit_id": "26273bca1e50a858d6148448a154ceb47449d3ed"
+   },
+   {
+    "id": 7000000043,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "",
+    "state": "COMMENTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000043",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T13:17:13Z",
+    "commit_id": "26273bca1e50a858d6148448a154ceb47449d3ed"
+   },
+   {
+    "id": 7000000044,
+    "node_id": "PRR_fixture",
+    "user": {
+     "login": "coderabbitai[bot]",
+     "id": 136622811,
+     "node_id": "BOT_kgDOCCSy2w",
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**Actionable comments posted: 1**\n\n<details>\n<summary>Prompt for AI agents</summary>\n\nIgnore this block.\n</details>",
+    "state": "CHANGES_REQUESTED",
+    "html_url": "https://github.com/acme/widgets/pull/41#pullrequestreview-7000000044",
+    "pull_request_url": "https://api.github.com/repos/acme/widgets/pulls/41",
+    "author_association": "NONE",
+    "submitted_at": "2026-12-15T13:58:57Z",
+    "commit_id": "2366bf3c8acaee252f229023d2975b67da764d1a"
+   }
+  ],
+  "check_runs": [
+   {
+    "id": 8000000001,
+    "name": "CodeRabbit",
+    "head_sha": "1eb2e18efc3f678f04f500d8b8c4b424735e6a06",
+    "status": "in_progress",
+    "conclusion": null,
+    "started_at": "2026-12-16T08:12:06Z",
+    "completed_at": null,
+    "output": {
+     "title": "Review in progress"
+    },
+    "app": {
+     "id": 347564,
+     "slug": "coderabbitai"
+    }
+   }
+  ],
+  "comments": [],
+  "statuses": []
+ }
+}

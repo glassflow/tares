@@ -10,13 +10,23 @@ from .types import PRRef, Verdict
 CREW_REVIEWED_GATES = ("tares", "tares+input")
 
 
+class GateUnreadable(RuntimeError):
+    """The gate's verdict could not be read. `cause` is `denied` (a credential lacks access),
+    `transient` (no answer, a server error, a spent rate limit), `partial` (only part of it came) or
+    `error`. The message is for a person and holds no secret."""
+
+    def __init__(self, cause: str, message: str):
+        super().__init__(message)
+        self.cause = cause
+
+
 class ReviewGate(Integration):
     slot = "review"
 
     async def verdict(self, pr: PRRef) -> Verdict:
         """The gate's verdict for `pr.head`. Returns a Verdict; `state` is `none` when the gate
         has not looked at the PR and `stale` when it only looked at an older head. Raises when
-        the gate cannot be reached."""
+        the gate cannot be reached (GateUnreadable when it can say why)."""
         raise NotImplementedError
 
     async def findings(self, pr: PRRef) -> list[str]:
