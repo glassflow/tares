@@ -291,7 +291,8 @@ def row_ticket(row: dict, ticket: dict) -> tuple[dict, dict | None]:
     last = None
     if row.get("review_round") is not None:
         last = {"verdict": row.get("review_round_verdict"), "head": row.get("review_round_head") or "",
-                "round": row["review_round"], "at": None}
+                "round": row["review_round"], "at": None, "gate": row.get("review_round_gate"),
+                "withdrawn_at": row.get("review_round_withdrawn"), "gate_left": bool(row.get("review_round_left"))}
     return t, last
 
 
@@ -335,6 +336,8 @@ def _review_out(last: dict | None, t: dict) -> str | None:
     word = _VERDICT_WORD.get(v["verdict"], v["verdict"])
     if v["current"]:
         return f"round {v['round']}: {word}"
+    if last.get("gate") and not factory_api._older_head(t.get("pr") or {}, last):
+        return f"round {v['round']}: {word}, then {v['note']}"
     return f"round {v['round']}: {word}, then the pull request changed"
 
 

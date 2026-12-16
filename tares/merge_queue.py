@@ -52,7 +52,7 @@ from .envelope import now_utc
 from .factory_store import BOUNCE_LADDER
 from .factory_waiting import crew_has, effective_autonomy, handover_of
 from .integrations.types import DENIED_LEAD
-from .merge_ready import merge_ready
+from .merge_ready import merge_ready, review_gone
 
 # Head branches the queue never touches: a milestone branch is merged by the crew's releaser, not
 # here.
@@ -925,6 +925,12 @@ async def _merge(store, row: dict, t: dict, level: str | None = None) -> None:
     if not ans.get("ready"):
         await asyncio.to_thread(back, "; ".join(ans.get("reasons") or []))
         return
+    # an outside reviewer can take its approval back while CI and the guardrails are read: asked
+    # once more, as the last thing before GitHub is (TR-1971)
+    gone = await review_gone(store, ans, row["project_uid"], str(t.get("id") or ""))
+    if gone:
+        await asyncio.to_thread(back, gone)
+        return
     method = await asyncio.to_thread(store.get_merge_method, row["project_uid"])
     facts = await asyncio.to_thread(_before_merge, store, row, level, ans)
     res = await factory_github.merge_pr(store, row["repo"], int(row["pr"]), head, method)
@@ -1080,7 +1086,7 @@ async def _after_update(store, row: dict, t: dict, ans: dict | None) -> None:
     # enters again. No status there: carried, which is what carrying is for.
     def status_only() -> bool:
         return (factory_api.outside_gate(store, row["project_uid"]) is None
-                and all(r["by"] == BY for r in store.ticket_reviews(row["ticket"])))
+                and all(r["by"] == BY for r in factory_mod.crew_rounds(store.ticket_reviews(row["ticket"]))))
 
     if await asyncio.to_thread(status_only):
         said = pr.get("verdict")
@@ -1106,9 +1112,16 @@ async def _after_update(store, row: dict, t: dict, ans: dict | None) -> None:
             def carry():
                 # read now, not before the compare, so a verdict that arrived meanwhile counts; one
                 # landing between this read and the write is caught by the review gate
-                last = factory_mod.reviewer_last(store.ticket_reviews(row["ticket"]))
+                every = store.ticket_reviews(row["ticket"])
+                crew = factory_mod.crew_rounds(every)
+                last = factory_mod.reviewer_last(crew)
                 if last is not None and last["verdict"] != "pass":
-                    return last["verdict"]
+                    return f"the reviewer's last verdict is {last['verdict']}"
+                if len(crew) < len(every) and pr.get("verdict") != "pass" and not factory_mod.same_commit(
+                        (factory_mod.standing_round(crew) or {}).get("head"), before_head):
+                    # an outside tool let the pull request in, and the crew's reviewer was chosen
+                    # since: there is no pass of its own to carry (TR-1971)
+                    return "the crew's reviewer has not passed the pull request"
                 store.add_review(
                     uid, row["ticket"], (t.get("pr") or {}).get("url") or pr.get("url"), head,
                     "pass", f"Same changes against {row['base']} as the reviewed commit "
@@ -1122,7 +1135,7 @@ async def _after_update(store, row: dict, t: dict, ans: dict | None) -> None:
                                     **more)     # a yes for the reviewed commit stands for the same changes
             return
         gone = "the reviewer no longer passes the pull request"
-        why = f"the reviewer's last verdict is {against}; it needs a new review"
+        why = f"{against}; it needs a new review"
     else:
         gone = "the branch update changed the pull request"
         why = "the branch update changed what this pull request does; it needs a new review"

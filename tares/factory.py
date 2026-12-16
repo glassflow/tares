@@ -681,6 +681,26 @@ def bounce_state(reviews: list[dict], history: list[dict]) -> dict:
     return {"count": count, "reason": reason[:2000], "step": step}
 
 
+# What the store keeps for an outside review tool's approval (TR-1971). Readers get `pass`, with the
+# tool in `gate`. The stored word differs so that a version that does not know `gate`, opening this
+# store after a rollback, never takes the tool's approval for its own reviewer's pass.
+OUTSIDE_PASS = "approved"
+
+
+def crew_rounds(rounds: list[dict]) -> list[dict]:
+    """Those of `rounds` no outside review tool gave: the only ones the Tares review gate and the
+    merge queue's carry may count."""
+    return [r for r in rounds if not r.get("gate")]
+
+
+def round_note(r: dict) -> str:
+    """What a list of the rounds adds to an outside tool's one: whether the tool took the verdict back
+    or no longer reviews the project (TR-1971). "" for any other round."""
+    if not r.get("gate"):
+        return ""
+    return "taken back" if r.get("withdrawn_at") else "from a reviewer no longer used" if r.get("gate_left") else ""
+
+
 def reviewer_last(rounds: list[dict]) -> dict | None:
     """The newest of `rounds` (oldest first) the merge queue did not write: the reviewer's last
     verdict on the ticket, on whichever commit. None when only the queue wrote, or nobody did."""

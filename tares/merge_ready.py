@@ -27,6 +27,7 @@ from . import factory as factory_mod
 from . import factory_github
 from . import metrics
 from .integrations import hooks, registry, resolve
+from .integrations.review import CREW_REVIEWED_GATES, GateUnreadable
 from .integrations.types import DENIED_LEAD, PRRef
 
 
@@ -91,7 +92,7 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
 
     # ── the review gate ──
     review = {"integration": "", "state": "none", "head": head, "by": "", "summary": "",
-              "findings": [], "url": ""}
+              "findings": [], "url": "", "cause": ""}
     try:
         eff = resolve.effective("review", uid, store=store)
         review["integration"] = eff.integration
@@ -99,7 +100,9 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
         with metrics.phase(ROUTE, "review"):
             v = await cls(store).verdict(ref)
         review.update({"state": v.state, "by": v.by, "summary": v.summary,
-                       "findings": list(v.findings), "url": v.url})
+                       "findings": list(v.findings), "url": v.url, "cause": v.cause})
+        # an outside tool says why it has no approval; the crew's reviewer gives no cause
+        why = f": {v.summary}" if v.cause and v.summary else ""
         if v.state == "approved" and v.head and head and not factory_mod.same_commit(v.head, head):
             review["state"] = "stale"
             reasons.append(f"The review was for an older commit; {short} is not reviewed yet")
@@ -112,9 +115,12 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
         elif v.state == "stale":
             reasons.append(f"The review was for an older commit; {short} is not reviewed yet")
         elif v.state == "pending":
-            reasons.append(f"The review of {short} is still pending")
+            reasons.append(f"The review of {short} is still pending{why}")
         else:
-            reasons.append(f"{short} is not reviewed yet")
+            reasons.append(f"{short} is not reviewed yet{why}")
+    except GateUnreadable as e:
+        review.update({"state": "error", "cause": e.cause, "summary": str(e)})
+        reasons.append(f"The review gate could not be read: {e}")
     except Exception as e:  # noqa: BLE001 - one slot failing must not hide the other two
         review["state"] = "error"
         reasons.append(f"The review gate could not be read: {type(e).__name__}: {e}")
@@ -173,3 +179,27 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
         reasons.append(f"The guardrails could not be checked: {type(e).__name__}: {e}")
     return _answer(not reasons, reasons, head=head, pr=brief, review=review, ci=ci,
                    guardrails=rails, **base)
+
+
+async def review_gone(store, ans: dict, uid: str, ticket: str) -> str:
+    """Why the approval in `ans`, a ready answer of merge_ready, no longer stands, or "" (TR-1971).
+    Only an outside review gate is asked again: the crew's own rounds are on this cell. Every doubt is
+    a reason: a gate that cannot be read, another gate chosen since, anything but an approval of this
+    very commit. GitHub has no merge that depends on a review, so a verdict taken back in the moment
+    between this read and the merge call is not seen."""
+    was, head, pr = (ans.get("review") or {}).get("integration") or "", ans.get("head") or "", ans.get("pr") or {}
+    try:
+        name = (await asyncio.to_thread(resolve.effective, "review", uid, store=store)).integration
+        if name in CREW_REVIEWED_GATES and (not was or was in CREW_REVIEWED_GATES):
+            return ""
+        if name != was:
+            return "The project's reviewer changed while the pull request was about to merge"
+        v = await registry.get("review", name)(store).verdict(
+            PRRef(repo=pr.get("repo") or "", number=int(pr.get("number") or 0), head=head,
+                  base=pr.get("base") or "", url=pr.get("url") or "", ticket=ticket, project_uid=uid))
+        if v.state == "approved" and (not v.head or factory_mod.same_commit(v.head, head)):
+            return ""
+        return (f"{v.by or name} no longer approves {head[:7]}"
+                + (f": {v.summary}" if v.cause and v.summary else ""))
+    except Exception as e:  # noqa: BLE001 - no answer is no approval
+        return f"The review gate could not be read: {e if isinstance(e, GateUnreadable) else type(e).__name__}"

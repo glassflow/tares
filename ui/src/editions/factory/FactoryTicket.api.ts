@@ -30,7 +30,7 @@ export interface TicketFinding {
 
 export interface TicketReview {
   round: number;
-  /** "passed", "asked for changes" or "blocked". */
+  /** "passed", "asked for changes", "blocked" or "taken back" (by an outside review tool). */
   verdict_text: string;
   by: string | null;
   when: string;

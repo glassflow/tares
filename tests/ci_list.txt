@@ -239,6 +239,7 @@ test_morning_status
 test_no_console
 test_no_duckdb
 test_openai_provider
+test_outside_review
 test_owner_claims_local
 test_parity
 test_people
