@@ -9,6 +9,8 @@ Tares keeps what the crew decides (plans, tickets, reviews, findings, your answe
 [![Docs](https://img.shields.io/badge/docs-docs.glassflow.ai%2Ftares-orange)](https://docs.glassflow.ai/tares)
 [![CI](https://github.com/glassflow/tares/actions/workflows/ci.yml/badge.svg)](https://github.com/glassflow/tares/actions/workflows/ci.yml)
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-glassflow-tares-304d7ffb/badge.svg)](https://www.tensorblock.co/mcp/servers/github-glassflow-tares-304d7ffb)
+
 <!-- TR-134: video thumbnail goes here -->
 
 <!-- mcp-name: ai.glassflow/tares -->
