@@ -1,0 +1,79 @@
+# Does a fresh install of Tares from PyPI still start and answer? Installs the latest release with
+# `uv tool install tares`, exactly as a user does, so it picks up the newest version of every library a
+# fresh install resolves to that day. Then `tares up` on an empty data folder must answer 200 on /health,
+# the console, /api/home and /api/projects.
+#
+# A library release can break a fresh install of a Tares version that was fine when it shipped (2.1.5:
+# opentelemetry-api 1.46.0 made every request answer 500). This finds that within hours; the fix is a cap on
+# that library in pyproject.toml and a patch release. Every six hours and by hand, on Linux and macOS. A
+# failing scheduled run opens one issue, or comments on the open one. It tests what is on PyPI, not this
+# checkout, and is not a check on pull requests.
+name: fresh-install
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: fresh install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Tares from PyPI as a user does
+        run: |
+          uv tool install --refresh tares
+          tares --version
+          uv tool list --show-paths
+          uv pip freeze --python "$(uv tool dir)/tares/bin/python"
+      - name: tares up answers
+        env:
+          TARES_PORT: "8799"
+        run: |
+          export TARES_HOME="$RUNNER_TEMP/tares-home"
+          tares up --port "$TARES_PORT" > "$RUNNER_TEMP/tares.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 60); do
+            curl -s -o /dev/null "http://127.0.0.1:$TARES_PORT/health" && break
+            sleep 1
+          done
+          bad=0
+          for path in /health / /api/home /api/projects; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$TARES_PORT$path")
+            echo "$path $code"
+            [ "$code" = 200 ] || bad=1
+          done
+          if [ "$bad" != 0 ]; then
+            echo "--- tares up log"
+            cat "$RUNNER_TEMP/tares.log"
+            exit 1
+          fi
+
+  report:
+    name: report
+    needs: install
+    if: ${{ always() && github.event_name == 'schedule' && needs.install.result == 'failure' }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or comment on the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="A fresh install of Tares from PyPI fails"
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number -q '.[0].number')
+          body="The scheduled fresh install failed: $RUN. The run's log says which page failed and has the tares up log and the installed versions. If a library release broke it, cap that library in pyproject.toml and cut a patch release."
+          if [ -n "$n" ]; then gh issue comment "$n" --body "$body"; else gh issue create --title "$title" --body "$body"; fi
