@@ -17,7 +17,7 @@ its factory/<ref> branch from a delivery alone. Run against a real daemon:
 Run: python tests/test_github_webhooks.py
 """
 import asyncio, json, os, sys, tempfile
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,13 +41,17 @@ def ck(l, c, d=""):
 SECRET = "hook-secret"
 
 
+# an hour ago: a pull request event older than 30 days is not kept, so a fixed day would expire
+OPENED = (datetime.now(timezone.utc) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def pr_payload(number: int, branch: str, action: str = "opened") -> dict:
     return {"action": action, "number": number, "installation": {"id": 101},
             "repository": {"full_name": "acme/app", "default_branch": "main"},
             "pull_request": {"number": number, "title": f"PR {number}", "state": "open",
                              "user": {"login": "kim"}, "head": {"ref": branch, "sha": "abc"},
                              "base": {"ref": "main"}, "html_url": f"https://github.com/acme/app/pull/{number}",
-                             "created_at": "2026-11-27T10:00:00Z", "updated_at": "2026-11-27T10:00:00Z"}}
+                             "created_at": OPENED, "updated_at": OPENED}}
 
 
 async def main():
