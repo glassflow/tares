@@ -244,7 +244,8 @@ class TicketsLinear(tickets.TicketBackend):
             raise ValueError(f"unknown status {status!r}; one of: "
                              + ", ".join(s.value for s in Status)) from None
         t = await asyncio.to_thread(self._ticket, ticket)
-        await self._write(t, status, retry=False)
+        async with tickets.write_lock(t["id"]):
+            await self._write(t, status)
 
     async def retry_pending(self, project) -> int:
         """Tries each waiting status change of the project's tickets once more. Returns how many
@@ -258,8 +259,11 @@ class TicketsLinear(tickets.TicketBackend):
                 await asyncio.to_thread(self.store.pending_writeback_clear, row["ticket"],
                                         self.name)
                 continue
-            if await self._write(t, Status(row["status"]), retry=True):
-                landed += 1
+            async with tickets.write_lock(t["id"]):
+                # the row as it is now: a write that held the lock may have landed, or the stage moved
+                row = await asyncio.to_thread(self.store.get_pending_writeback, t["id"], self.name)
+                if row is not None and await self._write(t, Status(row["status"]), row):
+                    landed += 1
         return landed
 
     async def create(self, project, milestones: list, tickets: list) -> list[TicketRef]:
@@ -350,11 +354,11 @@ class TicketsLinear(tickets.TicketBackend):
         return self.store.get_project_linear(uid)
 
     # ── the write ─────────────────────────────────────────────────────────────
-    async def _write(self, t: dict, status: Status, retry: bool) -> bool:
-        """One try. True when it landed (the ticket's row is gone), False when it did not (the row
-        holds the status wanted and the error)."""
+    async def _write(self, t: dict, status: Status, row: dict | None = None) -> bool:
+        """One try; a retry gives the `row` it is for. True when it landed (the ticket's row is gone),
+        False when it did not (the row holds the status wanted and the error)."""
         try:
-            await self._move(t, status, retry)
+            await self._move(t, status, row)
         except linear.LinearError as e:
             await asyncio.to_thread(self._failed, t, status, str(e))
             return False
@@ -362,21 +366,23 @@ class TicketsLinear(tickets.TicketBackend):
             await asyncio.to_thread(self._failed, t, status,
                                     f"the move failed: {type(e).__name__}")
             return False
-        await asyncio.to_thread(self.store.pending_writeback_clear, t["id"], self.name)
+        await asyncio.to_thread(self.store.pending_writeback_clear, t["id"], self.name, status.value)
         return True
 
-    async def _move(self, t: dict, status: Status, retry: bool) -> None:
+    async def _move(self, t: dict, status: Status, row: dict | None) -> None:
         data = await linear.query(self.store, _STATES, {"id": t["external_id"]})
         issue = data.get("issue")
         if not issue:
             raise linear.LinearError(f"Linear has no issue {factory_mod.label(t)}, or this "
                                      "connection cannot see it")
+        if row and tickets.moved_by_hand(row, t["status"], linear.status_of(issue.get("state"))):
+            return
         states = (((issue.get("team") or {}).get("states") or {}).get("nodes")) or []
         state = pick_state(states, status)
         if state is None:
             team = (issue.get("team") or {}).get("name") or "its team"
             raise linear.LinearError(f"{team} in Linear has no state for {_WORDS[status]}")
-        if _shows(issue.get("state") or {}, state, status, states, retry):
+        if _shows(issue.get("state") or {}, state, status, states, bool(row)):
             return          # the issue is there already (on a retry: moved by hand): nothing to write
         data = await linear.query(self.store, _MOVE, {"id": t["external_id"], "state": state["id"]})
         if not (data.get("issueUpdate") or {}).get("success"):

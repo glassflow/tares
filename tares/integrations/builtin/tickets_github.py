@@ -255,7 +255,8 @@ class TicketsGithub(tickets.TicketBackend):
             raise ValueError(f"unknown status {status!r}; one of: "
                              + ", ".join(s.value for s in Status)) from None
         t = await asyncio.to_thread(self._ticket, ticket)
-        await self._write(t, status, retry=False)
+        async with tickets.write_lock(t["id"]):
+            await self._write(t, status)
 
     async def retry_pending(self, project) -> int:
         """Tries each waiting status change of the project's tickets once more. Returns how many
@@ -269,8 +270,11 @@ class TicketsGithub(tickets.TicketBackend):
                 await asyncio.to_thread(self.store.pending_writeback_clear, row["ticket"],
                                         self.name)
                 continue
-            if await self._write(t, Status(row["status"]), retry=True):
-                landed += 1
+            async with tickets.write_lock(t["id"]):
+                # the row as it is now: a write that held the lock may have landed, or the stage moved
+                row = await asyncio.to_thread(self.store.get_pending_writeback, t["id"], self.name)
+                if row is not None and await self._write(t, Status(row["status"]), row):
+                    landed += 1
         return landed
 
     async def create(self, project, milestones: list, tickets: list) -> list[TicketRef]:
@@ -369,12 +373,11 @@ class TicketsGithub(tickets.TicketBackend):
         return cur
 
     # ── the status write ──────────────────────────────────────────────────────
-    async def _write(self, t: dict, status: Status, retry: bool) -> bool:
-        """One try. True when it landed (the ticket's row is gone), False when it did not (the row
-        holds the status wanted and the error). `retry` is kept so both ticket integrations share
-        one shape; GitHub needs no other rule for a retry."""
+    async def _write(self, t: dict, status: Status, row: dict | None = None) -> bool:
+        """One try; a retry gives the `row` it is for. True when it landed (the ticket's row is gone),
+        False when it did not (the row holds the status wanted and the error)."""
         try:
-            await self._move(t, status)
+            await self._move(t, status, row)
         except gt.GitHubTicketsError as e:
             await asyncio.to_thread(self._failed, t, status, str(e))
             return False
@@ -382,16 +385,18 @@ class TicketsGithub(tickets.TicketBackend):
             await asyncio.to_thread(self._failed, t, status,
                                     f"the move failed: {type(e).__name__}")
             return False
-        await asyncio.to_thread(self.store.pending_writeback_clear, t["id"], self.name)
+        await asyncio.to_thread(self.store.pending_writeback_clear, t["id"], self.name, status.value)
         return True
 
-    async def _move(self, t: dict, status: Status) -> None:
+    async def _move(self, t: dict, status: Status, row: dict | None) -> None:
         ctx = await self._ctx(t["project"])
         n = _number(t)
         issue = await self._rest(ctx, "GET", f"/issues/{n}", allow=(404,))
         if not issue:
             raise gt.GitHubTicketsError(f"GitHub has no issue {factory_mod.label(t)}, or this "
                                         "credential cannot see it")
+        if row and tickets.moved_by_hand(row, t["status"], gt.status_of(_shape(issue))):
+            return
         if _shows(issue, status):
             return          # the issue is there already: nothing to write
         if status == Status.done:

@@ -335,10 +335,10 @@ class CodeRabbitReview(ReviewGate):
 
     # ── the answer ────────────────────────────────────────────────────────────
     def _judge(self, got: dict, head: str, url: str) -> Verdict:
-        def say(state: str, cause: str, summary: str, at: dict | None = None, findings=()) -> Verdict:
+        def say(state: str, cause: str, summary: str, at: dict | None = None, findings=(), unread="") -> Verdict:
             return Verdict(state, head=head, by=TITLE, summary=summary, findings=list(findings),
                            url=str((at or {}).get("html_url") or "") or url,
-                           review_id=str((at or {}).get("id") or ""), cause=cause)
+                           review_id=str((at or {}).get("id") or ""), cause=cause, unread=unread)
 
         pull, reviews = got["pull"], got["reviews"]
         if _sha((pull.get("head") or {}).get("sha")) != head:
@@ -348,7 +348,8 @@ class CodeRabbitReview(ReviewGate):
         check, title = check_state(got["runs"], *got["of"])
         said = f" ({title})" if title else ""
         if decided == "CHANGES_REQUESTED":
-            return say("changes", "", *self._asked_for(last, got["comments"]))
+            return say("changes", "", *self._asked_for(last, got["comments"]), unread="" if got["comments"] is not None
+                       else "CodeRabbit's line comments, which Tares could not read on GitHub yet")
         if check == "running":
             return say("pending", "running", f"CodeRabbit is reviewing this commit{said}", last)
         if decided == "APPROVED" and check == "reviewed":
