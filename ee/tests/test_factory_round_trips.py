@@ -300,7 +300,9 @@ BUDGET: dict = {
     # TR-1850: the board reads its counts, its page and the page's dependencies in one statement, and
     # milestones only of the projects on the page (11 before: every ticket and milestone of the cell)
     "project_tickets": (10, 10),
-    "ticket": (13, 13),
+    # TR-1973: one more for the four routes that show a ticket: the wait for an outside reviewer, read only
+    # for a ticket in review (13 before)
+    "ticket": (14, 14),
     "ticket_big": (17, 17),
     "tickets": (10, 10),
     "tickets_list": (10, 10),
@@ -384,10 +386,10 @@ BUDGET: dict = {
     "crew_launch": (7, 7),
     "crew_review_queue": (10, 10),
     "crew_ticket_messages": (6, 6),
-    "crew_ticket": (12, 12),
+    "crew_ticket": (13, 13),
     "crew_tickets": (8, 8),
-    "crew_brief": (16, 16),
-    "crew_builder_brief": (19, 19),
+    "crew_brief": (17, 17),
+    "crew_builder_brief": (20, 20),
     # TR-1847: the same 11 on every cell (9 to 11 before, by what the person had), none of them a
     # ticket history or a whole table of work
     "crew_my_work": (11, 11),
