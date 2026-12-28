@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The CodeRabbit review gate on an installed Tares, from setup to the merge and back (TR-1974).
 
-    python scripts/coderabbit_candidate_smoke.py --python <venv>/bin/python
+    python scripts/coderabbit_candidate_smoke.py --python <venv>/bin/python [--older <venv>/bin/python] [--dsn <url>]
 
 `<venv>` is a fresh environment with only the candidate wheel installed. The script starts that Tares as a
 process of its own, away from any checkout, and works it over HTTP as an admin, a project's lead and another
@@ -10,7 +10,7 @@ person would. It stops the process and starts it again on the same data where a 
 GitHub and CodeRabbit are stand-ins: a small server in this script answers for api.github.com, with reviews and
 checks in the shape CodeRabbit gave on public pull requests (TR-1969). So this shows what the packaged Tares
 does with CodeRabbit's answers. It does not show that a CodeRabbit installation gives them: that needs a real
-run on a disposable repository (docs/coderabbit.md, "Verify it"). Nothing here reaches the network.
+run on a disposable repository. Nothing here reaches the network.
 
 Four things are changed in the started process: calls to api.github.com go to the stand-in; the clock can be
 moved on (the first 60 second wait of an approval, with a restart in it, runs in real time); a stand-in
@@ -235,7 +235,8 @@ class Hub:
 
 # ── the installed Tares ──────────────────────────────────────────────────────
 class Tares:
-    def __init__(self, python: str, hub: Hub):
+    def __init__(self, python: str, hub: Hub, dsn: str = ""):
+        self.dsn = dsn
         self.python, self.hub, self.child = python, hub, None
         self.tmp = tempfile.mkdtemp(prefix="tares-coderabbit-candidate-")
         self.root = secrets.token_urlsafe(24)
@@ -254,7 +255,7 @@ class Tares:
         keep = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TMPDIR") if k in os.environ}
         env = {**keep, "HOME": self.tmp, "TARES_HOME": os.path.join(self.tmp, "home"), "TARES_PORT": str(self.port),
                "TARES_AUTH_TOKEN": self.root, "TARES_OTLP_GRPC_PORT": "off", "TARES_EDITION": "factory",
-               "TARES_PR_SYNC_SECONDS": "1"}
+               "TARES_PR_SYNC_SECONDS": "1", **({"TARES_STATE_DSN": self.dsn} if self.dsn else {})}
         with open(self.log, "ab") as log:
             self.child = subprocess.Popen([self.python, "launch.py", self.tmp, self.hub.url, licence], cwd=self.tmp,
                                           env=env, stdout=log, stderr=log)
@@ -552,10 +553,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--python", required=True, help="the python of an environment with only the candidate wheel")
     ap.add_argument("--older", help="the python of an environment with an older Tares, to go back to on the same data")
+    ap.add_argument("--dsn", default="", help="run it on this empty PostgreSQL database instead of SQLite "
+                                              "(the environment needs the postgres-state extra)")
     ap.add_argument("--keep", action="store_true", help="leave the scratch folder (its store and log) behind")
     a = ap.parse_args()
     hub = Hub()
-    t = Tares(os.path.abspath(a.python), hub)
+    t = Tares(os.path.abspath(a.python), hub, a.dsn)
     print("Stand-ins for GitHub and CodeRabbit; no CodeRabbit installation is used.", flush=True)
     try:
         run(t, hub, a.older and os.path.abspath(a.older))
