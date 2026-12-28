@@ -245,7 +245,10 @@ class TicketsLinear(tickets.TicketBackend):
                              + ", ".join(s.value for s in Status)) from None
         t = await asyncio.to_thread(self._ticket, ticket)
         async with tickets.write_lock(t["id"]):
-            await self._write(t, status)
+            # the ticket as it is now: a newer request may have been here while this one was on its way
+            now = await asyncio.to_thread(self._ticket, ticket)
+            if not tickets.out_of_date(ticket, now, status):
+                await self._write(now, status)
 
     async def retry_pending(self, project) -> int:
         """Tries each waiting status change of the project's tickets once more. Returns how many
@@ -253,16 +256,16 @@ class TicketsLinear(tickets.TicketBackend):
         uid = self._project(project)
         rows = await asyncio.to_thread(self.store.list_pending_writebacks, self.name, uid)
         landed = 0
-        for row in rows:
-            t = await asyncio.to_thread(self._find, uid, row["ticket"])
-            if t is None:
-                await asyncio.to_thread(self.store.pending_writeback_clear, row["ticket"],
-                                        self.name)
-                continue
-            async with tickets.write_lock(t["id"]):
-                # the row as it is now: a write that held the lock may have landed, or the stage moved
-                row = await asyncio.to_thread(self.store.get_pending_writeback, t["id"], self.name)
-                if row is not None and await self._write(t, Status(row["status"]), row):
+        for tid in [r["ticket"] for r in rows]:
+            async with tickets.write_lock(tid):
+                # both as they are now: a write that held the lock may have landed, or the stage moved
+                t = await asyncio.to_thread(self._find, uid, tid)
+                if t is None:
+                    await asyncio.to_thread(self.store.pending_writeback_clear, tid, self.name)
+                    continue
+                row = await asyncio.to_thread(self.store.get_pending_writeback, tid, self.name)
+                if row is not None and await self._write(
+                        t, tickets.status_wanted(t) or Status(row["status"]), row):
                     landed += 1
         return landed
 

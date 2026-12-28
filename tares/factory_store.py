@@ -5000,18 +5000,18 @@ class FactoryStore:
         status wanted is not the one the row held). Returns the attempts so far.
         Select, then insert or update, in one locked transaction.
 
-        A row that holds the status the ticket's stage asks for is left alone when `status` is another:
-        the write that failed is of a stage the ticket has left since (TR-1971). The answer is 0 then."""
+        Nothing is kept when the ticket's stage asks for another status: the write that failed is of a
+        stage the ticket has left since, and a retry would take the newer one back (TR-1971). The
+        answer is 0 then."""
         from .factory import STATUS_OF_STAGE
         t = writeback_table
         mine = (t.c.ticket == ticket, t.c.integration == integration)
         with self._swrite, self.sessions_db.begin() as conn:
             self._lock_numbering(conn, "tares_writeback")
+            stage = conn.execute(select(tickets_table.c.stage).where(tickets_table.c.id == ticket)).scalar()
+            if STATUS_OF_STAGE.get(stage, status) != status:
+                return 0
             cur = conn.execute(select(t.c.attempts, t.c.status).where(*mine)).first()
-            if cur is not None and cur.status != status:
-                stage = conn.execute(select(tickets_table.c.stage).where(tickets_table.c.id == ticket)).scalar()
-                if STATUS_OF_STAGE.get(stage) == cur.status:
-                    return 0
             # a different status wanted now is a new write: its attempts start again
             attempts = int(cur.attempts or 0) + 1 if cur is not None and cur.status == status else 1
             values = {"status": status, "attempts": attempts, "last_error": error, "updated_at": at}
@@ -5024,11 +5024,16 @@ class FactoryStore:
     def pending_writeback_clear(self, ticket: str, integration: str | None = None,
                                 status: str | None = None) -> bool:
         """The ticket's row goes (the write landed, or the ticket left the system). False when
-        there was none. `status` is the one that landed: a row that wants another by now stays."""
+        there was none. `status` is the one that landed: a row that wants another by now stays, unless
+        the ticket's stage does not ask for that one (any more)."""
+        from .factory import STATUS_OF_STAGE
         t = writeback_table
-        where = [t.c.ticket == ticket] + ([t.c.integration == integration] if integration else []) + (
-            [t.c.status == status] if status else [])
+        where = [t.c.ticket == ticket] + ([t.c.integration == integration] if integration else [])
         with self._swrite, self.sessions_db.begin() as conn:
+            if status:
+                stage = conn.execute(select(tickets_table.c.stage).where(tickets_table.c.id == ticket)).scalar()
+                wanted = STATUS_OF_STAGE.get(stage)
+                where.append(or_(t.c.status == status, t.c.status != wanted) if wanted else t.c.status == status)
             gone = conn.execute(delete(t).where(*where).returning(t.c.ticket)).fetchall()
         return bool(gone)
 
