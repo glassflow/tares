@@ -27,8 +27,8 @@ from .factory_store import FactoryStore
 from . import read_sets as reads
 from .read_sets import CELL, PROJECT
 
-from sqlalchemy import (Date, Text, and_, case, cast, delete, func, insert, or_, select, text,
-                        update)
+from sqlalchemy import (Date, Text, and_, case, cast, delete, func, insert, literal, or_, select,
+                        text, update)
 
 from . import session_ingest, session_read
 from .session_store import SessionStore
@@ -205,6 +205,10 @@ class Store(FactoryStore, ClaudeUsageStore):
         # processes the database decides (BEGIN IMMEDIATE on SQLite, the numbering locks on Postgres).
         self._sread = contextlib.nullcontext()
         self._swrite = reads.FreshLock()   # its reads are fresh: they guard a write (TR-1828)
+        # ticket -> its last move of the stage since this process started: the status that asks for, the
+        # ticket systems it was left waiting for, and whether it was written (see `status_written`). In
+        # memory, as the requests that ask for it are; what is left after a stop is the waiting row
+        self._status_moves: dict[str, dict] = {}
         # held by append across a batch's write to the session store, so a refused batch is taken
         # back before the next one is numbered
         self._sess_lock = threading.Lock()
@@ -1268,28 +1272,36 @@ class Store(FactoryStore, ClaudeUsageStore):
                     self._keep_milestones_done(conn, [was_in, fields.get("milestone", was_in)])
                 if line:
                     self._history_line(conn, tid, field="stage", value=fields["stage"], **line)
-                if fields.get("stage"):
-                    self._status_wanted(conn, tid, fields["stage"], writeback)
+                left = self._status_wanted(conn, tid, fields["stage"], writeback) if fields.get("stage") else None
+            if left is not None:
+                self._status_moves[tid] = {**left, "written": False}
+            elif "stage" in fields:
+                self._status_moves.pop(tid, None)
         if was and was[1] in OPEN_STAGES:
             self.add_ticket_history(tid, was[0], "stage", None,
                                     why or f"the ticket was marked {fields['status']}",
                                     "tares", "tares", now_utc())
         return True
 
-    def _status_wanted(self, conn, tid: str, stage: str, integration: str | None) -> None:
+    def _status_wanted(self, conn, tid: str, stage: str, integration: str | None) -> dict | None:
         """The ticket moved to `stage`, in the caller's transaction: its waiting status change is now
-        this stage's, not tried yet; `integration` adds the row when there is none."""
+        this stage's, not tried yet; `integration` adds the row when there is none. Returns the status
+        and the systems it waits for, None for a stage with no status."""
         from .factory import STATUS_OF_STAGE
         status, w = STATUS_OF_STAGE.get(stage), writeback_table
         if status is None:
-            return
-        fresh = {"status": status, "attempts": 0, "last_error": None, "updated_at": now_utc()}
-        conn.execute(update(w).where(w.c.ticket == tid, w.c.status != status).values(**fresh))
+            return None
         if integration:
             self._lock_numbering(conn, "tares_writeback")
-            mine = (w.c.ticket == tid, w.c.integration == integration)
-            if conn.execute(select(w.c.ticket).where(*mine)).first() is None:
-                conn.execute(insert(w).values(ticket=tid, integration=integration, **fresh))
+        fresh = {"status": status, "attempts": 0, "last_error": None, "updated_at": now_utc()}
+        # a row that wants this status already stays as it is, with its attempts
+        waits = set(conn.execute(update(w).where(w.c.ticket == tid).values(
+            **{c: case((w.c.status != status, literal(v, w.c[c].type)), else_=w.c[c]) for c, v in fresh.items()})
+            .returning(w.c.integration)).scalars())
+        if integration and integration not in waits:
+            conn.execute(insert(w).values(ticket=tid, integration=integration, **fresh))
+            waits.add(integration)
+        return {"status": status, "waits": waits}
 
     def update_ticket_owner(self, tid: str, owner: str) -> None:
         """A project stopped using Linear or GitHub: its tickets become Tares's (TR-408)."""
