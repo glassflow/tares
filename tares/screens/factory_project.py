@@ -627,6 +627,8 @@ def register(app, h: Deps):
         people_count = (1 if lead_id else 0) + sum(1 for x in added if x != lead_id)
         can_join, _ = join_flags(p, request, added)
         me = h.current_person(request)
+        leads = h.is_admin(request) or bool(me and me["id"] == lead_id
+                                            and "ingest" in (getattr(request.state, "scopes", None) or []))
         # the Pull requests box and the sidebar count: the project's rows of the pull request table,
         # with the tickets the page read already (TR-1838)
         prs = pr_items(store.project_pull_requests(uid), tickets)
@@ -641,9 +643,9 @@ def register(app, h: Deps):
                 "budget": budget_mod.kept_status(store, [p], now).get(uid),
                 # setting it (PUT /api/projects/{id}/budget): an admin, or the project's lead with
                 # a key that writes
-                "can_edit_budget": h.is_admin(request) or bool(
-                    me and me["id"] == lead_id
-                    and "ingest" in (getattr(request.state, "scopes", None) or [])),
+                "can_edit_budget": leads,
+                # choosing who reviews its pull requests (/api/projects/{id}/integrations/review): the same people
+                "can_edit_review": leads,
                 "goal": clean(p.get("goal")),
                 "stage": stage, "stage_label": STAGE_LABEL[stage],
                 "state": state, "state_label": STATE_LABEL[state],

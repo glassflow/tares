@@ -20,7 +20,10 @@ HTTP face of both.
   GET    /api/projects/{uid}/integrations/{slot}    admin or the project's lead: its own choice and what applies
   PUT    /api/projects/{uid}/integrations/{slot}    admin or the project's lead: a connected integration and its plain fields
   DELETE /api/projects/{uid}/integrations/{slot}    admin or the project's lead: back to the factory's default
-  POST   /api/projects/{uid}/integrations/{slot}/test   admin or the project's lead
+  POST   /api/projects/{uid}/integrations/{slot}/test   admin or the project's lead; for a review tool that can
+                                                    look, `repos` has what it found on each of the project's
+                                                    repositories (types.RepoCheck) and `ok` is true only when it
+                                                    was seen reviewing on all of them
   GET    /api/projects/{uid}/required-checks        the commands the local ci integration requires
   PUT    /api/projects/{uid}/required-checks        admin or the project's lead: {commands: [...]}
   PUT    /api/factory/integrations/tickets/linear/cloud
@@ -52,15 +55,18 @@ import asyncio
 from fastapi import Body, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+from . import factory as factory_mod
 from . import github_crew_token, licence, outbound
 from . import linear as _linear
 from .factory_api import caller
 from .factory_store import FactoryStore, PROJECT_SLOTS
 from .integrations import registry, resolve
 from .integrations.registry import SLOTS
+from .integrations.types import REPO_CHECK_STATES
 from .deps import Deps
 
 TEST_SECONDS = 10
+TEST_REPOS = 10                # how many of a project's repositories one test looks at
 MAX_VALUE = 4096
 
 
@@ -117,6 +123,8 @@ def _available(slot: str) -> list[dict]:
              "allowed": (not c.ee) or allowed,
              # a preview that is off (TR-1883): listed, and set only by a request that carries "preview": true
              "preview": bool(c.preview),
+             # its connection test says what it found on each of a project's repositories (TR-1972)
+             "checks_repos": hasattr(c, "check_repos"),
              "settings_schema": [_field(f) for f in c.settings_schema]}
             for c in registry.available(slot)]
 
@@ -396,6 +404,36 @@ def register(app, h: Deps):
         return _linear.public_connection(store)
 
     # ── the connection test ──
+    def repos_of(uid: str) -> list[str]:
+        """The project's repositories, each once: those handed over (a folder's name when it has no
+        owner/name), those its tickets name, and those of its pull requests."""
+        found: dict[str, str] = {}
+        handed = (store.get_handover(uid) or {}).get("repos") or []
+        for name in [*(r.get("name") or factory_mod.folder_name(r.get("path") or "") for r in handed),
+                     *(t.get("repo") for t in store.list_tickets(uid)), *sorted(store.project_pr_repos(uid))]:
+            if name:
+                found.setdefault(str(name).lower(), str(name))
+        return list(found.values())
+
+    async def test_repos(cls, merged: dict, uid: str | None) -> dict:
+        """The connection test of a review tool that says what it found on each repository (TR-1972).
+        `state` is the worst one found."""
+        repos = await asyncio.to_thread(repos_of, uid) if uid else []
+        if uid and not repos:
+            return {"ok": False, "state": "unverified", "repos": [], "message":
+                    "This project has no repository yet. Hand one over to the crew, then check again."}
+        found = await asyncio.wait_for(cls(store).check_repos(merged, repos[:TEST_REPOS]), TEST_SECONDS)
+        worst = max(found, key=lambda r: REPO_CHECK_STATES.index(r.state))
+        ready = sum(r.state == "reviewing" for r in found)
+        title = cls.title or cls.name
+        message = worst.message if not uid or len(found) == 1 else (
+            f"{title} was seen reviewing {ready} of {len(found)} repositories.")
+        if len(repos) > TEST_REPOS:
+            message += f" Only the first {TEST_REPOS} of {len(repos)} were checked."
+        return {"ok": bool(uid) and ready == len(found) == len(repos), "state": worst.state, "message": message[:1000],
+                "repos": [{"repo": r.repo, "state": r.state, "message": r.message[:1000], "url": r.url}
+                          for r in found] if uid else []}
+
     async def run_test(request: Request, slot: str, body: dict, uid: str | None):
         licence.current(store)
         cls, name, merged, _, schema = checked(slot, body, uid, test=True)
@@ -412,6 +450,8 @@ def register(app, h: Deps):
             except ValueError as e:
                 refuse(422, f"{f.name}: {e}")
         try:
+            if hasattr(cls, "check_repos"):
+                return await test_repos(cls, merged, uid)
             # a test with no key posted tries the slot's saved credential (Linear: its Tares
             # Cloud sign-in), at the factory and for a project alike, since the credential is the
             # slot's; every other integration tests bare

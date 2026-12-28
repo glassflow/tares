@@ -52,6 +52,22 @@ class Verdict:
     cause: str = ""
 
 
+REPO_CHECK_STATES = ("reviewing", "installed", "unverified", "unreadable", "denied", "invalid")
+
+
+@dataclass
+class RepoCheck:
+    """What a review tool's connection test found on one repository (TR-1972), or on the workspace when
+    `repo` is empty. `state` is one of REPO_CHECK_STATES: `reviewing` (a finished review with a decision
+    was seen there lately), `installed` (the tool was seen there, no such review), `unverified` (nothing
+    shows it), `unreadable` (GitHub did not answer), `denied` (GitHub refuses the credential) and
+    `invalid` (the settings are wrong). Only `reviewing` is a passed test. `message` says what to do."""
+    repo: str
+    state: str
+    message: str = ""
+    url: str = ""
+
+
 DENIED_LEAD = "GitHub refused a CI read: the credential lacks"
 """How a CIState's summary begins when GitHub refused a CI read for want of a permission (TR-1890): the state is
 `pending` (nothing is known), and merge_ready says the CI could not be read rather than that it is not finished."""

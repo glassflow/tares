@@ -118,7 +118,8 @@ DESCRIPTIONS = {
     ("tickets", "github"): "Tickets are issues in one repository.",
     ("tickets", "jira"): "Tickets live in a Jira project. Works with Jira Cloud and Jira Data Center.",
     ("review", "tares"): "The built-in reviewer on your crew.",
-    ("review", "coderabbit"): "CodeRabbit reviews each pull request.",
+    ("review", "coderabbit"): "CodeRabbit reviews each pull request on GitHub. Its app must be installed on the repositories, "
+                              "with approvals on in its own settings.",
     ("review", "qodo"): "Qodo reviews each pull request.",
     ("ci", "local"): "Uses the checks recorded on Tares.",
     ("ci", "github"): "Reads check results from GitHub.",
@@ -178,9 +179,10 @@ FIELD_COPY = {
         "label": "Status mapping",
         "help": "Match each Tares stage to the Jira status that means it.",
         "error": "Enter the status for each stage."},
-    ("review", "coderabbit", "key"): {
-        "label": "API key", "help": "A CodeRabbit API key for this organisation.",
-        "error": "Enter the API key."},
+    ("review", "coderabbit", "wait_minutes"): {
+        "label": "Minutes to wait for a review",
+        "help": "How long CodeRabbit may take on a new commit before Tares asks a person. Left empty, 30. "
+                "A pull request never merges because the time is up."},
     ("review", "qodo", "key"): {
         "label": "API key", "help": "A Qodo API key for this organisation.",
         "error": "Enter the API key."},
@@ -221,6 +223,11 @@ FIELD_COPY = {
 # The rows of a field that maps Tares's stages to another system's, by the keys the field lists.
 STAGE_LABELS = {"todo": "To do", "in_progress": "In progress", "in_review": "In review",
                 "done": "Done"}
+
+# What a form says under Test connection when the usual line would promise more than the test can show.
+TEST_HINTS = {
+    ("review", "coderabbit"): "Test connection checks that this workspace can read GitHub. Whether CodeRabbit reviews "
+                              "a repository is checked in each project's Settings, under Review."}
 
 # Fields the console fills from a list it asks the cell for, by (slot, integration, field): the
 # repository of GitHub Issues is picked from the repos GitHub lets the cell see (GET
@@ -473,6 +480,12 @@ def register(app, h: Deps):
             after = f"It replaces {title_of(slot, default)}." if default and default != name \
                 else "It becomes the default."
             as_default = True
+        elif slot == "review" and not chosen:
+            # a first outside reviewer never takes over by being connected (TR-1972): every project's pull
+            # requests would wait for it at once, on repositories nobody has checked
+            after = (f"The default stays {title_of(slot, default)}: a project picks {title} in its Settings, "
+                     "and you can make it the default here later.")
+            as_default = False
         elif others and chosen:
             after = (f"It is added next to {_join([title_of(slot, n) for n in others])}. "
                      f"The default stays {title_of(slot, default)}.")
@@ -484,7 +497,8 @@ def register(app, h: Deps):
                 "lead": f"{desc} {after}".strip(),
                 "save_label": "Save and connect" if mode == "connect" else "Save",
                 "save_as_default": as_default,
-                "test_hint": f"Test connection checks the settings above with {title}. "
+                "test_hint": TEST_HINTS.get((slot, name)) or
+                             f"Test connection checks the settings above with {title}. "
                              "Nothing is saved by it.",
                 "fields": fields}
 

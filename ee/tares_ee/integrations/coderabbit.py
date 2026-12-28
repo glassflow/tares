@@ -31,14 +31,14 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
 from tares import factory_github as fg
 from tares import github_hosts
 from tares.integrations.review import GateUnreadable, ReviewGate
-from tares.integrations.types import Field, PRRef, Verdict
+from tares.integrations.types import Field, PRRef, RepoCheck, Verdict
 
 BOT_USER_ID = 136622811        # coderabbitai[bot] on github.com
 APP_ID = 347564                # the GitHub App `coderabbitai`
@@ -49,6 +49,9 @@ WAIT_MINUTES = 30              # CodeRabbit's public reviews took 5 minutes at t
 PER_PAGE = 100
 MAX_PAGES = 20                 # more than this is not read, and the gate says so
 TRIES = 2                      # one more try after no answer or a 5xx
+CHECK_PULLS = 5                # the pull requests a repository's connection test looks at, the last ones that changed
+CHECK_SECONDS = 8              # for one repository; the route allows a few more
+RECENT_DAYS = 30               # a review older than this does not show that CodeRabbit works there now
 FINDING_MAX = 600
 FINDINGS_MAX = 50
 
@@ -105,12 +108,25 @@ def _sha(v) -> str:
     return str(v or "").strip().lower()
 
 
-def _when(r: dict) -> datetime | None:
+def _time(v) -> datetime | None:
     try:
-        at = datetime.fromisoformat(str(r.get("submitted_at") or ""))
+        at = datetime.fromisoformat(str(v or ""))
     except ValueError:
         return None
     return at if at.tzinfo else None
+
+
+def _when(r: dict) -> datetime | None:
+    return _time(r.get("submitted_at"))
+
+
+def _day(at: datetime) -> str:
+    at = at.astimezone(timezone.utc)
+    return f"{at:%b} {at.day}, {at.year}"
+
+
+def _upper(s: str) -> str:
+    return s[:1].upper() + s[1:]
 
 
 def newest_decision(reviews: list[dict], head: str) -> dict | None:
@@ -211,8 +227,102 @@ class CodeRabbitReview(ReviewGate):
         self.store = store
 
     async def check_connection(self, settings: dict) -> tuple[bool, str]:
-        return False, ("Not verified. CodeRabbit is read through this workspace's GitHub credentials; a pull "
-                       "request it has reviewed is what shows that it works on a repository")
+        found = (await self.check_repos(settings, []))[0]
+        return found.state == "reviewing", found.message
+
+    # ── the connection test (TR-1972) ─────────────────────────────────────────
+    async def check_repos(self, settings: dict, repos: list[str]) -> list[RepoCheck]:
+        """What shows that CodeRabbit reviews each of `repos`. GitHub does not tell another app's
+        credential, or a person's token, whether the CodeRabbit app is installed, so only what
+        CodeRabbit left on the repository counts and nothing found is `unverified`, never "not
+        installed". Without `repos`, what can be said of the workspace: never more than `unverified`."""
+        minutes = str(settings.get("wait_minutes") or "")
+        field = self.settings_schema[0]
+        if minutes and minutes not in field.options:
+            bad = f"{field.label} must be one of {', '.join(field.options)}."
+            return [RepoCheck(r, "invalid", bad) for r in repos or [""]]
+        if repos:
+            return list(await asyncio.gather(*(self._check_repo(r) for r in repos)))
+        creds = await asyncio.to_thread(self.store.list_github_credentials) if self.store else []
+        if not any((c.get("api_url") or github_hosts.api_url()).rstrip("/") == github_hosts.API_GITHUB_COM
+                   for c in creds):
+            return [RepoCheck("", "denied", "This workspace has no GitHub.com credential, so Tares cannot read "
+                                            "CodeRabbit's reviews. Add one in Settings, GitHub.")]
+        return [RepoCheck("", "unverified", "This workspace has a GitHub credential. That does not show that "
+                          "CodeRabbit reviews a repository: check each project's repositories in the project's "
+                          "Settings, under Review.")]
+
+    async def _check_repo(self, repo: str) -> RepoCheck:
+        if not re.match(r"^[\w.-]+/[\w.-]+$", repo):
+            return RepoCheck(repo, "invalid", "Tares does not know which GitHub repository this is. Hand it over "
+                                              "as owner/name.")
+        try:
+            return await asyncio.wait_for(self._with_credential(repo, lambda cx: self._seen(cx, repo)), CHECK_SECONDS)
+        except asyncio.TimeoutError:
+            return RepoCheck(repo, "unreadable", "GitHub did not answer in time. Try again in a moment.")
+        except GateUnreadable as e:
+            return RepoCheck(repo, "denied" if e.cause == "denied" else "unreadable", f"{_upper(str(e))}.")
+
+    async def _seen(self, cx, repo: str) -> RepoCheck:
+        """What CodeRabbit left on the repository's last pull requests and commits."""
+        base = f"{github_hosts.API_GITHUB_COM}/repos/{repo}"
+        pulls = self._json(await self._get(cx, f"{base}/pulls", repo, "pr", {
+            "state": "all", "sort": "updated", "direction": "desc", "per_page": CHECK_PULLS}), list)
+        pulls = [p for p in pulls if isinstance(p, dict) and _int(p.get("number"))
+                 and _FULL_SHA.match(_sha((p.get("head") or {}).get("sha")))]
+
+        async def of(p: dict) -> tuple[dict, list[dict], dict | None, str]:
+            """(the pull request, CodeRabbit's reviews, its newest decision on any commit, the state of its
+            check on the commit it decided on, else on the last one)."""
+            ours = [r for r in await self._pages(cx, f"{base}/pulls/{p['number']}/reviews", repo, "pr")
+                    if _by_coderabbit(r)]
+            last = max((r for r in ours if r.get("state") in ("APPROVED", "CHANGES_REQUESTED") and _when(r)
+                        and _FULL_SHA.match(_sha(r.get("commit_id")))), key=_when, default=None)
+            runs = await self._runs(cx, repo, _sha(last["commit_id"] if last else p["head"]["sha"]))
+            return p, ours, last, check_state(runs, repo, p["number"])[0]
+
+        read = await asyncio.gather(*(of(p) for p in pulls))
+        now = datetime.now(timezone.utc)
+        decided, there = [], []        # (when, pull request, review); (pull request, what was seen)
+        for p, ours, last, check in read:
+            if last and check == "reviewed":
+                decided.append((_when(last), p, last))
+            elif ours or check not in ("none", "other"):
+                there.append((p, "a decision without a finished check (reviews.review_progress must be on)"
+                              if last and check in ("none", "other") else
+                              "a finished check and no approval or request for changes (reviews.auto_approvals.enabled "
+                              "must be on)" if check == "reviewed" else
+                              _NOT_REVIEWED[check][1] if check in _NOT_REVIEWED else
+                              "a review that is still going" if check == "running" else "a comment and no decision"))
+        recent = [d for d in decided if now - d[0] <= timedelta(days=RECENT_DAYS)]
+        if recent:
+            at, p, last = max(recent, key=lambda d: d[0])
+            approved = any(r["state"] == "APPROVED" for _, _, r in recent)
+            return RepoCheck(repo, "reviewing",
+                             f"CodeRabbit {'approved' if last['state'] == 'APPROVED' else 'asked for changes on'} pull "
+                             f"request #{p['number']} on {_day(at)}."
+                             + ("" if approved else " Tares has not seen it approve one here yet: "
+                                "reviews.auto_approvals.enabled must be on."), str(last.get("html_url") or ""))
+        test = ("Open a small pull request that is not a draft, wait for CodeRabbit's review, then check again.")
+        if there:
+            p, what = there[0]
+            return RepoCheck(repo, "installed", f"CodeRabbit was seen on this repository, with no finished review that "
+                             f"decides. On pull request #{p['number']}: {what}. {test}",
+                             github_hosts.pr_url(repo, p["number"]))
+        # GitHub opens a check suite on each new commit for every app installed there that may write checks
+        for ref in [_sha(p["head"]["sha"]) for p in pulls[:1]] + ["HEAD"]:
+            got = self._json(await self._get(cx, f"{base}/commits/{ref}/check-suites", repo, "check-runs",
+                                             {"app_id": APP_ID, "per_page": 1}), dict)
+            suites = [s for s in got.get("check_suites") or [] if isinstance(s, dict)
+                      and (s.get("app") or {}).get("id") == APP_ID]
+            if suites:
+                at = _time(suites[0].get("created_at"))
+                on = f" (on a commit of {_day(at)})" if at else ""
+                return RepoCheck(repo, "installed", f"The CodeRabbit app is installed on this repository{on}, and "
+                                                    f"Tares has not seen a review by it yet. {test}")
+        old = f" Its last review Tares can see is from {_day(max(d[0] for d in decided))}." if decided else ""
+        return RepoCheck(repo, "unverified", "Tares cannot tell whether CodeRabbit is installed here; GitHub shows "
+                         f"no sign of it.{old} Install the CodeRabbit app on this repository on GitHub. {test}")
 
     # ── the interface ─────────────────────────────────────────────────────────
     async def verdict(self, pr: PRRef) -> Verdict:
@@ -310,6 +420,10 @@ class CodeRabbitReview(ReviewGate):
     async def _read(self, repo: str, number: int, head: str) -> dict:
         """Everything the answer needs, read with one credential: a credential GitHub refuses any
         part to is passed over for the next one. Raises GateUnreadable when none can read it all."""
+        return await self._with_credential(repo, lambda cx: self._read_all(cx, repo, number, head))
+
+    async def _with_credential(self, repo: str, read):
+        """What `read(client)` answers with the first GitHub.com credential GitHub does not refuse."""
         tokens = [tok for tok, api in await fg._tokens(self.store, repo) if api == github_hosts.API_GITHUB_COM]
         if not tokens:
             raise GateUnreadable("denied", "no GitHub.com credential on this Tares can read the review "
@@ -318,7 +432,7 @@ class CodeRabbitReview(ReviewGate):
         for tok in tokens:
             async with httpx.AsyncClient(timeout=8, transport=fg._transport, headers=fg._headers(tok)) as cx:
                 try:
-                    return await self._read_all(cx, repo, number, head)
+                    return await read(cx)
                 except _Denied as e:
                     refused = str(e)
         raise GateUnreadable("denied", refused)
@@ -326,10 +440,7 @@ class CodeRabbitReview(ReviewGate):
     async def _read_all(self, cx, repo: str, number: int, head: str) -> dict:
         base = f"{github_hosts.API_GITHUB_COM}/repos/{repo}"
         reviews = await self._pages(cx, f"{base}/pulls/{number}/reviews", repo, "pr")
-        runs = [r for r in await self._pages(cx, f"{base}/commits/{head}/check-runs", repo, "check-runs",
-                                             {"check_name": CHECK_NAME, "filter": "all"}, "check_runs")
-                if (r.get("app") or {}).get("id") == APP_ID and r.get("name") == CHECK_NAME
-                and _sha(r.get("head_sha")) == head]
+        runs = await self._runs(cx, repo, head)
         comments: list[dict] | None = []
         if (newest_decision(reviews, head) or {}).get("state") == "CHANGES_REQUESTED":
             try:      # the decision stands without its details; what is missing is said
@@ -342,6 +453,14 @@ class CodeRabbitReview(ReviewGate):
                 or str(((pull.get("base") or {}).get("repo") or {}).get("full_name") or "").lower() != repo.lower()):
             raise GateUnreadable("error", f"GitHub answered with another pull request than {repo}#{number}")
         return {"reviews": reviews, "runs": runs, "comments": comments, "pull": pull, "of": (repo, number)}
+
+    async def _runs(self, cx, repo: str, head: str) -> list[dict]:
+        """CodeRabbit's check runs on the commit, known by its app."""
+        url = f"{github_hosts.API_GITHUB_COM}/repos/{repo}/commits/{head}/check-runs"
+        return [r for r in await self._pages(cx, url, repo, "check-runs",
+                                             {"check_name": CHECK_NAME, "filter": "all"}, "check_runs")
+                if (r.get("app") or {}).get("id") == APP_ID and r.get("name") == CHECK_NAME
+                and _sha(r.get("head_sha")) == head]
 
     async def _pages(self, cx, url: str, repo: str, what: str, params: dict | None = None,
                      key: str = "") -> list[dict]:
