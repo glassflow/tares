@@ -178,6 +178,8 @@ class Hub:
         if what == "pulls" and end == "reviews" and method == "GET":
             if pr["answer"] != 200:
                 return pr["answer"], {"message": "no"}
+            if pr.pop("closes", None):       # a person closes the issue in Linear right now
+                self.issue["state"] = self.STATES[-1]
             return 200, list(pr["reviews"])
         if what == "pulls" and end == "comments" and method == "GET":
             if pr["details"] != 200:
@@ -540,6 +542,21 @@ def run(t: Tares, hub: Hub, older: str | None = None) -> None:
     ck("once GitHub gives the comments the finding is on that round, once", len(one) == 1 and ["empty cart" in f["text"]
        for f in one[0]["findings"]] == [True] and not one[0].get("not_verified"), one)
     ck("and the issue was moved once", hub.moves == ["In Review", "In Progress"] and not hub.merged(s_r), hub.moves)
+
+    hub.set(s_r, closes=True)
+    hub.reviewed(s_r, "APPROVED")
+    for _ in range(4):                  # one read of the pull request at a time, so the 60 seconds never pass
+        t.later(1.1)
+        if until(lambda: stage(s, s_t) != "changes", 10):
+            break
+    ck("the approval brings the ticket back to review", stage(s, s_t) != "changes", stage(s, s_t))
+    time.sleep(2)
+    hub.set(s_r, state="closed")        # nothing here is to merge
+    ck("a person closed the issue before that move was written: Tares does not open it again",
+       hub.moves == ["In Review", "In Progress"] and hub.issue["state"]["name"] == "Done", (hub.moves, hub.issue["state"]))
+    t.restart()                         # a start reads Linear at once
+    ck("and the next sync closes the ticket too", until(lambda: ticket(s, s_t).get("status") == "done", 40)
+       and not hub.merged(s_r), ticket(s, s_t).get("status"))
 
     step("a review that does not come")
     d, d_t, d_r = project("late")
