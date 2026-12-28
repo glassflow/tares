@@ -86,6 +86,8 @@ export interface FactoryTicketData {
   who: string | null;
   /** What a blocked ticket waits for, in words; null for any other ticket. */
   blocked_reason: string | null;
+  /** What an outside reviewer (CodeRabbit) is waited for, in words; null when none is. */
+  review_wait?: { kind: string; text: string; since: string } | null;
   depends_on: TicketLink[];
   blocks: TicketLink[];
   pr: { number: number | null; url: string | null; state_text: string } | null;

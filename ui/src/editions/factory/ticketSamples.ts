@@ -42,7 +42,7 @@ const line = (what: string, who: string | null, when: string, text: string | nul
 const BASE: FactoryTicketData = {
   ref: "T5", title: "Publish one article by hand", state: "merged", state_label: "Merged",
   milestone: { id: "ms1", number: "M1", name: "First answers" }, in: "Linear", url: "https://linear.example.com/project-y/T5",
-  who: null, blocked_reason: null, depends_on: [], blocks: [], pr: null, reviews: [], checks: [], calls: [], decisions: [], history: [],
+  who: null, blocked_reason: null, review_wait: null, depends_on: [], blocks: [], pr: null, reviews: [], checks: [], calls: [], decisions: [], history: [],
   notes: "", project: PROJECT, now: NOW,
 };
 

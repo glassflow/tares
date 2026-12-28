@@ -27,11 +27,11 @@ from tares.session_store.types import UTCDateTime  # noqa: E402
 from tares.store import Store, StoreUnavailable  # noqa: E402
 
 PG = os.environ.get("TARES_TEST_PG")
-HEAD = "0012_outside_reviews"      # the newest revision: tests that count revisions move with it
-REVISIONS = 12                    # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
+HEAD = "0013_review_waits"         # the newest revision: tests that count revisions move with it
+REVISIONS = 13                    # 0001_baseline, 0002_rc1_stores, 0003_milestone_target, 0004_crew_holders,
                                   # 0005_grants_rows, 0006_standup_sends, 0007_project_budget, 0008_plan_by_person,
                                   # 0009_linear_on_slot, 0010_desk_filed_by, 0011_api_key_expiry,
-                                  # 0012_outside_reviews
+                                  # 0012_outside_reviews, 0013_review_waits
 FAILS = []
 
 
@@ -252,7 +252,8 @@ CREW_TABLES = ["assumptions", "desk_items", "decisions", "handovers", "grants", 
                "standup_sends"]                                                                 # TR-1858
 INTEGRATION_TABLES = ["guardrail_rules", "guardrail_pairs", "integration_choices", "integration_connections",
                       "project_integrations", "pending_writeback", "project_secrets",
-                      "project_required_checks", "merge_queue", "project_merge_method"]    # TR-1617
+                      "project_required_checks", "merge_queue", "project_merge_method",    # TR-1617
+                      "review_waits"]                                                 # TR-1973
 BRAIN_TABLES = ["repo_maps", "repo_map_history", "brain_repos", "brain_repo_folders", "brain_repo_updates",
                 "brain_calls"]    # TR-1618
 ACCOUNT_TABLES = (ACCOUNT_TABLES + PROJECT_TABLES + TICKET_TABLES + REVIEW_TABLES + CREW_TABLES

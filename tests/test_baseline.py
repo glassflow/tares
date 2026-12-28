@@ -43,7 +43,7 @@ TABLES = [
     "plan_readings", "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
     "project_merge_method", "project_required_checks", "project_secrets", "project_sessions", "project_skills",
     "projects", "pull_requests", "repo_map_history", "repo_maps", "report_texts", "report_weeks",
-    "review_findings", "reviews", "rule_proposals", "session_archive_parts", "session_commands",
+    "review_findings", "review_waits", "reviews", "rule_proposals", "session_archive_parts", "session_commands",
     "session_files", "session_lines", "session_messages", "session_meters", "session_rollup_state",
     "session_said", "session_states", "session_stations", "session_turns", "session_usage",
     "session_usage_hourly", "sessions", "settings", "shared_skills", "signoffs",
@@ -56,7 +56,7 @@ VERSION_TABLE = "session_store_version"
 REVISIONS = ["0001_baseline", "0002_rc1_stores", "0003_milestone_target", "0004_crew_holders",
              "0005_grants_rows", "0006_standup_sends", "0007_project_budget", "0008_plan_by_person",
              "0009_linear_on_slot", "0010_desk_filed_by", "0011_api_key_expiry",
-             "0012_outside_reviews"]
+             "0012_outside_reviews", "0013_review_waits"]
 HEAD = REVISIONS[-1]
 
 # The indexes a set's filter reads by (TR-1828, TARES-2-DB-PLAN.md 1.4): {name: (table, columns,
@@ -84,6 +84,7 @@ SET_INDEXES = {
     "desk_items_number": ("desk_items", ["number"], False),
     "standup_sends_sent_at": ("standup_sends", ["sent_at"], False),
     "merge_queue_project_uid_state": ("merge_queue", ["project_uid", "state"], False),
+    "review_waits_project_uid": ("review_waits", ["project_uid"], False),
     "api_keys_hash": ("api_keys", ["hash"], True),
     "project_members_person_id": ("project_members", ["person_id"], False),
     "session_stations_station_seen_at": ("session_stations", ["station", "seen_at"], False),

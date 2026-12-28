@@ -215,7 +215,7 @@ def _crew_has(q: dict, level: str) -> str | None:
     if q.get("ci") == "failure":
         return "The builder fixes the failing CI"
     if not (kind == "pass" and current):
-        return f"Waiting for {outside}" if outside else "The reviewer reviews it"
+        return q.get("review_wait") or f"Waiting for {outside}" if outside else "The reviewer reviews it"
     if q.get("ci") == "pending":
         return ("CI is still running; the crew merges it when CI passes" if level != DEFAULT_AUTONOMY
                 else "CI is still running; it waits for your merge when CI passes")

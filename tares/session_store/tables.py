@@ -1189,6 +1189,28 @@ merge_queue = Table(
 Index("idx_merge_queue_repo", merge_queue.c.repo, merge_queue.c.base)
 Index("merge_queue_project_uid_state", merge_queue.c.project_uid, merge_queue.c.state)
 
+# How long a ticket's pull request has waited for an outside review tool (TR-1973, tares/review_wait.py):
+# the commit and the tool (`gate`) it waits for since `started_at`; what holds it up at the last read
+# (`kind`: slow, skipped, denied or unreadable, `said` in words, `read_at`); `asked_at` when this wait put
+# the question on the desk, `desk_item` the commit's one item; `ended_at` when it stopped waiting.
+review_waits = Table(
+    "review_waits", metadata,
+    Column("ticket", Text, primary_key=True),
+    Column("project_uid", Text),
+    Column("repo", Text),
+    Column("pr", Integer),
+    Column("head", Text),
+    Column("gate", Text),
+    Column("kind", Text),
+    Column("said", Text),
+    Column("started_at", UTCDateTime),
+    Column("read_at", UTCDateTime),
+    Column("asked_at", UTCDateTime),
+    Column("ended_at", UTCDateTime),
+    Column("desk_item", Text),
+)
+Index("review_waits_project_uid", review_waits.c.project_uid)
+
 # How a project's pull requests are merged: squash, merge or rebase. No row means squash.
 project_merge_method = Table(
     "project_merge_method", metadata,
