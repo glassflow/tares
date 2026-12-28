@@ -302,6 +302,21 @@ async def main(cell):
     await at(cell, 130, uid, tid)
     ck("a draft again: withdrawn", states(cell, uid) == ["withdrawn"] and began(cell, tid) is None)
 
+    uid, tid, repo = ticket(cell, "draft-skipped", draft=True)
+    PRS[repo]["checks"] = [check(PRS[repo]["head"], "skipped", "Review skipped")]     # what it does on a draft
+    for m in (0, 31):
+        await at(cell, m, uid, tid)
+    ck("nor is a draft CodeRabbit skipped", items(cell, uid) == [] and began(cell, tid) is None, items(cell, uid))
+
+    print("== a question someone closed ==")
+    uid, tid, repo = ticket(cell, "put-away")
+    await at(cell, 0, uid, tid)
+    await at(cell, 30, uid, tid)
+    cell.store.close_desk_item(items(cell, uid)[0]["id"], "withdrawn", "I am on it", now())
+    for m in (32, 90):
+        await at(cell, m, uid, tid)
+    ck("stays closed while the same wait goes on", states(cell, uid) == ["withdrawn"] and began(cell, tid) == 0)
+
     print("== the end of a wait ==")
     for name, change, why in (
             ("closed", lambda s, u, t, r: PRS[r].update(state="closed"), "the pull request is closed"),
