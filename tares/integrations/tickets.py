@@ -5,6 +5,7 @@ import asyncio
 import re
 import weakref
 
+from ..factory import STATUS_OF_STAGE
 from .base import Integration
 from .types import Status, TicketRef
 
@@ -43,13 +44,37 @@ _writes: "weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock]" = weakref.
 
 
 def write_lock(ticket: str) -> asyncio.Lock:
-    """The lock every status write of one ticket to its system holds, a retry too: they land in the
-    order they were asked for, so an older one on its way never lands over a newer (TR-1971)."""
+    """The lock every status write of one ticket to its system holds, a retry too, so that one is over
+    before the next starts (TR-1971). It does not put them in order: one that has it reads the ticket
+    again and drops out when it is out of date (`out_of_date`)."""
     key = (id(asyncio.get_running_loop()), ticket)
     lock = _writes.get(key)
     if lock is None:
         lock = _writes[key] = asyncio.Lock()
     return lock
+
+
+def status_wanted(t: dict) -> Status | None:
+    """The status the ticket's stage asks its system for; None for a ticket with no stage."""
+    got = STATUS_OF_STAGE.get(t.get("stage"))
+    return Status(got) if got else None
+
+
+def out_of_date(asked: dict, now: dict, status: Status) -> bool:
+    """Whether the request to write `status`, made for the ticket as it was in `asked`, is out of date
+    for the ticket as it is `now`, read under its write lock (TR-1971). It is when
+
+    - the ticket's stage asks for another status: whoever moved it writes that one, or left it waiting;
+    - the ticket had a stage and has none now: it was closed since;
+    - its system was read since and showed that a person closed the issue or put it back to todo. A
+      merge is written all the same."""
+    wanted = status_wanted(now)
+    if wanted is not None and wanted != status:
+        return True
+    if wanted is None and asked.get("stage"):
+        return True
+    return (status != Status.done and "status" in asked and now["status"] != asked["status"]
+            and now["status"] in ("todo", "done", "canceled") and now["status"] != status.value)
 
 
 def moved_by_hand(row: dict, mirrored: str, now: str) -> bool:
@@ -73,7 +98,8 @@ class TicketBackend(Integration):
 
     async def set_status(self, ticket, status: Status) -> None:
         """Set `ticket`'s status in the ticket system. Returns nothing. Raises when the system
-        refuses the change or cannot be reached."""
+        refuses the change or cannot be reached. A ticket's stage decides: a system written over the
+        network leaves out a status the ticket's stage no longer asks for (`out_of_date`)."""
         raise NotImplementedError
 
     async def create(self, project, milestones: list, tickets: list) -> list[TicketRef]:

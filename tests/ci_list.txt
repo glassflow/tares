@@ -331,6 +331,7 @@ test_tickets_board_same
 test_tickets_daemon
 test_tickets_github
 test_tickets_linear
+test_tickets_order
 test_tickets_routing
 test_tickets_tares
 test_tool_sizes
