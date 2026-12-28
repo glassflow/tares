@@ -432,6 +432,92 @@ async def first_write(system):
     ck("a merge closes the issue all the same", w.is_("done") and w.row() is None, w.seen())
 
 
+async def written_already(system):
+    print(f"== {system}: a sync wrote the move's status, a person moved the issue, and only then the direct write goes on ==")
+
+    async def by_a_sync(w, there="done"):
+        got = await w.backend().retry_pending("p1")
+        ISSUE.update(state=there, label=False)      # by a person; no sync has read it yet
+        return got
+
+    for there in ("done", "canceled", "todo"):
+        w = World(system, stage="todo", status="todo")
+        old = Held(w)                               # it has read the ticket, and not yet what waits
+        late = asyncio.create_task(old.b.set_status(w.move("changes", row=True), Status.in_progress))
+        await old.reached()
+        landed = await by_a_sync(w, there)
+        n = len(SENT)
+        old.go()
+        await late
+        ck(f"held before it looks at what waits: an issue moved to {there} stays there", landed == 1 and ISSUE["state"] == there
+           and len(SENT) == n and w.row() is None, w.seen())
+
+    w = World(system, stage="todo", status="todo")
+    asked = w.move("changes", row=True)
+    await by_a_sync(w)
+    await w.backend().set_status(asked, Status.in_progress)
+    ck("held before it starts at all", w.is_("done"), w.seen())
+    await w.backend().set_status({"id": w.tid, "project": "p1"}, Status.in_progress)
+    ck("and asked by the ticket's id alone", w.is_("done"), w.seen())
+
+    w = World(system)
+    asked = w.move("merged", row=True)
+    await by_a_sync(w, "todo")
+    await w.backend().set_status(asked, Status.done)
+    ck("a merge that was written and then reopened by a person is not closed again", ISSUE["state"] == "todo", w.seen())
+
+    w = World(system, stage="todo", status="todo")
+    w.move("review", row=True)                      # Tares stopped here, say, so it still waits
+    asked = w.move("changes")                       # and then the queue sends it back: the row follows
+    await by_a_sync(w)
+    await w.backend().set_status(asked, Status.in_progress)
+    ck("a move that only took a waiting status along", w.is_("done"), w.seen())
+    w = World(system, stage="todo", status="todo")
+    w.move("changes", row=True)
+    asked = w.move("blocked")                       # another stage with the same status
+    await by_a_sync(w)
+    await w.backend().set_status(asked, Status.in_progress)
+    ck("also to a stage with the same status", w.is_("done"), w.seen())
+
+    w = World(system, stage="todo", status="todo")
+    asked = w.move("changes")
+    factory_api._keep(w.store, asked, system, Status.in_progress, "the ticket system is slow to answer", False)
+    await by_a_sync(w)
+    await w.backend().set_status(asked, Status.in_progress)
+    ck("a write its route stopped waiting for, which a sync made meanwhile", w.is_("done"), w.seen())
+
+    w = World(system, stage="todo", status="todo")
+    asked = w.move("changes", row=True)
+    await by_a_sync(w)
+    await write(w, "doing", Status.in_progress)     # a person takes it up in Tares, which writes the same status
+    ISSUE.update(state="done", label=False)         # and then the issue is closed
+    await w.backend().set_status(asked, Status.in_progress)
+    ck("a request of an earlier move, after a later one with the same status was written", w.is_("done"), w.seen())
+
+    w = World(system, stage="todo", status="todo")
+    asked = w.move("changes")
+    await w.backend().set_status(asked, Status.in_progress)
+    factory_api._keep(w.store, asked, system, Status.in_progress, "the ticket system is slow to answer", False)
+    ISSUE.update(state="done", label=False)
+    await w.backend().retry_pending("p1")
+    ck("a route that stopped waiting right when the write landed leaves nothing to retry", w.is_("done") and w.row() is None,
+       w.seen())
+
+    for name, stage, row in (("a person's move", "doing", False), ("the same stage again", "changes", False)):
+        w = World(system, stage="todo", status="todo")
+        w.move("changes", row=True)
+        await by_a_sync(w)
+        await w.backend().set_status(w.move(stage, row), Status.in_progress)
+        ck(f"a new move after that is a new request, and goes out as before: {name}", w.is_("in_progress"), w.seen())
+    w = World(system, stage="todo", status="todo")
+    w.move("changes", row=True)
+    await w.backend().retry_pending("p1")
+    await w.backend().set_status(w.move("review", row=True), Status.in_review)
+    await w.backend().set_status(w.move("changes", row=True), Status.in_progress)
+    ck("each later move with a row is written too", w.is_("in_progress") and w.row() is None
+       and (system == "github" or SENT == ["in_progress", "in_review", "in_progress"]), w.seen())
+
+
 async def route_writes(w, asked):
     """The write as a route makes it, with this file's integration in the place of the real one."""
     real = factory_api.integrations_registry.get
@@ -474,7 +560,7 @@ async def goes_out(system):
 
 async def main():
     for system in ("linear", "github"):
-        for case in (direct, orders, retries, failures, restart, by_hand, first_write, goes_out):
+        for case in (direct, orders, retries, failures, restart, by_hand, first_write, written_already, goes_out):
             await case(system)
 
 

@@ -626,6 +626,22 @@ async def main():
             factory_api.write_status = real
             ck(f"without a stop too: an issue moved to {there} before the first write is not moved back", moves(iss) == []
                and waiting(tid) is None, (moves(iss), waiting(tid)))
+        for name, there in (("synced", "Done"), ("synced-t", "Todo")):
+            uid, tid, repo, a, iss = in_linear(name)
+            Rabbit.says[repo] = asks(a, "216", "wrong total")
+            real = factory_api.write_status
+
+            async def synced_first(*args, uid=uid, there=there, name=name):
+                again = Store(os.environ["TARES_HOME"], state_dsn=os.getenv("TARES_STATE_DSN") or None)
+                await TicketsLinear(again).retry_pending(uid)       # a sync writes it before the refresh does
+                again.close()
+                ISSUES[f"lp-{name}"]["state"] = in_state(there)     # then a person moves the issue
+                await real(*args)
+            factory_api.write_status = synced_first
+            await look(uid, tid)
+            factory_api.write_status = real
+            ck(f"nor when a sync wrote it first and the issue was moved to {there} after that", moves(iss) == ["In Progress"]
+               and waiting(tid) is None, (moves(iss), waiting(tid)))
         uid, tid, repo, a, iss = in_linear("race")
         Rabbit.says[repo] = asks(a, "213", "wrong total")
         await cut_off(uid, tid)

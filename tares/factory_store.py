@@ -4951,7 +4951,8 @@ class FactoryStore:
         Nothing is kept when the ticket's stage asks for another status: the write that failed is of a
         stage the ticket has left since, and a retry would take the newer one back (TR-1971). The
         answer is 0 then. `tried=False` is for a write nobody waited for to the end: a row that says
-        the status was never tried stays as it is, since a person's move is told by that."""
+        the status was never tried stays as it is, since a person's move is told by that, and one that
+        was written after all needs none."""
         from .factory import STATUS_OF_STAGE
         t = writeback_table
         mine = (t.c.ticket == ticket, t.c.integration == integration)
@@ -4961,7 +4962,11 @@ class FactoryStore:
             if STATUS_OF_STAGE.get(stage, status) != status:
                 return 0
             cur = conn.execute(select(t.c.attempts, t.c.status).where(*mine)).first()
-            if not tried and cur is not None and (cur.status, cur.attempts) == (status, 0):
+            move = self._status_moves.get(ticket)
+            if move is not None and move["status"] != status:
+                move = None
+            if not tried and (cur is not None and (cur.status, cur.attempts) == (status, 0)
+                              or move is not None and move["written"]):
                 return 0
             # a different status wanted now is a new write: its attempts start again
             attempts = int(cur.attempts or 0) + 1 if cur is not None and cur.status == status else 1
@@ -4970,6 +4975,8 @@ class FactoryStore:
                 conn.execute(update(t).where(*mine).values(**values))
             else:
                 conn.execute(insert(t).values(ticket=ticket, integration=integration, **values))
+            if move is not None:
+                move["waits"].add(integration)
         return attempts
 
     def pending_writeback_clear(self, ticket: str, integration: str | None = None,
@@ -4986,7 +4993,19 @@ class FactoryStore:
                 wanted = STATUS_OF_STAGE.get(stage)
                 where.append(or_(t.c.status == status, t.c.status != wanted) if wanted else t.c.status == status)
             gone = conn.execute(delete(t).where(*where).returning(t.c.ticket)).fetchall()
+            move = self._status_moves.get(ticket)
+            if move is not None and move["status"] == status:
+                move["written"] = True
         return bool(gone)
+
+    def status_written(self, ticket: str, integration: str, status: str, row: dict | None) -> bool:
+        """Whether `status` is what the ticket's last move asks for and `integration` has it already, so
+        that a request that comes late has nothing left to write (TR-1971): what the issue shows by now is
+        somebody's decision since. A write of it landed, or it was left waiting with the move and `row`,
+        the ticket's waiting row as it is now, is gone. False for a move made before this process started."""
+        move = self._status_moves.get(ticket)
+        return move is not None and move["status"] == status and (
+            move["written"] or row is None and integration in move["waits"])
 
     def get_pending_writeback(self, ticket: str, integration: str | None = None) -> dict | None:
         t = writeback_table
