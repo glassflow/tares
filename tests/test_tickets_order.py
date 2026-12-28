@@ -3,7 +3,7 @@
 Every case holds a request at one exact place (after it read the ticket, before it has the ticket's write lock,
 or while the ticket system answers) and lets newer ones pass it, so nothing depends on timing. The same cases run
 against a fake Linear and a fake GitHub: two direct writes, a direct write and a retry, every order of three
-requests, a write that fails late, a restart, an issue a person moved, and the requests that must still go out.
+requests, a write that fails late, a restart, an issue a person moved (before the first write, or while a late one was on its way), and the requests that must still go out.
 
 Run: python tests/test_tickets_order.py
 """
@@ -373,6 +373,75 @@ async def by_hand(system):
            and w.row() is None, w.seen())
 
 
+async def first_write(system):
+    print(f"== {system}: a person moved the issue after the move, before its first write ==")
+    for there in ("done", "canceled", "todo"):
+        w = World(system, stage="review")
+        asked = w.move("changes", row=True)
+        ISSUE.update(state=there, label=False)
+        await w.backend().set_status(asked, Status.in_progress)
+        ck(f"an issue moved to {there} stays there, and nothing waits any more", ISSUE["state"] == there and SENT == []
+           and w.row() is None, w.seen())
+        w.store.update_ticket(w.tid, status=there, unless_pending=True, why="moved by hand")
+        ck("so the next sync brings that into the ticket", w.ticket()["status"] == there, w.ticket()["status"])
+
+    w = World(system, stage="todo", status="todo")
+    asked = w.move("changes", row=True)
+    late = asyncio.create_task(w.backend().set_status(asked, Status.in_progress))
+    reached, go = BEFORE_LOCK[late] = asyncio.Event(), asyncio.Event()
+    await reached.wait()
+    await w.backend().retry_pending("p1")               # a sync was first and wrote it
+    ISSUE.update(state="done", label=False)             # then a person closed the issue; no sync has read that yet
+    n = len(SENT)
+    go.set()
+    await late
+    ck("a status a sync wrote meanwhile is not written again over a person's move", w.is_("done") and len(SENT) == n, w.seen())
+
+    w = World(system, stage="review")
+    asked = w.move("changes", row=True)
+    async with _real_lock(w.tid):       # another write of the ticket is on its way, longer than a route waits
+        wait, factory_api.STATUS_WAIT = factory_api.STATUS_WAIT, 0.05
+        await route_writes(w, asked)
+        factory_api.STATUS_WAIT = wait
+        ck("a route that stops waiting does not count as a try: nothing was sent yet", w.row() == ("in_progress", 0), w.seen())
+        ISSUE.update(state="done", label=False)
+    await asyncio.gather(*list(factory_api._WRITING))
+    ck("so a person's move meanwhile stands there too", w.is_("done") and SENT == [] and w.row() is None, w.seen())
+
+    w = World(system, stage="review")
+    w.store.update_ticket(w.tid, status="todo")         # the sync had read todo before the move
+    ISSUE.update(state="todo", label=False)
+    asked = w.move("changes", row=True)
+    GATE["down"] = True
+    await w.backend().set_status(asked, Status.in_progress)
+    ck("a write that was tried and failed is kept as one", w.row() == ("in_progress", 1), w.seen())
+    ISSUE.update(state="done", label=False)
+    await w.backend().set_status(w.ticket(), Status.in_progress)
+    ck("and from then on Tares's status stands, as before", w.is_("in_progress") and w.row() is None, w.seen())
+
+    w = World(system, stage="review")
+    asked = w.move("changes")           # a move that leaves nothing waiting: a person's, the queue's, no outside reviewer
+    ISSUE.update(state="done", label=False)
+    await w.backend().set_status(asked, Status.in_progress)
+    ck("a move with nothing waiting writes its status, as before", w.is_("in_progress"), w.seen())
+
+    w = World(system, stage="review")
+    asked = w.move("merged", row=True)
+    ISSUE.update(state="todo", label=False)
+    await w.backend().set_status(asked, Status.done)
+    ck("a merge closes the issue all the same", w.is_("done") and w.row() is None, w.seen())
+
+
+async def route_writes(w, asked):
+    """The write as a route makes it, with this file's integration in the place of the real one."""
+    real = factory_api.integrations_registry.get
+    factory_api.integrations_registry.get = lambda slot, name: w.cls if name == w.system else real(slot, name)
+    try:
+        await factory_api._write(w.store, asked, w.system, Status.in_progress)
+    finally:
+        factory_api.integrations_registry.get = real
+
+
 async def goes_out(system):
     print(f"== {system}: what still goes out ==")
     w = World(system, stage="todo", status="todo")
@@ -405,7 +474,7 @@ async def goes_out(system):
 
 async def main():
     for system in ("linear", "github"):
-        for case in (direct, orders, retries, failures, restart, by_hand, goes_out):
+        for case in (direct, orders, retries, failures, restart, by_hand, first_write, goes_out):
             await case(system)
 
 
