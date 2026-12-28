@@ -9,15 +9,16 @@ import {
 
 // Who reviews a project's pull requests (TR-1972), on the project's Settings: the workspace's reviewer or
 // another connected one, picked by an admin or the project's lead. A reviewer outside Tares can be checked
-// on the project's repositories: a connected workspace does not say that the tool reviews one of them.
+// on the project's repositories: a connected workspace does not say that the tool reviews one of them. A check
+// tells what the tool left there, never that it is installed now: GitHub does not tell Tares.
 
 const NOT_REACHED = "Could not reach the workspace. Try again in a moment.";
 const FOLLOW = "workspace-default";   // words-ok
 const AS_WORKSPACE = "workspace-setting";   // words-ok
 
 const STATES: Record<RepoCheckState, string> = {
-  reviewing: "ready",
-  installed: "no review seen",
+  reviewed: "review seen",
+  seen: "no review seen",
   unverified: "not verified",
   unreadable: "not read",
   denied: "no access",
@@ -149,7 +150,7 @@ function Form({ id, d, onSaved }: { id: string; d: ProjectIntegration; onSaved: 
       </div>
       {checked?.checks_repos && !found && (
         <p className="m-0 text-[13px] text-muted-foreground" data-testid="review-check-help">
-          Checks whether {checked.title} reviews this project's repositories. Nothing is saved by it.
+          Looks for reviews by {checked.title} on this project's repositories. Nothing is saved by it.
         </p>
       )}
       <div role="status" className="grid min-w-0 gap-3 empty:hidden">

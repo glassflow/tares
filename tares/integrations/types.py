@@ -55,16 +55,18 @@ class Verdict:
     unread: str = ""
 
 
-REPO_CHECK_STATES = ("reviewing", "installed", "unverified", "unreadable", "denied", "invalid")
+REPO_CHECK_STATES = ("reviewed", "seen", "unverified", "unreadable", "denied", "invalid")
 
 
 @dataclass
 class RepoCheck:
     """What a review tool's connection test found on one repository (TR-1972), or on the workspace when
-    `repo` is empty. `state` is one of REPO_CHECK_STATES: `reviewing` (a finished review with a decision
-    was seen there lately), `installed` (the tool was seen there, no such review), `unverified` (nothing
+    `repo` is empty. `state` is one of REPO_CHECK_STATES: `reviewed` (a finished review with a decision
+    was seen there lately), `seen` (the tool left something there, no such review), `unverified` (nothing
     shows it), `unreadable` (GitHub did not answer), `denied` (GitHub refuses the credential) and
-    `invalid` (the settings are wrong). Only `reviewing` is a passed test. `message` says what to do."""
+    `invalid` (the settings are wrong). Only `reviewed` is a passed test. All of it is what the tool left
+    there, which stays when the tool is removed: no state says that it is installed now. `message` says
+    what was seen, when, and what to do."""
     repo: str
     state: str
     message: str = ""
