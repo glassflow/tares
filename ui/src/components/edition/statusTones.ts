@@ -178,11 +178,11 @@ const health = {
   stuck: "bad",
 } satisfies Record<HealthState, Tone>;
 
-// What a review tool's connection test found on one repository (TR-1972). Only a review it finished there is
+// What a review tool's connection test found on one repository (TR-1972). Only a review it finished there lately is
 // jade; not known is a person's turn, a refusal is rose.
 const repoCheck = {
-  reviewing: "ready",
-  installed: "waiting",
+  reviewed: "ready",
+  seen: "waiting",
   unverified: "waiting",
   unreadable: "waiting",
   denied: "bad",

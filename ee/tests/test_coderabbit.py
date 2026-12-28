@@ -208,6 +208,9 @@ c["reviews"] = [review(base, "CHANGES_REQUESTED", at.format(1), 11)]
 v, _ = ask(c, fail={"/comments": 502})
 ck("comments that cannot be read: still changes, and it says so",
    is_(v, "changes") and "could not be read" in v.findings[0], v)
+ck("and it marks the findings as not read", "could not read" in v.unread, v)
+v, _ = ask(c)
+ck("a review that has no line comment is read whole", v.unread == "" and is_(v, "changes"), v)
 
 c = copy.deepcopy(base)
 c["check_runs"].append({**c["check_runs"][0], "id": 99, "status": "in_progress", "conclusion": None,

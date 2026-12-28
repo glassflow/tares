@@ -1,7 +1,9 @@
 """The tickets slot: where a project's tickets live."""
 from __future__ import annotations
 
+import asyncio
 import re
+import weakref
 
 from .base import Integration
 from .types import Status, TicketRef
@@ -35,6 +37,29 @@ def check_link_fields(link_fields, allowed: tuple[str, ...]) -> dict:
     if unknown:
         raise ValueError("this link takes " + ", ".join(allowed) + ", not: " + ", ".join(unknown))
     return dict(link_fields)
+
+
+_writes: "weakref.WeakValueDictionary[tuple[int, str], asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+def write_lock(ticket: str) -> asyncio.Lock:
+    """The lock every status write of one ticket to its system holds, a retry too: they land in the
+    order they were asked for, so an older one on its way never lands over a newer (TR-1971)."""
+    key = (id(asyncio.get_running_loop()), ticket)
+    lock = _writes.get(key)
+    if lock is None:
+        lock = _writes[key] = asyncio.Lock()
+    return lock
+
+
+def moved_by_hand(row: dict, mirrored: str, now: str) -> bool:
+    """Whether a person moved the ticket in its system after a move in Tares whose status was never
+    written (TR-1971: a pending row with no attempt, Tares stopped before the first). `mirrored` is the
+    status the last sync read and `now` the one the system shows. A ticket that is closed or put back
+    to todo there was decided on since, and that stands; the next read brings it in. A write that was
+    tried and failed is another matter: Tares's status stands then (TR-845)."""
+    return (not row.get("attempts") and row.get("status") != Status.done.value
+            and now in ("todo", "done", "canceled") and now != mirrored)
 
 
 class TicketBackend(Integration):

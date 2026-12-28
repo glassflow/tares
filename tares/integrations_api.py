@@ -424,13 +424,13 @@ def register(app, h: Deps):
                     "This project has no repository yet. Hand one over to the crew, then check again."}
         found = await asyncio.wait_for(cls(store).check_repos(merged, repos[:TEST_REPOS]), TEST_SECONDS)
         worst = max(found, key=lambda r: REPO_CHECK_STATES.index(r.state))
-        ready = sum(r.state == "reviewing" for r in found)
+        recent = sum(r.state == "reviewed" for r in found)
         title = cls.title or cls.name
         message = worst.message if not uid or len(found) == 1 else (
-            f"{title} was seen reviewing {ready} of {len(found)} repositories.")
+            f"A recent review by {title} was seen on {recent} of {len(found)} repositories.")
         if len(repos) > TEST_REPOS:
             message += f" Only the first {TEST_REPOS} of {len(repos)} were checked."
-        return {"ok": bool(uid) and ready == len(found) == len(repos), "state": worst.state, "message": message[:1000],
+        return {"ok": bool(uid) and recent == len(found) == len(repos), "state": worst.state, "message": message[:1000],
                 "repos": [{"repo": r.repo, "state": r.state, "message": r.message[:1000], "url": r.url}
                           for r in found] if uid else []}
 

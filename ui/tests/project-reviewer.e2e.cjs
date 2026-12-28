@@ -120,24 +120,24 @@ async function call(base, method, at, body, token = ROOT) {
       await g.T("review-form").waitFor();
       await pick(g, "review-pick", "CodeRabbit");
       ck("a change says what it means for open pull requests", (await g.txt("review-change-note")).includes("needs the new reviewer's approval"));
-      ck("the help says what a check does", (await g.txt("review-check-help")) === "Checks whether CodeRabbit reviews this project's repositories. Nothing is saved by it.");
+      ck("the help says what a check does", (await g.txt("review-check-help")) === "Looks for reviews by CodeRabbit on this project's repositories. Nothing is saved by it.");
       const answers = [
-        { ok: true, state: "reviewing", message: "one", repos: [{ repo: "acme/orders", state: "reviewing", message: "CodeRabbit approved pull request #3 on Dec 27, 2026.", url: "https://github.com/acme/orders/pull/3" }] },
-        { ok: false, state: "denied", message: "CodeRabbit was seen reviewing 1 of 4 repositories.", repos: [
-          { repo: "acme/orders", state: "reviewing", message: "CodeRabbit approved pull request #3 on Dec 27, 2026.", url: "" },
-          { repo: "acme/web", state: "installed", message: "The CodeRabbit app is installed on this repository, and Tares has not seen a review by it yet.", url: "" },
+        { ok: true, state: "reviewed", message: "one", repos: [{ repo: "acme/orders", state: "reviewed", message: "CodeRabbit approved pull request #3 on Dec 27, 2026. GitHub does not tell Tares whether the app is installed there now.", url: "https://github.com/acme/orders/pull/3" }] },
+        { ok: false, state: "denied", message: "A recent review by CodeRabbit was seen on 1 of 4 repositories.", repos: [
+          { repo: "acme/orders", state: "reviewed", message: "CodeRabbit approved pull request #3 on Dec 27, 2026. GitHub does not tell Tares whether the app is installed there now.", url: "" },
+          { repo: "acme/web", state: "seen", message: "The CodeRabbit app had access to this repository at a commit of Dec 26, 2026, and Tares has seen no review by it. GitHub does not tell Tares whether the app is installed there now.", url: "" },
           { repo: "acme/api", state: "unverified", message: "Tares cannot tell whether CodeRabbit is installed here; GitHub shows no sign of it.", url: "" },
           { repo: "acme/a-repository-with-a-rather-long-name-for-a-phone", state: "denied", message: "GitHub answered 403: the credential lacks Checks: read.", url: "" }] }];
       let asked = [];
       await g.p.route(`**/api/projects/${id}/integrations/review/test`, (r) => { asked.push(r.request().postDataJSON()); return r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(answers[asked.length - 1]) }); });
       await g.T("review-check").click();
       await g.T("review-repo").waitFor();
-      ck("a repository CodeRabbit reviews reads ready, with its pull request", /acme\/orders ready CodeRabbit approved pull request #3/i.test(await g.txt("review-repo")), await g.txt("review-repo"));
+      ck("a repository with a recent review reads review seen, with its pull request", /acme\/orders review seen CodeRabbit approved pull request #3/i.test(await g.txt("review-repo")), await g.txt("review-repo"));
       await g.T("review-check").click();
       await g.T("review-check-said").waitFor();
-      eq("each repository has a state of its own, and only one is ready",
+      eq("each repository has a state of its own, only one is a passed check, and none says ready or installed",
         await g.T("review-repo").evaluateAll((l) => l.map((e) => [e.dataset.state, e.querySelector("[data-tone]").textContent, e.querySelector("[data-tone]").dataset.tone])),
-        [["reviewing", "ready", "ready"], ["installed", "no review seen", "waiting"], ["unverified", "not verified", "waiting"], ["denied", "no access", "bad"]]);
+        [["reviewed", "review seen", "ready"], ["seen", "no review seen", "waiting"], ["unverified", "not verified", "waiting"], ["denied", "no access", "bad"]]);
       ck("a check saves nothing", (await call(base, "GET", `/api/projects/${id}/integrations/review`)).json.choice === null);
       await checkWords(g.p, ck, "settings: repositories checked");
       await shot(g.p, "review-checked-1440.png");
