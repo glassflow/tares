@@ -647,6 +647,41 @@ row = s.get_pending_writeback(t1["id"], "linear")
 ck("a different status replaces the row and starts at one", row["status"] == "done"
    and row["attempts"] == 1, row)
 
+print("== a move of the stage that leaves its status waiting (TR-1971) ==")
+s, b = world()
+t = tk(s, "FAC-1")
+STATE["calls"].clear()
+s.update_ticket(t["id"], stage="changes", writeback="linear")
+row = s.get_pending_writeback(t["id"], "linear")
+ck("the row is there with the move, not tried yet", row and (row["status"], row["attempts"]) == ("in_progress", 0), row)
+ck("the next sync writes it", run(b.sync("p1")) == 3 and STATE["calls"] != []
+   and s.get_pending_writeback(t["id"], "linear") is None and tk(s, "FAC-1")["status"] == "in_progress", STATE["calls"])
+s.update_ticket(t["id"], stage="review", writeback="linear")
+s.update_ticket(t["id"], stage="merged")
+row = s.get_pending_writeback(t["id"], "linear")
+ck("a later move takes the row with it", row and (row["status"], row["attempts"]) == ("done", 0), row)
+ck("a write of the older status that fails late does not take it back", s.pending_writeback_fail(
+   t["id"], "linear", "in_review", "boom", now_utc()) == 0 and s.get_pending_writeback(t["id"], "linear")["status"] == "done")
+ck("nor does one that lands late clear it", not s.pending_writeback_clear(t["id"], "linear", "in_review")
+   and s.pending_writeback_clear(t["id"], "linear", "done"))
+s, b = world()
+t = tk(s, "FAC-1")
+s.update_ticket(t["id"], stage="changes", writeback="linear")
+STATE["issues"][0]["state"] = {"name": "Done", "type": "completed"}
+STATE["calls"].clear()
+run(b.sync("p1"))
+ck("an issue a person closed meanwhile stays closed, and the ticket closes", STATE["calls"] == []
+   and (tk(s, "FAC-1")["status"], tk(s, "FAC-1")["stage"]) == ("done", None)
+   and s.get_pending_writeback(t["id"], "linear") is None, (STATE["calls"], tk(s, "FAC-1")["status"]))
+s, b = world()
+t = tk(s, "FAC-1")
+STATE["mode"] = "down"
+run(b.set_status(t, Status.in_progress))
+STATE["issues"][0]["state"] = {"name": "Done", "type": "completed"}
+STATE["mode"] = "ok"
+run(b.sync("p1"))
+ck("a write that was tried and refused keeps Tares's status, as before", tk(s, "FAC-1")["status"] == "in_progress")
+
 print("== a Tares ticket's row is never retried ==")
 s, b = world()
 mine = s.get_ticket("p1", s.create_ticket("p1", "tares", "Mine", external_id="i1"))   # an id Linear knows

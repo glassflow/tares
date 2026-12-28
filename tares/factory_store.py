@@ -2074,12 +2074,7 @@ class FactoryStore:
                     or_(f.c.id == str(ref), f.c.number == (int(m.group(1)) if m else -1))
                 ).values(state=st, fixed_in=rid if st == "fixed" else None))
             n = conn.execute(select(func.max(f.c.number)).where(f.c.ticket == ticket)).scalar() or 0
-            new = [{"id": "rf_" + uuid.uuid4().hex[:10], "project": project, "ticket": ticket,
-                    "review": rid, "number": n + i, "severity": x["severity"],
-                    "file": x["file"] or None, "line": x["line"] or None,
-                    "blocking": x["blocking"], "text": x["text"], "kind": kind_of(x["text"]),
-                    "state": "open", "fixed_in": None, "found_at": at}
-                   for i, x in enumerate(findings, 1)]
+            new = self._new_findings(project, ticket, rid, n, findings, kind_of, at)
             if new:
                 conn.execute(insert(f), new)
             self._pr_review(conn, ticket, verdict, head, at)
@@ -2094,6 +2089,47 @@ class FactoryStore:
             elif verdict == "pass" and by != MERGE_QUEUE_BY:
                 bounce = self._clear_bounce(conn, ticket)
         return {"id": rid, "round": rnd, "bounce": bounce}
+
+    def fill_review(self, review: str, findings: list[dict], kind_of, at) -> bool:
+        """The findings of an outside tool's round that could not be read when it was recorded
+        (`not_verified` says so) can be read now (TR-1971): they go on that round, once. The finding
+        that stood for them becomes the first one while it is open; one that was marked fixed since
+        keeps that and the findings come after it. No round, bounce or stage changes. False when
+        nothing was missing."""
+        r, f, t = reviews_table, findings_table, tickets_table
+        with self._swrite, self.sessions_db.begin() as conn:
+            row = conn.execute(select(r.c.ticket, r.c.project).where(
+                r.c.id == review, r.c.gate.is_not(None), r.c.not_verified.is_not(None)).with_for_update()).first()
+            if row is None or not findings:
+                return False
+            conn.execute(update(r).where(r.c.id == review).values(not_verified=None))
+            stood = conn.execute(select(f.c.id, f.c.state, f.c.text).where(f.c.review == review)
+                                 .order_by(f.c.number)).first()
+            rest = list(findings)
+            if stood is not None and stood.state == "open":
+                x = rest.pop(0)
+                conn.execute(update(f).where(f.c.id == stood.id).values(
+                    severity=x["severity"], file=x["file"] or None, line=x["line"] or None,
+                    blocking=x["blocking"], text=x["text"], kind=kind_of(x["text"])))
+            n = conn.execute(select(func.max(f.c.number)).where(f.c.ticket == row.ticket)).scalar() or 0
+            if rest:
+                conn.execute(insert(f), self._new_findings(row.project, row.ticket, review, n, rest, kind_of, at))
+            if stood is not None:       # the reason the bounce gave was the stand-in's
+                pick = next((x for x in findings if x.get("blocking")), findings[0])
+                conn.execute(update(t).where(t.c.id == row.ticket, t.c.bounce_reason
+                                             == (stood.text or "")[:BOUNCE_REASON_KEPT])
+                             .values(bounce_reason=pick["text"][:BOUNCE_REASON_KEPT]))
+        return True
+
+    @staticmethod
+    def _new_findings(project: str, ticket: str, review: str, last: int, findings: list[dict], kind_of, at) -> list[dict]:
+        """The rows of a round's new findings, numbered on from the ticket's `last`."""
+        return [{"id": "rf_" + uuid.uuid4().hex[:10], "project": project, "ticket": ticket,
+                 "review": review, "number": last + i, "severity": x["severity"],
+                 "file": x["file"] or None, "line": x["line"] or None,
+                 "blocking": x["blocking"], "text": x["text"], "kind": kind_of(x["text"]),
+                 "state": "open", "fixed_in": None, "found_at": at}
+                for i, x in enumerate(findings, 1)]
 
     def withdraw_review(self, review: str, at) -> bool:
         """The outside tool took the verdict of this round back (TR-1971): the round stays, marked
@@ -4910,12 +4946,20 @@ class FactoryStore:
         """A write of `status` to the ticket system failed: add the ticket's row, or update it
         with the status wanted now and the error, one attempt more (the count starts again when the
         status wanted is not the one the row held). Returns the attempts so far.
-        Select, then insert or update, in one locked transaction."""
+        Select, then insert or update, in one locked transaction.
+
+        A row that holds the status the ticket's stage asks for is left alone when `status` is another:
+        the write that failed is of a stage the ticket has left since (TR-1971). The answer is 0 then."""
+        from .factory import STATUS_OF_STAGE
         t = writeback_table
         mine = (t.c.ticket == ticket, t.c.integration == integration)
         with self._swrite, self.sessions_db.begin() as conn:
             self._lock_numbering(conn, "tares_writeback")
             cur = conn.execute(select(t.c.attempts, t.c.status).where(*mine)).first()
+            if cur is not None and cur.status != status:
+                stage = conn.execute(select(tickets_table.c.stage).where(tickets_table.c.id == ticket)).scalar()
+                if STATUS_OF_STAGE.get(stage) == cur.status:
+                    return 0
             # a different status wanted now is a new write: its attempts start again
             attempts = int(cur.attempts or 0) + 1 if cur is not None and cur.status == status else 1
             values = {"status": status, "attempts": attempts, "last_error": error, "updated_at": at}
@@ -4925,11 +4969,13 @@ class FactoryStore:
                 conn.execute(insert(t).values(ticket=ticket, integration=integration, **values))
         return attempts
 
-    def pending_writeback_clear(self, ticket: str, integration: str | None = None) -> bool:
+    def pending_writeback_clear(self, ticket: str, integration: str | None = None,
+                                status: str | None = None) -> bool:
         """The ticket's row goes (the write landed, or the ticket left the system). False when
-        there was none."""
+        there was none. `status` is the one that landed: a row that wants another by now stays."""
         t = writeback_table
-        where = [t.c.ticket == ticket] + ([t.c.integration == integration] if integration else [])
+        where = [t.c.ticket == ticket] + ([t.c.integration == integration] if integration else []) + (
+            [t.c.status == status] if status else [])
         with self._swrite, self.sessions_db.begin() as conn:
             gone = conn.execute(delete(t).where(*where).returning(t.c.ticket)).fetchall()
         return bool(gone)

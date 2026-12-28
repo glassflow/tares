@@ -370,6 +370,14 @@ async def _write(store, t: dict, name: str, status: Status) -> None:
         raise exc
 
 
+def writeback_to(store, uid: str, t: dict) -> str | None:
+    """The ticket system a move of the ticket has to be written to, for `update_ticket`'s `writeback`
+    (TR-1971): the project's tickets integration when it holds the ticket and retries a write."""
+    name = integrations_resolve.effective("tickets", uid, store=store).integration
+    cls = integrations_registry.get("tickets", name) if name and name == t.get("owner") else None
+    return name if cls is not None and hasattr(cls, "retry_pending") else None
+
+
 def _keep(store, t: dict, name: str, status: Status, error: str) -> None:
     """Leave the status wanted where the integration's next sync finds it. Only an integration
     that retries (it has `retry_pending`) is given a row: Tares tickets have nothing to retry."""
@@ -497,6 +505,12 @@ def gate_moved_it(store, t: dict, gate: str | None) -> bool:
     return last.get("value") == "changes" and last.get("by") == gate
 
 
+def _unread(r: dict | None) -> bool:
+    """Whether the round is an outside tool's and its findings could not be read yet (TR-1971): one
+    finding stands for them, and `not_verified` says what is missing."""
+    return bool(r and r.get("gate") and r["verdict"] == "changes" and r.get("not_verified"))
+
+
 def _lets_go(last: dict | None) -> str:
     """Why a round an outside tool gave no longer asks for changes on its commit (TR-1971), or ""."""
     if not last or not last.get("gate"):
@@ -517,7 +531,7 @@ def _back_in_review(store, uid: str, t: dict, why: str, by: str) -> None:
     for row in store.merge_queue_sent_back():
         if row["ticket"] == t["id"]:
             store.merge_queue_delete(row["id"])
-    store.update_ticket(t["id"], stage="review", stage_reason=None, line={
+    store.update_ticket(t["id"], stage="review", stage_reason=None, writeback=writeback_to(store, uid, t), line={
         "project": uid, "reason": why, "by_station": by, "by_role": "github", "at": now_utc()})
 
 
@@ -530,7 +544,8 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
       approved  a pass on record, once per review of the tool; a ticket the tool had sent to
                 `changes` is back in review;
       changes   the tool's findings on record, once per review of the tool, and the ticket in
-                `changes` (`_refresh_one` moves it back to review when new commits land);
+                `changes` (`_refresh_one` moves it back to review when new commits land). Findings
+                that could not be read then go on that round when they can be, wherever the ticket is;
       none      a verdict the tool gave on this head and took back is marked withdrawn, and the
                 ticket it had sent to `changes` is back in review.
 
@@ -562,7 +577,9 @@ async def keep_verdict(store, t: dict, pr: dict, head: str, name: str, v, mark: 
     stage = await asyncio.to_thread(_keep_verdict, store, uid, t["id"], pr, head, name, gate_title(name), v,
                                     mark)
     if stage:
-        await write_status(store, uid, (await asyncio.to_thread(store.get_ticket, uid, t["id"])) or t, stage)
+        now = (await asyncio.to_thread(store.get_ticket, uid, t["id"])) or t
+        if now.get("stage") == stage:       # else whoever moved it since writes the status of that stage
+            await write_status(store, uid, now, stage)
 
 
 def _keep_verdict(store, uid: str, tid: str, pr: dict, head: str, name: str, title: str, v,
@@ -579,17 +596,23 @@ def _keep_verdict(store, uid: str, tid: str, pr: dict, head: str, name: str, tit
         if (cur is None or (now_pr.get("repo"), now_pr.get("number")) != (pr.get("repo"), pr.get("number"))
                 or not factory_mod.same_commit(now_pr.get("head") or head, head)):
             return None         # another pull request or another commit meanwhile
-        if cur["stage"] != "review" and not gate_moved_it(store, cur, name):
-            return None         # the ticket moved meanwhile
         if (outside_gate(store, uid) or ("",))[0] != name:
             return None         # another reviewer was chosen while this one was asked
         rounds = store.ticket_reviews(tid)
         here = [r for r in rounds if r["gate"] == name and r["head"] and factory_mod.same_commit(r["head"], head)]
+        unread = str(getattr(v, "unread", "") or "")
+        findings = [{"severity": "P2", "file": "", "line": 0, "blocking": True, "text": text}
+                    for text in (" ".join(str(x).split())[:2000] for x in (getattr(v, "findings", None) or [])) if text]
+        lacks = next((r for r in here if _unread(r) and rid and (r["source_id"] or "") == rid), None)
+        if state == "changes" and lacks and not unread:
+            store.fill_review(lacks["id"], findings, factory_mod.finding_kind, now_utc())
+        if cur["stage"] != "review" and not gate_moved_it(store, cur, name):
+            return None         # the ticket moved meanwhile
         last = factory_mod.standing_round(rounds)
         stands = bool(last and here and last["id"] == here[-1]["id"] and not last["withdrawn_at"])
 
-        def add(verdict: str, words: str, findings: list[dict], resolved: dict) -> None:
-            rv = store.add_review(uid, tid, now_pr.get("url"), head, verdict, words, "", name, findings,
+        def add(verdict: str, words: str, findings: list[dict], resolved: dict, missing: str = "") -> None:
+            rv = store.add_review(uid, tid, now_pr.get("url"), head, verdict, words, missing, name, findings,
                                   resolved, factory_mod.finding_kind, now_utc(), gate=name, source_id=rid,
                                   source_url=str(getattr(v, "url", "") or ""))
             merge_queue.climb(store, uid, tid, rv["bounce"])    # a bounce, or a pass clears it (TR-1847)
@@ -612,9 +635,7 @@ def _keep_verdict(store, uid: str, tid: str, pr: dict, head: str, name: str, tit
                 # on the ticket already, and are not sent twice
                 seen = any(r["verdict"] == "changes" and (r["source_id"] or "") == rid for r in here)
                 add("changes", f"{title} asked for changes on this commit",
-                    [] if seen else [
-                        {"severity": "P2", "file": "", "line": 0, "blocking": True, "text": text}
-                        for text in (" ".join(str(x).split())[:2000] for x in (v.findings or [])) if text], {})
+                    [] if seen else findings, {}, "" if seen else unread)
             elif cur["stage"] == "changes":
                 return None
             else:       # on record, and the ticket is in review: someone put it there since, or the
@@ -626,7 +647,7 @@ def _keep_verdict(store, uid: str, tid: str, pr: dict, head: str, name: str, tit
                 return None
             reason = " ".join(str(getattr(v, "summary", "") or "").split())[:500] or f"{title} asked for changes"
             # who moved it goes with the move: `gate_moved_it` needs it to bring the ticket back
-            store.update_ticket(tid, stage="changes", stage_reason=reason, line={
+            store.update_ticket(tid, stage="changes", stage_reason=reason, writeback=writeback_to(store, uid, cur), line={
                 "project": uid, "reason": reason, "by_station": name, "by_role": "github", "at": now_utc()})
             return "changes"
         if state == "none" and stands and getattr(v, "cause", "") in WITHDRAWN:
@@ -717,10 +738,11 @@ async def _refresh_one(store, uid: str, t: dict, sem: "asyncio.Semaphore",
             _back_in_review(store, uid, cur, _lets_go(standing), "github")
             fields["stage"] = "review"
         stage = fields.get("stage") or cur["stage"]
-        # an outside gate is asked for a ticket in review, and for one it sent to `changes` itself
-        ask = bool(gate) and (stage == "review" or (
-            stage == "changes" and bool(standing) and standing["gate"] == gate[0]
-            and gate_moved_it(store, cur, gate[0])))
+        # an outside gate is asked for a ticket in review, for one it sent to `changes` itself, and
+        # while the findings of its standing round are still to be read, wherever the ticket is
+        ask = bool(gate) and (stage == "review" or (bool(standing) and standing["gate"] == gate[0] and (
+            _unread(standing) and not standing["withdrawn_at"] and not _older_head(pr, standing)
+            or stage == "changes" and gate_moved_it(store, cur, gate[0]))))
         return cur, fields, ask, let_go
     async with sem:      # a project's PRs hold at most this many of the loop's worker threads,
         cur, fields, ask, let_go = await asyncio.to_thread(apply)   # so a request's store call finds one free

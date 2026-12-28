@@ -34,13 +34,14 @@ os.environ["TARES_PR_SYNC_SECONDS"] = "off"      # the daemon's own loop stays o
 import httpx
 from sqlalchemy import select, update
 
-from tares import factory, factory_api, factory_github, merge_queue
+from tares import factory, factory_api, factory_github, linear, merge_queue
 from tares.integrations import hooks, registry
+from tares.integrations.builtin.tickets_linear import TicketsLinear
 from tares.integrations.review import GateUnreadable, ReviewGate
 from tares.integrations.types import Verdict
 from tares.screens.factory_reviews import review_rows
-from tares.session_store.tables import pull_requests, reviews
-from tares.store import now_utc
+from tares.session_store.tables import pull_requests, review_findings, reviews
+from tares.store import Store, now_utc
 
 P = F = 0
 
@@ -136,6 +137,49 @@ def asks(head, rid, *findings):
                    findings=list(findings), review_id=rid, url=f"https://x/{rid}")
 
 
+def asks_unread(head, rid):
+    """Changes asked for by a review whose findings the tool could not read: one that stands for them."""
+    v = asks(head, rid, UNREAD)
+    v.unread = "Rabbit's comments could not be read"
+    return v
+
+
+UNREAD = "Rabbit asked for changes and its comments could not be read. Read the review (https://x)"
+
+
+# ── the fake Linear, for the tickets that live there ─────────────────────────
+STATES_LINEAR = [{"id": f"s-{t}-{n}", "name": name, "type": t, "position": n} for n, (name, t) in enumerate(
+    (("Todo", "unstarted"), ("In Progress", "started"), ("In Review", "started"), ("Done", "completed"),
+     ("Canceled", "canceled")))]
+ISSUES = {}         # project in Linear -> its one issue
+MOVED = []          # (issue, the state's name), every move Linear made
+HOLD = {}           # issue -> an Event its next move waits for
+
+
+def in_state(name):
+    return next(s for s in STATES_LINEAR if s["name"] == name)
+
+
+async def linear_query(store, gql, variables=None, conn=None):
+    by_id = {i["id"]: i for i in ISSUES.values()}
+    if "mutation" in gql:
+        if variables["id"] in HOLD:
+            await HOLD.pop(variables["id"]).wait()
+        state = next(s for s in STATES_LINEAR if s["id"] == variables["state"])
+        by_id[variables["id"]]["state"] = state
+        MOVED.append((variables["id"], state["name"]))
+        return {"issueUpdate": {"success": True}}
+    if "team {" in gql:
+        return {"issue": {"id": variables["id"], "state": by_id[variables["id"]]["state"],
+                          "team": {"id": "tm", "name": "Team", "states": {"nodes": STATES_LINEAR}}}}
+    if "projectMilestones" in gql:
+        return {"project": {"projectMilestones": {"nodes": [], "pageInfo": {"hasNextPage": False}}}}
+    return {"project": {"issues": {"nodes": [ISSUES[variables["id"]]], "pageInfo": {"hasNextPage": False}}}}
+
+
+linear.query = linear_query
+
+
 def says_none(head, cause, words="nothing"):
     return Verdict("none", head=head, by="Rabbit", summary=words, cause=cause)
 
@@ -169,7 +213,7 @@ async def main():
     person = store.create_person("Priya", email="priya@example.com")
     heads = iter(f"{n:x}".ljust(40, "0") for n in range(0xb00, 0xd00))
 
-    def ticket(name, autonomy="L4-ship"):
+    def ticket(name, autonomy="L4-ship", owner="tares", **fields):
         """A ticket in review with pull request 1 of its own repo; Rabbit reviews its project."""
         uid, repo, a = f"uc_{name}", f"acme/{name}", next(heads)
         store.create_project(uid, name, goal="A project for the test")
@@ -178,7 +222,7 @@ async def main():
                            person_id=person["id"])
         store.set_project_choice(uid, "ci", "github", {}, by="test")
         store.set_project_choice(uid, "review", "rabbit", {}, by="test")
-        tid = store.create_ticket(uid, "tares", "Work", repo=repo)
+        tid = store.create_ticket(uid, owner, "Work", repo=repo, **fields)
         PRS[repo] = {"head": a, "state": "open", "merged": False}
         store.update_ticket(tid, stage="review", pr={
             "url": f"https://github.com/{repo}/pull/1", "number": 1, "repo": repo, "head": a})
@@ -195,6 +239,48 @@ async def main():
                                            store.last_reviews([tid]).get(tid))
         await asyncio.gather(*(one() for _ in range(times)))
         return store.get_ticket(uid, tid)
+
+    def in_linear(name):
+        """A ticket in review as `ticket` makes one, that lives in Linear, where it is In Review."""
+        n, iss = len(ISSUES) + 1, f"i-{name}"
+        ISSUES[f"lp-{name}"] = {"id": iss, "identifier": f"LIN-{n}", "title": "Work", "sortOrder": 1.0,
+                                "url": f"https://linear.app/x/{iss}", "state": in_state("In Review")}
+        uid, tid, repo, a = ticket(f"lin-{name}", owner="linear", status="in_progress", external_id=iss,
+                                   identifier=f"LIN-{n}", position=1.0)
+        store.set_project_linear(uid, {"id": f"lp-{name}", "name": name})
+        store.set_project_choice(uid, "tickets", "linear", {}, by="test")
+        return uid, tid, repo, a, iss
+
+    async def cut_off(uid, tid):
+        """A read of the pull request in a Tares that stops right before it writes the ticket's status."""
+        real, cut = factory_api.write_status, []
+
+        async def stops(*a, **k):
+            cut.append(a[3])
+            raise RuntimeError("Tares stopped here")
+        factory_api.write_status = stops
+        try:
+            await look(uid, tid)
+        except RuntimeError:
+            pass
+        factory_api.write_status = real
+        return cut
+
+    async def started_again(uid, times=1):
+        """What the next start does: the ticket sync, on a store opened from the same files."""
+        again = Store(os.environ["TARES_HOME"], state_dsn=os.getenv("TARES_STATE_DSN") or None)
+        try:
+            for _ in range(times):
+                await TicketsLinear(again).sync(uid)
+        finally:
+            again.close()
+
+    def moves(iss):
+        return [s for i, s in MOVED if i == iss]
+
+    def waiting(tid):
+        row = store.get_pending_writeback(tid)
+        return row and (row["integration"], row["status"], row["attempts"])
 
     async def tick(n=1):
         for _ in range(n):
@@ -478,6 +564,150 @@ async def main():
            store.merge_queue_list(repo, "main"))
         ck("the ticket says why", "has not passed" in [h for h in store.ticket_history(tid)
                                                        if h["field"] == "merge_queue"][-1]["reason"])
+
+        print("== Tares stops between a move and the status it writes in Linear ==")
+        store.set_choice("tickets", "linear", {}, "test", default=False)
+        uid, tid, repo, a, iss = in_linear("kept")
+        Rabbit.says[repo] = asks(a, "201", "wrong total")
+        await look(uid, tid)
+        ck("not stopped: the issue moves once and nothing is left waiting", moves(iss) == ["In Progress"]
+           and waiting(tid) is None and store.get_ticket(uid, tid)["stage"] == "changes", (moves(iss), waiting(tid)))
+        uid, tid, repo, a, iss = in_linear("cut")
+        Rabbit.says[repo] = asks(a, "202", "wrong total")
+        ck("the move is on record, the status is not written", await cut_off(uid, tid) == ["changes"] and moves(iss) == []
+           and store.get_ticket(uid, tid)["stage"] == "changes")
+        await look(uid, tid, times=3)
+        await started_again(uid, times=2)
+        ck("after a restart the issue is moved, once", moves(iss) == ["In Progress"] and waiting(tid) is None,
+           (moves(iss), waiting(tid)))
+        ck("with one round, one move and one bounce", len(rounds(tid)) == 1 and store.bounce_of(tid)["count"] == 1
+           and stages(tid) == [("changes", "rabbit")], (rounds(tid), stages(tid)))
+        Rabbit.says[repo] = approves(a, "203")
+        ck("the way back to review, stopped at the same place", await cut_off(uid, tid) == ["review"])
+        await started_again(uid)
+        ck("is made up for too", moves(iss) == ["In Progress", "In Review"] and waiting(tid) is None
+           and store.get_ticket(uid, tid)["stage"] == "review", (moves(iss), waiting(tid)))
+        uid, tid, repo, a, iss = in_linear("left")
+        Rabbit.says[repo] = asks(a, "204", "wrong total")
+        await look(uid, tid)
+        store.set_project_choice(uid, "review", "tares", {}, by="test")
+        ck("another reviewer is chosen, which brings it back to review, stopped there", await cut_off(uid, tid) == ["review"])
+        await started_again(uid)
+        ck("and that is made up for", moves(iss) == ["In Progress", "In Review"], moves(iss))
+
+        print("== what was decided after the move stands ==")
+        uid, tid, repo, a, iss = in_linear("later")
+        Rabbit.says[repo] = asks(a, "211", "wrong total")
+        await cut_off(uid, tid)
+        store.update_ticket(tid, stage="merged")        # merged meanwhile; its status was cut off as well
+        await started_again(uid)
+        ck("a later stage: its status is written, never the older one", moves(iss) == ["Done"] and waiting(tid) is None,
+           (moves(iss), waiting(tid)))
+        for name, there in (("closed", "Done"), ("dropped", "Canceled"), ("putback", "Todo")):
+            uid, tid, repo, a, iss = in_linear(name)
+            Rabbit.says[repo] = asks(a, "212", "wrong total")
+            await cut_off(uid, tid)
+            ISSUES[f"lp-{name}"]["state"] = in_state(there)     # by a person, in Linear, while Tares was down
+            await started_again(uid)
+            t = store.get_ticket(uid, tid)
+            ck(f"an issue a person moved to {there} stays there, and the ticket follows", moves(iss) == []
+               and waiting(tid) is None and t["status"] == {"Done": "done", "Canceled": "canceled", "Todo": "todo"}[there]
+               and (t["stage"] is None or there == "Todo"), (moves(iss), waiting(tid), t["status"], t["stage"]))
+        uid, tid, repo, a, iss = in_linear("race")
+        Rabbit.says[repo] = asks(a, "213", "wrong total")
+        await cut_off(uid, tid)
+        HOLD[iss] = gate = asyncio.Event()
+        late = asyncio.create_task(started_again(uid))
+        for _ in range(500):
+            if iss not in HOLD:
+                break
+            await asyncio.sleep(0.01)
+        store.update_ticket(tid, stage="review")        # someone puts it back while the retry is on its way
+        new = asyncio.create_task(factory_api.write_status(store, uid, store.get_ticket(uid, tid), "review"))
+        await asyncio.sleep(0.2)
+        gate.set()
+        await asyncio.gather(late, new)
+        ck("a retry that is on its way does not land over a newer stage", moves(iss)[-1:] == ["In Review"]
+           and waiting(tid) is None, (moves(iss), waiting(tid)))
+        uid, tid, repo, a = ticket("tares-own")
+        Rabbit.says[repo] = asks(a, "214", "wrong total")
+        await cut_off(uid, tid)
+        ck("a ticket of Tares's own has nothing to retry", waiting(tid) is None, waiting(tid))
+
+        print("== the findings could not be read when the tool asked for changes ==")
+
+        def shown(tid):
+            return [(f["label"], f["text"], f["state"]) for r in rounds(tid) for f in r["findings"]]
+
+        def fix(tid, label):
+            with store.sessions_db.begin() as conn:
+                conn.execute(update(review_findings).where(review_findings.c.ticket == tid, review_findings.c.number
+                             == int(label[1:])).values(state="fixed"))
+
+        uid, tid, repo, a = ticket("unread")
+        Rabbit.says[repo] = asks_unread(a, "301")
+        await look(uid, tid, times=3)
+        await look(uid, tid)
+        ck("one round with one finding that points at the review, and the round says what is missing",
+           shown(tid) == [("F1", UNREAD, "open")] and "could not be read" in (rounds(tid)[0]["not_verified"] or ""),
+           rounds(tid))
+        Rabbit.says[repo] = asks(a, "301", "wrong total", "no test")
+        await look(uid, tid, times=6)
+        await look(uid, tid)
+        ck("once they can be read they are on the same round, each once, and the stand-in is gone",
+           len(rounds(tid)) == 1 and shown(tid) == [("F1", "wrong total", "open"), ("F2", "no test", "open")]
+           and rounds(tid)[0]["not_verified"] is None, rounds(tid))
+        ck("no second bounce and no second move, and the bounce gives the finding as its reason",
+           (store.bounce_of(tid)["count"], store.bounce_of(tid)["reason"]) == (1, "wrong total")
+           and stages(tid) == [("changes", "rabbit")], (store.bounce_of(tid), stages(tid)))
+        ck("nothing merges on it", (await merge_queue.merge_ready(store, f"{repo}#1"))["review"]["state"] != "approved")
+        fix(tid, "F1")
+        await look(uid, tid, times=2)
+        Rabbit.says[repo] = asks_unread(a, "301")
+        await look(uid, tid)
+        ck("a finding fixed since stays fixed, and a read that fails again takes nothing away",
+           shown(tid) == [("F1", "wrong total", "fixed"), ("F2", "no test", "open")], shown(tid))
+
+        uid, tid, repo, a = ticket("unread-fixed")
+        Rabbit.says[repo] = asks_unread(a, "302")
+        await look(uid, tid)
+        fix(tid, "F1")
+        Rabbit.says[repo] = asks(a, "302", "wrong total")
+        await look(uid, tid, times=2)
+        ck("a stand-in somebody marked fixed keeps that, and the findings come after it",
+           shown(tid) == [("F1", UNREAD, "fixed"), ("F2", "wrong total", "open")], shown(tid))
+
+        uid, tid, repo, a = ticket("unread-taken")
+        Rabbit.says[repo] = asks_unread(a, "303")
+        await look(uid, tid)
+        store.update_ticket(tid, stage="doing", line={"project": uid, "reason": "", "by_station": "b", "by_role": "builder",
+                                                      "at": now_utc()})
+        Rabbit.says[repo] = asks(a, "303", "wrong total")
+        await look(uid, tid, times=2)
+        ck("a ticket its builder took meanwhile gets them too, and stays where it is",
+           shown(tid) == [("F1", "wrong total", "open")] and store.get_ticket(uid, tid)["stage"] == "doing"
+           and store.bounce_of(tid)["count"] == 1, (shown(tid), store.get_ticket(uid, tid)["stage"]))
+        n = len(Rabbit.calls)
+        await look(uid, tid)
+        ck("and with nothing missing the tool is not asked about it any more", len(Rabbit.calls) == n)
+
+        uid, tid, repo, a = ticket("unread-again")
+        Rabbit.says[repo] = asks_unread(a, "304")
+        await look(uid, tid)
+        Rabbit.says[repo] = approves(a, "305")
+        await look(uid, tid)
+        Rabbit.says[repo] = asks(a, "304", "wrong total")
+        await look(uid, tid, times=2)
+        ck("the same review back after an approval of the commit brings the findings it lacked, once",
+           open_(tid) == ["wrong total"] and len(rounds(tid)) == 3, rounds(tid))
+
+        uid, tid, repo, a = ticket("unread-other")
+        Rabbit.says[repo] = asks_unread(a, "306")
+        await look(uid, tid)
+        Rabbit.says[repo] = asks(a, "307", "another thing")
+        await look(uid, tid)
+        ck("another review of the tool does not fill in the first one's", open_(tid) == sorted([UNREAD, "another thing"])
+           and rounds(tid)[0]["not_verified"], rounds(tid))
 
 
 asyncio.run(main())

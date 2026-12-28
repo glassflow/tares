@@ -41,7 +41,9 @@ class Verdict:
     """A review gate's answer for one head. `state` is one of VERDICT_STATES; `stale` means the
     verdict was for an older head. `findings` is a list of plain sentences. An outside tool also gives
     `review_id`, its own id of the review the answer rests on, and `cause`, one word on why there is
-    no approval when `state` alone does not say (`running`, `skipped`, `dismissed`, ...)."""
+    no approval when `state` alone does not say (`running`, `skipped`, `dismissed`, ...). `unread` is one
+    plain sentence when the review's findings could not be read: `findings` then only stands for them,
+    and a later answer on the same review that reads them all takes its place."""
     state: str
     head: str = ""
     by: str = ""
@@ -50,6 +52,7 @@ class Verdict:
     url: str = ""
     review_id: str = ""
     cause: str = ""
+    unread: str = ""
 
 
 DENIED_LEAD = "GitHub refused a CI read: the credential lacks"
