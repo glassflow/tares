@@ -4994,7 +4994,7 @@ class FactoryStore:
 
     # ── status changes waiting to reach the ticket system (TR-845) ────────────
     def pending_writeback_fail(self, ticket: str, integration: str, status: str, error: str,
-                               at) -> int:
+                               at, tried: bool = True) -> int:
         """A write of `status` to the ticket system failed: add the ticket's row, or update it
         with the status wanted now and the error, one attempt more (the count starts again when the
         status wanted is not the one the row held). Returns the attempts so far.
@@ -5002,7 +5002,8 @@ class FactoryStore:
 
         Nothing is kept when the ticket's stage asks for another status: the write that failed is of a
         stage the ticket has left since, and a retry would take the newer one back (TR-1971). The
-        answer is 0 then."""
+        answer is 0 then. `tried=False` is for a write nobody waited for to the end: a row that says
+        the status was never tried stays as it is, since a person's move is told by that."""
         from .factory import STATUS_OF_STAGE
         t = writeback_table
         mine = (t.c.ticket == ticket, t.c.integration == integration)
@@ -5012,6 +5013,8 @@ class FactoryStore:
             if STATUS_OF_STAGE.get(stage, status) != status:
                 return 0
             cur = conn.execute(select(t.c.attempts, t.c.status).where(*mine)).first()
+            if not tried and cur is not None and (cur.status, cur.attempts) == (status, 0):
+                return 0
             # a different status wanted now is a new write: its attempts start again
             attempts = int(cur.attempts or 0) + 1 if cur is not None and cur.status == status else 1
             values = {"status": status, "attempts": attempts, "last_error": error, "updated_at": at}

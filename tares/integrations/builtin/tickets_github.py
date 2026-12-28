@@ -255,11 +255,14 @@ class TicketsGithub(tickets.TicketBackend):
             raise ValueError(f"unknown status {status!r}; one of: "
                              + ", ".join(s.value for s in Status)) from None
         t = await asyncio.to_thread(self._ticket, ticket)
+        waits = await asyncio.to_thread(self.store.get_pending_writeback, t["id"], self.name)
         async with tickets.write_lock(t["id"]):
             # the ticket as it is now: a newer request may have been here while this one was on its way
             now = await asyncio.to_thread(self._ticket, ticket)
-            if not tickets.out_of_date(ticket, now, status):
-                await self._write(now, status)
+            row = await asyncio.to_thread(self.store.get_pending_writeback, t["id"], self.name)
+            written = waits and row is None and waits["status"] == status.value     # by a sync that was first
+            if not written and not tickets.out_of_date(ticket, now, status):
+                await self._write(now, status, row)
 
     async def retry_pending(self, project) -> int:
         """Tries each waiting status change of the project's tickets once more. Returns how many
@@ -377,8 +380,9 @@ class TicketsGithub(tickets.TicketBackend):
 
     # ── the status write ──────────────────────────────────────────────────────
     async def _write(self, t: dict, status: Status, row: dict | None = None) -> bool:
-        """One try; a retry gives the `row` it is for. True when it landed (the ticket's row is gone),
-        False when it did not (the row holds the status wanted and the error)."""
+        """One try. `row` is the ticket's waiting row, when it has one.
+        True when it landed (the ticket's row is gone), False when it did not (the row holds the status
+        wanted and the error)."""
         try:
             await self._move(t, status, row)
         except gt.GitHubTicketsError as e:

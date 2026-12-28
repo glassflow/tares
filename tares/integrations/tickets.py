@@ -79,10 +79,10 @@ def out_of_date(asked: dict, now: dict, status: Status) -> bool:
 
 def moved_by_hand(row: dict, mirrored: str, now: str) -> bool:
     """Whether a person moved the ticket in its system after a move in Tares whose status was never
-    written (TR-1971: a pending row with no attempt, Tares stopped before the first). `mirrored` is the
-    status the last sync read and `now` the one the system shows. A ticket that is closed or put back
-    to todo there was decided on since, and that stands; the next read brings it in. A write that was
-    tried and failed is another matter: Tares's status stands then (TR-845)."""
+    written (TR-1971: a pending row with no attempt; the first write is about to go out, or Tares stopped
+    before it). `mirrored` is the status the last sync read and `now` the one the system shows. A ticket
+    that is closed or put back to todo there was decided on since, and that stands; the next read brings
+    it in. A write that was tried and failed is another matter: Tares's status stands then (TR-845)."""
     return (not row.get("attempts") and row.get("status") != Status.done.value
             and now in ("todo", "done", "canceled") and now != mirrored)
 
