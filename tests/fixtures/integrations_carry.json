@@ -4,6 +4,7 @@
       "available": [
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "tares",
           "preview": false,
@@ -12,6 +13,7 @@
         },
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "github",
           "preview": false,
@@ -20,6 +22,7 @@
         },
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "faketix",
           "preview": false,
@@ -45,6 +48,7 @@
         },
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "linear",
           "preview": false,
@@ -76,6 +80,7 @@
       "available": [
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "tares",
           "preview": false,
@@ -98,6 +103,7 @@
       "available": [
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "github",
           "preview": false,
@@ -115,6 +121,7 @@
         },
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "local",
           "preview": false,
@@ -137,6 +144,7 @@
       "available": [
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "tares",
           "preview": false,
@@ -159,6 +167,7 @@
       "available": [
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "off",
           "preview": false,
@@ -167,6 +176,7 @@
         },
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "rius",
           "preview": false,
@@ -184,6 +194,7 @@
         },
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "otlp",
           "preview": false,
@@ -238,6 +249,7 @@
       "available": [
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "tares",
           "preview": false,
@@ -260,6 +272,7 @@
       "available": [
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "claude_code",
           "preview": false,
@@ -268,6 +281,7 @@
         },
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "codex",
           "preview": false,
@@ -276,6 +290,7 @@
         },
         {
           "allowed": true,
+          "checks_repos": false,
           "ee": false,
           "name": "github_copilot",
           "preview": true,
