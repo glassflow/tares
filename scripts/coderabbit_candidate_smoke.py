@@ -7,17 +7,17 @@
 process of its own, away from any checkout, and works it over HTTP as an admin, a project's lead and another
 person would. It stops the process and starts it again on the same data where a step says "restart".
 
-GitHub and CodeRabbit are stand-ins: a small server in this script answers for api.github.com, with reviews and
-checks in the shape CodeRabbit gave on public pull requests (TR-1969). So this shows what the packaged Tares
+GitHub, CodeRabbit and Linear are stand-ins: a small server in this script answers for api.github.com and
+api.linear.app, with reviews and checks in the shape CodeRabbit gave on public pull requests (TR-1969). So this shows what the packaged Tares
 does with CodeRabbit's answers. It does not show that a CodeRabbit installation gives them: that needs a real
 run on a disposable repository. Nothing here reaches the network.
 
-Four things are changed in the started process: calls to api.github.com go to the stand-in; the clock can be
+Four things are changed in the started process: calls to those two go to the stand-in; the clock can be
 moved on (the first 60 second wait of an approval, with a restart in it, runs in real time); a stand-in
 guardrail refuses the merges of one repository; and the Enterprise licence is one the test root signed, trusted
 in that process alone. Everything else is the installed package.
 
-Takes about 3 minutes. Exit codes: 0 everything held, 1 something did not.
+Takes about 4 minutes. Exit codes: 0 everything held, 1 something did not.
 """
 from __future__ import annotations
 
@@ -58,17 +58,17 @@ def now_utc():
 envelope.now_utc = now_utc
 import httpx, tares, tares_ee
 assert "site-packages" in tares.__file__ and "site-packages" in tares_ee.__file__, (tares.__file__, tares_ee.__file__)
-from tares import factory_github
+from tares import factory_github, linear
 class ToHub(httpx.AsyncBaseTransport):
     def __init__(self):
         self.real = httpx.AsyncHTTPTransport()
     async def handle_async_request(self, request):
-        assert request.url.host == "api.github.com", request.url.host
+        assert request.url.host in ("api.github.com", "api.linear.app"), request.url.host
         request.url = httpx.URL(hub).copy_with(raw_path=request.url.raw_path)
         return await self.real.handle_async_request(request)
     async def aclose(self):
         pass
-factory_github._transport = ToHub()
+factory_github._transport = linear._transport = ToHub()
 from tares.integrations import hooks
 from tares.integrations.types import Decision
 decide = hooks.run
@@ -110,12 +110,20 @@ def stamp(at: datetime | None = None) -> str:
 
 # ── the stand-in for GitHub and CodeRabbit ───────────────────────────────────
 class Hub:
+    STATES = [{"id": f"s{n}", "name": name, "type": kind, "position": n} for n, (name, kind) in enumerate((
+        ("Todo", "unstarted"), ("In Progress", "started"), ("In Review", "started"), ("Done", "completed")))]
+
     def __init__(self):
         self.lock = threading.RLock()
         self.prs: dict[str, dict] = {}
         self.merges: list[tuple[str, str, float]] = []        # every merge GitHub made: repo, commit, when
         self.asked: list[str] = []                            # every merge call, a refused one too
         self.ids = iter(range(900001, 999999))
+        self.issue = {"id": "lin-1", "identifier": "LIN-1", "title": "Work in Linear", "url": "https://linear.app/x/LIN-1",
+                      "sortOrder": 1.0, "updatedAt": stamp(), "state": self.STATES[0]}
+        self.moves: list[str] = []                            # every state the issue in Linear was moved to
+        self.stuck = threading.Event()                        # a move arrived while `hold` is set
+        self.hold: threading.Event | None = None              # moves wait for it, and are lost
         hub = self
 
         class H(BaseHTTPRequestHandler):
@@ -126,6 +134,11 @@ class Hub:
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}") if n else {}
                 u = urlparse(self.path)
+                if u.path == "/graphql" and "issueUpdate" in body.get("query", "") and hub.hold:
+                    hub.stuck.set()
+                    hub.hold.wait(60)
+                    self.close_connection = True
+                    return
                 with hub.lock:
                     code, got = hub.answer(self.command, u.path.strip("/").split("/"), parse_qs(u.query), body)
                 raw = b"" if got is None else json.dumps(got).encode()
@@ -141,6 +154,8 @@ class Hub:
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def answer(self, method, p, q, body):
+        if p == ["graphql"]:
+            return 200, {"data": self.linear(body.get("query", ""), body.get("variables") or {})}
         repo = "/".join(p[1:3])
         if p[0] != "repos" or repo not in self.prs:
             return (200, {"login": "someone"}) if p == ["user"] else (404, {"message": "Not Found"})
@@ -165,6 +180,8 @@ class Hub:
                 return pr["answer"], {"message": "no"}
             return 200, list(pr["reviews"])
         if what == "pulls" and end == "comments" and method == "GET":
+            if pr["details"] != 200:
+                return pr["details"], {"message": "Resource not accessible by integration"}
             return 200, list(pr["comments"])
         if what == "pulls" and end == "files":
             return 200, [{"filename": f, "additions": 1, "deletions": 0, "status": "modified"} for f in pr["files"]]
@@ -177,7 +194,8 @@ class Hub:
         if what == "commits" and end == "status":
             return 200, {"statuses": []}
         if what == "commits" and end == "check-suites":
-            return 200, {"total_count": 0, "check_suites": []}
+            left = [{"id": 1, "app": {"id": APP}, "created_at": stamp()}] if pr["suites"] else []
+            return 200, {"total_count": len(left), "check_suites": left}
         if what == "commits" and end == "check-runs":
             named = {"pull_requests": [{"number": 1, "url": f"{api}/pulls/1"}]}
             runs = [{**r, **named} for r in pr["checks"] if r["head_sha"] == p[4]]
@@ -187,11 +205,30 @@ class Hub:
             return 200, {"total_count": len(runs), "check_runs": runs}
         return 404, {"message": "Not Found"}
 
+    def linear(self, query: str, v: dict) -> dict:
+        """The one project in Linear, with one issue."""
+        end = {"hasNextPage": False, "endCursor": None}
+        if "viewer" in query:
+            return {"viewer": {"id": "u1", "name": "Ada", "email": "ada@example.com", "organization": {"name": "X", "urlKey": "x"}}}
+        if "issueUpdate" in query:
+            self.issue["state"] = next(s for s in self.STATES if s["id"] == v["state"])
+            self.moves.append(self.issue["state"]["name"])
+            return {"issueUpdate": {"success": True}}
+        if "team {" in query:
+            return {"issue": {"id": "lin-1", "state": self.issue["state"], "team": {
+                "id": "tm", "name": "Team", "states": {"nodes": self.STATES}}}}
+        if "projectMilestones" in query:
+            return {"project": {"projectMilestones": {"nodes": [], "pageInfo": end}}}
+        if "issues(" in query:
+            return {"project": {"issues": {"nodes": [self.issue], "pageInfo": end}}}
+        return {"project": {"id": "lp-1", "name": "Stops", "url": "https://linear.app/x/project/stops"}}
+
     # what people, the builder and CodeRabbit do on GitHub
     def opened(self, repo: str, **more) -> str:
         with self.lock:
             self.prs[repo] = {"head": secrets.token_hex(20), "state": "open", "merged": False, "draft": False,
                               "reviews": [], "comments": [], "checks": [], "answer": 200, "ci": "success",
+                              "details": 200, "suites": False,
                               "files": ["app.py"], **more}
             return self.prs[repo]["head"]
 
@@ -279,6 +316,11 @@ class Tares:
                 self.child.kill()
                 self.child.wait()
 
+    def kill(self) -> None:
+        """Stopped with no warning, as a crash or a lost machine does."""
+        self.child.kill()
+        self.child.wait()
+
     def restart(self, licence="valid") -> None:
         self.stop()
         self.start(licence)
@@ -346,7 +388,8 @@ def run(t: Tares, hub: Hub, older: str | None = None) -> None:
                                        "person": {"email": "kim@example.com", "name": "Kim"}})[1]
     t.call("POST", "/api/integrations/github", {"name": "main", "token": "stand-in-not-a-token"})
 
-    def project(name: str, reviewer: str | None = "coderabbit", autonomy="L4-ship", settings=None, **pr) -> tuple[str, str, str]:
+    def project(name: str, reviewer: str | None = "coderabbit", autonomy="L4-ship", settings=None, tickets="tares",
+                **pr) -> tuple[str, str, str]:
         """A project of Lee's with one ticket in review on pull request 1 of its own repository."""
         repo = f"acme/{name}"
         hub.opened(repo, **pr)
@@ -358,12 +401,27 @@ def run(t: Tares, hub: Hub, older: str | None = None) -> None:
         if reviewer:
             code, got = t.call("PUT", pick(uid), {"name": reviewer, "settings": settings or {}}, lee["secret"])
             assert code == 200, got
+        if tickets != "tares":
+            t.call("PUT", f"/api/projects/{uid}/integrations/tickets", {"name": tickets, "settings": {}})
+            code, got = t.call("PUT", f"/api/projects/{uid}/tickets/link", {"integration": tickets,
+                                                                          "link_fields": {"project": "lp-1"}})
+            assert code < 300, got
+            return uid, "", repo
         code, got = t.call("POST", f"/api/projects/{uid}/tickets", {"title": "Work", "repo": repo})
         assert code < 300, got
         ref = (got.get("ticket") or got).get("id")
         code, got = t.call("POST", f"/api/projects/{uid}/tickets/{ref}/stage", {"stage": "review", "pr": f"{repo}#1"})
         assert code < 300, got
         return uid, ref, repo
+
+    def removed_app() -> bool:
+        """GitHub keeps the check suite of an app that is gone."""
+        x, _, x_r = project("removed")
+        hub.set(x_r, suites=True)
+        r = t.call("POST", pick(x) + "/test", {"name": "coderabbit", "settings": {}}, lee["secret"])[1]
+        said = (r.get("repos") or [{}])[0]
+        return (r.get("ok") is False and said.get("state") == "seen" and "is installed on" not in said["message"]
+                and "does not tell Tares whether the app is installed there now" in said["message"])
 
     def stage(uid, ref):
         return ticket(uid, ref).get("stage")
@@ -412,8 +470,8 @@ def run(t: Tares, hub: Hub, older: str | None = None) -> None:
     second = hub.pushed(a_r)
     ck("the fix puts it back in review", until(lambda: stage(a, a_t) == "review" or t.later(1.1), 40))
     ck("the new commit has no review yet", first != second and not ready(a_r)["ready"] and "older commit" in why(a_r), why(a_r))
-    ck("the repository check now says CodeRabbit reviews here", [r["state"] for r in t.call(
-        "POST", pick(a) + "/test", {"name": "coderabbit", "settings": {}}, lee["secret"])[1].get("repos") or []] == ["reviewing"])
+    ck("the repository check now says a review was seen here", [r["state"] for r in t.call(
+        "POST", pick(a) + "/test", {"name": "coderabbit", "settings": {}}, lee["secret"])[1].get("repos") or []] == ["reviewed"])
     at = time.time()
     hub.reviewed(a_r, "APPROVED")
     ck("the approval alone does not merge it", until(lambda: "60 seconds" in why(a_r)), why(a_r))
@@ -447,6 +505,41 @@ def run(t: Tares, hub: Hub, older: str | None = None) -> None:
     hub.set(c_r, answer=502)
     ck("GitHub down: held", until(lambda: "502" in why(c_r)), why(c_r))
     ck("none of them merged", not hub.merged(b_r) and not hub.merged(c_r), hub.asked)
+
+    ck("what a removed app leaves behind is told as that, not as an installation", removed_app(), hub.prs["acme/removed"])
+
+    step("killed while the ticket's status is on its way, and a review whose comments GitHub refuses")
+    code, got = t.call("PUT", "/api/factory/integrations/tickets",
+                       {"name": "linear", "settings": {"api_key": "stand-in-not-a-key"}, "default": False})
+    ck("Linear is connected", code == 200, got)
+    s, _, s_r = project("stops", tickets="linear")
+    s_t = t.call("GET", f"/api/projects/{s}/tickets")[1]["tickets"][0]["id"]
+    code, got = t.call("POST", f"/api/projects/{s}/tickets/{s_t}/stage", {"stage": "review", "pr": f"{s_r}#1"})
+    ck("its ticket lives there, in review", code < 300 and hub.moves == ["In Review"], (got, hub.moves))
+    hub.set(s_r, details=403)
+    hub.hold = threading.Event()
+    hub.reviewed(s_r, "CHANGES_REQUESTED", "**Check the empty cart.** The total is wrong for no items.")
+    until(lambda: hub.stuck.is_set() or t.later(1.1), 40)
+    moved = stage(s, s_t)
+    t.kill()
+    hold, hub.hold = hub.hold, None
+    hold.set()
+    ck("the ticket went to changes and Tares was killed before Linear had it", hub.stuck.is_set() and moved == "changes"
+       and hub.moves == ["In Review"], (moved, hub.moves))
+    t.start()
+    ck("started again, it moves the issue in Linear", until(lambda: hub.moves == ["In Review", "In Progress"], 40), hub.moves)
+    one = ticket(s, s_t).get("reviews") or []
+    ck("one round, with one finding that points at the review, and it says what could not be read",
+       stage(s, s_t) == "changes" and len(one) == 1 and len(one[0]["findings"]) == 1
+       and "could not be read" in one[0]["findings"][0]["text"] and "could not read" in (one[0].get("not_verified") or ""), one)
+    hub.set(s_r, details=200)
+    until(lambda: "empty cart" in json.dumps(ticket(s, s_t).get("reviews")) or t.later(1.1), 40)
+    t.later(1.1)
+    time.sleep(3)
+    one = ticket(s, s_t).get("reviews") or []
+    ck("once GitHub gives the comments the finding is on that round, once", len(one) == 1 and ["empty cart" in f["text"]
+       for f in one[0]["findings"]] == [True] and not one[0].get("not_verified"), one)
+    ck("and the issue was moved once", hub.moves == ["In Review", "In Progress"] and not hub.merged(s_r), hub.moves)
 
     step("a review that does not come")
     d, d_t, d_r = project("late")
