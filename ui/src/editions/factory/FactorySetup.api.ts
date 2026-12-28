@@ -195,7 +195,7 @@ export const saveIntegration = (slot: SetupSlot, name: string, settings: Record<
 export interface TestResult { ok: boolean; message: string; state?: RepoCheckState }
 
 /** What a review tool found on one repository (tares/integrations/types.py, RepoCheck). */
-export type RepoCheckState = "reviewing" | "installed" | "unverified" | "unreadable" | "denied" | "invalid";
+export type RepoCheckState = "reviewed" | "seen" | "unverified" | "unreadable" | "denied" | "invalid";
 export interface RepoCheck { repo: string; state: RepoCheckState; message: string; url: string }
 
 /** Try the settings in the form against the service. Nothing is saved; a blank secret tests the saved one. */

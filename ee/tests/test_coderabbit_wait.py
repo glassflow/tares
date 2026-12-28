@@ -92,6 +92,8 @@ async def handler(req: httpx.Request):
         if repo in SLOW:
             await SLOW.pop(repo).wait()
         return got
+    if what == "pulls" and p[-1] == "comments" and "comments" in pr:
+        return pr["comments"]
     if what == "pulls" and p[-1] in ("files", "comments"):
         return httpx.Response(200, json=[])
     if what == "pulls" and len(p) == 5:
@@ -504,6 +506,35 @@ async def main(cell):
         await refresh(10, uid, tid)
         ck(f"a ticket sent to changes by {who} stays there", cell.store.get_ticket(uid, tid)["stage"] == "changes"
            and moves(tid) == ["changes"] and rounds(cell, tid) == [], moves(tid))
+
+    print("== GitHub refuses the review's comments, and gives them after a restart ==")
+    uid, tid, repo = ticket(cell, "refused")
+    rid = approve(repo, "CHANGES_REQUESTED")
+    PRS[repo]["comments"] = httpx.Response(403, json={"message": "Resource not accessible by integration"})
+    for s in (0, 120):
+        await at(cell, s, uid, tid)
+    r = cell.store.ticket_reviews(tid)
+    ck("the request is on record with one finding that points at the review, and says what is missing",
+       len(r) == 1 and [f["state"] for f in r[0]["findings"]] == ["open"] and f"https://x/{rid}" in r[0]["findings"][0]["text"]
+       and "could not read" in (r[0]["not_verified"] or "") and cell.store.get_ticket(uid, tid)["stage"] == "changes", r)
+    bot = {"id": cr.BOT_USER_ID, "login": "coderabbitai[bot]", "type": "Bot"}
+    PRS[repo]["comments"] = httpx.Response(200, json=[
+        {"id": n, "pull_request_review_id": int(rid), "user": bot, "path": f"src/{w}.py", "line": n, "body": f"**{w}**",
+         "html_url": f"https://x/c{n}"} for n, w in ((11, "total"), (12, "date"))])
+    cell.restart()
+    for s in (240, 360):
+        await at(cell, s, uid, tid)
+    r = cell.store.ticket_reviews(tid)
+    ck("both findings are on that round then, once, with their file and line",
+       len(r) == 1 and [(f["label"], f["text"].split(" (")[0], f["state"]) for f in r[0]["findings"]]
+       == [("F1", "src/total.py:11: total", "open"), ("F2", "src/date.py:12: date", "open")] and r[0]["not_verified"] is None, r)
+    ck("with one bounce and one move, and nothing merges", cell.store.bounce_of(tid)["count"] == 1
+       and moves(tid) == ["changes"] and merged(repo) == [], (cell.store.bounce_of(tid), moves(tid)))
+    approve(repo)
+    for s in (480, 545):
+        await at(cell, s, uid, tid)
+    ck("an approval closes them and the commit merges after its wait", cell.store.open_findings(tid) == []
+       and [s for _, s in merged(repo)] == [545], (cell.store.open_findings(tid), merged(repo)))
 
     print("== a project with the Tares reviewer ==")
     uid, tid, repo = ticket(cell, "crew", gate="tares")

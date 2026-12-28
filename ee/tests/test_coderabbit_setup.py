@@ -10,6 +10,7 @@ Run: .venv/bin/python ee/tests/test_coderabbit_setup.py
 """
 import asyncio
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -240,7 +241,7 @@ async def main():
             H = [sha(n) for n in range(0xa0, 0xc0)]
             r, x = await one("acme/ready", pull(4, H[0]), pull(3, H[1], [review("APPROVED", H[1])], {H[1]: [run()]}))
             ck("a finished review that approved: ready, naming the pull request",
-               r["ok"] and r["state"] == x["state"] == "reviewing" and "approved pull request #3" in x["message"]
+               r["ok"] and r["state"] == x["state"] == "reviewed" and "approved pull request #3" in x["message"]
                and x["url"].startswith("https://"), r)
             ck("the test only reads", {m for m, _ in CALLS} == {"GET"}, CALLS)
             r, x = await one("acme/pushed", pull(3, H[2], [review("APPROVED", H[1])], {H[1]: [run()]}))
@@ -256,18 +257,19 @@ async def main():
                  [pull(3, H[1], [review("APPROVED", H[1], user=99)], {H[1]: [run(app=99)]})], {}),
                 ("a person with the bot's id", "unverified", "cannot tell whether",
                  [pull(3, H[1], [review("APPROVED", H[1], kind="User")])], {}),
-                ("the app is installed and has not reviewed", "installed", "has not seen a review", [], {"suites": ("HEAD",)}),
-                ("installed, seen on the last pull request", "installed", "has not seen a review",
+                ("a check suite of the app on the main branch, and no review", "seen", "Tares has seen no review by it", [],
+                 {"suites": ("HEAD",)}),
+                ("one on the last pull request, and no review", "seen", "Tares has seen no review by it",
                  [pull(3, H[1])], {"suites": (H[1],)}),
-                ("an approval with no finished check", "installed", "review_progress must be on",
+                ("an approval with no finished check", "seen", "review_progress must be on",
                  [pull(3, H[1], [review("APPROVED", H[1])])], {}),
-                ("a finished check with no decision", "installed", "auto_approvals.enabled must be on",
+                ("a finished check with no decision", "seen", "auto_approvals.enabled must be on",
                  [pull(3, H[1], [review("COMMENTED", H[1])], {H[1]: [run()]})], {}),
-                ("an approval of a skipped review", "installed", "skipped this commit",
+                ("an approval of a skipped review", "seen", "skipped this commit",
                  [pull(3, H[1], [review("APPROVED", H[1])], {H[1]: [run("skipped")]})], {}),
-                ("a rate limited review", "installed", "review limit",
+                ("a rate limited review", "seen", "review limit",
                  [pull(3, H[1], [], {H[1]: [run("neutral", title="Review rate limited")]})], {}),
-                ("a review that still goes", "installed", "still going",
+                ("a review that still goes", "seen", "still going",
                  [pull(3, H[1], [], {H[1]: [run(None, status="in_progress")]})], {}),
                 ("the last review is 60 days old", "unverified", "Its last review Tares can see is from",
                  [pull(3, H[1], [review("APPROVED", H[1], days=60)], {H[1]: [run()]})], {}),
@@ -280,6 +282,19 @@ async def main():
                 ck(f"{label}: {state}, not ready, and it says what to do",
                    not r["ok"] and r["state"] == x["state"] == state and words in x["message"], x)
 
+            # the app was removed after each of these: GitHub keeps the reviews, checks and check suites it left
+            NOW_IT_IS = re.compile(r"(app|CodeRabbit) is installed (?!there now)|is reviewing|reviews (it|here|this)|\bready\b", re.I)
+            for label, pulls, kw in [
+                ("a check suite on the main branch", [], {"suites": ("HEAD",)}),
+                ("a check suite on a pull request", [pull(3, H[1])], {"suites": (H[1],)}),
+                ("a finished review", [pull(3, H[1], [review("APPROVED", H[1])], {H[1]: [run()]})], {"suites": ("HEAD", H[1])}),
+                ("a finished check with no decision", [pull(3, H[1], [], {H[1]: [run()]})], {"suites": (H[1],)})]:
+                r, x = await one("acme/removed", *pulls, **kw)
+                ck(f"{label} left by an app that is gone: what was seen, never that it is installed now",
+                   x["state"] in ("seen", "reviewed") and not NOW_IT_IS.search(x["message"])
+                   and "does not tell Tares whether the app is installed there now" in x["message"], x)
+                ck("with the day it is from", re.search(r"\b[A-Z][a-z]{2} \d{1,2}, 20\d\d", x["message"]), x)
+
             r = await look("acme/hidden")
             ck("a repository the credential cannot see: denied", r["state"] == "denied" and "404" in r["message"], r)
             r = await look("just-a-folder")
@@ -287,8 +302,8 @@ async def main():
             repo("acme/bare")
             r = await look("acme/ready", "acme/bare", "acme/hidden")
             ck("one ready repository does not make the project ready",
-               not r["ok"] and r["message"] == "CodeRabbit was seen reviewing 1 of 3 repositories."
-               and [x["state"] for x in r["repos"]] == ["reviewing", "unverified", "denied"] and r["state"] == "denied", r)
+               not r["ok"] and r["message"] == "A recent review by CodeRabbit was seen on 1 of 3 repositories."
+               and [x["state"] for x in r["repos"]] == ["reviewed", "unverified", "denied"] and r["state"] == "denied", r)
             for n in range(12):
                 repo(f"acme/many{n}", pull(3, H[1], [review("APPROVED", H[1])], {H[1]: [run()]}))
             r = await look(*(f"acme/many{n}" for n in range(12)))
