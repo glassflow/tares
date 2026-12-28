@@ -255,13 +255,12 @@ class TicketsGithub(tickets.TicketBackend):
             raise ValueError(f"unknown status {status!r}; one of: "
                              + ", ".join(s.value for s in Status)) from None
         t = await asyncio.to_thread(self._ticket, ticket)
-        waits = await asyncio.to_thread(self.store.get_pending_writeback, t["id"], self.name)
         async with tickets.write_lock(t["id"]):
-            # the ticket as it is now: a newer request may have been here while this one was on its way
+            # as it is now: a newer request, or a sync that wrote this one's status, may have been first
             now = await asyncio.to_thread(self._ticket, ticket)
             row = await asyncio.to_thread(self.store.get_pending_writeback, t["id"], self.name)
-            written = waits and row is None and waits["status"] == status.value     # by a sync that was first
-            if not written and not tickets.out_of_date(ticket, now, status):
+            if not (tickets.out_of_date(ticket, now, status)
+                    or self.store.status_written(t["id"], self.name, status.value, row)):
                 await self._write(now, status, row)
 
     async def retry_pending(self, project) -> int:
