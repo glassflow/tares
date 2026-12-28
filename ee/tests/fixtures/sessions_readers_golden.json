@@ -886,6 +886,7 @@
   "calls_open": 0,
   "can_edit_budget": true,
   "can_edit_icon": true,
+  "can_edit_review": true,
   "can_join": true,
   "can_later": false,
   "counts": {
