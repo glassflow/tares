@@ -363,7 +363,8 @@ async def _write(store, t: dict, name: str, status: Status) -> None:
     task.add_done_callback(_WRITING.discard)
     done, _ = await asyncio.wait({task}, timeout=STATUS_WAIT)
     if not done:
-        await asyncio.to_thread(_keep, store, t, name, status, "the ticket system is slow to answer")
+        await asyncio.to_thread(_keep, store, t, name, status, "the ticket system is slow to answer",
+                                False)
         return
     exc = task.exception()
     if exc is not None:
@@ -378,14 +379,15 @@ def writeback_to(store, uid: str, t: dict) -> str | None:
     return name if cls is not None and hasattr(cls, "retry_pending") else None
 
 
-def _keep(store, t: dict, name: str, status: Status, error: str) -> None:
+def _keep(store, t: dict, name: str, status: Status, error: str, tried: bool = True) -> None:
     """Leave the status wanted where the integration's next sync finds it. Only an integration
-    that retries (it has `retry_pending`) is given a row: Tares tickets have nothing to retry."""
+    that retries (it has `retry_pending`) is given a row: Tares tickets have nothing to retry.
+    `tried` is False for a write that is still on its way."""
     cls = integrations_registry.get("tickets", name) if name else None
     if cls is None or not hasattr(cls, "retry_pending"):
         return
     try:
-        store.pending_writeback_fail(t["id"], name, status.value, error, now_utc())
+        store.pending_writeback_fail(t["id"], name, status.value, error, now_utc(), tried)
     except Exception as e:  # noqa: BLE001
         print(f"[tares] pending write-back for {t.get('id')} not kept: {type(e).__name__}: {e}",
               flush=True)

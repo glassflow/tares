@@ -613,6 +613,19 @@ async def main():
             ck(f"an issue a person moved to {there} stays there, and the ticket follows", moves(iss) == []
                and waiting(tid) is None and t["status"] == {"Done": "done", "Canceled": "canceled", "Todo": "todo"}[there]
                and (t["stage"] is None or there == "Todo"), (moves(iss), waiting(tid), t["status"], t["stage"]))
+        for name, there in (("shut", "Done"), ("shut-c", "Canceled"), ("shut-t", "Todo")):
+            uid, tid, repo, a, iss = in_linear(name)
+            Rabbit.says[repo] = asks(a, "215", "wrong total")
+            real = factory_api.write_status
+
+            async def moved_first(*args, there=there, name=name):
+                ISSUES[f"lp-{name}"]["state"] = in_state(there)     # by a person, between the move and its first write
+                await real(*args)
+            factory_api.write_status = moved_first
+            await look(uid, tid)
+            factory_api.write_status = real
+            ck(f"without a stop too: an issue moved to {there} before the first write is not moved back", moves(iss) == []
+               and waiting(tid) is None, (moves(iss), waiting(tid)))
         uid, tid, repo, a, iss = in_linear("race")
         Rabbit.says[repo] = asks(a, "213", "wrong total")
         await cut_off(uid, tid)
