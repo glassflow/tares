@@ -657,6 +657,9 @@ async def main():
         ck("once they can be read they are on the same round, each once, and the stand-in is gone",
            len(rounds(tid)) == 1 and shown(tid) == [("F1", "wrong total", "open"), ("F2", "no test", "open")]
            and rounds(tid)[0]["not_verified"] is None, rounds(tid))
+        ck("the store takes them once, whoever asks", not store.fill_review(rounds(tid)[0]["id"], [
+            {"severity": "P2", "file": "", "line": 0, "blocking": True, "text": "again"}], factory.finding_kind, now_utc())
+           and len(shown(tid)) == 2, shown(tid))
         ck("no second bounce and no second move, and the bounce gives the finding as its reason",
            (store.bounce_of(tid)["count"], store.bounce_of(tid)["reason"]) == (1, "wrong total")
            and stages(tid) == [("changes", "rabbit")], (store.bounce_of(tid), stages(tid)))
