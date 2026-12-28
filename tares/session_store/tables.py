@@ -1191,8 +1191,8 @@ Index("merge_queue_project_uid_state", merge_queue.c.project_uid, merge_queue.c.
 
 # How long a ticket's pull request has waited for an outside review tool (TR-1973, tares/review_wait.py):
 # the commit and the tool (`gate`) it waits for since `started_at`; what holds it up at the last read
-# (`kind`: slow, skipped, denied or unreadable, `said` in words, `read_at`); `asked_at` when this wait put
-# the question on the desk, `desk_item` the commit's one item; `ended_at` when it stopped waiting.
+# (`kind`: slow, skipped, denied or unreadable, `said` in words, `read_at`); `asked_at` when it put
+# the question on the desk (NULL again when Tares withdrew it), `desk_item` the commit's one item; `ended_at` when it stopped waiting.
 review_waits = Table(
     "review_waits", metadata,
     Column("ticket", Text, primary_key=True),

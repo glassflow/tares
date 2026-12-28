@@ -11,7 +11,8 @@ After the project's wait (`wait_minutes` of the tool's settings, else the tool's
 one desk item names the pull request, the commit and the cause. It is asked only right after a read of
 the tool, so a verdict that has come is never asked about. A commit has one item: when its wait ends the
 item is withdrawn, and a later wait on the same commit opens that item again. One a person answered or
-closed stays closed.
+closed stays closed, in later waits on the commit too (`asked_at` stays set). When several tickets have the
+same pull request, the first to be due asks for all of them.
 
 Nothing here lets a pull request merge. merge_ready asks the tool itself and does not read these rows, and
 an answer to the item only closes it. The 60 seconds an approval has to stand are merge_ready's own
@@ -130,7 +131,7 @@ def observe(store, uid: str, tid: str, pr: dict, gate: tuple[str, str], mark: tu
     with store._swrite:
         cur = store.get_ticket(uid, tid)
         if (cur is None or factory_api.rounds_mark(store, tid) != mark
-                or (factory_api.outside_gate(store, uid) or ("",))[0] != name):
+                or (factory_api.read_outside_gate(store, uid) or ("",))[0] != name):
             return
         row = store.review_wait(tid)
         here = {"ticket": tid, "project_uid": uid, "repo": pr.get("repo"), "pr": int(pr.get("number") or 0),
@@ -145,11 +146,12 @@ def observe(store, uid: str, tid: str, pr: dict, gate: tuple[str, str], mark: tu
         if fresh and row and row["ended_at"] is None:
             store.review_wait_end(tid, "the pull request has a new commit" if not _same(row, pr) else
                                   "the project has another reviewer", now)
+            row = store.review_wait(tid)
         said = str(error) if isinstance(error, GateUnreadable) else (
             f"{type(error).__name__} while it was read" if error is not None else getattr(v, "summary", "") or "")
         new = {**here, "gate": name, "kind": kind_of(v, error), "said": said[:500], "read_at": now,
                "started_at": now if fresh else row["started_at"],
-               "asked_at": None if fresh else row["asked_at"], "ended_at": None,
+               "asked_at": row["asked_at"] if _same(row, pr) else None, "ended_at": None,
                # a commit has one item, whatever waits it has had
                "desk_item": row["desk_item"] if _same(row, pr) else None}
         store.review_wait_put(new)
@@ -158,7 +160,9 @@ def observe(store, uid: str, tid: str, pr: dict, gate: tuple[str, str], mark: tu
         if new["asked_at"] is not None:
             if item and item["state"] == "open" and row["kind"] != new["kind"]:
                 store.review_wait_ask(tid, item["id"], now, **_question(new, title, wait))
-        elif now - new["started_at"] >= timedelta(minutes=wait):
+        elif now - new["started_at"] >= timedelta(minutes=wait) and not any(
+                w["asked_at"] and w["ticket"] != tid and w["gate"] == name and _same(w, pr)
+                for w in store.review_waits()):
             q = _question(new, title, wait)
             if item is None:
                 person = (store.get_handover(uid) or {}).get("person") or {}
@@ -167,7 +171,7 @@ def observe(store, uid: str, tid: str, pr: dict, gate: tuple[str, str], mark: tu
                     f"Nothing merges until {title} approves the commit.", f"The merge of PR #{new['pr']}",
                     [factory_mod.label(cur)], True, ASKER, [], now, to_person_id=person.get("id"),
                     review_wait_of=tid)
-            else:       # withdrawn by an earlier wait's end, or answered in one: that one stays closed
+            else:       # withdrawn by an earlier wait's end
                 store.review_wait_ask(tid, item["id"], now, **q)
 
 
@@ -176,13 +180,24 @@ def tick(store) -> None:
     has another reviewer. It reads this cell only. The sync calls it after each refresh."""
     from . import factory_api       # here: factory_api imports this module
     gates: dict = {}
+
+    def moved(uid: str, name: str) -> bool:
+        """The project has another reviewer. A choice that cannot be read now is no change."""
+        if uid not in gates:
+            try:
+                gates[uid] = (factory_api.read_outside_gate(store, uid) or ("",))[0]
+            except Exception as e:  # noqa: BLE001 - looked at again on the next tick
+                print(f"[tares] review gate of {uid} not read: {type(e).__name__}: {e}", flush=True)
+                gates[uid] = None
+        return gates[uid] is not None and gates[uid] != name
+
     for row in store.review_waits():
         with store._swrite:
             cur = store.review_wait(row["ticket"])
             if cur is None or cur["ended_at"] is not None:
                 continue
             why = _over(store.get_ticket(cur["project_uid"], cur["ticket"]), cur)
-            if not why and (factory_api.outside_gate(store, cur["project_uid"], gates) or ("",))[0] != cur["gate"]:
+            if not why and moved(cur["project_uid"], cur["gate"]):
                 why = "the project has another reviewer"
             if why:
                 store.review_wait_end(cur["ticket"], why, now_utc())

@@ -449,6 +449,15 @@ def _reread_only(cur: dict, fields: dict) -> bool:
 WITHDRAWN = ("", "dismissed", "approved_unreviewed")
 
 
+def read_outside_gate(store, uid: str) -> tuple[str, str] | None:
+    """outside_gate, raising when the choice cannot be read."""
+    name = integrations_resolve.effective("review", uid, store=store).integration
+    if name in CREW_REVIEWED_GATES:
+        return None
+    cls = integrations_registry.get("review", name)
+    return (name, (getattr(cls, "title", "") or name)) if cls is not None else None
+
+
 def outside_gate(store, uid: str, cache: dict | None = None) -> tuple[str, str] | None:
     """(name, title) of the project's review gate when it is an outside tool, None when the crew
     reviewer (or no usable choice: the default is the Tares reviewer) gives the verdict (TR-857).
@@ -457,10 +466,7 @@ def outside_gate(store, uid: str, cache: dict | None = None) -> tuple[str, str] 
         return cache[uid]
     found = None
     try:
-        name = integrations_resolve.effective("review", uid, store=store).integration
-        if name not in CREW_REVIEWED_GATES:
-            cls = integrations_registry.get("review", name)
-            found = (name, (getattr(cls, "title", "") or name)) if cls is not None else None
+        found = read_outside_gate(store, uid)
     except Exception as e:  # noqa: BLE001 - a gate that cannot be resolved is the crew's
         print(f"[tares] review gate of {uid} not resolved: {type(e).__name__}: {e}", flush=True)
     if cache is not None:
@@ -2480,9 +2486,11 @@ def register(app, h: Deps) -> SimpleNamespace:
         you" without an item), so blocking one files a blocking desk item, addressed like any
         other (the ticket's assignee, else the project's lead) and naming the station that
         stopped, unless an open item already names the ticket: the station's own ASK, or this
-        one from an earlier block. An ASK that comes after it replaces it (`desk_add`)."""
+        one from an earlier block. An ASK that comes after it replaces it (`desk_add`). The question
+        about a late review does not count: it goes when the ticket leaves review (review_wait)."""
         label = factory_mod.label(t)
-        if any(label in (d.get("tickets") or []) for d in store.list_desk("open", uid)):
+        if any(label in (d.get("tickets") or []) and d.get("asked_by") != review_wait.ASKER
+               for d in store.list_desk("open", uid)):
             return
         station = caller(request)["station"]
         short = reason.rstrip(".")

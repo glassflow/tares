@@ -4742,14 +4742,18 @@ class FactoryStore:
                 closed_at=None))
 
     def review_wait_end(self, tid: str, reason: str, at) -> None:
-        """The ticket's wait is over: its row says when and its open item is withdrawn, in one write."""
+        """The ticket's wait is over: its row says when and its open item is withdrawn, in one write.
+        `asked_at` goes with an item withdrawn here, so a later wait on the commit may ask again; it
+        stays when a person had closed the item."""
         t, d = waits_table, desk_table
         with self._swrite, self.sessions_db.begin() as conn:
             did = conn.execute(select(t.c.desk_item).where(t.c.ticket == tid, t.c.ended_at.is_(None))).scalar()
             conn.execute(update(t).where(t.c.ticket == tid, t.c.ended_at.is_(None)).values(ended_at=at))
             if did:
-                conn.execute(update(d).where(d.c.id == did, d.c.state == "open").values(
-                    state="withdrawn", reason=reason, closed_at=at))
+                gone = conn.execute(update(d).where(d.c.id == did, d.c.state == "open").values(
+                    state="withdrawn", reason=reason, closed_at=at)).rowcount
+                if gone:
+                    conn.execute(update(t).where(t.c.ticket == tid).values(asked_at=None))
 
     def merge_queue_open(self) -> list[dict]:
         """Every row that is not finished: queued, waiting_ci, waiting_approval, merging, blocked."""

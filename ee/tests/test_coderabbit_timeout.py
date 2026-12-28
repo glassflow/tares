@@ -317,6 +317,37 @@ async def main(cell):
         await at(cell, m, uid, tid)
     ck("stays closed while the same wait goes on", states(cell, uid) == ["withdrawn"] and began(cell, tid) == 0)
 
+    for m, draft in ((92, True), (94, False), (124, False), (160, False)):
+        PRS[repo]["draft"] = draft
+        await at(cell, m, uid, tid)
+    ck("and in a later wait on the same commit", states(cell, uid) == ["withdrawn"] and began(cell, tid) == 94
+       and items(cell, uid)[0]["reason"] == "I am on it", items(cell, uid))
+
+    print("== two tickets with the same pull request ==")
+    uid, tid, repo = ticket(cell, "shared")
+    two = cell.store.create_ticket(uid, "tares", "The other half", repo=repo)
+    cell.store.update_ticket(two, stage="review", pr=dict(cell.store.get_ticket(uid, tid)["pr"]))
+    for m in (0, 30, 40):
+        await at(cell, m, uid, tid)
+        await at(cell, m, uid, two)
+    ck("one question for the commit", states(cell, uid) == ["open"] and began(cell, two) == 0, items(cell, uid))
+    cell.store.update_ticket(tid, stage="doing")
+    await at(cell, 42, uid, two)
+    await at(cell, 44, uid, two)
+    ck("when its ticket leaves review the other one asks", states(cell, uid) == ["withdrawn", "open"], items(cell, uid))
+
+    print("== the reviewer's setting cannot be read once ==")
+    uid, tid, repo = ticket(cell, "unread-choice")
+    await at(cell, 0, uid, tid)
+    await at(cell, 30, uid, tid)
+    real = cell.store.get_project_choice
+    cell.store.get_project_choice = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("busy"))
+    review_wait.tick(cell.store)
+    cell.store.get_project_choice = real
+    await at(cell, 32, uid, tid)
+    ck("the wait and its question stay", states(cell, uid) == ["open"] and began(cell, tid) == 0,
+       (states(cell, uid), began(cell, tid)))
+
     print("== the end of a wait ==")
     for name, change, why in (
             ("closed", lambda s, u, t, r: PRS[r].update(state="closed"), "the pull request is closed"),
@@ -446,6 +477,18 @@ async def main(cell):
             rows = (await cx.get("/api/factory/reviews", params={"project": uid})).json()
             row = [r for k in ("waiting_for_you", "waiting_for_others", "with_the_crew", "nobody_on_it") for r in rows[k]]
             ck(f"{name}: so does the Reviews page", len(row) == 1 and lead in (row[0]["why"] or ""), row)
+
+        print("== a station blocks the ticket while the question is open ==")
+        uid, tid, repo = ticket(cell, "stuck")
+        await at(cell, 0, uid, tid)
+        await at(cell, 30, uid, tid)
+        was, ref = states(cell, uid), factory.label(cell.store.get_ticket(uid, tid))
+        r = await cx.post(f"/api/projects/{uid}/tickets/{ref}/stage",
+                          json={"stage": "blocked", "reason": "Needs the production key"})
+        await at(cell, 32, uid, tid)
+        still = cell.store.list_desk("open", uid)
+        ck("its reason is asked, and only that is left on the desk", was == ["open"] and r.status_code == 200
+           and len(still) == 1 and "Needs the production key" in still[0]["question"], (r.text[:200], still))
 
 
 licensed.install_test_root()
