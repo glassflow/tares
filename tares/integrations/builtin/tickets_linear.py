@@ -244,11 +244,14 @@ class TicketsLinear(tickets.TicketBackend):
             raise ValueError(f"unknown status {status!r}; one of: "
                              + ", ".join(s.value for s in Status)) from None
         t = await asyncio.to_thread(self._ticket, ticket)
+        waits = await asyncio.to_thread(self.store.get_pending_writeback, t["id"], self.name)
         async with tickets.write_lock(t["id"]):
             # the ticket as it is now: a newer request may have been here while this one was on its way
             now = await asyncio.to_thread(self._ticket, ticket)
-            if not tickets.out_of_date(ticket, now, status):
-                await self._write(now, status)
+            row = await asyncio.to_thread(self.store.get_pending_writeback, t["id"], self.name)
+            written = waits and row is None and waits["status"] == status.value     # by a sync that was first
+            if not written and not tickets.out_of_date(ticket, now, status):
+                await self._write(now, status, row)
 
     async def retry_pending(self, project) -> int:
         """Tries each waiting status change of the project's tickets once more. Returns how many
@@ -265,7 +268,7 @@ class TicketsLinear(tickets.TicketBackend):
                     continue
                 row = await asyncio.to_thread(self.store.get_pending_writeback, tid, self.name)
                 if row is not None and await self._write(
-                        t, tickets.status_wanted(t) or Status(row["status"]), row):
+                        t, tickets.status_wanted(t) or Status(row["status"]), row, retry=True):
                     landed += 1
         return landed
 
@@ -357,11 +360,12 @@ class TicketsLinear(tickets.TicketBackend):
         return self.store.get_project_linear(uid)
 
     # ── the write ─────────────────────────────────────────────────────────────
-    async def _write(self, t: dict, status: Status, row: dict | None = None) -> bool:
-        """One try; a retry gives the `row` it is for. True when it landed (the ticket's row is gone),
-        False when it did not (the row holds the status wanted and the error)."""
+    async def _write(self, t: dict, status: Status, row: dict | None = None, retry: bool = False) -> bool:
+        """One try. `row` is the ticket's waiting row, when it has one; `retry` when a sync tries it again.
+        True when it landed (the ticket's row is gone), False when it did not (the row holds the status
+        wanted and the error)."""
         try:
-            await self._move(t, status, row)
+            await self._move(t, status, row, retry)
         except linear.LinearError as e:
             await asyncio.to_thread(self._failed, t, status, str(e))
             return False
@@ -372,7 +376,7 @@ class TicketsLinear(tickets.TicketBackend):
         await asyncio.to_thread(self.store.pending_writeback_clear, t["id"], self.name, status.value)
         return True
 
-    async def _move(self, t: dict, status: Status, row: dict | None) -> None:
+    async def _move(self, t: dict, status: Status, row: dict | None, retry: bool) -> None:
         data = await linear.query(self.store, _STATES, {"id": t["external_id"]})
         issue = data.get("issue")
         if not issue:
@@ -385,7 +389,7 @@ class TicketsLinear(tickets.TicketBackend):
         if state is None:
             team = (issue.get("team") or {}).get("name") or "its team"
             raise linear.LinearError(f"{team} in Linear has no state for {_WORDS[status]}")
-        if _shows(issue.get("state") or {}, state, status, states, bool(row)):
+        if _shows(issue.get("state") or {}, state, status, states, retry):
             return          # the issue is there already (on a retry: moved by hand): nothing to write
         data = await linear.query(self.store, _MOVE, {"id": t["external_id"], "state": state["id"]})
         if not (data.get("issueUpdate") or {}).get("success"):
