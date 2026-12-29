@@ -28,6 +28,7 @@ import {
 import { isSample, sampleLoad } from "./setupSamples";
 import { ChoicesForm, Prerequisites, TerminalSteps, YourCrew } from "./SetupParts";
 import { OverviewView } from "./FactoryOverview";
+import { CodeRabbitInstall } from "./CodeRabbitInstall";
 import { saveCrewChoices } from "./FactoryHome.api";
 import { HOME_SAMPLES } from "./homeSamples";
 import type { HomeOnboarding } from "./home.types";
@@ -505,6 +506,7 @@ function FormView({ slot, stepName, form, app, name, title, onBack, onSaved }: {
           </div>
         )}
         {choosing && <AppSteps app={app} />}
+        {slot === "review" && name === "coderabbit" && <CodeRabbitInstall />}
         {fields.map((f) => (
           <SettingField key={f.name} f={f} value={values[f.name]} error={bad.includes(f.name)} onChange={(v) => change(f.name, v)}
             via={appMode ? "app" : "key"} credential={typeof values.credential === "string" ? values.credential : ""} />
