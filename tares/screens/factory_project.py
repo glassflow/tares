@@ -291,7 +291,8 @@ def row_ticket(row: dict, ticket: dict) -> tuple[dict, dict | None]:
     last = None
     if row.get("review_round") is not None:
         last = {"verdict": row.get("review_round_verdict"), "head": row.get("review_round_head") or "",
-                "round": row["review_round"], "at": None}
+                "round": row["review_round"], "at": None, "gate": row.get("review_round_gate"),
+                "withdrawn_at": row.get("review_round_withdrawn"), "gate_left": bool(row.get("review_round_left"))}
     return t, last
 
 
@@ -335,6 +336,8 @@ def _review_out(last: dict | None, t: dict) -> str | None:
     word = _VERDICT_WORD.get(v["verdict"], v["verdict"])
     if v["current"]:
         return f"round {v['round']}: {word}"
+    if last.get("gate") and not factory_api._older_head(t.get("pr") or {}, last):
+        return f"round {v['round']}: {word}, then {v['note']}"
     return f"round {v['round']}: {word}, then the pull request changed"
 
 
@@ -624,6 +627,8 @@ def register(app, h: Deps):
         people_count = (1 if lead_id else 0) + sum(1 for x in added if x != lead_id)
         can_join, _ = join_flags(p, request, added)
         me = h.current_person(request)
+        leads = h.is_admin(request) or bool(me and me["id"] == lead_id
+                                            and "ingest" in (getattr(request.state, "scopes", None) or []))
         # the Pull requests box and the sidebar count: the project's rows of the pull request table,
         # with the tickets the page read already (TR-1838)
         prs = pr_items(store.project_pull_requests(uid), tickets)
@@ -638,9 +643,9 @@ def register(app, h: Deps):
                 "budget": budget_mod.kept_status(store, [p], now).get(uid),
                 # setting it (PUT /api/projects/{id}/budget): an admin, or the project's lead with
                 # a key that writes
-                "can_edit_budget": h.is_admin(request) or bool(
-                    me and me["id"] == lead_id
-                    and "ingest" in (getattr(request.state, "scopes", None) or [])),
+                "can_edit_budget": leads,
+                # choosing who reviews its pull requests (/api/projects/{id}/integrations/review): the same people
+                "can_edit_review": leads,
                 "goal": clean(p.get("goal")),
                 "stage": stage, "stage_label": STAGE_LABEL[stage],
                 "state": state, "state_label": STATE_LABEL[state],

@@ -9,10 +9,11 @@ import { CloseProject, DeleteProject } from "./FactoryProject";
 import type { FactoryProjectData } from "./FactoryProject.api";
 import { ProjectIconHeader } from "./ProjectIcon";
 import { PageHead, ProjectShell, type ProjectActions } from "./ProjectShell";
+import { ProjectReviewer } from "./ProjectReviewer";
 import { sampleClose } from "./projectSamples";
 
 // /projects/:id/settings (TR-1245): the project's icon, its plan, where its tickets live, the repos
-// handed over to the crew, its monthly budget (TR-1684), keeping it for later, then Close (TR-1832)
+// handed over to the crew, who reviews its pull requests (TR-1972), its monthly budget (TR-1684), keeping it for later, then Close (TR-1832)
 // and Delete, last.
 
 const NOT_SAVED = "That was not saved. Try again in a moment.";
@@ -195,6 +196,9 @@ export default function FactoryProjectSettings() {
                   </ul>
                 )}
               </Part>
+              {d.can_edit_review !== undefined && (
+                <Part title="Review" testid="settings-review"><ProjectReviewer key={d.id} id={d.id} canEdit={d.can_edit_review} /></Part>
+              )}
               {d.can_edit_budget !== undefined && (
                 <Part title="Budget" testid="settings-budget"><Budget key={d.id} d={d} act={act} /></Part>
               )}

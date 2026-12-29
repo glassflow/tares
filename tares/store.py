@@ -27,8 +27,8 @@ from .factory_store import FactoryStore
 from . import read_sets as reads
 from .read_sets import CELL, PROJECT
 
-from sqlalchemy import (Date, Text, and_, case, cast, delete, func, insert, or_, select, text,
-                        update)
+from sqlalchemy import (Date, Text, and_, case, cast, delete, func, insert, literal, or_, select,
+                        text, update)
 
 from . import session_ingest, session_read
 from .session_store import SessionStore
@@ -205,6 +205,10 @@ class Store(FactoryStore, ClaudeUsageStore):
         # processes the database decides (BEGIN IMMEDIATE on SQLite, the numbering locks on Postgres).
         self._sread = contextlib.nullcontext()
         self._swrite = reads.FreshLock()   # its reads are fresh: they guard a write (TR-1828)
+        # ticket -> its last move of the stage since this process started: the status that asks for, the
+        # ticket systems it was left waiting for, and whether it was written (see `status_written`). In
+        # memory, as the requests that ask for it are; what is left after a stop is the waiting row
+        self._status_moves: dict[str, dict] = {}
         # held by append across a batch's write to the session store, so a refused batch is taken
         # back before the next one is numbered
         self._sess_lock = threading.Lock()
@@ -1199,7 +1203,8 @@ class Store(FactoryStore, ClaudeUsageStore):
         return tid
 
     def update_ticket(self, tid: str, touch: bool = True, why: str | None = None,
-                      unless_pending: bool = False, **fields) -> bool:
+                      unless_pending: bool = False, line: dict | None = None, writeback: str | None = None,
+                      **fields) -> bool:
         """Set the given columns (title, status, position, working_doc, identifier, url,
         external_id, milestone, depends_on); None clears working_doc or milestone only when passed
         explicitly. `touch=False` leaves updated_at alone: a re-read that found nothing new is
@@ -1212,7 +1217,16 @@ class Store(FactoryStore, ClaudeUsageStore):
         `unless_pending` (TR-845) leaves the ticket alone when a status change of it is waiting to
         reach the ticket system (a pending_writeback row), and returns False. The row is looked
         for under the same lock as the write, so one added a moment ago is seen. Returns True
-        when the ticket was written."""
+        when the ticket was written.
+
+        `writeback` (TR-1971) names the ticket system whose status has to follow this move to `stage`:
+        the status wanted is left as a pending_writeback row in the same transaction, so a Tares that
+        stops before the status is written finds it on its next sync. The write that lands clears it.
+        A row that is there already follows every move of the stage: a retry never writes the status
+        of a stage the ticket has left.
+
+        `line` (TR-1971) is the history line of a move to `stage` (project, reason, by_station,
+        by_role, at), written in the same transaction: the stage never stands without who set it."""
         allowed = {"title", "status", "position", "working_doc", "identifier", "url",
                    "external_id", "milestone", "depends_on", "holder", "stage", "stage_reason",
                    "pr", "repo", "assignee_person_id", "assignee_raw", "holder_crew_id", "holder_session"}
@@ -1256,11 +1270,38 @@ class Store(FactoryStore, ClaudeUsageStore):
                     self._pr_from_ticket(conn, tid, values["pr"])
                 if moves:
                     self._keep_milestones_done(conn, [was_in, fields.get("milestone", was_in)])
+                if line:
+                    self._history_line(conn, tid, field="stage", value=fields["stage"], **line)
+                left = self._status_wanted(conn, tid, fields["stage"], writeback) if fields.get("stage") else None
+            if left is not None:
+                self._status_moves[tid] = {**left, "written": False}
+            elif "stage" in fields:
+                self._status_moves.pop(tid, None)
         if was and was[1] in OPEN_STAGES:
             self.add_ticket_history(tid, was[0], "stage", None,
                                     why or f"the ticket was marked {fields['status']}",
                                     "tares", "tares", now_utc())
         return True
+
+    def _status_wanted(self, conn, tid: str, stage: str, integration: str | None) -> dict | None:
+        """The ticket moved to `stage`, in the caller's transaction: its waiting status change is now
+        this stage's, not tried yet; `integration` adds the row when there is none. Returns the status
+        and the systems it waits for, None for a stage with no status."""
+        from .factory import STATUS_OF_STAGE
+        status, w = STATUS_OF_STAGE.get(stage), writeback_table
+        if status is None:
+            return None
+        if integration:
+            self._lock_numbering(conn, "tares_writeback")
+        fresh = {"status": status, "attempts": 0, "last_error": None, "updated_at": now_utc()}
+        # a row that wants this status already stays as it is, with its attempts
+        waits = set(conn.execute(update(w).where(w.c.ticket == tid).values(
+            **{c: case((w.c.status != status, literal(v, w.c[c].type)), else_=w.c[c]) for c, v in fresh.items()})
+            .returning(w.c.integration)).scalars())
+        if integration and integration not in waits:
+            conn.execute(insert(w).values(ticket=tid, integration=integration, **fresh))
+            waits.add(integration)
+        return {"status": status, "waits": waits}
 
     def update_ticket_owner(self, tid: str, owner: str) -> None:
         """A project stopped using Linear or GitHub: its tickets become Tares's (TR-408)."""

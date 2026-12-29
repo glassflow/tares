@@ -207,6 +207,8 @@ export interface FactoryProjectData {
   budget?: ProjectBudget | null;
   /** The caller may set the budget: an admin, or the project's lead. */
   can_edit_budget?: boolean;
+  /** The caller may choose who reviews the project's pull requests: the same people. A sample leaves it out. */
+  can_edit_review?: boolean;
   now: string;
 }
 

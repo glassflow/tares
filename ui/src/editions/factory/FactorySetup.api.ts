@@ -190,8 +190,13 @@ const slotPath = (slot: SetupSlot) => `/api/factory/integrations/${encodeURIComp
 export const saveIntegration = (slot: SetupSlot, name: string, settings: Record<string, SettingValue>, asDefault: boolean) =>
   put(slotPath(slot), { name, settings, default: asDefault });
 
-/** What a connection test answers: the integration's own sentence, never saved. */
-export interface TestResult { ok: boolean; message: string }
+/** What a connection test answers: the integration's own sentence, never saved. A review tool that can look at
+ *  repositories also says how sure it is: `unverified` is neither passed nor failed. */
+export interface TestResult { ok: boolean; message: string; state?: RepoCheckState }
+
+/** What a review tool found on one repository (tares/integrations/types.py, RepoCheck). */
+export type RepoCheckState = "reviewed" | "seen" | "unverified" | "unreadable" | "denied" | "invalid";
+export interface RepoCheck { repo: string; state: RepoCheckState; message: string; url: string }
 
 /** Try the settings in the form against the service. Nothing is saved; a blank secret tests the saved one. */
 export const testIntegration = (slot: SetupSlot, name: string, settings: Record<string, SettingValue>) =>
@@ -208,7 +213,39 @@ export const keepDefault = (slot: SetupSlot, name: string) =>
 
 /** Move a project off its own pick of this step, back to the default. */
 export const clearProjectPick = (uid: string, slot: SetupSlot) =>
-  request<unknown>(`/api/projects/${encodeURIComponent(uid)}/integrations/${encodeURIComponent(slot)}`, { method: "DELETE" });
+  request<ProjectIntegration>(projectSlot(uid, slot), { method: "DELETE" });
+
+/** One integration a project may use, with the fields it asks for (GET /api/projects/{id}/integrations/{slot}). */
+export interface ProjectOption {
+  name: string;
+  title: string;
+  ee: boolean;
+  allowed: boolean;
+  /** Its test says what it found on each of the project's repositories. */
+  checks_repos?: boolean;
+  settings_schema: { name: string; label: string; kind: FieldKind; required: boolean; help: string; options: string[] }[];
+}
+export interface ProjectIntegration {
+  available: ProjectOption[];
+  connections: { name: string; default: boolean }[];
+  /** The project's own pick; null follows the workspace. */
+  choice: { name: string; settings: Record<string, SettingValue> } | null;
+  effective: { integration: string; title: string; source: string; reason: string };
+}
+const projectSlot = (uid: string, slot: SetupSlot) =>
+  `/api/projects/${encodeURIComponent(uid)}/integrations/${encodeURIComponent(slot)}`;
+
+/** For an admin or the project's lead; anyone else reads `effectiveIntegrations`. */
+export const projectIntegration = (uid: string, slot: SetupSlot) => request<ProjectIntegration>(projectSlot(uid, slot));
+export const pickIntegration = (uid: string, slot: SetupSlot, name: string, settings: Record<string, SettingValue>) =>
+  request<ProjectIntegration>(projectSlot(uid, slot), { method: "PUT", body: JSON.stringify({ name, settings }) });
+export const checkProjectRepos = (uid: string, slot: SetupSlot, name: string, settings: Record<string, SettingValue>) =>
+  request<TestResult & { repos?: RepoCheck[] }>(`${projectSlot(uid, slot)}/test`, { method: "POST", body: JSON.stringify({ name, settings }) });
+
+/** Which integration applies in each step, by name, for anyone who sees the project. */
+export const effectiveIntegrations = (uid: string) =>
+  request<{ slots: { slot: SetupSlot; integration: string; title: string; source: string; reason: string }[] }>(
+    `/api/factory/integrations/effective?project=${encodeURIComponent(uid)}`);
 
 export const removeConnection = (slot: SetupSlot, name: string) =>
   request<unknown>(`${slotPath(slot)}/connections/${encodeURIComponent(name)}`, { method: "DELETE" });

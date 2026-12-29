@@ -251,6 +251,11 @@ tmp = tempfile.mkdtemp(prefix="tares-tickets-github-")
 _n = [0]
 
 
+def writes():
+    """What was written to an issue; the sync's own read is a POST to graphql."""
+    return [c for c in calls("POST") + calls("PATCH") if c["p"] != "graphql"]
+
+
 def newstore():
     _n[0] += 1
     # a folder each: the session store (tares.sqlite) sits beside the DuckDB file, and a store is a cell
@@ -438,7 +443,7 @@ ck("with the label in the repo it is only added", calls("POST", "/labels") == []
    and "in progress" in labels_of(1))
 STATE["calls"].clear()
 run(b.set_status(tk(s, "GH-1"), Status.in_progress))
-ck("an issue that shows in progress already is left alone", calls("POST") + calls("PATCH") == [])
+ck("an issue that shows in progress already is left alone", writes() == [])
 s, b = world()
 STATE["label_race"] = True
 r = run(b.set_status(tk(s, "GH-1"), Status.in_progress))
@@ -453,7 +458,7 @@ run(b.set_status(tk(s, "GH-1"), Status.in_review))
 ck("in review adds the label to an issue without it", "in progress" in labels_of(1))
 STATE["calls"].clear()
 run(b.set_status(tk(s, "GH-2"), Status.in_review))
-ck("in review keeps the label an issue has: nothing written", calls("POST") + calls("PATCH") + calls("DELETE") == []
+ck("in review keeps the label an issue has: nothing written", writes() + calls("DELETE") == []
    and "in progress" in labels_of(2))
 run(b.set_status(tk(s, "GH-3"), Status.in_review))
 ck("in review on a closed issue reopens it, labeled", _find(3)["state"] == "open" and "in progress" in labels_of(3))
@@ -628,6 +633,41 @@ STATE["mode"] = "down"
 run(b.set_status(tk(s, "GH-1"), Status.done))
 ck("a ticket that left the label loses its row on the sync", run(b.sync("p1")) >= 0
    and s.list_pending_writebacks("github") == [])
+
+print("== a move of the stage that leaves its status waiting (TR-1971) ==")
+s, b = world()
+t = tk(s, "GH-1")
+STATE["calls"].clear()
+s.update_ticket(t["id"], stage="changes", writeback="github")
+row = s.get_pending_writeback(t["id"], "github")
+ck("the row is there with the move, not tried yet", row and (row["status"], row["attempts"]) == ("in_progress", 0), row)
+ck("the next sync writes it", run(b.sync("p1")) == 3 and writes() != []
+   and s.get_pending_writeback(t["id"], "github") is None and tk(s, "GH-1")["status"] == "in_progress", writes())
+s.update_ticket(t["id"], stage="review", writeback="github")
+s.update_ticket(t["id"], stage="merged")
+row = s.get_pending_writeback(t["id"], "github")
+ck("a later move takes the row with it", row and (row["status"], row["attempts"]) == ("done", 0), row)
+ck("a write of the older status that fails late does not take it back", s.pending_writeback_fail(
+   t["id"], "github", "in_review", "boom", now_utc()) == 0 and s.get_pending_writeback(t["id"], "github")["status"] == "done")
+ck("nor does one that lands late clear it", not s.pending_writeback_clear(t["id"], "github", "in_review")
+   and s.pending_writeback_clear(t["id"], "github", "done"))
+s, b = world()
+t = tk(s, "GH-1")
+s.update_ticket(t["id"], stage="changes", writeback="github")
+_find(1).update(state="closed", state_reason="completed")
+STATE["calls"].clear()
+run(b.sync("p1"))
+ck("an issue a person closed meanwhile stays closed, and the ticket closes", writes() == []
+   and (tk(s, "GH-1")["status"], tk(s, "GH-1")["stage"]) == ("done", None)
+   and s.get_pending_writeback(t["id"], "github") is None, (writes(), tk(s, "GH-1")["status"]))
+s, b = world()
+t = tk(s, "GH-1")
+STATE["mode"] = "down"
+run(b.set_status(t, Status.in_progress))
+_find(1).update(state="closed", state_reason="completed")
+STATE["mode"] = "ok"
+run(b.sync("p1"))
+ck("a write that was tried and refused keeps Tares's status, as before", tk(s, "GH-1")["status"] == "in_progress")
 
 print("== a ticket or call that is refused ==")
 s, b = world()

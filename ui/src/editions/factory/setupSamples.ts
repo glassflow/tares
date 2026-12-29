@@ -127,6 +127,8 @@ function page(steps: SetupStep[], o: Partial<SetupData> = {}): SetupData {
 
 // ---- a fresh cell: the built-in choice on every step, nothing that needs a licence connected ----
 
+const CODERABBIT = "CodeRabbit reviews each pull request on GitHub. Its app must be installed on the repositories, with approvals on in its own settings.";
+
 function fresh(): SetupData {
   const lic = (t: string) => NO_LICENCE.replace("{t}", t);
   return page([
@@ -141,7 +143,7 @@ function fresh(): SetupData {
     step("review", {
       connected: [connected("tares", { title: "Tares", description: "The built-in reviewer on your crew.", isDefault: true, builtIn: true, use: "Every project uses it." })],
       available: [
-        available("coderabbit", "CodeRabbit", "CodeRabbit reviews each pull request.", null, { enterprise: true, allowed: false, reason: lic("CodeRabbit") }),
+        available("coderabbit", "CodeRabbit", CODERABBIT, null, { enterprise: true, allowed: false, reason: lic("CodeRabbit") }),
       ],
     }),
     step("ci", {
@@ -213,8 +215,13 @@ function filled(): SetupData {
       connected: [
         connected("tares", { title: "Tares", description: "The built-in reviewer on your crew.", builtIn: true, actions: ["make_default"], use: "Every project that picks none follows the default." }),
         connected("coderabbit", {
-          title: "CodeRabbit", description: "CodeRabbit reviews each pull request.", isDefault: true, use: "Every project uses it.", actions: ["edit"],
-          form: edit("CodeRabbit", "CodeRabbit reviews each pull request.", [field("key", "API key", "secret", { required: true, saved: true, help: "A CodeRabbit API key for this organisation." })]),
+          title: "CodeRabbit", description: CODERABBIT, isDefault: true, use: "Every project uses it.", actions: ["edit"],
+          form: edit("CodeRabbit", CODERABBIT, [
+            field("wait_minutes", "Minutes to wait for a review", "select", {
+              options: ["15", "30", "45", "60", "90", "120", "240"], value: "30",
+              help: "How long CodeRabbit may take on a new commit before Tares asks a person. Left empty, 30. A pull request never merges because the time is up.",
+            }),
+          ]),
         }),
       ],
       available: [],

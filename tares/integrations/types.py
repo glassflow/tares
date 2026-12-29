@@ -41,7 +41,9 @@ class Verdict:
     """A review gate's answer for one head. `state` is one of VERDICT_STATES; `stale` means the
     verdict was for an older head. `findings` is a list of plain sentences. An outside tool also gives
     `review_id`, its own id of the review the answer rests on, and `cause`, one word on why there is
-    no approval when `state` alone does not say (`running`, `skipped`, `dismissed`, ...)."""
+    no approval when `state` alone does not say (`running`, `skipped`, `dismissed`, ...). `unread` is one
+    plain sentence when the review's findings could not be read: `findings` then only stands for them,
+    and a later answer on the same review that reads them all takes its place."""
     state: str
     head: str = ""
     by: str = ""
@@ -50,6 +52,25 @@ class Verdict:
     url: str = ""
     review_id: str = ""
     cause: str = ""
+    unread: str = ""
+
+
+REPO_CHECK_STATES = ("reviewed", "seen", "unverified", "unreadable", "denied", "invalid")
+
+
+@dataclass
+class RepoCheck:
+    """What a review tool's connection test found on one repository (TR-1972), or on the workspace when
+    `repo` is empty. `state` is one of REPO_CHECK_STATES: `reviewed` (a finished review with a decision
+    was seen there lately), `seen` (the tool left something there, no such review), `unverified` (nothing
+    shows it), `unreadable` (GitHub did not answer), `denied` (GitHub refuses the credential) and
+    `invalid` (the settings are wrong). Only `reviewed` is a passed test. All of it is what the tool left
+    there, which stays when the tool is removed: no state says that it is installed now. `message` says
+    what was seen, when, and what to do."""
+    repo: str
+    state: str
+    message: str = ""
+    url: str = ""
 
 
 DENIED_LEAD = "GitHub refused a CI read: the credential lacks"

@@ -36,5 +36,6 @@ licence-words
 login-handoff
 motion
 other-project
+project-reviewer
 report
 team-home

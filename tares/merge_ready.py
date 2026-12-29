@@ -26,7 +26,9 @@ import asyncio
 from . import factory as factory_mod
 from . import factory_github
 from . import metrics
+from .envelope import now_utc
 from .integrations import hooks, registry, resolve
+from .integrations.review import CREW_REVIEWED_GATES, GateUnreadable
 from .integrations.types import DENIED_LEAD, PRRef
 
 
@@ -91,20 +93,25 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
 
     # ── the review gate ──
     review = {"integration": "", "state": "none", "head": head, "by": "", "summary": "",
-              "findings": [], "url": ""}
+              "findings": [], "url": "", "cause": ""}
     try:
         eff = resolve.effective("review", uid, store=store)
         review["integration"] = eff.integration
         cls = registry.get("review", eff.integration)
+        mark = await before_read(store, t, cls)
         with metrics.phase(ROUTE, "review"):
             v = await cls(store).verdict(ref)
         review.update({"state": v.state, "by": v.by, "summary": v.summary,
-                       "findings": list(v.findings), "url": v.url})
+                       "findings": list(v.findings), "url": v.url, "cause": v.cause})
+        # an outside tool says why it has no approval; the crew's reviewer gives no cause
+        why = f": {v.summary}" if v.cause and v.summary else ""
         if v.state == "approved" and v.head and head and not factory_mod.same_commit(v.head, head):
             review["state"] = "stale"
             reasons.append(f"The review was for an older commit; {short} is not reviewed yet")
         elif v.state == "approved":
-            pass
+            held = await approval_hold(store, t, eff.integration, cls, v, head, mark)
+            if held:
+                reasons.append(held)
         elif v.state == "changes":
             who = v.by or eff.integration or "The review"
             first = (v.findings[0] if v.findings else "") or v.summary or "see the findings"
@@ -112,9 +119,12 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
         elif v.state == "stale":
             reasons.append(f"The review was for an older commit; {short} is not reviewed yet")
         elif v.state == "pending":
-            reasons.append(f"The review of {short} is still pending")
+            reasons.append(f"The review of {short} is still pending{why}")
         else:
-            reasons.append(f"{short} is not reviewed yet")
+            reasons.append(f"{short} is not reviewed yet{why}")
+    except GateUnreadable as e:
+        review.update({"state": "error", "cause": e.cause, "summary": str(e)})
+        reasons.append(f"The review gate could not be read: {e}")
     except Exception as e:  # noqa: BLE001 - one slot failing must not hide the other two
         review["state"] = "error"
         reasons.append(f"The review gate could not be read: {type(e).__name__}: {e}")
@@ -173,3 +183,74 @@ async def merge_ready(store, pr_ref: str, source: str | None = None) -> dict:
         reasons.append(f"The guardrails could not be checked: {type(e).__name__}: {e}")
     return _answer(not reasons, reasons, head=head, pr=brief, review=review, ci=ci,
                    guardrails=rails, **base)
+
+
+async def before_read(store, t: dict, cls) -> tuple:
+    """What `approval_hold` needs from before the gate `cls` is asked about `t`."""
+    if not getattr(cls, "approval_wait", 0):
+        return ()
+    from . import factory_api       # here: factory_api imports this module
+    return await asyncio.to_thread(factory_api.rounds_mark, store, t["id"])
+
+
+async def approval_hold(store, t: dict, name: str, cls, v, head: str, mark: tuple) -> str:
+    """Why the approval `v` of an outside gate is not old enough to merge `t`'s pull request on, or ""
+    (TR-1971). A gate with no `approval_wait` never holds one.
+
+    The wait runs from the ticket's review round: the tool's review id, the full head and when Tares
+    first saw it, so reading it again and a restart change nothing. An approval with no such round is
+    being seen for the first time and gets one now. Another approval, also of the same commit, has
+    another id and so a round and a wait of its own; so has one that was withdrawn and given again.
+    `mark` is `before_read`: an answer that another one overtook starts nothing, and holds."""
+    wait = int(getattr(cls, "approval_wait", 0) or 0)
+    if not wait:
+        return ""
+    from . import factory_api       # here: factory_api imports this module
+
+    def seen():
+        with store._swrite:         # a fresh read, after any write that is under way
+            last = factory_mod.standing_round(store.ticket_reviews(t["id"]))
+        if (last and last["gate"] == name and last["verdict"] == "pass" and not last["withdrawn_at"]
+                and v.review_id and last["source_id"] == v.review_id
+                and str(last["head"] or "").lower() == head.lower()):
+            return last["at"]
+        return None
+
+    at = await asyncio.to_thread(seen)
+    if at is None:
+        await factory_api.keep_verdict(store, t, t.get("pr") or {}, head, name, v, mark)
+        at = await asyncio.to_thread(seen)
+    by, short = v.by or name, head[:7]
+    if at is None:
+        return f"{by}'s approval of {short} is not on the ticket yet, so its {wait} second wait has not started"
+    if (now_utc() - at).total_seconds() < wait:
+        return f"{by} approved {short}; Tares merges once the approval has stood for {wait} seconds"
+    return ""
+
+
+async def review_gone(store, ans: dict, t: dict) -> str:
+    """Why the approval in `ans`, a ready answer of merge_ready for the ticket `t`, no longer stands, or
+    "" (TR-1971). An approval that replaced the one in `ans` has to stand for its own wait first.
+    Only an outside review gate is asked again: the crew's own rounds are on this cell. Every doubt is
+    a reason: a gate that cannot be read, another gate chosen since, anything but an approval of this
+    very commit. GitHub has no merge that depends on a review, so a verdict taken back in the moment
+    between this read and the merge call is not seen."""
+    uid = t["project"]
+    was, head, pr = (ans.get("review") or {}).get("integration") or "", ans.get("head") or "", ans.get("pr") or {}
+    try:
+        name = (await asyncio.to_thread(resolve.effective, "review", uid, store=store)).integration
+        if name in CREW_REVIEWED_GATES and (not was or was in CREW_REVIEWED_GATES):
+            return ""
+        if name != was:
+            return "The project's reviewer changed while the pull request was about to merge"
+        cls = registry.get("review", name)
+        mark = await before_read(store, t, cls)
+        v = await cls(store).verdict(
+            PRRef(repo=pr.get("repo") or "", number=int(pr.get("number") or 0), head=head,
+                  base=pr.get("base") or "", url=pr.get("url") or "", ticket=t["id"], project_uid=uid))
+        if v.state == "approved" and (not v.head or factory_mod.same_commit(v.head, head)):
+            return await approval_hold(store, t, name, cls, v, head, mark)
+        return (f"{v.by or name} no longer approves {head[:7]}"
+                + (f": {v.summary}" if v.cause and v.summary else ""))
+    except Exception as e:  # noqa: BLE001 - no answer is no approval
+        return f"The review gate could not be read: {e if isinstance(e, GateUnreadable) else type(e).__name__}"

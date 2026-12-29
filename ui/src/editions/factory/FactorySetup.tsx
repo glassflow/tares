@@ -447,7 +447,7 @@ function FormView({ slot, stepName, form, app, name, title, onBack, onSaved }: {
     setTest(null);
     try {
       const r = await testIntegration(slot, name, settingsOf(fields, values));
-      if (run === testRun.current) setTest({ ok: r.ok, message: r.message });
+      if (run === testRun.current) setTest({ ok: r.ok, message: r.message, state: r.state });
     } catch (err) {
       if (run === testRun.current) setTest({ ok: false, message: err instanceof ApiError || err instanceof Error ? err.message || GENERIC_ERROR : GENERIC_ERROR });
     } finally {
@@ -529,12 +529,13 @@ function FormView({ slot, stepName, form, app, name, title, onBack, onSaved }: {
                   "mb-2 border px-3 py-2 text-[13px] [overflow-wrap:anywhere]",
                   test.ok
                     ? cn("border-ok-border bg-ok-soft", OK_TEXT)
+                    : test.state === "unverified" ? "border-border bg-muted text-foreground"
                     : "border-err-border bg-err-soft font-semibold text-[color:color-mix(in_srgb,var(--err)_78%,var(--ink))]",
                 )}
                 data-testid="test-line"
                 data-ok={test.ok}
               >
-                {test.ok ? "Passed." : "Failed."} <span data-user-text>{test.message}</span>
+                {test.ok ? "Passed." : test.state === "unverified" ? "Not verified." : "Failed."} <span data-user-text>{test.message}</span>
               </div>
               )}
             </div>

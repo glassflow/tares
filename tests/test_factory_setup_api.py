@@ -410,7 +410,7 @@ async def main():
             rv = step(body, "review")
             cr = conn(rv, "coderabbit")
             ck("review: CodeRabbit is the default, Tares can be made the default",
-               cr["default"] and cr["description"] == "CodeRabbit reviews each pull request."
+               cr["default"] and cr["description"].startswith("CodeRabbit reviews each pull request on GitHub. Its app must be installed")
                and conn(rv, "tares")["actions"] == [{"key": "make_default", "label": "Make default"}]
                and [a["id"] for a in rv["available"]] == ["qodo"] and rv["line"] == "CodeRabbit and 1 more",
                (rv["line"], [a["id"] for a in rv["available"]]))

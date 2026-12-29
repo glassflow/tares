@@ -20,6 +20,7 @@ import type { MemberState } from "../../editions/factory/FactoryCrew.api";
 import type { HomeCrewState } from "../../editions/factory/home.types";
 import type { CiState } from "../../editions/factory/FactoryReviews.api";
 import type { HealthState } from "../../editions/factory/FactoryReport.api";
+import type { RepoCheckState } from "../../editions/factory/FactorySetup.api";
 import type { CrewState, Project, ProjectSession, TicketStatus } from "../../types";
 
 const shared = (key: StatusKey): Tone => STATUS[key].tone;
@@ -177,8 +178,19 @@ const health = {
   stuck: "bad",
 } satisfies Record<HealthState, Tone>;
 
+// What a review tool's connection test found on one repository (TR-1972). Only a review it finished there lately is
+// jade; not known is a person's turn, a refusal is rose.
+const repoCheck = {
+  reviewed: "ready",
+  seen: "waiting",
+  unverified: "waiting",
+  unreadable: "waiting",
+  denied: "bad",
+  invalid: "bad",
+} satisfies Record<RepoCheckState, Tone>;
+
 /** Every table, by domain. The gallery and its test walk this, so a new domain shows up there too. */
-export const STATUS_TONES = { project, ticket, turn, pr, ci, crew, verdict, finding, call, source, resource, projectRun, docTicket, health } as const;
+export const STATUS_TONES = { project, ticket, turn, pr, ci, crew, verdict, finding, call, source, resource, projectRun, docTicket, health, repoCheck } as const;
 export type StatusDomain = keyof typeof STATUS_TONES;
 
 /** The tone of a status the API sends as a plain string. An unknown one reads quiet and warns once,
