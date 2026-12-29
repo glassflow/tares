@@ -66,6 +66,13 @@ async function call(base, method, at, body, token = ROOT) {
   };
   const SETTINGS = `/projects/${id}/settings`;
   const INSTALL = "https://github.com/apps/coderabbitai/installations/new";
+  const requiredSettings = async (g) => {
+    const text = await g.txt("coderabbit-required-settings");
+    return ["Global overrides", "workspace settings", "Review progress: on", "Automatic approvals: on",
+      "Approve skipped reviews: off", "Allow author approval commands: off",
+      "Tares cannot tell them apart"].every((part) => text.includes(part))
+      && (await g.T("coderabbit-settings-help").getAttribute("href")) === "https://docs.coderabbit.ai/configuration/guides/enforce";
+  };
   const pick = async (g, field, label) => { await g.T(field).click(); await g.p.getByRole("option", { name: label, exact: true }).click(); };
   const options = async (g, field) => {
     await g.T(field).click();
@@ -96,6 +103,7 @@ async function call(base, method, at, body, token = ROOT) {
       eq("the workspace form links to the official install page in another tab",
         [await g.T("coderabbit-install").getAttribute("href"), await g.T("coderabbit-install").getAttribute("target")], [INSTALL, "_blank"]);
       ck("the workspace guide explains repository access and billing", /only to the repositories.*organization owner.*trial or subscription/i.test(await g.txt("coderabbit-install-guide")));
+      ck("workspace setup explains the four required settings and enforced overrides", await requiredSettings(g));
       ck("the form asks for no key", (await g.p.locator('[data-testid=setup-form] input[type="password"]').count()) === 0 && (await g.T("field-wait_minutes").count()) === 1);
       await g.T("test-connection").click();
       await g.T("test-line").waitFor();
@@ -126,6 +134,7 @@ async function call(base, method, at, body, token = ROOT) {
       eq("project setup links to the official GitHub installation", [await g.T("coderabbit-install").getAttribute("href"),
         await g.T("coderabbit-install").getAttribute("target"), await g.T("coderabbit-install").getAttribute("rel")],
         [INSTALL, "_blank", "noopener noreferrer"]);
+      ck("project setup explains the four required settings and enforced overrides", await requiredSettings(g));
       ck("the guide explains returning to check after a real review", (await g.txt("coderabbit-install-guide")).includes("return here and check repositories"));
       // A stand-in install page: verify the link without opening GitHub or granting access.
       await g.p.context().route(INSTALL, (r) => r.fulfill({ contentType: "text/html", body: "<h1>GitHub installation stand-in</h1>" }));
