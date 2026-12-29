@@ -215,6 +215,7 @@ class CodeRabbitReview(ReviewGate):
     title = TITLE
     ee = True
     approval_wait = 60         # it withdrew its own approval 13 s and 40 s after giving it (TR-1969)
+    review_wait_minutes = WAIT_MINUTES
     # not empty: an integration without settings counts as connected on every cell, and a project's
     # lead could then pick this one before an admin connected it
     settings_schema: list = [

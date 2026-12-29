@@ -206,7 +206,8 @@ async def main():
             ck("the top level has exactly the fields of the page",
                set(a) == {"ref", "title", "state", "state_label", "milestone", "in", "url", "who",
                           "depends_on", "blocks", "pr", "reviews", "checks", "calls", "decisions",
-                          "history", "notes", "project", "now", "blocked_reason"}, sorted(a))
+                          "history", "notes", "project", "now", "blocked_reason",
+                          "review_wait"}, sorted(a))
             ck("identity and state in words", a["ref"] == "T2" and a["title"] == "Add the footer"
                and a["state"] == "changes_asked" and a["state_label"] == "Changes asked",
                [a["ref"], a["state"], a["state_label"]])

@@ -23,9 +23,12 @@ class GateUnreadable(RuntimeError):
 class ReviewGate(Integration):
     """`approval_wait` is how many seconds an approval must have stood, from when Tares first saw it,
     before a pull request merges on it (TR-1971). For a tool that takes approvals back shortly after it
-    gives them; its verdicts must carry `review_id`, since each approval has a wait of its own."""
+    gives them; its verdicts must carry `review_id`, since each approval has a wait of its own.
+    `review_wait_minutes` is how long an outside tool may take before a person is asked, when its
+    `wait_minutes` setting is empty (TR-1973, tares/review_wait.py)."""
     slot = "review"
     approval_wait: int = 0
+    review_wait_minutes: int = 30
 
     # An outside tool may also define `async def check_repos(self, settings, repos) -> list[RepoCheck]`
     # (TR-1972): what its connection test found, on the workspace for no `repos`, else one entry for each

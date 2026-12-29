@@ -1329,6 +1329,7 @@
    "name": "Readers project 00"
   },
   "ref": "T1",
+  "review_wait": null,
   "reviews": [],
   "state": "in_progress",
   "state_label": "In progress",

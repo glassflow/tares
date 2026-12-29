@@ -426,6 +426,11 @@ export function FactoryTicketView({ data: d, error, notFound, projectHref, onRet
             </span>
           )}
         </div>
+        {d.review_wait && (
+          <div className="text-[13px] [overflow-wrap:anywhere]" data-testid="ticket-review-wait" data-user-text>
+            {d.review_wait.text} <span className="text-muted-foreground">{d.review_wait.since}</span>
+          </div>
+        )}
       </div>
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div className="flex min-w-0 flex-col gap-8">

@@ -30,7 +30,7 @@ from .. import factory as factory_mod
 from .. import factory_home as fh
 from .. import factory_waiting as fw
 from ..session_store.pr_columns import pr_key
-from .. import status_words
+from .. import review_wait, status_words
 from ..envelope import now_utc
 from ..deps import Deps
 
@@ -110,8 +110,13 @@ def review_rows(store, hidden: set, source: str, project: str | None = None) -> 
                                      "id": r["t_id"]}) for r in got}
     events = store.challenge_events_many(source, [(r["project"], ref[id(r)]) for r in got])
     out = []
+    # what the outside tools are waited for (TR-1973); read only when a project here has one
+    has_gate = any([outside_gate(store, r["project"], gates) for r in got])
+    waits = {w["ticket"]: w for w in store.review_waits(project or None)} if has_gate else {}
     for r in got:
         uid = r["project"]
+        gate, wait = outside_gate(store, uid, gates), waits.get(r["t_id"])
+        said = bool(wait and gate and wait["gate"] == gate[0] and wait["head"] == (r["head"] or "").lower())
         out.append({"project": uid, "project_name": names[uid], "ticket": ref[id(r)],
                     "ticket_id": r["t_id"], "title": r["t_title"], "holder": r["t_holder"],
                     "assignee_person_id": r["t_assignee_person_id"],
@@ -123,7 +128,8 @@ def review_rows(store, hidden: set, source: str, project: str | None = None) -> 
                     # the last open ticket of its milestone (itself among the open ones)
                     "blocks_milestone": bool(r["t_milestone"]) and (r["milestone_open"] or 0) <= 1,
                     "layer1_clean": factory_mod.challenger_layer(events[(uid, ref[id(r)])])["clean"],
-                    "outside_gate": (outside_gate(store, uid, gates) or (None, None))[1],
+                    "outside_gate": (gate or (None, None))[1],
+                    "review_wait": review_wait.words(wait, gate[1]) if said else None,
                     "verdict": _verdict(r)})
     return out
 

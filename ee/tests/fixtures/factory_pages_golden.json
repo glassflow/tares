@@ -1389,6 +1389,7 @@
    "name": "Budget project 00"
   },
   "ref": "T2",
+  "review_wait": null,
   "reviews": [],
   "state": "in_review",
   "state_label": "In review",

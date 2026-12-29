@@ -66,6 +66,7 @@ from .session_store.tables import pending_writeback as writeback_table
 from .session_store.tables import project_secrets as secrets_table
 from .session_store.tables import project_required_checks as required_table
 from .session_store.tables import merge_queue as queue_table
+from .session_store.tables import review_waits as waits_table
 from .session_store.tables import project_merge_method as method_table
 from .session_store.tables import repo_maps as maps_table
 from .session_store.tables import repo_map_history as map_history_table
@@ -614,7 +615,7 @@ class FactoryStore:
                       questions_table, signoffs_table, rules_table, secrets_table,
                       required_table, method_table, prs_table):
                 conn.execute(delete(t).where(t.c.project == uid))
-            for t in (pairs_table, picks_table, queue_table):
+            for t in (pairs_table, picks_table, queue_table, waits_table):
                 conn.execute(delete(t).where(t.c.project_uid == uid))
             conn.execute(delete(pending_table).where(pending_table.c.scope == uid))
         self._secrets_changed()
@@ -2672,11 +2673,12 @@ class FactoryStore:
                       station: str | None = None, command: str | None = None,
                       person_id: str | None = None, to_person_id: str | None = None,
                       crew_id: str | None = None, crew_person_id: str | None = None,
-                      filed_by: str | None = None) -> dict:
+                      filed_by: str | None = None, review_wait_of: str | None = None) -> dict:
         """`crew_id` and `crew_person_id` are the crew whose station asks and its person
         (crew_of_station), kept so the waiting list says whom a question comes from (TR-1835).
         `filed_by` is the role of the station that filed it (`orchestrator` for its own
-        desk_add), None for an item Tares files itself (TR-1947)."""
+        desk_add), None for an item Tares files itself (TR-1947). `review_wait_of` is the ticket
+        whose review wait asks: its row names the item in the same write (TR-1973)."""
         did = "dk_" + uuid.uuid4().hex[:10]
         t = desk_table
         with self._swrite, self.sessions_db.begin() as conn:
@@ -2691,6 +2693,9 @@ class FactoryStore:
                 person_id=person_id or None, to_person_id=to_person_id or None,
                 crew_id=crew_id or None, crew_person_id=crew_person_id or None,
                 filed_by=filed_by or None))
+            if review_wait_of:
+                conn.execute(update(waits_table).where(waits_table.c.ticket == review_wait_of)
+                             .values(asked_at=at, desk_item=did))
         return self.get_desk_item(did)
 
     def crew_of_station(self, station: str | None, person_id: str | None,
@@ -4738,6 +4743,53 @@ class FactoryStore:
         caller's)."""
         t = queue_table
         return self._mq_rows(t.c.repo == repo, t.c.base == base)
+
+    # ── the waits for an outside review tool (TR-1973, tares/review_wait.py) ──
+    def review_wait(self, tid: str) -> dict | None:
+        return next(iter(self._waits(waits_table.c.ticket == tid)), None)
+
+    def review_waits(self, project: str | None = None) -> list[dict]:
+        """The waits that are on, `project`'s or every project's, the longest first."""
+        t = waits_table
+        return self._waits(t.c.ended_at.is_(None), *([t.c.project_uid == project] if project else []))
+
+    def _waits(self, *cond) -> list[dict]:
+        t = waits_table
+        with self.sessions_db.read() as conn:
+            return [dict(r) for r in conn.execute(
+                select(t).where(*cond).order_by(t.c.started_at, t.c.ticket)).mappings()]
+
+    def review_wait_put(self, row: dict) -> None:
+        """The ticket's wait is `row`, every column of it."""
+        t = waits_table
+        with self._swrite, self.sessions_db.begin() as conn:
+            conn.execute(delete(t).where(t.c.ticket == row["ticket"]))
+            conn.execute(insert(t).values(**row))
+
+    def review_wait_ask(self, tid: str, did: str, at, question: str, context: str,
+                        recommendation: str) -> None:
+        """The ticket's wait asks with its commit's item `did`: open with these words, also when an
+        earlier wait's end withdrew it. An answered one stays as it is."""
+        t, d = waits_table, desk_table
+        with self._swrite, self.sessions_db.begin() as conn:
+            conn.execute(update(t).where(t.c.ticket == tid, t.c.asked_at.is_(None)).values(asked_at=at))
+            conn.execute(update(d).where(d.c.id == did, d.c.state.in_(("open", "withdrawn"))).values(
+                question=question, context=context, recommendation=recommendation, state="open", reason=None,
+                closed_at=None))
+
+    def review_wait_end(self, tid: str, reason: str, at) -> None:
+        """The ticket's wait is over: its row says when and its open item is withdrawn, in one write.
+        `asked_at` goes with an item withdrawn here, so a later wait on the commit may ask again; it
+        stays when a person had closed the item."""
+        t, d = waits_table, desk_table
+        with self._swrite, self.sessions_db.begin() as conn:
+            did = conn.execute(select(t.c.desk_item).where(t.c.ticket == tid, t.c.ended_at.is_(None))).scalar()
+            conn.execute(update(t).where(t.c.ticket == tid, t.c.ended_at.is_(None)).values(ended_at=at))
+            if did:
+                gone = conn.execute(update(d).where(d.c.id == did, d.c.state == "open").values(
+                    state="withdrawn", reason=reason, closed_at=at)).rowcount
+                if gone:
+                    conn.execute(update(t).where(t.c.ticket == tid).values(asked_at=None))
 
     def merge_queue_open(self) -> list[dict]:
         """Every row that is not finished: queued, waiting_ci, waiting_approval, merging, blocked."""

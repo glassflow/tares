@@ -205,6 +205,7 @@ def register(app, h: Deps):
                 if waiting else "Blocked, but no other ticket is in the way.")
 
         owner = t.get("owner")
+        wait = full.get("review_wait")
         return {"ref": ref, "title": clean(t["title"]), "state": KEYS[st],
                 "state_label": _state_label(st),
                 "milestone": ({"id": ms_row[1]["id"], "number": f"M{ms_row[0] + 1}",
@@ -213,6 +214,9 @@ def register(app, h: Deps):
                 "url": t.get("url"),
                 "who": None if done and not holder else who_words(holder, number.get(ms)),
                 "blocked_reason": reason,
+                # what an outside reviewer is waited for (TR-1973); null for the crew's own
+                "review_wait": ({"kind": wait["kind"], "text": clean(wait["text"]),
+                                 "since": f"Since {plain_ago(wait['since'], now)}."} if wait else None),
                 "depends_on": [other(by_id[d]) for d in t["depends_on"] if d in by_id],
                 "blocks": [other(x) for x in tickets if t["id"] in x["depends_on"]],
                 "pr": _pr_out(t), "reviews": reviews, "checks": checks, "calls": calls,

@@ -37,6 +37,7 @@ from . import merge_ready as merge_ready_mod
 from . import metrics
 from . import report as report_mod
 from . import report_week
+from . import review_wait
 from . import team as team_mod
 from .integrations import hooks as integrations_hooks
 from .integrations import registry as integrations_registry
@@ -200,6 +201,10 @@ async def sync_prs(store, stop: asyncio.Event) -> None:
             raise
         except Exception as e:
             print(f"[tares] pull request sync failed: {type(e).__name__}: {e}", flush=True)
+        try:   # the waits for an outside review that are over (TR-1973), from the store alone
+            await asyncio.to_thread(review_wait.tick, store)
+        except Exception as e:
+            print(f"[tares] review waits failed: {type(e).__name__}: {e}", flush=True)
         try:   # the merge queue (TR-856) runs after the refresh, on what it just read
             from . import merge_queue
             await merge_queue.tick(store)
@@ -454,6 +459,15 @@ def _reread_only(cur: dict, fields: dict) -> bool:
 WITHDRAWN = ("", "dismissed", "approved_unreviewed")
 
 
+def read_outside_gate(store, uid: str) -> tuple[str, str] | None:
+    """outside_gate, raising when the choice cannot be read."""
+    name = integrations_resolve.effective("review", uid, store=store).integration
+    if name in CREW_REVIEWED_GATES:
+        return None
+    cls = integrations_registry.get("review", name)
+    return (name, (getattr(cls, "title", "") or name)) if cls is not None else None
+
+
 def outside_gate(store, uid: str, cache: dict | None = None) -> tuple[str, str] | None:
     """(name, title) of the project's review gate when it is an outside tool, None when the crew
     reviewer (or no usable choice: the default is the Tares reviewer) gives the verdict (TR-857).
@@ -462,10 +476,7 @@ def outside_gate(store, uid: str, cache: dict | None = None) -> tuple[str, str] 
         return cache[uid]
     found = None
     try:
-        name = integrations_resolve.effective("review", uid, store=store).integration
-        if name not in CREW_REVIEWED_GATES:
-            cls = integrations_registry.get("review", name)
-            found = (name, (getattr(cls, "title", "") or name)) if cls is not None else None
+        found = read_outside_gate(store, uid)
     except Exception as e:  # noqa: BLE001 - a gate that cannot be resolved is the crew's
         print(f"[tares] review gate of {uid} not resolved: {type(e).__name__}: {e}", flush=True)
     if cache is not None:
@@ -559,17 +570,28 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
     if cls is None or not head or not re.match(r"^[0-9a-f]{7,64}$", head):
         return
     mark = await asyncio.to_thread(rounds_mark, store, t["id"])
+
+    async def waits(**read) -> None:
+        # how long it has not decided, and the question to a person when that is too long (TR-1973)
+        try:
+            await asyncio.to_thread(lambda: review_wait.observe(store, uid, t["id"], pr, gate, mark, **read))
+        except Exception as e:  # noqa: BLE001 - the ticket's record does not depend on it
+            print(f"[tares] review wait of {t['id']} failed: {type(e).__name__}: {e}", flush=True)
+
     try:
         v = await cls(store).verdict(PRRef(
             repo=pr.get("repo") or "", number=int(pr.get("number") or 0), head=head,
             base=pr.get("base") or "", url=pr.get("url") or "", ticket=t["id"], project_uid=uid))
     except Exception as e:  # noqa: BLE001 - a gate that cannot be reached leaves the ticket as it is
         print(f"[tares] review gate {name} for {t['id']} failed: {type(e).__name__}: {e}", flush=True)
+        await waits(error=e)
         return
     vhead = str(getattr(v, "head", "") or "").strip()
     if vhead and not factory_mod.same_commit(vhead, head):
         return
     await keep_verdict(store, {**t, "project": uid}, pr, head, name, v, mark)
+    if v.state not in ("approved", "changes"):
+        await waits(v=v)
 
 
 async def keep_verdict(store, t: dict, pr: dict, head: str, name: str, v, mark: tuple) -> None:
@@ -619,6 +641,8 @@ def _keep_verdict(store, uid: str, tid: str, pr: dict, head: str, name: str, tit
                                   source_url=str(getattr(v, "url", "") or ""))
             merge_queue.climb(store, uid, tid, rv["bounce"])    # a bounce, or a pass clears it (TR-1847)
 
+        if state in ("approved", "changes"):
+            store.review_wait_end(tid, f"{title} decided on the commit", now_utc())
         if state == "approved":
             # another approval of the same commit is a round of its own: a merge waits from when each
             # was first seen (merge_ready.approval_hold)
@@ -852,8 +876,19 @@ def review_state(h: Deps, uid: str, t: dict, source: str) -> dict:
     with metrics.step("challenger"):
         events = store.challenge_events(source, uid, factory_mod.label(t))
         layer = readable_layer(h, factory_mod.challenger_layer(events), events)
-    return {"checks": checks, "reviews": reviews, "challenger": layer,
-            "verdict": verdict_now(t, factory_mod.standing_round(reviews))}
+    out = {"checks": checks, "reviews": reviews, "challenger": layer,
+           "verdict": verdict_now(t, factory_mod.standing_round(reviews))}
+    wait = review_wait_of(store, uid, t)
+    return {**out, "review_wait": wait} if wait else out
+
+
+def review_wait_of(store, uid: str, t: dict) -> dict | None:
+    """What the ticket's pull request waits for from an outside review tool (review_wait.of_ticket), None
+    when it waits for none. Only a ticket in review is looked up."""
+    if t.get("stage") != "review" or not (t.get("pr") or {}).get("repo"):
+        return None
+    row = store.review_wait(t["id"])
+    return review_wait.of_ticket(t, row, outside_gate(store, uid)) if row else None
 
 
 def pr_note(t: dict) -> str | None:
@@ -2475,9 +2510,11 @@ def register(app, h: Deps) -> SimpleNamespace:
         you" without an item), so blocking one files a blocking desk item, addressed like any
         other (the ticket's assignee, else the project's lead) and naming the station that
         stopped, unless an open item already names the ticket: the station's own ASK, or this
-        one from an earlier block. An ASK that comes after it replaces it (`desk_add`)."""
+        one from an earlier block. An ASK that comes after it replaces it (`desk_add`). The question
+        about a late review does not count: it goes when the ticket leaves review (review_wait)."""
         label = factory_mod.label(t)
-        if any(label in (d.get("tickets") or []) for d in store.list_desk("open", uid)):
+        if any(label in (d.get("tickets") or []) and d.get("asked_by") != review_wait.ASKER
+               for d in store.list_desk("open", uid)):
             return
         station = caller(request)["station"]
         short = reason.rstrip(".")

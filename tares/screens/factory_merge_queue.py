@@ -43,7 +43,7 @@ import re
 from fastapi import HTTPException, Request
 
 from .. import factory as factory_mod
-from .. import factory_github, github_hosts
+from .. import factory_api, factory_github, github_hosts
 from .. import merge_queue
 from .. import status_words
 from ..envelope import now_utc
@@ -161,13 +161,15 @@ def register(app, h: Deps):
         last = factory_mod.standing_round(reviews)
         who = ((last or {}).get("person") or {}).get("name") or (gate[1] if gate else "the crew reviewer")
         if not last or last.get("withdrawn_at") or last.get("gate_left"):
-            return f"Waiting for {gate[1]}" if gate else "Not reviewed yet"
+            wait = factory_api.review_wait_of(store, t["project"], t) if gate else None
+            return wait["lead"] if wait else f"Waiting for {gate[1]}" if gate else "Not reviewed yet"
         head = (t.get("pr") or {}).get("head")
         old = bool(head and last.get("head") and not factory_mod.same_commit(head, last["head"]))
         if last["verdict"] == "pass":
             return f"Approved by {who}" + (" for an older commit" if old else "")
         if old:
-            return "Not reviewed yet"
+            wait = factory_api.review_wait_of(store, t["project"], t) if gate else None
+            return wait["lead"] if wait else "Not reviewed yet"
         if last["verdict"] == "block":
             first = next((x["text"] for x in last.get("findings") or [] if x.get("blocking")), None)
             return status_words.reviewer_stopped(_first_line(first) if first else None, who)
@@ -302,7 +304,6 @@ def register(app, h: Deps):
         for dec in store.list_decisions(uid, all_=True):        # newest first: the first one wins
             if dec.get("desk_item"):
                 decisions.setdefault(dec["desk_item"], dec)
-        from .. import factory_api
         gates: dict = {}
         from .factory_project import Turns
         turns = Turns(store)
