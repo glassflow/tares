@@ -67,6 +67,7 @@ from .session_store.tables import project_secrets as secrets_table
 from .session_store.tables import project_required_checks as required_table
 from .session_store.tables import merge_queue as queue_table
 from .session_store.tables import review_waits as waits_table
+from .session_store.tables import review_requests as requests_table
 from .session_store.tables import project_merge_method as method_table
 from .session_store.tables import repo_maps as maps_table
 from .session_store.tables import repo_map_history as map_history_table
@@ -4790,6 +4791,39 @@ class FactoryStore:
                     state="withdrawn", reason=reason, closed_at=at)).rowcount
                 if gone:
                     conn.execute(update(t).where(t.c.ticket == tid).values(asked_at=None))
+
+    # ── the fresh review an outside tool is asked for, once per commit (TR-1977, tares/review_request.py) ──
+    @staticmethod
+    def _request_of(gate: str, repo: str, pr: int, head: str):
+        t = requests_table
+        return and_(t.c.gate == gate, t.c.repo == repo, t.c.pr == pr, t.c.head == head)
+
+    def review_request(self, gate: str, repo: str, pr: int, head: str) -> dict | None:
+        with self.sessions_db.read() as conn:
+            r = conn.execute(select(requests_table).where(self._request_of(gate, repo, pr, head))).mappings().first()
+            return dict(r) if r else None
+
+    def review_request_claim(self, gate: str, repo: str, pr: int, head: str, at, before, most: int) -> bool:
+        """Take the next try to ask for this commit's review. False when it was asked for already, a try
+        since `before` may still be on its way, or `most` tries were made. One caller gets each try: the
+        row is written before anything is sent, also between two daemons on one database."""
+        t = requests_table
+        with self._swrite, self.sessions_db.begin() as conn:
+            # RETURNING, not the row count: Postgres' driver gives none for this insert
+            if conn.execute(self.sessions_db.upsert(t).values(
+                    gate=gate, repo=repo, pr=pr, head=head, tries=1, tried_at=at
+                    ).on_conflict_do_nothing().returning(t.c.head)).first():
+                return True
+            return bool(conn.execute(update(t).where(
+                self._request_of(gate, repo, pr, head), t.c.asked_at.is_(None), t.c.tried_at <= before,
+                t.c.tries < most).values(tries=t.c.tries + 1, tried_at=at)).rowcount)
+
+    def review_request_end(self, gate: str, repo: str, pr: int, head: str, asked_at=None, url: str = "",
+                           said: str = "") -> None:
+        """How the try went: on the pull request since `asked_at`, or `said` why not."""
+        with self._swrite, self.sessions_db.begin() as conn:
+            conn.execute(update(requests_table).where(self._request_of(gate, repo, pr, head)).values(
+                asked_at=asked_at, url=url, said=said))
 
     def merge_queue_open(self) -> list[dict]:
         """Every row that is not finished: queued, waiting_ci, waiting_approval, merging, blocked."""

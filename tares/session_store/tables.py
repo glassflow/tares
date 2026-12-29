@@ -1211,6 +1211,22 @@ review_waits = Table(
 )
 Index("review_waits_project_uid", review_waits.c.project_uid)
 
+# The fresh review Tares asks an outside review tool for, one per commit of a pull request (TR-1977,
+# tares/review_request.py): how often it was tried and when last, `asked_at` when the request is on the
+# pull request (`url`), `said` why the last try did not get there.
+review_requests = Table(
+    "review_requests", metadata,
+    Column("gate", Text, primary_key=True),
+    Column("repo", Text, primary_key=True),
+    Column("pr", Integer, primary_key=True),
+    Column("head", Text, primary_key=True),
+    Column("tries", Integer),
+    Column("tried_at", UTCDateTime),
+    Column("asked_at", UTCDateTime),
+    Column("url", Text),
+    Column("said", Text),
+)
+
 # How a project's pull requests are merged: squash, merge or rebase. No row means squash.
 project_merge_method = Table(
     "project_merge_method", metadata,

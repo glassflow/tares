@@ -43,7 +43,9 @@ class Verdict:
     `review_id`, its own id of the review the answer rests on, and `cause`, one word on why there is
     no approval when `state` alone does not say (`running`, `skipped`, `dismissed`, ...). `unread` is one
     plain sentence when the review's findings could not be read: `findings` then only stands for them,
-    and a later answer on the same review that reads them all takes its place."""
+    and a later answer on the same review that reads them all takes its place. `askable` says that the
+    tool is done with this head without a decision, and may decide when it is asked for a fresh review
+    (ReviewGate.request_review)."""
     state: str
     head: str = ""
     by: str = ""
@@ -53,6 +55,7 @@ class Verdict:
     review_id: str = ""
     cause: str = ""
     unread: str = ""
+    askable: bool = False
 
 
 REPO_CHECK_STATES = ("reviewed", "seen", "unverified", "unreadable", "denied", "invalid")

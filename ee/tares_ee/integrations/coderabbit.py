@@ -2,8 +2,8 @@
 """CodeRabbit Cloud as a review gate (TR-1970).
 
 `CodeRabbitReview(store).verdict(pr)` reads GitHub with the cell's own credentials and answers for
-one repository, one pull request and one full commit SHA. It only reads, and it keeps nothing
-between calls, so a result read with one cell's credentials can never answer for another cell.
+one repository, one pull request and one full commit SHA. It only reads (`request_review`, below, is
+the one thing that writes), and it keeps nothing between calls, so a result read with one cell's credentials can never answer for another cell.
 
 What opens the gate (the contract verified in TR-1969), all of it on the exact head:
   - a formal `APPROVED` review by CodeRabbit's account, known by its numeric user id and not by its
@@ -22,6 +22,10 @@ A green check, a summary or a comment without the formal approval never opens it
 cannot show: an approval someone asked for by command after a finished review looks like any other.
 Only CodeRabbit's own settings stop that (`allow_author_approval: false` in the organisation's
 global overrides).
+
+After it asked for changes, CodeRabbit can finish its review of the fix with no decision, because its
+earlier comments are still open: seen on 29 Dec 2026, ten minutes long, while `@coderabbitai full review`
+brought the approval with the same comments open (TR-1977). `request_review` posts that command.
 
 V1 reads github.com only. The user id below belongs to another account on any other GitHub.
 
@@ -53,6 +57,11 @@ CHECK_PULLS = 5                # the pull requests a repository's connection tes
 CHECK_SECONDS = 8              # for one repository; the route allows a few more
 RECENT_DAYS = 30               # a review older than this does not show that CodeRabbit works there now
 FINDING_MAX = 600
+# The command has to be alone on its line. The comment says which commit it is for, so a request that is
+# there already is found again
+ASK = ("@coderabbitai full review\n\nTares asks for this once for commit {head}: CodeRabbit ended its review of it "
+       "without a decision.\n\n{mark}")
+ASK_MARK = "<!-- tares:full-review {head} -->"
 FINDINGS_MAX = 50
 
 _FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -340,12 +349,45 @@ class CodeRabbitReview(ReviewGate):
     async def findings(self, pr: PRRef) -> list[str]:
         return (await self.verdict(pr)).findings
 
+    async def request_review(self, pr: PRRef) -> str:
+        """Ask CodeRabbit on the pull request for a full review of `pr.head` (TR-1977). Everything is read
+        again first: a decision, a new commit or a review that runs meanwhile needs no request, and one
+        that is there for this commit is given, not repeated. The comment is sent once: whether GitHub took
+        it when no answer came is seen by the next call.
+
+        A person's token writes it. CodeRabbit does nothing on a command from a bot, which a GitHub App is
+        (29 Dec 2026: the same comment on the same commit started a review only when a person wrote it)."""
+        repo, number, head = self._asked(pr)
+        if not self._judge(await self._read(repo, number, head), head, "").askable:
+            return ""
+        base = f"{github_hosts.API_GITHUB_COM}/repos/{repo}/issues/{number}/comments"
+        mark = ASK_MARK.format(head=head)
+
+        async def ask(cx) -> str:
+            for c in await self._pages(cx, base, repo, "pr"):
+                if mark in str(c.get("body") or ""):
+                    return str(c.get("html_url") or "") or github_hosts.pr_url(repo, number)
+            try:
+                r = await cx.post(base, json={"body": ASK.format(head=head, mark=mark)})
+            except httpx.HTTPError as e:
+                raise GateUnreadable("transient", f"GitHub did not answer ({type(e).__name__})") from None
+            fg.note_rate(github_hosts.API_GITHUB_COM, r)
+            if r.status_code == 201:
+                return str(self._json(r, dict).get("html_url") or "") or github_hosts.pr_url(repo, number)
+            if fg._refused(r):
+                raise _Denied(f"GitHub refused the comment on {repo} (HTTP {r.status_code}): the personal access token "
+                              "needs the permission Pull requests: write")
+            raise GateUnreadable("transient", f"GitHub answered HTTP {r.status_code} to the comment")
+
+        return await self._with_credential(repo, ask, person=True)
+
     # ── the answer ────────────────────────────────────────────────────────────
     def _judge(self, got: dict, head: str, url: str) -> Verdict:
-        def say(state: str, cause: str, summary: str, at: dict | None = None, findings=(), unread="") -> Verdict:
+        def say(state: str, cause: str, summary: str, at: dict | None = None, findings=(), unread="",
+                askable=False) -> Verdict:
             return Verdict(state, head=head, by=TITLE, summary=summary, findings=list(findings),
                            url=str((at or {}).get("html_url") or "") or url,
-                           review_id=str((at or {}).get("id") or ""), cause=cause, unread=unread)
+                           review_id=str((at or {}).get("id") or ""), cause=cause, unread=unread, askable=askable)
 
         pull, reviews = got["pull"], got["reviews"]
         if _sha((pull.get("head") or {}).get("sha")) != head:
@@ -377,7 +419,10 @@ class CodeRabbitReview(ReviewGate):
         if check == "reviewed":
             return say("none", "no_decision", "CodeRabbit finished its review without approving this commit or asking "
                        "for changes. Open findings or a failing pre-merge check can hold its approval; "
-                       "reviews.auto_approvals.enabled must be on")
+                       "reviews.auto_approvals.enabled must be on",
+                       askable=pull.get("state") == "open" and not pull.get("draft") and any(
+                           _by_coderabbit(r) and r.get("state") == "CHANGES_REQUESTED"
+                           and _sha(r.get("commit_id")) not in ("", head) for r in reviews))
         if pull.get("draft"):
             return say("none", "draft", "The pull request is a draft, which CodeRabbit does not review by default")
         older = [r for r in reviews if _by_coderabbit(r) and r.get("state") in _DECISIONS]
@@ -430,9 +475,14 @@ class CodeRabbitReview(ReviewGate):
         part to is passed over for the next one. Raises GateUnreadable when none can read it all."""
         return await self._with_credential(repo, lambda cx: self._read_all(cx, repo, number, head))
 
-    async def _with_credential(self, repo: str, read):
-        """What `read(client)` answers with the first GitHub.com credential GitHub does not refuse."""
-        tokens = [tok for tok, api in await fg._tokens(self.store, repo) if api == github_hosts.API_GITHUB_COM]
+    async def _with_credential(self, repo: str, read, person: bool = False):
+        """What `read(client)` answers with the first GitHub.com credential GitHub does not refuse;
+        `person`: with a person's token only, not a GitHub App's (GitHub starts those with `ghs_`)."""
+        tokens = [tok for tok, api in await fg._tokens(self.store, repo) if api == github_hosts.API_GITHUB_COM
+                  and not (person and tok.startswith("ghs_"))]
+        if not tokens and person:
+            raise GateUnreadable("denied", "CodeRabbit only acts on a person's comment, and this workspace has no "
+                                           "GitHub.com personal access token (Settings, GitHub)")
         if not tokens:
             raise GateUnreadable("denied", "no GitHub.com credential on this Tares can read the review "
                                            "(Settings, GitHub)")
