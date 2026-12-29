@@ -1,6 +1,7 @@
 import * as React from "react";
 
 import { ApiError } from "../../api";
+import { CodeRabbitInstall } from "./CodeRabbitInstall";
 import { Button, Loading, Select, Skeleton, StatusLabel, toneOf, useToast } from "../../components/edition";
 import {
   checkProjectRepos, clearProjectPick, effectiveIntegrations, pickIntegration, projectIntegration,
@@ -148,6 +149,7 @@ function Form({ id, d, onSaved }: { id: string; d: ProjectIntegration; onSaved: 
           <Button type="button" variant="secondary" busy={checking} disabled={busy} onClick={() => void check()} data-testid="review-check">Check repositories</Button>
         )}
       </div>
+      {checked?.name === "coderabbit" && <CodeRabbitInstall project />}
       {checked?.checks_repos && !found && (
         <p className="m-0 text-[13px] text-muted-foreground" data-testid="review-check-help">
           Looks for reviews by {checked.title} on this project's repositories. Nothing is saved by it.
