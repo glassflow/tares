@@ -170,7 +170,9 @@ def states(paths, station=REV):
 
 
 def done(paths, delivery, station=REV):
-    return until(lambda: states(paths, station).get(delivery) == "done")
+    # The journal's done entry precedes the controller's idle state. Evidence reads both.
+    return until(lambda: states(paths, station).get(delivery) == "done"
+                 and cs.at_rest(paths, station))
 
 
 def bash(command):
@@ -333,7 +335,7 @@ ck("a round with nothing new posts nothing", len(facts(tares)) == n, facts(tares
 tares.world["ingest_fail"] = 1
 PASSES = "echo 3 passed"
 d = cs.hand(paths, REV, bash(PASSES))
-done(paths, d)
+ck("the second turn is done and the station is at rest", done(paths, d))
 said = watch_round(paths)
 first = lines(tares, n)
 m = len(facts(tares))
