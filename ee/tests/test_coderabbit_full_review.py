@@ -325,6 +325,19 @@ async def main(cell):
     await at(cell, 8, uid, tid)
     ck("and asked 5 minutes later", len(asked(repo)) == 1, PRS[repo]["tried"])
 
+    uid, tid, repo = await fixed(cell, "hangs")
+    finish(repo)
+
+    async def hangs(self, pr):
+        await asyncio.sleep(60)
+    cr.CodeRabbitReview.request_review, review_request.TRY_SECONDS = hangs, 0.05
+    await at(cell, 2, uid, tid)
+    cr.CodeRabbitReview.request_review, review_request.TRY_SECONDS = real, 120
+    ck("a try that hangs is given up long before the next one", "it took too long" in wait_text(cell, uid, tid)
+       and review_request.TRY_SECONDS < review_request.RETRY_MINUTES * 60, wait_text(cell, uid, tid))
+    await at(cell, 8, uid, tid)
+    ck("and the next one asks", len(asked(repo)) == 1)
+
     uid, tid, repo = await fixed(cell, "lost")
     finish(repo)
     PRS[repo]["post"] = "no answer"

@@ -3,7 +3,8 @@
 
 `CodeRabbitReview(store).verdict(pr)` reads GitHub with the cell's own credentials and answers for
 one repository, one pull request and one full commit SHA. It only reads (`request_review`, below, is
-the one thing that writes), and it keeps nothing between calls, so a result read with one cell's credentials can never answer for another cell.
+the one thing that writes), and it keeps nothing between calls, so a result read with one cell's
+credentials can never answer for another cell.
 
 What opens the gate (the contract verified in TR-1969), all of it on the exact head:
   - a formal `APPROVED` review by CodeRabbit's account, known by its numeric user id and not by its

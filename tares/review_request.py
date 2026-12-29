@@ -23,7 +23,8 @@ from .integrations.review import GateUnreadable
 from .integrations.types import PRRef
 
 TRIES = 5
-RETRY_MINUTES = 5       # much longer than a try takes, so two never run at once
+RETRY_MINUTES = 5
+TRY_SECONDS = 120       # a try ends well before the next may start, so two never run at once
 
 
 def _key(name: str, pr: PRRef) -> tuple[str, str, int, str]:
@@ -50,9 +51,10 @@ async def ask(store, tool, name: str, pr: PRRef, mark: tuple) -> None:
         return
     url = said = ""
     try:
-        url = await tool.request_review(pr)
+        url = await asyncio.wait_for(tool.request_review(pr), TRY_SECONDS)
     except Exception as e:  # noqa: BLE001 - tried again later
-        said = str(e) if isinstance(e, GateUnreadable) else f"{type(e).__name__} while it was asked"
+        said = (str(e) if isinstance(e, GateUnreadable) else "it took too long"
+                if isinstance(e, asyncio.TimeoutError) else f"{type(e).__name__} while it was asked")
         print(f"[tares] {name} could not be asked for a review of {pr.repo}#{pr.number}: {said}", flush=True)
     await asyncio.to_thread(lambda: store.review_request_end(
         *_key(name, pr), asked_at=now_utc() if url else None, url=url, said=said[:300]))
