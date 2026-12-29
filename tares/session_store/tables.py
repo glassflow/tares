@@ -394,7 +394,8 @@ Index("pr_events_at", pr_events.c.at)
 # who merged it and the size, taken with the facts (as new as `synced_at`); `state_seen` once GitHub
 # said the state (a link written by hand has none, and its ticket's stage says merged);
 # `review_round`, `review_round_verdict` and `review_round_head` the ticket's standing review round
-# (factory.standing_round: pass, changes or block, on that commit); `read_at` when Tares last read the
+# (factory.standing_round: pass, changes or block, on that commit), `review_round_gate` and
+# `review_round_withdrawn` its `gate` and `withdrawn_at` (TR-1971); `read_at` when Tares last read the
 # pull request from GitHub for its ticket and `read_error` why that read failed (NULL when it worked).
 # `in_review_since` is when its ticket last moved to review (TR-1849), what the Reviews page shows the
 # wait from: set by the move (store.add_ticket_history) and when a ticket already in review links the
@@ -435,6 +436,8 @@ pull_requests = Table(
     Column("review_round", Integer),
     Column("review_round_verdict", Text),
     Column("review_round_head", Text),
+    Column("review_round_gate", Text),
+    Column("review_round_withdrawn", UTCDateTime),
     Column("read_at", UTCDateTime),
     Column("read_error", Text),
     Column("in_review_since", UTCDateTime),
@@ -769,7 +772,10 @@ challenges = Table(
 )
 Index("ix_challenges_branch", challenges.c.source, challenges.c.branch)
 
-# A ticket's review rounds, and each round's findings (numbered on per ticket)
+# A ticket's review rounds, and each round's findings (numbered on per ticket). A round an outside
+# review tool gave (TR-1971) names the tool in `gate` (NULL: the crew's reviewer, a person or the
+# merge queue), the tool's own review in `source_id` and `source_url`, and when the tool took the
+# verdict back in `withdrawn_at`. Its approval is stored as `approved`, not `pass` (factory.OUTSIDE_PASS)
 reviews = Table(
     "reviews", metadata,
     Column("id", Text, primary_key=True),
@@ -784,6 +790,10 @@ reviews = Table(
     Column("by_station", Text),
     Column("reviewed_at", UTCDateTime),
     Column("person_id", Text),
+    Column("gate", Text),
+    Column("source_id", Text),
+    Column("source_url", Text),
+    Column("withdrawn_at", UTCDateTime),
 )
 Index("reviews_project_ticket_round", reviews.c.project, reviews.c.ticket, reviews.c.round)
 

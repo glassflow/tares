@@ -21,7 +21,11 @@ class GateUnreadable(RuntimeError):
 
 
 class ReviewGate(Integration):
+    """`approval_wait` is how many seconds an approval must have stood, from when Tares first saw it,
+    before a pull request merges on it (TR-1971). For a tool that takes approvals back shortly after it
+    gives them; its verdicts must carry `review_id`, since each approval has a wait of its own."""
     slot = "review"
+    approval_wait: int = 0
 
     async def verdict(self, pr: PRRef) -> Verdict:
         """The gate's verdict for `pr.head`. Returns a Verdict; `state` is `none` when the gate

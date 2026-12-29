@@ -244,7 +244,13 @@ class TicketsLinear(tickets.TicketBackend):
             raise ValueError(f"unknown status {status!r}; one of: "
                              + ", ".join(s.value for s in Status)) from None
         t = await asyncio.to_thread(self._ticket, ticket)
-        await self._write(t, status, retry=False)
+        async with tickets.write_lock(t["id"]):
+            # as it is now: a newer request, or a sync that wrote this one's status, may have been first
+            now = await asyncio.to_thread(self._ticket, ticket)
+            row = await asyncio.to_thread(self.store.get_pending_writeback, t["id"], self.name)
+            if not (tickets.out_of_date(ticket, now, status)
+                    or self.store.status_written(t["id"], self.name, status.value, row)):
+                await self._write(now, status, row)
 
     async def retry_pending(self, project) -> int:
         """Tries each waiting status change of the project's tickets once more. Returns how many
@@ -252,14 +258,17 @@ class TicketsLinear(tickets.TicketBackend):
         uid = self._project(project)
         rows = await asyncio.to_thread(self.store.list_pending_writebacks, self.name, uid)
         landed = 0
-        for row in rows:
-            t = await asyncio.to_thread(self._find, uid, row["ticket"])
-            if t is None:
-                await asyncio.to_thread(self.store.pending_writeback_clear, row["ticket"],
-                                        self.name)
-                continue
-            if await self._write(t, Status(row["status"]), retry=True):
-                landed += 1
+        for tid in [r["ticket"] for r in rows]:
+            async with tickets.write_lock(tid):
+                # both as they are now: a write that held the lock may have landed, or the stage moved
+                t = await asyncio.to_thread(self._find, uid, tid)
+                if t is None:
+                    await asyncio.to_thread(self.store.pending_writeback_clear, tid, self.name)
+                    continue
+                row = await asyncio.to_thread(self.store.get_pending_writeback, tid, self.name)
+                if row is not None and await self._write(
+                        t, tickets.status_wanted(t) or Status(row["status"]), row, retry=True):
+                    landed += 1
         return landed
 
     async def create(self, project, milestones: list, tickets: list) -> list[TicketRef]:
@@ -350,11 +359,12 @@ class TicketsLinear(tickets.TicketBackend):
         return self.store.get_project_linear(uid)
 
     # ── the write ─────────────────────────────────────────────────────────────
-    async def _write(self, t: dict, status: Status, retry: bool) -> bool:
-        """One try. True when it landed (the ticket's row is gone), False when it did not (the row
-        holds the status wanted and the error)."""
+    async def _write(self, t: dict, status: Status, row: dict | None = None, retry: bool = False) -> bool:
+        """One try. `row` is the ticket's waiting row, when it has one; `retry` when a sync tries it again.
+        True when it landed (the ticket's row is gone), False when it did not (the row holds the status
+        wanted and the error)."""
         try:
-            await self._move(t, status, retry)
+            await self._move(t, status, row, retry)
         except linear.LinearError as e:
             await asyncio.to_thread(self._failed, t, status, str(e))
             return False
@@ -362,15 +372,17 @@ class TicketsLinear(tickets.TicketBackend):
             await asyncio.to_thread(self._failed, t, status,
                                     f"the move failed: {type(e).__name__}")
             return False
-        await asyncio.to_thread(self.store.pending_writeback_clear, t["id"], self.name)
+        await asyncio.to_thread(self.store.pending_writeback_clear, t["id"], self.name, status.value)
         return True
 
-    async def _move(self, t: dict, status: Status, retry: bool) -> None:
+    async def _move(self, t: dict, status: Status, row: dict | None, retry: bool) -> None:
         data = await linear.query(self.store, _STATES, {"id": t["external_id"]})
         issue = data.get("issue")
         if not issue:
             raise linear.LinearError(f"Linear has no issue {factory_mod.label(t)}, or this "
                                      "connection cannot see it")
+        if row and tickets.moved_by_hand(row, t["status"], linear.status_of(issue.get("state"))):
+            return
         states = (((issue.get("team") or {}).get("states") or {}).get("nodes")) or []
         state = pick_state(states, status)
         if state is None:

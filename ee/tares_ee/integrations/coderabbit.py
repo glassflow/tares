@@ -16,6 +16,7 @@ What opens the gate (the contract verified in TR-1969), all of it on the exact h
     the same empty `APPROVED` review on a commit whose review was skipped, paused or rate limited;
   - no CodeRabbit review running on that commit, whichever started first. One that names no pull
     request may be this one's and counts.
+A pull request merges on it only once the approval has stood for `approval_wait` seconds (merge_ready).
 
 A green check, a summary or a comment without the formal approval never opens it. What GitHub
 cannot show: an approval someone asked for by command after a finished review looks like any other.
@@ -197,6 +198,7 @@ class CodeRabbitReview(ReviewGate):
     name = "coderabbit"
     title = TITLE
     ee = True
+    approval_wait = 60         # it withdrew its own approval 13 s and 40 s after giving it (TR-1969)
     # not empty: an integration without settings counts as connected on every cell, and a project's
     # lead could then pick this one before an admin connected it
     settings_schema: list = [
@@ -223,10 +225,10 @@ class CodeRabbitReview(ReviewGate):
 
     # ── the answer ────────────────────────────────────────────────────────────
     def _judge(self, got: dict, head: str, url: str) -> Verdict:
-        def say(state: str, cause: str, summary: str, at: dict | None = None, findings=()) -> Verdict:
+        def say(state: str, cause: str, summary: str, at: dict | None = None, findings=(), unread="") -> Verdict:
             return Verdict(state, head=head, by=TITLE, summary=summary, findings=list(findings),
                            url=str((at or {}).get("html_url") or "") or url,
-                           review_id=str((at or {}).get("id") or ""), cause=cause)
+                           review_id=str((at or {}).get("id") or ""), cause=cause, unread=unread)
 
         pull, reviews = got["pull"], got["reviews"]
         if _sha((pull.get("head") or {}).get("sha")) != head:
@@ -236,7 +238,8 @@ class CodeRabbitReview(ReviewGate):
         check, title = check_state(got["runs"], *got["of"])
         said = f" ({title})" if title else ""
         if decided == "CHANGES_REQUESTED":
-            return say("changes", "", *self._asked_for(last, got["comments"]))
+            return say("changes", "", *self._asked_for(last, got["comments"]), unread="" if got["comments"] is not None
+                       else "CodeRabbit's line comments, which Tares could not read on GitHub yet")
         if check == "running":
             return say("pending", "running", f"CodeRabbit is reviewing this commit{said}", last)
         if decided == "APPROVED" and check == "reviewed":

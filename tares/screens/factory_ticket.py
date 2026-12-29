@@ -142,8 +142,14 @@ def register(app, h: Deps):
             return {"label": f["label"], "text": clean(f["text"]), "file": path or None,
                     "line": f.get("line"), "blocking": bool(f["blocking"]), "state_text": state_text}
 
-        reviews = [{"round": r["round"], "verdict_text": _VERDICT_TEXT.get(r["verdict"], r["verdict"]),
-                    "by": by_words(r.get("by"), "reviewer"), "when": plain_ago(r["at"], now),
+        def review_by(r: dict) -> str:
+            if not r.get("gate"):
+                return by_words(r.get("by"), "reviewer")
+            return factory_api.gate_title(r["gate"]) + (", no longer the reviewer" if r.get("gate_left") else "")
+
+        reviews = [{"round": r["round"], "verdict_text": (
+                        "taken back" if r.get("withdrawn_at") else _VERDICT_TEXT.get(r["verdict"], r["verdict"])),
+                    "by": review_by(r), "when": plain_ago(r["at"], now),
                     "at": _iso(r["at"]), "verified": clean(r["verified"]),
                     "not_verified": clean(r["not_verified"]) or None,
                     "findings": [finding(f) for f in r["findings"]]} for r in full["reviews"]]

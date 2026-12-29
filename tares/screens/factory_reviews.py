@@ -80,7 +80,8 @@ def _verdict(r: dict) -> dict | None:
         return None
     head = (r.get("head") or "").lower()
     mine = (r.get("review_round_head") or "").lower()
-    current = not head or not mine or factory_mod.same_commit(head, mine)
+    current = (not head or not mine or factory_mod.same_commit(head, mine)) and not (
+        r.get("review_round_withdrawn") or r.get("review_round_left"))      # TR-1971
     return {"verdict": r["review_round_verdict"], "head": r.get("review_round_head"),
             "round": r.get("review_round"), "current": bool(current)}
 
