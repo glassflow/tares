@@ -39,13 +39,17 @@ class PRRef:
 @dataclass
 class Verdict:
     """A review gate's answer for one head. `state` is one of VERDICT_STATES; `stale` means the
-    verdict was for an older head. `findings` is a list of plain sentences."""
+    verdict was for an older head. `findings` is a list of plain sentences. An outside tool also gives
+    `review_id`, its own id of the review the answer rests on, and `cause`, one word on why there is
+    no approval when `state` alone does not say (`running`, `skipped`, `dismissed`, ...)."""
     state: str
     head: str = ""
     by: str = ""
     summary: str = ""
     findings: list[str] = field(default_factory=list)
     url: str = ""
+    review_id: str = ""
+    cause: str = ""
 
 
 DENIED_LEAD = "GitHub refused a CI read: the credential lacks"

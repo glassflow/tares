@@ -178,7 +178,9 @@ async function waitFor(url, tries = 100) {
       // the other steps
       await page.getByTestId("step-review").click();
       ck("a step opens from the rail", (await text(page.getByTestId("page-title"))) === "Review" && (await page.getByTestId("step-review").getAttribute("aria-current")) === "step");
-      ck("a step with nothing to connect has no Connect another section", (await page.getByTestId("available").count()) === 0);
+      // CodeRabbit comes with Tares (TR-1970) and this cell has no licence
+      ck("Review offers CodeRabbit, which needs a licence here", (await page.getByTestId("available").count()) === 1
+        && (await text(page.getByTestId("available"))).includes("Without it, CodeRabbit cannot be connected."), await text(page.getByTestId("available")));
       if (RAIL.includes("guardrails")) {
         await page.getByTestId("step-guardrails").click();
         ck("Guardrails shows the API's note as text and offers no form", (await text(page.getByTestId("step-note"))) === stepOf(api, "guardrails").note

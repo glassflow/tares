@@ -97,6 +97,9 @@ class Faketix(TicketBackend):
 
 
 registry.load()
+# the stored JSON is the same with ee/ installed and without it (CI's mit run): no Enterprise integration in it
+for key in [k for k, c in registry._loaded.items() if c.__module__.split(".")[0] == "tares_ee"]:
+    del registry._loaded[key]
 for cls in (Linear, GithubIssues, GithubCI, Rius, Otlp, Faketix):
     registry._loaded[(cls.slot, cls.name)] = cls
 

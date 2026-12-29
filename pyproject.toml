@@ -78,6 +78,7 @@ team = "tares_ee.team:Team"
 "tickets.tares" = "tares.integrations.builtin.tickets_tares:TicketsTares"
 "tickets.linear" = "tares.integrations.builtin.tickets_linear:TicketsLinear"
 "tickets.github" = "tares.integrations.builtin.tickets_github:TicketsGithub"
+"review.coderabbit" = "tares_ee.integrations.coderabbit:CodeRabbitReview"
 
 [project.scripts]
 tares = "tares.cli:main"
