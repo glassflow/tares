@@ -216,6 +216,17 @@ def reviews_done(runs: list[dict], repo: str, number: int) -> int:
                for r in runs)
 
 
+def full_review_ran(runs: list[dict], repo: str, number: int, sent: datetime) -> bool:
+    """Whether the full review requested at `sent` ran on the commit these check runs are on. CodeRabbit reviews a
+    commit on its own first, and that review can start after the request too. So it is the run that started
+    after the request and after another review of this pull request that finished. Only finished reviews count: a
+    cancelled or failed check next to CodeRabbit's own review is no sign of a second one. Every full review
+    seen on 29 and 30 Dec 2026 (five pull requests) left its runs in this order."""
+    done = sorted(at for r in runs if r.get("status") == "completed" and r.get("conclusion") == "success"
+                  and pull_of(r, repo) == number and (at := _time(r.get("started_at"))))
+    return any(at >= sent and at > done[0] for at in done)
+
+
 def code_of(comment: dict) -> str:
     """The code of the request a comment is, "" for any other comment: the command first, the mark with the
     code last, and not a bot's. Only Tares knows a code before its request is on the pull request, so who
@@ -380,7 +391,7 @@ class CodeRabbitReview(ReviewGate):
         CodeRabbit reviews the commit it finds when it starts, not the one the comment names. Seen on 30 Dec
         2026 with a push right before the comment: its own review of the new commit came first, without a
         decision, and the full one three minutes later. So a request for one of the `earlier` commits (rows of
-        review_requests) that never ran there is on its way to this one, and Tares waits for it. With a push
+        review_requests) that never ran (full_review_ran) is on its way to this one, and Tares waits for it. With a push
         right after the comment CodeRabbit gave the request up instead ("Review failed"), hence the limit.
 
         A person's token writes it. CodeRabbit does nothing on a command from a bot, which a GitHub App is
@@ -399,18 +410,19 @@ class CodeRabbitReview(ReviewGate):
             if code in there:
                 return str(there[code].get("html_url") or "") or github_hosts.pr_url(repo, number)
             since = now_utc() - timedelta(minutes=ASK_PENDING_MINUTES)
-            full: dict[str, bool] = {}          # commit -> it had a full review, besides CodeRabbit's own
+            runs: dict[str, list[dict]] = {}          # commit -> its check runs
             for r in earlier:
-                # one whose answer got lost is not on record, but it is on the pull request
-                at = r["asked_at"] or (r["code"] in there and (_time(there[r["code"]].get("created_at")) or since))
+                # one whose answer got lost is not on record, but it is on the pull request. GitHub's time for it
+                # comes first: the check runs it is compared with do not use this machine's clock
+                sent = r["code"] in there and _time(there[r["code"]].get("created_at"))
+                at = r["asked_at"] or (r["code"] in there and (sent or since))
                 if not at or at < since:
                     continue
                 on = [e["head"] for e in earlier if e["tried_at"] >= r["tried_at"]]     # where it can have run
                 for of in on:
-                    if of not in full:
-                        runs = await self._with_credential(repo, lambda any_cx: self._runs(any_cx, repo, of))
-                        full[of] = sum(pull_of(run, repo) == number for run in runs) > 1
-                if not any(full[of] for of in on):
+                    if of not in runs:
+                        runs[of] = await self._with_credential(repo, lambda any_cx: self._runs(any_cx, repo, of))
+                if not any(full_review_ran(runs[of], repo, number, sent or at) for of in on):
                     return ""
             if not self._judge(await self._read(repo, number, head), head, "").askable:
                 return ""

@@ -502,6 +502,68 @@ async def main(cell):
     ck("a request that never runs: the new commit gets its own after 20 minutes, once",
        len(PRS[repo]["tried"]) == 2 and PRS[repo]["tried"][1] >= 22 and asked(repo)[1] == new, PRS[repo]["tried"])
 
+    print("== only the review that was asked for counts as it ==")
+    for name, on_old, on_new in (("earlier commit", ["cancelled", "success"], ["success"]),
+                                 ("new commit", ["success"], ["cancelled", "success"]),
+                                 ("new commit, after an error", ["success"], ["failure", "success"]),
+                                 ("both", ["cancelled", "success"], ["cancelled", "success"])):
+        uid, tid, repo = await fixed(cell, f"cancelled-{name.replace(' ', '-').replace(',', '')}")
+        for m, how in zip((0.5, 1), on_old):
+            CLOCK["m"] = m
+            finish(repo, conclusion=how)
+        await at(cell, 2, uid, tid)
+        PRS[repo]["head"] = new = next(HEADS)
+        for m, how in zip((2.5, 3), on_new):
+            CLOCK["m"] = m
+            finish(repo, conclusion=how)
+        for m in (4, 6, 10):
+            await at(cell, m, uid, tid)
+        ck(f"a check that did not finish its review and CodeRabbit's own one ({name}): the request is still on its way",
+           PRS[repo]["tried"] == [2], (PRS[repo]["tried"], asked(repo)))
+        finish(repo, "CHANGES_REQUESTED")       # now the full review, on the new commit
+        await at(cell, 11, uid, tid)
+        PRS[repo]["head"] = third = next(HEADS)
+        await at(cell, 12, uid, tid)
+        finish(repo)
+        await at(cell, 14, uid, tid)
+        ck("and once it ran, the next commit gets one of its own", PRS[repo]["tried"] == [2, 14]
+           and asked(repo)[1:] == [third], (PRS[repo]["tried"], asked(repo)))
+
+    uid, tid, repo = await fixed(cell, "cancelled-between")
+    finish(repo)
+    await at(cell, 2, uid, tid)
+    for m, how in ((2.5, "cancelled"), (3, "success"), (4, None), (4.5, "success")):
+        CLOCK["m"] = m
+        if m in (2.5, 4.5):
+            PRS[repo]["head"] = next(HEADS)
+        if how:
+            finish(repo, conclusion=how)
+        else:
+            await at(cell, m, uid, tid)
+    for m in (6, 10, 16):
+        await at(cell, m, uid, tid)
+    ck("the same on a commit between the request's and the newest: still on its way", PRS[repo]["tried"] == [2],
+       (PRS[repo]["tried"], asked(repo)))
+
+    def run(minute, how="success", pull=1, **kw):
+        CLOCK["m"] = minute
+        return {**check("a" * 40, how, **kw), "details_url": f"https://app.coderabbit.ai/change-stack/Acme/x/pull/{pull}"}
+    sent = T0 + timedelta(minutes=5)
+    for label, runs, ran in (
+            ("its own review, then the one asked for", [run(3), run(6)], True),
+            ("both after the request, on a newer commit", [run(9), run(6)], True),
+            ("its own review alone, after the request", [run(6)], False),
+            ("two reviews from before the request", [run(1), run(3)], False),
+            ("cancelled, then its own", [run(6, "cancelled"), run(7)], False),
+            ("cancelled before the request, then its own after it", [run(1, "cancelled"), run(7)], False),
+            ("the full one cancelled", [run(3), run(6, "cancelled")], False),
+            ("the full one still running", [run(3), run(6, status="in_progress")], False),
+            ("cancelled, its own, then the full one", [run(1, "cancelled"), run(3), run(6)], True),
+            ("another pull request's review on the same commit", [run(3), run(6, pull=2)], False),
+            ("a run without a time", [run(3), {**run(6), "started_at": None}], False)):
+        ck(f"{label}: the full review {'ran' if ran else 'did not run'}",
+           cr.full_review_ran(runs, "Acme/x", 1, sent) is ran, runs)
+
     uid, tid, repo = await fixed(cell, "push-reads")
     finish(repo)
     new = next(HEADS)
