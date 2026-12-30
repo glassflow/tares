@@ -12,6 +12,7 @@ A restart closes the store and opens it again from its files.
 Run: .venv/bin/python ee/tests/test_coderabbit_full_review.py
 """
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -306,9 +307,13 @@ async def main(cell):
             f"code-{m}-{n}") for n in range(8)))))
     ck("one of eight threads gets each try, no more than allowed, and every try has the first one's code",
        [sorted(filter(None, g)) for g in got] == [[got[0][0] or max(got[0])]] * 2 + [[]], got)
+    own_lock = cell.store._swrite
+    if cell.store.sessions_db.dialect == "postgresql":      # each thread as a daemon of its own: only the database decides
+        cell.store._swrite = contextlib.nullcontext()
     got = [await asyncio.gather(*(asyncio.to_thread(
         cell.store.review_request_claim, "coderabbit", "acme/y", pr, f"{n}" * 40, now(), now() - timedelta(minutes=5), 2,
         "code") for n in range(8))) for pr in range(1, 6)]
+    cell.store._swrite = own_lock
     ck("eight commits of one pull request at once: one of them", [g.count("code") for g in got] == [1] * 5, got)
 
     print("== cut short, and answers that get lost ==")
