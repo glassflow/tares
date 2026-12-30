@@ -498,7 +498,7 @@ async def main(cell):
                                   ("ends with it", "From the ticket:\n\n" + mark, 501, "User"),
                                   ("is someone else's", ours, 999, "User"),
                                   ("is a bot's", ours, 501, "Bot")):
-        uid, tid, repo = await fixed(cell, "mark-" + name.split()[-1].replace("'", ""))
+        uid, tid, repo = await fixed(cell, f"mark-{len(name)}")
         finish(repo)
         say(repo, body.format(PRS[repo]["head"]), who, kind)
         await at(cell, 2, uid, tid)
