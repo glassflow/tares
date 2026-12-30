@@ -2,8 +2,9 @@
 """CodeRabbit Cloud as a review gate (TR-1970).
 
 `CodeRabbitReview(store).verdict(pr)` reads GitHub with the cell's own credentials and answers for
-one repository, one pull request and one full commit SHA. It only reads, and it keeps nothing
-between calls, so a result read with one cell's credentials can never answer for another cell.
+one repository, one pull request and one full commit SHA. It only reads (`request_review`, below, is
+the one thing that writes), and it keeps nothing between calls, so a result read with one cell's
+credentials can never answer for another cell.
 
 What opens the gate (the contract verified in TR-1969), all of it on the exact head:
   - a formal `APPROVED` review by CodeRabbit's account, known by its numeric user id and not by its
@@ -23,6 +24,10 @@ cannot show: an approval someone asked for by command after a finished review lo
 Only CodeRabbit's own settings stop that (`allow_author_approval: false` in the organisation's
 global overrides).
 
+After it asked for changes, CodeRabbit can finish its review of the fix with no decision, because its
+earlier comments are still open: seen on 29 Dec 2026, ten minutes long, while `@coderabbitai full review`
+brought the approval with the same comments open (TR-1977). `request_review` posts that command.
+
 V1 reads github.com only. The user id below belongs to another account on any other GitHub.
 
 Text from CodeRabbit is data: it is stripped to plain text, cut short and never decides anything.
@@ -37,6 +42,7 @@ import httpx
 
 from tares import factory_github as fg
 from tares import github_hosts
+from tares.envelope import now_utc
 from tares.integrations.review import GateUnreadable, ReviewGate
 from tares.integrations.types import Field, PRRef, RepoCheck, Verdict
 
@@ -53,6 +59,14 @@ CHECK_PULLS = 5                # the pull requests a repository's connection tes
 CHECK_SECONDS = 8              # for one repository; the route allows a few more
 RECENT_DAYS = 30               # a review older than this does not show that CodeRabbit works there now
 FINDING_MAX = 600
+# The command has to be alone on its line. The comment says which commit it is for, so a request that is
+# there already is found again
+ASK_COMMAND = "@coderabbitai full review"
+ASK = (ASK_COMMAND + "\n\nTares asks for this once for commit {head}: CodeRabbit ended its review of it "
+       "without a decision.\n\n{mark}")
+ASK_MARK = "<!-- tares:full-review {head} {code} -->"
+_ASKED = re.compile(r"^<!-- tares:full-review [0-9a-f]+ ([0-9a-f]{32}) -->$")
+ASK_PENDING_MINUTES = 20       # a full review started 4.5 minutes after it was asked for when a push came first
 FINDINGS_MAX = 50
 
 _FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -193,6 +207,34 @@ def check_state(runs: list[dict], repo: str, number: int) -> tuple[str, str]:
     if conclusion == "neutral" and "rate limit" in words.lower():
         return "limited", words
     return {"skipped": "skipped", "cancelled": "cancelled", "success": "unnamed"}.get(conclusion, "failed"), words
+
+
+def reviews_done(runs: list[dict], repo: str, number: int) -> int:
+    """How many reviews of the commit CodeRabbit finished for this pull request. Its own is one; a full
+    review someone asked for is a run of its own (seen on four pull requests, 29 Dec 2026)."""
+    return sum(r.get("status") == "completed" and r.get("conclusion") == "success" and pull_of(r, repo) == number
+               for r in runs)
+
+
+def full_review_ran(runs: list[dict], repo: str, number: int, sent: datetime) -> bool:
+    """Whether the full review requested at `sent` ran on the commit these check runs are on. CodeRabbit reviews a
+    commit on its own first, and that review can start after the request too. So it is the run that started
+    after the request and after another review of this pull request that finished. Only finished reviews count: a
+    cancelled or failed check next to CodeRabbit's own review is no sign of a second one. Seen in this order on
+    eight pull requests, 29 and 30 Dec 2026. On a ninth, with a push right before the request, one run did both.
+    That one is not told from CodeRabbit's own review, so a later commit waits longer and is never asked for twice."""
+    done = sorted(at for r in runs if r.get("status") == "completed" and r.get("conclusion") == "success"
+                  and pull_of(r, repo) == number and (at := _time(r.get("started_at"))))
+    return any(at >= sent and at > done[0] for at in done)
+
+
+def code_of(comment: dict) -> str:
+    """The code of the request a comment is, "" for any other comment: the command first, the mark with the
+    code last, and not a bot's. Only Tares knows a code before its request is on the pull request, so who
+    wrote it need not be asked: the token may have been replaced since."""
+    lines = str(comment.get("body") or "").strip().splitlines()
+    mark = _ASKED.match(lines[-1].strip()) if len(lines) > 1 and lines[0].strip() == ASK_COMMAND else None
+    return mark.group(1) if mark and (comment.get("user") or {}).get("type") != "Bot" else ""
 
 
 # why CodeRabbit did not review the commit, by check_state
@@ -340,12 +382,72 @@ class CodeRabbitReview(ReviewGate):
     async def findings(self, pr: PRRef) -> list[str]:
         return (await self.verdict(pr)).findings
 
+    async def request_review(self, pr: PRRef, code: str, earlier: list[dict]) -> str:
+        """Ask CodeRabbit on the pull request for a full review of `pr.head` (TR-1977) and give the comment's
+        link, "" when it is not needed. A request that is there with this `code` is given, not repeated. Right
+        before the comment is sent everything is read again, the head last: a decision, a new commit or a
+        review that runs meanwhile needs no request. The comment is sent once: whether GitHub took it when
+        no answer came is seen by the next call.
+
+        CodeRabbit reviews the commit it finds when it starts, not the one the comment names. Seen on 30 Dec
+        2026 with a push right before the comment: its own review of the new commit came first, without a
+        decision, and the full one three minutes later. So a request for one of the `earlier` commits (rows of
+        review_requests) that never ran (full_review_ran) is on its way to this one, and Tares waits for it. With a push
+        right after the comment CodeRabbit gave the request up instead ("Review failed"), hence the limit.
+
+        A person's token writes it. CodeRabbit does nothing on a command from a bot, which a GitHub App is
+        (29 Dec 2026: the same comment on the same commit started a review only when a person wrote it)."""
+        repo, number, head = self._asked(pr)
+        comments = f"{github_hosts.API_GITHUB_COM}/repos/{repo}/issues/{number}/comments"
+        # a GitHub App's token is not a person's (GitHub starts those with `ghs_`)
+        people = [tok for tok, api in await fg._tokens(self.store, repo)
+                  if api == github_hosts.API_GITHUB_COM and not tok.startswith("ghs_")]
+        if not people:
+            raise GateUnreadable("denied", "CodeRabbit only acts on a person's comment, and this workspace has no "
+                                           "GitHub.com personal access token (Settings, GitHub)")
+
+        async def ask(cx) -> str:
+            there = {code_of(c): c for c in await self._pages(cx, comments, repo, "pr")}
+            if code in there:
+                return str(there[code].get("html_url") or "") or github_hosts.pr_url(repo, number)
+            since = now_utc() - timedelta(minutes=ASK_PENDING_MINUTES)
+            runs: dict[str, list[dict]] = {}          # commit -> its check runs
+            for r in earlier:
+                # one whose answer got lost is not on record, but it is on the pull request. GitHub's time for it
+                # comes first: the check runs it is compared with do not use this machine's clock
+                sent = r["code"] in there and _time(there[r["code"]].get("created_at"))
+                at = r["asked_at"] or (r["code"] in there and (sent or since))
+                if not at or at < since:
+                    continue
+                on = [e["head"] for e in earlier if e["tried_at"] >= r["tried_at"]]     # where it can have run
+                for of in on:
+                    if of not in runs:
+                        runs[of] = await self._with_credential(repo, lambda any_cx: self._runs(any_cx, repo, of))
+                if not any(full_review_ran(runs[of], repo, number, sent or at) for of in on):
+                    return ""
+            if not self._judge(await self._read(repo, number, head), head, "").askable:
+                return ""
+            try:
+                r = await cx.post(comments, json={"body": ASK.format(head=head, mark=ASK_MARK.format(head=head, code=code))})
+            except httpx.HTTPError as e:
+                raise GateUnreadable("transient", f"GitHub did not answer ({type(e).__name__})") from None
+            fg.note_rate(github_hosts.API_GITHUB_COM, r)
+            if r.status_code == 201:
+                return str(self._json(r, dict).get("html_url") or "") or github_hosts.pr_url(repo, number)
+            if fg._refused(r):
+                raise _Denied(f"GitHub refused the comment on {repo} (HTTP {r.status_code}): the personal access token "
+                              "needs the permission Pull requests: write")
+            raise GateUnreadable("transient", f"GitHub answered HTTP {r.status_code} to the comment")
+
+        return await self._with_credential(repo, ask, people)
+
     # ── the answer ────────────────────────────────────────────────────────────
     def _judge(self, got: dict, head: str, url: str) -> Verdict:
-        def say(state: str, cause: str, summary: str, at: dict | None = None, findings=(), unread="") -> Verdict:
+        def say(state: str, cause: str, summary: str, at: dict | None = None, findings=(), unread="",
+                askable=False) -> Verdict:
             return Verdict(state, head=head, by=TITLE, summary=summary, findings=list(findings),
                            url=str((at or {}).get("html_url") or "") or url,
-                           review_id=str((at or {}).get("id") or ""), cause=cause, unread=unread)
+                           review_id=str((at or {}).get("id") or ""), cause=cause, unread=unread, askable=askable)
 
         pull, reviews = got["pull"], got["reviews"]
         if _sha((pull.get("head") or {}).get("sha")) != head:
@@ -377,7 +479,11 @@ class CodeRabbitReview(ReviewGate):
         if check == "reviewed":
             return say("none", "no_decision", "CodeRabbit finished its review without approving this commit or asking "
                        "for changes. Open findings or a failing pre-merge check can hold its approval; "
-                       "reviews.auto_approvals.enabled must be on")
+                       "reviews.auto_approvals.enabled must be on",
+                       askable=pull.get("state") == "open" and not pull.get("draft")
+                       and reviews_done(got["runs"], *got["of"]) < 2 and any(       # else it had its full review
+                           _by_coderabbit(r) and r.get("state") == "CHANGES_REQUESTED"
+                           and _sha(r.get("commit_id")) not in ("", head) for r in reviews))
         if pull.get("draft"):
             return say("none", "draft", "The pull request is a draft, which CodeRabbit does not review by default")
         older = [r for r in reviews if _by_coderabbit(r) and r.get("state") in _DECISIONS]
@@ -430,9 +536,11 @@ class CodeRabbitReview(ReviewGate):
         part to is passed over for the next one. Raises GateUnreadable when none can read it all."""
         return await self._with_credential(repo, lambda cx: self._read_all(cx, repo, number, head))
 
-    async def _with_credential(self, repo: str, read):
-        """What `read(client)` answers with the first GitHub.com credential GitHub does not refuse."""
-        tokens = [tok for tok, api in await fg._tokens(self.store, repo) if api == github_hosts.API_GITHUB_COM]
+    async def _with_credential(self, repo: str, read, tokens: list[str] | None = None):
+        """What `read(client)` answers with the first of `tokens` GitHub does not refuse, by default every
+        GitHub.com credential."""
+        if tokens is None:
+            tokens = [tok for tok, api in await fg._tokens(self.store, repo) if api == github_hosts.API_GITHUB_COM]
         if not tokens:
             raise GateUnreadable("denied", "no GitHub.com credential on this Tares can read the review "
                                            "(Settings, GitHub)")

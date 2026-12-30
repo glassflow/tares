@@ -21,6 +21,7 @@ test_brain_repos
 test_brain_sync
 test_brain_sync_retry
 test_coderabbit
+test_coderabbit_full_review
 test_coderabbit_setup
 test_coderabbit_timeout
 test_coderabbit_wait

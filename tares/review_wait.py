@@ -23,6 +23,7 @@ from __future__ import annotations
 from datetime import timedelta
 
 from . import factory as factory_mod
+from . import review_request
 from .envelope import now_utc
 from .integrations import registry
 from .integrations import resolve
@@ -149,6 +150,9 @@ def observe(store, uid: str, tid: str, pr: dict, gate: tuple[str, str], mark: tu
             row = store.review_wait(tid)
         said = str(error) if isinstance(error, GateUnreadable) else (
             f"{type(error).__name__} while it was read" if error is not None else getattr(v, "summary", "") or "")
+        if getattr(v, "cause", "") == "no_decision":
+            said = ". ".join(x for x in (review_request.words(store, name, title, here["repo"], here["pr"],
+                                                              here["head"]), said) if x)
         new = {**here, "gate": name, "kind": kind_of(v, error), "said": said[:500], "read_at": now,
                "started_at": now if fresh else row["started_at"],
                "asked_at": row["asked_at"] if _same(row, pr) else None, "ended_at": None,

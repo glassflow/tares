@@ -124,7 +124,7 @@ TABLES_2 = [
     "plan_readings", "pr_events", "project_docs", "project_integrations", "project_log", "project_members",
     "project_merge_method", "project_required_checks", "project_secrets", "project_sessions", "project_skills",
     "projects", "pull_requests", "repo_map_history", "repo_maps", "report_texts", "report_weeks",
-    "review_findings", "review_waits", "reviews", "rule_proposals", "session_archive_parts", "session_commands",
+    "review_findings", "review_requests", "review_waits", "reviews", "rule_proposals", "session_archive_parts", "session_commands",
     "session_files", "session_lines", "session_messages", "session_meters", "session_rollup_state",
     "session_said", "session_states", "session_stations", "session_turns", "session_usage",
     "session_usage_hourly", "sessions", "settings", "shared_skills", "signoffs",

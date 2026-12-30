@@ -37,6 +37,7 @@ from . import merge_ready as merge_ready_mod
 from . import metrics
 from . import report as report_mod
 from . import report_week
+from . import review_request
 from . import review_wait
 from . import team as team_mod
 from .integrations import hooks as integrations_hooks
@@ -563,7 +564,8 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
                 ticket it had sent to `changes` is back in review.
 
     `pending` and `stale`, a tool that cannot be read, and a tool that only says it has nothing yet
-    change nothing."""
+    change nothing. A tool that is done without a decision is asked for a fresh review of the commit,
+    once, when its verdict says that this can help (TR-1977, review_request.py)."""
     name = gate[0]
     head = str(pr.get("head") or "").strip().lower()
     cls = integrations_registry.get("review", name)
@@ -578,10 +580,11 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
         except Exception as e:  # noqa: BLE001 - the ticket's record does not depend on it
             print(f"[tares] review wait of {t['id']} failed: {type(e).__name__}: {e}", flush=True)
 
+    tool = cls(store)
+    ref = PRRef(repo=pr.get("repo") or "", number=int(pr.get("number") or 0), head=head,
+                base=pr.get("base") or "", url=pr.get("url") or "", ticket=t["id"], project_uid=uid)
     try:
-        v = await cls(store).verdict(PRRef(
-            repo=pr.get("repo") or "", number=int(pr.get("number") or 0), head=head,
-            base=pr.get("base") or "", url=pr.get("url") or "", ticket=t["id"], project_uid=uid))
+        v = await tool.verdict(ref)
     except Exception as e:  # noqa: BLE001 - a gate that cannot be reached leaves the ticket as it is
         print(f"[tares] review gate {name} for {t['id']} failed: {type(e).__name__}: {e}", flush=True)
         await waits(error=e)
@@ -591,6 +594,11 @@ async def _outside_verdict(store, uid: str, t: dict, pr: dict, gate: tuple[str, 
         return
     await keep_verdict(store, {**t, "project": uid}, pr, head, name, v, mark)
     if v.state not in ("approved", "changes"):
+        if getattr(v, "askable", False):
+            try:
+                await review_request.ask(store, tool, name, ref, mark)
+            except Exception as e:  # noqa: BLE001 - the wait goes on, and asks a person in the end
+                print(f"[tares] review request for {t['id']} failed: {type(e).__name__}: {e}", flush=True)
         await waits(v=v)
 
 
