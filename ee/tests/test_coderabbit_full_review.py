@@ -80,7 +80,7 @@ def check(head, conclusion="success", title="Finished", status="completed"):
 def say(repo, body, who, kind="User"):
     """A comment on the pull request."""
     n = next(IDS)
-    PRS[repo]["comments"].append({"id": n, "body": body, "user": {"id": who, "type": kind},
+    PRS[repo]["comments"].append({"id": n, "body": body, "user": {"id": who, "type": kind}, "created_at": stamp(),
                                   "html_url": f"https://github.com/{repo}/pull/1#issuecomment-{n}"})
 
 
@@ -444,51 +444,67 @@ async def main(cell):
         ck(f"{name}: no request for that commit", began == [old] and old not in asked(repo), (began, asked(repo)))
 
     print("== a new commit while it is asked: one full review of that commit, not two ==")
-    for name, hook in (("reads", "GET"), ("posts", "POST")):
-        uid, tid, repo = await fixed(cell, f"push-{name}")
-        old = PRS[repo]["head"]
+    async def pushed(name, push, before=lambda repo: None, after=lambda: None):
+        """What CodeRabbit did on 30 Dec 2026: its own review of the new commit first, the full one 3 minutes later."""
+        uid, tid, repo = await fixed(cell, name)
         finish(repo)
         new = next(HEADS)
-        # CodeRabbit reviews what the head is when it reads the comment, the new commit in both cases
-        HOOK[(repo, hook, "comments")] = lambda: PRS[repo].update(head=new)
+        push(repo, lambda: PRS[repo].update(head=new))
+        before(repo)
         await at(cell, 2, uid, tid)
-        wrote = len(PRS[repo]["tried"])
-        finish(repo)                    # its own review of the new commit
-        for _ in range(wrote):
-            finish(repo)                # the full review, on the new commit too
-        for m in (8, 10, 16):
+        after()
+        PRS[repo].update(head=new, post=201)
+        finish(repo)
+        for m in (4, 6, 9):
             await at(cell, m, uid, tid)
-        ck(f"pushed while Tares {name} comments: one request", len(PRS[repo]["tried"]) == 1 and PRS[repo]["head"] == new,
-           (PRS[repo]["tried"], asked(repo), old[:4], new[:4]))
-        ck(f"{name}: on record for the new commit", (row(cell, repo) or {}).get("asked_at") is not None, row(cell, repo))
-    uid, tid, repo = await fixed(cell, "push-crash")
-    finish(repo)
-    new = next(HEADS)
-    HOOK[(repo, "POST", "comments")] = lambda: PRS[repo].update(head=new)
-    for name in ("review_request_end", "review_request_covers"):
-        setattr(cell.store, name, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the process stops here")))
-    await at(cell, 2, uid, tid)
-    cell.restart()
-    finish(repo)
-    finish(repo)
-    for m in (8, 16):
-        await at(cell, m, uid, tid)
-    ck("a stop on top of it: two finished reviews on the commit say that it had its full one",
-       len(PRS[repo]["tried"]) == 1, (PRS[repo]["tried"], asked(repo)))
+        return uid, tid, repo, new
 
-    uid, tid, repo = await fixed(cell, "push-lost")
+    def stops(repo):
+        cell.store.review_request_end = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the process stops here"))
+
+    during = lambda repo, go: HOOK.update({(repo, "POST", "comments"): go})
+    for name, args in (("while the comment is sent", (during,)),
+                       ("right after it", (lambda repo, go: None,)),
+                       ("while it is sent, and the process stops", (during, stops, cell.restart)),
+                       ("while it is sent, and the answer gets lost",
+                        (during, lambda repo: PRS[repo].update(post="no answer")))):
+        uid, tid, repo, new = await pushed(f"push-{len(name)}", *args)
+        ck(f"pushed {name}: the request is on its way to the new commit", PRS[repo]["tried"] == [2], PRS[repo]["tried"])
+        finish(repo)                    # the full review, without a decision too
+        for m in (11, 15, 21, 27, 33):
+            await at(cell, m, uid, tid)
+        ck("and is not repeated after it", PRS[repo]["tried"] == [2], PRS[repo]["tried"])
+        await at(cell, 36, uid, tid)
+        ck("a person is asked after the wait", [d["state"] for d in questions(cell, uid)] == ["open"])
+
+    uid, tid, repo, new = await pushed("push-never", during)
+    for m in (12, 18, 24, 30, 36):
+        await at(cell, m, uid, tid)
+    ck("a request that never runs: the new commit gets its own after 20 minutes, once",
+       len(PRS[repo]["tried"]) == 2 and PRS[repo]["tried"][1] >= 22 and asked(repo)[1] == new, PRS[repo]["tried"])
+
+    uid, tid, repo = await fixed(cell, "push-reads")
     finish(repo)
     new = next(HEADS)
-    HOOK[(repo, "POST", "comments")] = lambda: PRS[repo].update(head=new, post="no answer")
+    HOOK[(repo, "GET", "comments")] = lambda: PRS[repo].update(head=new)
     await at(cell, 2, uid, tid)
-    PRS[repo]["post"] = 201
+    ck("pushed while Tares reads comments: the earlier commit gets none", PRS[repo]["tried"] == [])
     finish(repo)
-    finish(repo)
-    for m in (8, 16):
+    for m in (4, 6, 12):
         await at(cell, m, uid, tid)
-    ck("so do they when GitHub's answer got lost", len(PRS[repo]["tried"]) == 1, (PRS[repo]["tried"], asked(repo)))
-    await at(cell, 40, uid, tid)
-    ck("and a person is asked after the wait", [d["state"] for d in questions(cell, uid)] == ["open"])
+    ck("and the new one gets one", asked(repo) == [new], asked(repo))
+
+    uid, tid, repo = await fixed(cell, "push-later")
+    finish(repo)
+    await at(cell, 2, uid, tid)
+    finish(repo, "CHANGES_REQUESTED")
+    await at(cell, 4, uid, tid)
+    PRS[repo]["head"] = new = next(HEADS)
+    await at(cell, 5, uid, tid)
+    finish(repo)
+    await at(cell, 7, uid, tid)
+    ck("a request that ran on its own commit holds up nothing: the next fix gets one at once",
+       PRS[repo]["tried"] == [2, 7] and asked(repo)[1] == new, PRS[repo]["tried"])
 
     print("== whose comment counts ==")
     mark = "<!-- tares:full-review {} -->"

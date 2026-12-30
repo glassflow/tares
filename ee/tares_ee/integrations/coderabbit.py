@@ -42,8 +42,9 @@ import httpx
 
 from tares import factory_github as fg
 from tares import github_hosts
+from tares.envelope import now_utc
 from tares.integrations.review import GateUnreadable, ReviewGate
-from tares.integrations.types import Field, PRRef, RepoCheck, ReviewRequest, Verdict
+from tares.integrations.types import Field, PRRef, RepoCheck, Verdict
 
 BOT_USER_ID = 136622811        # coderabbitai[bot] on github.com
 APP_ID = 347564                # the GitHub App `coderabbitai`
@@ -64,6 +65,8 @@ ASK_COMMAND = "@coderabbitai full review"
 ASK = (ASK_COMMAND + "\n\nTares asks for this once for commit {head}: CodeRabbit ended its review of it "
        "without a decision.\n\n{mark}")
 ASK_MARK = "<!-- tares:full-review {head} -->"
+_ASKED = re.compile(r"^<!-- tares:full-review ([0-9a-f]{40}|[0-9a-f]{64}) -->$")
+ASK_PENDING_MINUTES = 20       # a full review started 4.5 minutes after it was asked for when a push came first
 FINDINGS_MAX = 50
 
 _FULL_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -213,12 +216,12 @@ def reviews_done(runs: list[dict], repo: str, number: int) -> int:
                for r in runs)
 
 
-def is_request(comment: dict, head: str, people: set[int]) -> bool:
-    """Whether the comment is Tares's own request for `head`: written by one of the accounts it writes
-    with, the command first and the commit's mark last. The mark inside any other comment is none."""
+def request_of(comment: dict, people: set[int]) -> str:
+    """The commit a comment of Tares's own asks a full review of, "" for any other comment: written by one
+    of the accounts Tares writes with, the command first and the commit's mark last."""
     user, lines = comment.get("user") or {}, str(comment.get("body") or "").strip().splitlines()
-    return (user.get("type") != "Bot" and _int(user.get("id")) in people and len(lines) > 1
-            and lines[0].strip() == ASK_COMMAND and lines[-1].strip() == ASK_MARK.format(head=head))
+    mark = _ASKED.match(lines[-1].strip()) if len(lines) > 1 and lines[0].strip() == ASK_COMMAND else None
+    return mark.group(1) if mark and user.get("type") != "Bot" and _int(user.get("id")) in people else ""
 
 
 # why CodeRabbit did not review the commit, by check_state
@@ -366,48 +369,47 @@ class CodeRabbitReview(ReviewGate):
     async def findings(self, pr: PRRef) -> list[str]:
         return (await self.verdict(pr)).findings
 
-    async def request_review(self, pr: PRRef) -> ReviewRequest | None:
-        """Ask CodeRabbit on the pull request for a full review of `pr.head` (TR-1977), None when that is not
-        needed any more. A request that is there for this commit is given, not repeated. Right before the
-        comment is sent everything is read again, the head last: a decision, a new commit or a review that
-        runs meanwhile needs no request. The head is read once more after it, because CodeRabbit reviews the
-        commit it finds when it starts, some 12 seconds later. The comment is sent once: whether GitHub took
-        it when no answer came is seen by the next call.
+    async def request_review(self, pr: PRRef) -> str:
+        """Ask CodeRabbit on the pull request for a full review of `pr.head` (TR-1977) and give the comment's
+        link, "" when it is not needed. A request that is there for this commit is given, not repeated. Right
+        before the comment is sent everything is read again, the head last: a decision, a new commit or a
+        review that runs meanwhile needs no request. The comment is sent once: whether GitHub took it when
+        no answer came is seen by the next call.
+
+        CodeRabbit reviews the commit it finds when it starts, not the one the comment names. Seen on 30 Dec
+        2026 with a push right before the comment: its own review of the new commit came first, without a
+        decision, and the full one three minutes later. So a request that never ran on its own commit is on
+        its way to this one, and Tares waits for it.
 
         A person's token writes it. CodeRabbit does nothing on a command from a bot, which a GitHub App is
         (29 Dec 2026: the same comment on the same commit started a review only when a person wrote it)."""
         repo, number, head = self._asked(pr)
-        base = f"{github_hosts.API_GITHUB_COM}/repos/{repo}"
-        comments = f"{base}/issues/{number}/comments"
+        comments = f"{github_hosts.API_GITHUB_COM}/repos/{repo}/issues/{number}/comments"
         people = await self._people(repo)
 
-        async def ask(cx) -> ReviewRequest | None:
-            for c in await self._pages(cx, comments, repo, "pr"):
-                if is_request(c, head, set(people.values())):
-                    return ReviewRequest(str(c.get("html_url") or "") or github_hosts.pr_url(repo, number), head)
+        async def ask(cx) -> str:
+            ours = [(request_of(c, set(people.values())), c) for c in await self._pages(cx, comments, repo, "pr")]
+            for of, c in ours:
+                if of == head:
+                    return str(c.get("html_url") or "") or github_hosts.pr_url(repo, number)
+            since = now_utc() - timedelta(minutes=ASK_PENDING_MINUTES)
+            for of in {of for of, c in ours if of and (_time(c.get("created_at")) or since) >= since}:
+                runs = await self._with_credential(repo, lambda any_cx: self._runs(any_cx, repo, of))
+                if sum(pull_of(r, repo) == number for r in runs) < 2:       # its own review, and no full one
+                    return ""
             if not self._judge(await self._read(repo, number, head), head, "").askable:
-                return None
+                return ""
             try:
                 r = await cx.post(comments, json={"body": ASK.format(head=head, mark=ASK_MARK.format(head=head))})
             except httpx.HTTPError as e:
                 raise GateUnreadable("transient", f"GitHub did not answer ({type(e).__name__})") from None
             fg.note_rate(github_hosts.API_GITHUB_COM, r)
+            if r.status_code == 201:
+                return str(self._json(r, dict).get("html_url") or "") or github_hosts.pr_url(repo, number)
             if fg._refused(r):
                 raise _Denied(f"GitHub refused the comment on {repo} (HTTP {r.status_code}): the personal access token "
                               "needs the permission Pull requests: write")
-            if r.status_code != 201:
-                raise GateUnreadable("transient", f"GitHub answered HTTP {r.status_code} to the comment")
-            # it is posted: nothing below may raise, or another credential would post it again
-            try:
-                url = str(self._json(r, dict).get("html_url") or "")
-            except GateUnreadable:
-                url = ""
-            try:
-                now = _sha((self._json(await self._get(cx, f"{base}/pulls/{number}", repo, "pr"), dict)
-                            .get("head") or {}).get("sha"))
-            except (GateUnreadable, _Denied):
-                now = ""
-            return ReviewRequest(url or github_hosts.pr_url(repo, number), now if _FULL_SHA.match(now) else head)
+            raise GateUnreadable("transient", f"GitHub answered HTTP {r.status_code} to the comment")
 
         return await self._with_credential(repo, ask, list(people))
 

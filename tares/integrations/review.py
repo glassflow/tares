@@ -34,10 +34,10 @@ class ReviewGate(Integration):
     # (TR-1972): what its connection test found, on the workspace for no `repos`, else one entry for each
     # `owner/name`. The connection test route asks it in place of `check_connection`.
 
-    # One whose verdicts can be `askable` also defines
-    # `async def request_review(self, pr) -> ReviewRequest | None` (TR-1977): ask the tool for one fresh review
-    # of `pr.head`, None when it is not needed any more. A request for this head that is there already is
-    # given, never repeated. Raises GateUnreadable when it could not be asked. tares/review_request.py calls it.
+    # One whose verdicts can be `askable` also defines `async def request_review(self, pr) -> str` (TR-1977):
+    # ask the tool for one fresh review of `pr.head` and give the link of the request, "" when it is not
+    # needed (any more, or as long as an earlier request may still bring it). A request for this head that is there already is given, never repeated. Raises
+    # GateUnreadable when it could not be asked. tares/review_request.py calls it.
 
     async def verdict(self, pr: PRRef) -> Verdict:
         """The gate's verdict for `pr.head`. Returns a Verdict; `state` is `none` when the gate
