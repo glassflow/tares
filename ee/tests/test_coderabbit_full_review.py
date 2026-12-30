@@ -87,8 +87,6 @@ def say(repo, body, who, kind="User"):
 async def handler(req: httpx.Request):
     p, method = req.url.path.strip("/").split("/"), req.method
     token = req.headers["authorization"].removeprefix("Bearer ")
-    if p == ["user"]:
-        return httpx.Response(200, json={"id": WHO[token], "type": "User"}) if TOKENS.get(token) else httpx.Response(401)
     if len(p) < 4 or p[0] != "repos" or f"{p[1]}/{p[2]}" not in PRS:
         return httpx.Response(404, json={})
     repo, what = f"{p[1]}/{p[2]}", p[3]
@@ -96,7 +94,8 @@ async def handler(req: httpx.Request):
     if not may:
         return httpx.Response(404, json={})
     if what == "issues" and p[-1] == "comments":
-        HOOK.pop((repo, method, "comments"), lambda: None)()
+        if meanwhile := HOOK.pop((repo, method, "comments"), lambda: None)():
+            await meanwhile
         if method == "GET":
             return httpx.Response(200, json=list(pr["comments"]))
         pr["tried"].append(CLOCK["m"])
@@ -302,10 +301,15 @@ async def main(cell):
     got = []
     for m in (4, 9, 14):
         CLOCK["m"] = m
-        got.append(sum(await asyncio.gather(*(asyncio.to_thread(
-            cell.store.review_request_claim, "coderabbit", "acme/x", 1, "a" * 40, now(), now() - timedelta(minutes=5), 2)
-            for _ in range(8)))))
-    ck("one of eight threads gets each try, and there are no more than allowed", got == [1, 1, 0], got)
+        got.append(list(await asyncio.gather(*(asyncio.to_thread(
+            cell.store.review_request_claim, "coderabbit", "acme/x", 1, "a" * 40, now(), now() - timedelta(minutes=5), 2,
+            f"code-{m}-{n}") for n in range(8)))))
+    ck("one of eight threads gets each try, no more than allowed, and every try has the first one's code",
+       [sorted(filter(None, g)) for g in got] == [[got[0][0] or max(got[0])]] * 2 + [[]], got)
+    got = [await asyncio.gather(*(asyncio.to_thread(
+        cell.store.review_request_claim, "coderabbit", "acme/y", pr, f"{n}" * 40, now(), now() - timedelta(minutes=5), 2,
+        "code") for n in range(8))) for pr in range(1, 6)]
+    ck("eight commits of one pull request at once: one of them", [g.count("code") for g in got] == [1] * 5, got)
 
     print("== cut short, and answers that get lost ==")
     uid, tid, repo = await fixed(cell, "crash")
@@ -323,7 +327,7 @@ async def main(cell):
     uid, tid, repo = await fixed(cell, "before")
     finish(repo)
 
-    async def stops(self, pr):
+    async def stops(self, *a):
         raise asyncio.CancelledError
     real, cr.CodeRabbitReview.request_review = cr.CodeRabbitReview.request_review, stops
     try:
@@ -340,7 +344,7 @@ async def main(cell):
     uid, tid, repo = await fixed(cell, "hangs")
     finish(repo)
 
-    async def hangs(self, pr):
+    async def hangs(self, *a):
         await asyncio.sleep(60)
     cr.CodeRabbitReview.request_review, review_request.TRY_SECONDS = hangs, 0.05
     await at(cell, 2, uid, tid)
@@ -434,10 +438,10 @@ async def main(cell):
         real = cr.CodeRabbitReview.request_review
         began = []
 
-        async def noted(self, pr):      # it happens after the verdict was read, before the request
+        async def noted(self, pr, *a):      # it happens after the verdict was read, before the request
             began.append(pr.head)
             change(pr.repo)
-            return await real(self, pr)
+            return await real(self, pr, *a)
         cr.CodeRabbitReview.request_review = noted
         await at(cell, 2, uid, tid)
         cr.CodeRabbitReview.request_review = real
@@ -477,6 +481,16 @@ async def main(cell):
         await at(cell, 36, uid, tid)
         ck("a person is asked after the wait", [d["state"] for d in questions(cell, uid)] == ["open"])
 
+    uid, tid, repo, new = await pushed("push-twice", during)
+    finish(repo, "CHANGES_REQUESTED")       # the full review, on the second commit
+    await at(cell, 10, uid, tid)
+    PRS[repo]["head"] = third = next(HEADS)
+    await at(cell, 11, uid, tid)
+    finish(repo)
+    await at(cell, 13, uid, tid)
+    ck("a request that ran on the commit after its own holds up nothing: the third gets one at once",
+       PRS[repo]["tried"] == [2, 13] and asked(repo)[1] == third, (PRS[repo]["tried"], asked(repo)))
+
     uid, tid, repo, new = await pushed("push-never", during)
     for m in (12, 18, 24, 30, 36):
         await at(cell, m, uid, tid)
@@ -506,19 +520,70 @@ async def main(cell):
     ck("a request that ran on its own commit holds up nothing: the next fix gets one at once",
        PRS[repo]["tried"] == [2, 7] and asked(repo)[1] == new, PRS[repo]["tried"])
 
-    print("== whose comment counts ==")
-    mark = "<!-- tares:full-review {} -->"
-    ours = "@coderabbitai full review\n\nTares asks for this once.\n\n" + mark
-    for name, body, who, kind in (("quotes it", "> " + ours.replace("\n", "\n> ") + "\n\nWhat is this?", 501, "User"),
-                                  ("only holds the marker", "Seen in the log: " + mark, 501, "User"),
-                                  ("ends with it", "From the ticket:\n\n" + mark, 501, "User"),
-                                  ("is someone else's", ours, 999, "User"),
-                                  ("is a bot's", ours, 501, "Bot")):
-        uid, tid, repo = await fixed(cell, f"mark-{len(name)}")
+    print("== two commits at the same time ==")
+    for name, post in (("taken", 201), ("lost", "no answer")):
+        uid, tid, repo = await fixed(cell, f"both-{name}")
+        await at(cell, 1, uid, tid)
+        two = cell.store.create_ticket(uid, "tares", "The other half", repo=repo)
+        cell.store.update_ticket(two, stage="review", pr=dict(cell.store.get_ticket(uid, tid)["pr"]))
         finish(repo)
-        say(repo, body.format(PRS[repo]["head"]), who, kind)
+        PRS[repo]["post"] = post
+
+        async def other(repo=repo, uid=uid, two=two):   # before GitHub shows the first comment
+            PRS[repo]["head"] = next(HEADS)
+            finish(repo)
+            await refresh(cell, uid, two)
+        HOOK[(repo, "POST", "comments")] = other
         await at(cell, 2, uid, tid)
-        ck(f"a comment that {name} is no request: Tares asks", PRS[repo]["tried"] == [2], PRS[repo]["tried"])
+        PRS[repo]["post"] = 201
+        for m in (4, 6, 8, 14):
+            await at(cell, m, uid, tid)
+            await at(cell, m, uid, two)
+        ck(f"the first comment is on its way ({name}): the newer commit gets no second one",
+           PRS[repo]["tried"] == [2], (PRS[repo]["tried"], asked(repo)))
+
+    print("== another token meanwhile ==")
+    TOKENS["tok-new"] = "write"
+    WHO["tok-new"] = 777
+    for name, push in (("same", False), ("push", True)):
+        uid, tid, repo = await fixed(cell, f"rotated-{name}")
+        finish(repo)
+        PRS[repo]["post"] = "no answer"
+        await at(cell, 2, uid, tid)
+        PRS[repo]["post"] = 201
+        TOKENS["tok-main"] = ""
+        cell.store.upsert_github_credential("main", "tok-new")
+        cell.store.upsert_github_credential("other", "tok-new")
+        if push:
+            PRS[repo]["head"] = next(HEADS)
+            finish(repo)
+        for m in (4, 8, 14, 20):
+            await at(cell, m, uid, tid)
+        ck(f"GitHub took the comment, its answer got lost, the token was replaced ({name}): one comment",
+           PRS[repo]["tried"] == [2], (PRS[repo]["tried"], asked(repo)))
+        TOKENS["tok-main"] = "write"
+        cell.store.upsert_github_credential("main", "tok-main")
+        cell.store.upsert_github_credential("other", "tok-main")
+
+    print("== whose comment counts ==")
+    code, other = "c" * 32, "d" * 32
+    real, review_request.secrets.token_hex = review_request.secrets.token_hex, lambda n: code
+    mark = "<!-- tares:full-review {} {} -->"
+    ours = "@coderabbitai full review\n\nTares asks for this once.\n\n" + mark
+    for n, (name, body, of, kind, counts) in enumerate((
+            ("quotes it", "> " + ours.replace("\n", "\n> ") + "\n\nWhat is this?", code, "User", False),
+            ("only holds the mark", "Seen in the log: " + mark, code, "User", False),
+            ("ends with it", "From the ticket:\n\n" + mark, code, "User", False),
+            ("is a bot's", ours, code, "Bot", False),
+            ("someone wrote for this commit, with another code", ours, other, "User", False),
+            ("is the request, whoever's account wrote it", ours, code, "User", True))):
+        uid, tid, repo = await fixed(cell, f"mark-{n}")
+        finish(repo)
+        say(repo, body.format(PRS[repo]["head"], of), 999, kind)
+        await at(cell, 2, uid, tid)
+        ck(f"a comment that {name}: {'nothing more is sent' if counts else 'Tares asks'}",
+           PRS[repo]["tried"] == ([] if counts else [2]), PRS[repo]["tried"])
+    review_request.secrets.token_hex = real
 
     print("== no request ==")
     async def none(name, setup, label, fix=True, **kw):

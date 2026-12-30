@@ -29,7 +29,8 @@ def upgrade() -> None:
         sa.Column("tried_at", at),
         sa.Column("asked_at", at),
         sa.Column("url", sa.Text()),
-        sa.Column("said", sa.Text()))
+        sa.Column("said", sa.Text()),
+        sa.Column("code", sa.Text()))
 
 
 def downgrade() -> None:

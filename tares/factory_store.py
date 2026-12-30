@@ -4803,27 +4803,43 @@ class FactoryStore:
             r = conn.execute(select(requests_table).where(self._request_of(gate, repo, pr, head))).mappings().first()
             return dict(r) if r else None
 
-    def review_request_claim(self, gate: str, repo: str, pr: int, head: str, at, before, most: int) -> bool:
-        """Take the next try to ask for this commit's review. False when it was asked for already, a try
-        since `before` may still be on its way, or `most` tries were made. One caller gets each try: the
-        row is written before anything is sent, also between two daemons on one database."""
+    def review_requests_of(self, gate: str, repo: str, pr: int) -> list[dict]:
+        """The rows of the pull request, one per commit."""
+        t = requests_table
+        with self.sessions_db.read() as conn:
+            return [dict(r) for r in conn.execute(select(t).where(
+                t.c.gate == gate, t.c.repo == repo, t.c.pr == pr)).mappings()]
+
+    def review_request_claim(self, gate: str, repo: str, pr: int, head: str, at, before, most: int, code: str) -> str:
+        """Take the next try to ask for this commit's review and give the code its request carries: `code`
+        for the first try, the same one for every later. "" when it was asked for already, `most` tries were
+        made, or a try since `before` for any commit of the pull request may still be on its way. One caller
+        gets each try: the row is written before anything is sent, also between two daemons on one database."""
         t = requests_table
         with self._swrite, self.sessions_db.begin() as conn:
-            # RETURNING, not the row count: Postgres' driver gives none for this insert
-            if conn.execute(self.sessions_db.upsert(t).values(
-                    gate=gate, repo=repo, pr=pr, head=head, tries=1, tried_at=at
-                    ).on_conflict_do_nothing().returning(t.c.head)).first():
-                return True
-            return bool(conn.execute(update(t).where(
-                self._request_of(gate, repo, pr, head), t.c.asked_at.is_(None), t.c.tried_at <= before,
-                t.c.tries < most).values(tries=t.c.tries + 1, tried_at=at)).rowcount)
+            self._lock_numbering(conn, f"review_request:{gate}:{repo}:{pr}")
+            rows = {r["head"]: r for r in conn.execute(select(t).where(
+                t.c.gate == gate, t.c.repo == repo, t.c.pr == pr)).mappings()}
+            own = rows.pop(head, None)
+            if any(r["asked_at"] is None and r["said"] != "" and r["tried_at"] > before for r in rows.values()):
+                return ""
+            if own is None:
+                conn.execute(insert(t).values(gate=gate, repo=repo, pr=pr, head=head, tries=1, tried_at=at, code=code))
+                return code
+            if own["asked_at"] or own["tried_at"] > before or own["tries"] >= most:
+                return ""
+            conn.execute(update(t).where(self._request_of(gate, repo, pr, head)).values(
+                tries=t.c.tries + 1, tried_at=at, said=None))
+            return own["code"]
 
     def review_request_end(self, gate: str, repo: str, pr: int, head: str, asked_at=None, url: str = "",
                            said: str = "") -> None:
-        """How the try went: on the pull request since `asked_at`, or `said` why not."""
+        """How the try went: on the pull request since `asked_at`, or `said` why not. With neither there was
+        nothing to send, and it does not count as a try."""
+        t = requests_table
         with self._swrite, self.sessions_db.begin() as conn:
-            conn.execute(update(requests_table).where(self._request_of(gate, repo, pr, head)).values(
-                asked_at=asked_at, url=url, said=said))
+            conn.execute(update(t).where(self._request_of(gate, repo, pr, head)).values(
+                asked_at=asked_at, url=url, said=said, tries=t.c.tries - (0 if asked_at or said else 1)))
 
     def merge_queue_open(self) -> list[dict]:
         """Every row that is not finished: queued, waiting_ci, waiting_approval, merging, blocked."""

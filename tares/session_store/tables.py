@@ -1224,7 +1224,8 @@ review_requests = Table(
     Column("tried_at", UTCDateTime),
     Column("asked_at", UTCDateTime),
     Column("url", Text),
-    Column("said", Text),
+    Column("said", Text),       # NULL while a try runs, "" when it had nothing to send, else what went wrong
+    Column("code", Text),       # random, made before anything is sent: the request carries it
 )
 
 # How a project's pull requests are merged: squash, merge or rebase. No row means squash.

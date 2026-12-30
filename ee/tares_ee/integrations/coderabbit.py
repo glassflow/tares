@@ -64,8 +64,8 @@ FINDING_MAX = 600
 ASK_COMMAND = "@coderabbitai full review"
 ASK = (ASK_COMMAND + "\n\nTares asks for this once for commit {head}: CodeRabbit ended its review of it "
        "without a decision.\n\n{mark}")
-ASK_MARK = "<!-- tares:full-review {head} -->"
-_ASKED = re.compile(r"^<!-- tares:full-review ([0-9a-f]{40}|[0-9a-f]{64}) -->$")
+ASK_MARK = "<!-- tares:full-review {head} {code} -->"
+_ASKED = re.compile(r"^<!-- tares:full-review [0-9a-f]+ ([0-9a-f]{32}) -->$")
 ASK_PENDING_MINUTES = 20       # a full review started 4.5 minutes after it was asked for when a push came first
 FINDINGS_MAX = 50
 
@@ -216,12 +216,13 @@ def reviews_done(runs: list[dict], repo: str, number: int) -> int:
                for r in runs)
 
 
-def request_of(comment: dict, people: set[int]) -> str:
-    """The commit a comment of Tares's own asks a full review of, "" for any other comment: written by one
-    of the accounts Tares writes with, the command first and the commit's mark last."""
-    user, lines = comment.get("user") or {}, str(comment.get("body") or "").strip().splitlines()
+def code_of(comment: dict) -> str:
+    """The code of the request a comment is, "" for any other comment: the command first, the mark with the
+    code last, and not a bot's. Only Tares knows a code before its request is on the pull request, so who
+    wrote it need not be asked: the token may have been replaced since."""
+    lines = str(comment.get("body") or "").strip().splitlines()
     mark = _ASKED.match(lines[-1].strip()) if len(lines) > 1 and lines[0].strip() == ASK_COMMAND else None
-    return mark.group(1) if mark and user.get("type") != "Bot" and _int(user.get("id")) in people else ""
+    return mark.group(1) if mark and (comment.get("user") or {}).get("type") != "Bot" else ""
 
 
 # why CodeRabbit did not review the commit, by check_state
@@ -369,38 +370,52 @@ class CodeRabbitReview(ReviewGate):
     async def findings(self, pr: PRRef) -> list[str]:
         return (await self.verdict(pr)).findings
 
-    async def request_review(self, pr: PRRef) -> str:
+    async def request_review(self, pr: PRRef, code: str, earlier: list[dict]) -> str:
         """Ask CodeRabbit on the pull request for a full review of `pr.head` (TR-1977) and give the comment's
-        link, "" when it is not needed. A request that is there for this commit is given, not repeated. Right
+        link, "" when it is not needed. A request that is there with this `code` is given, not repeated. Right
         before the comment is sent everything is read again, the head last: a decision, a new commit or a
         review that runs meanwhile needs no request. The comment is sent once: whether GitHub took it when
         no answer came is seen by the next call.
 
         CodeRabbit reviews the commit it finds when it starts, not the one the comment names. Seen on 30 Dec
         2026 with a push right before the comment: its own review of the new commit came first, without a
-        decision, and the full one three minutes later. So a request that never ran on its own commit is on
-        its way to this one, and Tares waits for it.
+        decision, and the full one three minutes later. So a request for one of the `earlier` commits (rows of
+        review_requests) that never ran there is on its way to this one, and Tares waits for it. With a push
+        right after the comment CodeRabbit gave the request up instead ("Review failed"), hence the limit.
 
         A person's token writes it. CodeRabbit does nothing on a command from a bot, which a GitHub App is
         (29 Dec 2026: the same comment on the same commit started a review only when a person wrote it)."""
         repo, number, head = self._asked(pr)
         comments = f"{github_hosts.API_GITHUB_COM}/repos/{repo}/issues/{number}/comments"
-        people = await self._people(repo)
+        # a GitHub App's token is not a person's (GitHub starts those with `ghs_`)
+        people = [tok for tok, api in await fg._tokens(self.store, repo)
+                  if api == github_hosts.API_GITHUB_COM and not tok.startswith("ghs_")]
+        if not people:
+            raise GateUnreadable("denied", "CodeRabbit only acts on a person's comment, and this workspace has no "
+                                           "GitHub.com personal access token (Settings, GitHub)")
 
         async def ask(cx) -> str:
-            ours = [(request_of(c, set(people.values())), c) for c in await self._pages(cx, comments, repo, "pr")]
-            for of, c in ours:
-                if of == head:
-                    return str(c.get("html_url") or "") or github_hosts.pr_url(repo, number)
+            there = {code_of(c): c for c in await self._pages(cx, comments, repo, "pr")}
+            if code in there:
+                return str(there[code].get("html_url") or "") or github_hosts.pr_url(repo, number)
             since = now_utc() - timedelta(minutes=ASK_PENDING_MINUTES)
-            for of in {of for of, c in ours if of and (_time(c.get("created_at")) or since) >= since}:
-                runs = await self._with_credential(repo, lambda any_cx: self._runs(any_cx, repo, of))
-                if sum(pull_of(r, repo) == number for r in runs) < 2:       # its own review, and no full one
+            full: dict[str, bool] = {}          # commit -> it had a full review, besides CodeRabbit's own
+            for r in earlier:
+                # one whose answer got lost is not on record, but it is on the pull request
+                at = r["asked_at"] or (r["code"] in there and (_time(there[r["code"]].get("created_at")) or since))
+                if not at or at < since:
+                    continue
+                on = [e["head"] for e in earlier if e["tried_at"] >= r["tried_at"]]     # where it can have run
+                for of in on:
+                    if of not in full:
+                        runs = await self._with_credential(repo, lambda any_cx: self._runs(any_cx, repo, of))
+                        full[of] = sum(pull_of(run, repo) == number for run in runs) > 1
+                if not any(full[of] for of in on):
                     return ""
             if not self._judge(await self._read(repo, number, head), head, "").askable:
                 return ""
             try:
-                r = await cx.post(comments, json={"body": ASK.format(head=head, mark=ASK_MARK.format(head=head))})
+                r = await cx.post(comments, json={"body": ASK.format(head=head, mark=ASK_MARK.format(head=head, code=code))})
             except httpx.HTTPError as e:
                 raise GateUnreadable("transient", f"GitHub did not answer ({type(e).__name__})") from None
             fg.note_rate(github_hosts.API_GITHUB_COM, r)
@@ -411,28 +426,7 @@ class CodeRabbitReview(ReviewGate):
                               "needs the permission Pull requests: write")
             raise GateUnreadable("transient", f"GitHub answered HTTP {r.status_code} to the comment")
 
-        return await self._with_credential(repo, ask, list(people))
-
-    async def _people(self, repo: str) -> dict[str, int]:
-        """{token: the id of its GitHub account} for every GitHub.com personal access token here that GitHub
-        still takes. A GitHub App's token is not one (GitHub starts those with `ghs_`)."""
-        tokens = [tok for tok, api in await fg._tokens(self.store, repo)
-                  if api == github_hosts.API_GITHUB_COM and not tok.startswith("ghs_")]
-        out = {}
-        for tok in tokens:
-            async with httpx.AsyncClient(timeout=8, transport=fg._transport, headers=fg._headers(tok)) as cx:
-                try:
-                    r = await self._get(cx, f"{github_hosts.API_GITHUB_COM}/user", repo, "pr")
-                except _Denied:
-                    continue
-            who = _int(self._json(r, dict).get("id"))
-            if not who:
-                raise GateUnreadable("partial", "GitHub did not say whose token it is")
-            out[tok] = who
-        if not out:
-            raise GateUnreadable("denied", "CodeRabbit only acts on a person's comment, and this workspace has no "
-                                           "working GitHub.com personal access token (Settings, GitHub)")
-        return out
+        return await self._with_credential(repo, ask, people)
 
     # ── the answer ────────────────────────────────────────────────────────────
     def _judge(self, got: dict, head: str, url: str) -> Verdict:
