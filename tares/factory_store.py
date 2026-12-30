@@ -4825,6 +4825,15 @@ class FactoryStore:
             conn.execute(update(requests_table).where(self._request_of(gate, repo, pr, head)).values(
                 asked_at=asked_at, url=url, said=said))
 
+    def review_request_covers(self, gate: str, repo: str, pr: int, head: str, at, url: str) -> None:
+        """A request sent for an earlier commit is this commit's: it was pushed while Tares asked."""
+        t = requests_table
+        said = {"asked_at": at, "url": url, "said": ""}
+        with self._swrite, self.sessions_db.begin() as conn:
+            conn.execute(self.sessions_db.upsert(t).values(
+                gate=gate, repo=repo, pr=pr, head=head, tries=0, tried_at=at, **said).on_conflict_do_update(
+                    index_elements=[t.c.gate, t.c.repo, t.c.pr, t.c.head], set_=said))
+
     def merge_queue_open(self) -> list[dict]:
         """Every row that is not finished: queued, waiting_ci, waiting_approval, merging, blocked."""
         return [self._mq_row(reads.Row(r)) for r in self._rows("open_merges")]

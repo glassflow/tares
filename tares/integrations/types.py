@@ -58,6 +58,15 @@ class Verdict:
     askable: bool = False
 
 
+@dataclass
+class ReviewRequest:
+    """A request for a fresh review that is on the pull request (ReviewGate.request_review): its link, and
+    the commit the pull request had right after it was posted. The tool reviews that one, which is another
+    than the one asked for when a push came in between."""
+    url: str
+    head: str
+
+
 REPO_CHECK_STATES = ("reviewed", "seen", "unverified", "unreadable", "denied", "invalid")
 
 

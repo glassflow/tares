@@ -62,6 +62,8 @@ MERGES = []         # every merge call
 IDS = iter(range(7001, 9000))
 HEADS = iter(f"{n:x}".ljust(40, "0") for n in range(0xd00, 0xf00))
 TOKENS = {"tok-main": "write"}     # token -> write, read, or comment: writes comments, cannot read checks
+WHO = {"tok-main": 501, "tok-reads": 502, "tok-fine": 503, "ghs_app": 504}       # token -> its GitHub account
+HOOK = {}           # (repo, method, last part of the path) -> called once, before GitHub answers that call
 WROTE = []          # the token of every comment that was tried
 
 
@@ -75,27 +77,37 @@ def check(head, conclusion="success", title="Finished", status="completed"):
             "output": {"title": title}}
 
 
+def say(repo, body, who, kind="User"):
+    """A comment on the pull request."""
+    n = next(IDS)
+    PRS[repo]["comments"].append({"id": n, "body": body, "user": {"id": who, "type": kind},
+                                  "html_url": f"https://github.com/{repo}/pull/1#issuecomment-{n}"})
+
+
 async def handler(req: httpx.Request):
     p, method = req.url.path.strip("/").split("/"), req.method
+    token = req.headers["authorization"].removeprefix("Bearer ")
+    if p == ["user"]:
+        return httpx.Response(200, json={"id": WHO[token], "type": "User"}) if TOKENS.get(token) else httpx.Response(401)
     if len(p) < 4 or p[0] != "repos" or f"{p[1]}/{p[2]}" not in PRS:
         return httpx.Response(404, json={})
     repo, what = f"{p[1]}/{p[2]}", p[3]
-    pr, may = PRS[repo], TOKENS.get(req.headers["authorization"].removeprefix("Bearer "))
+    pr, may = PRS[repo], TOKENS.get(token)
     if not may:
         return httpx.Response(404, json={})
     if what == "issues" and p[-1] == "comments":
+        HOOK.pop((repo, method, "comments"), lambda: None)()
         if method == "GET":
             return httpx.Response(200, json=list(pr["comments"]))
         pr["tried"].append(CLOCK["m"])
-        WROTE.append(req.headers["authorization"].removeprefix("Bearer "))
+        WROTE.append(token)
         await asyncio.sleep(0.02)               # so that callers at the same time overlap
         if may == "read" or pr["post"] == 403:
             return httpx.Response(403, json={"message": "Resource not accessible"})
         if pr["post"] == 502:
             return httpx.Response(502, json={})
         body = json.loads(req.content)["body"]
-        n = next(IDS)
-        pr["comments"].append({"id": n, "body": body, "html_url": f"https://github.com/{repo}/pull/1#issuecomment-{n}"})
+        say(repo, body, WHO[token])
         if pr["post"] == "no answer":           # GitHub took it and the answer got lost
             raise httpx.ReadTimeout("lost")
         return httpx.Response(201, json=pr["comments"][-1])
@@ -430,6 +442,66 @@ async def main(cell):
         await at(cell, 2, uid, tid)
         cr.CodeRabbitReview.request_review = real
         ck(f"{name}: no request for that commit", began == [old] and old not in asked(repo), (began, asked(repo)))
+
+    print("== a new commit while it is asked: one full review of that commit, not two ==")
+    for name, hook in (("reads", "GET"), ("posts", "POST")):
+        uid, tid, repo = await fixed(cell, f"push-{name}")
+        old = PRS[repo]["head"]
+        finish(repo)
+        new = next(HEADS)
+        # CodeRabbit reviews what the head is when it reads the comment, the new commit in both cases
+        HOOK[(repo, hook, "comments")] = lambda: PRS[repo].update(head=new)
+        await at(cell, 2, uid, tid)
+        wrote = len(PRS[repo]["tried"])
+        finish(repo)                    # its own review of the new commit
+        for _ in range(wrote):
+            finish(repo)                # the full review, on the new commit too
+        for m in (8, 10, 16):
+            await at(cell, m, uid, tid)
+        ck(f"pushed while Tares {name} comments: one request", len(PRS[repo]["tried"]) == 1 and PRS[repo]["head"] == new,
+           (PRS[repo]["tried"], asked(repo), old[:4], new[:4]))
+        ck(f"{name}: on record for the new commit", (row(cell, repo) or {}).get("asked_at") is not None, row(cell, repo))
+    uid, tid, repo = await fixed(cell, "push-crash")
+    finish(repo)
+    new = next(HEADS)
+    HOOK[(repo, "POST", "comments")] = lambda: PRS[repo].update(head=new)
+    for name in ("review_request_end", "review_request_covers"):
+        setattr(cell.store, name, lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the process stops here")))
+    await at(cell, 2, uid, tid)
+    cell.restart()
+    finish(repo)
+    finish(repo)
+    for m in (8, 16):
+        await at(cell, m, uid, tid)
+    ck("a stop on top of it: two finished reviews on the commit say that it had its full one",
+       len(PRS[repo]["tried"]) == 1, (PRS[repo]["tried"], asked(repo)))
+
+    uid, tid, repo = await fixed(cell, "push-lost")
+    finish(repo)
+    new = next(HEADS)
+    HOOK[(repo, "POST", "comments")] = lambda: PRS[repo].update(head=new, post="no answer")
+    await at(cell, 2, uid, tid)
+    PRS[repo]["post"] = 201
+    finish(repo)
+    finish(repo)
+    for m in (8, 16):
+        await at(cell, m, uid, tid)
+    ck("so do they when GitHub's answer got lost", len(PRS[repo]["tried"]) == 1, (PRS[repo]["tried"], asked(repo)))
+    await at(cell, 40, uid, tid)
+    ck("and a person is asked after the wait", [d["state"] for d in questions(cell, uid)] == ["open"])
+
+    print("== whose comment counts ==")
+    mark = "<!-- tares:full-review {} -->"
+    ours = "@coderabbitai full review\n\nTares asks for this once.\n\n" + mark
+    for name, body, who, kind in (("quotes it", "> " + ours.replace("\n", "\n> ") + "\n\nWhat is this?", 501, "User"),
+                                  ("only holds the marker", "Seen in the log: " + mark, 501, "User"),
+                                  ("is someone else's", ours, 999, "User"),
+                                  ("is a bot's", ours, 501, "Bot")):
+        uid, tid, repo = await fixed(cell, "mark-" + name.split()[-1].replace("'", ""))
+        finish(repo)
+        say(repo, body.format(PRS[repo]["head"]), who, kind)
+        await at(cell, 2, uid, tid)
+        ck(f"a comment that {name} is no request: Tares asks", PRS[repo]["tried"] == [2], PRS[repo]["tried"])
 
     print("== no request ==")
     async def none(name, setup, label, fix=True, **kw):

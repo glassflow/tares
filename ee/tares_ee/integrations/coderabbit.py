@@ -43,7 +43,7 @@ import httpx
 from tares import factory_github as fg
 from tares import github_hosts
 from tares.integrations.review import GateUnreadable, ReviewGate
-from tares.integrations.types import Field, PRRef, RepoCheck, Verdict
+from tares.integrations.types import Field, PRRef, RepoCheck, ReviewRequest, Verdict
 
 BOT_USER_ID = 136622811        # coderabbitai[bot] on github.com
 APP_ID = 347564                # the GitHub App `coderabbitai`
@@ -60,7 +60,8 @@ RECENT_DAYS = 30               # a review older than this does not show that Cod
 FINDING_MAX = 600
 # The command has to be alone on its line. The comment says which commit it is for, so a request that is
 # there already is found again
-ASK = ("@coderabbitai full review\n\nTares asks for this once for commit {head}: CodeRabbit ended its review of it "
+ASK_COMMAND = "@coderabbitai full review"
+ASK = (ASK_COMMAND + "\n\nTares asks for this once for commit {head}: CodeRabbit ended its review of it "
        "without a decision.\n\n{mark}")
 ASK_MARK = "<!-- tares:full-review {head} -->"
 FINDINGS_MAX = 50
@@ -203,6 +204,21 @@ def check_state(runs: list[dict], repo: str, number: int) -> tuple[str, str]:
     if conclusion == "neutral" and "rate limit" in words.lower():
         return "limited", words
     return {"skipped": "skipped", "cancelled": "cancelled", "success": "unnamed"}.get(conclusion, "failed"), words
+
+
+def reviews_done(runs: list[dict], repo: str, number: int) -> int:
+    """How many reviews of the commit CodeRabbit finished for this pull request. Its own is one; a full
+    review someone asked for is a run of its own (seen on four pull requests, 29 Dec 2026)."""
+    return sum(r.get("status") == "completed" and r.get("conclusion") == "success" and pull_of(r, repo) == number
+               for r in runs)
+
+
+def is_request(comment: dict, head: str, people: set[int]) -> bool:
+    """Whether the comment is Tares's own request for `head`: written by one of the accounts it writes
+    with, the command first and the commit's mark last. The mark inside any other comment is none."""
+    user, lines = comment.get("user") or {}, str(comment.get("body") or "").strip().splitlines()
+    return (user.get("type") != "Bot" and _int(user.get("id")) in people and len(lines) > 1
+            and lines[0].strip() == ASK_COMMAND and lines[-1].strip() == ASK_MARK.format(head=head))
 
 
 # why CodeRabbit did not review the commit, by check_state
@@ -350,37 +366,71 @@ class CodeRabbitReview(ReviewGate):
     async def findings(self, pr: PRRef) -> list[str]:
         return (await self.verdict(pr)).findings
 
-    async def request_review(self, pr: PRRef) -> str:
-        """Ask CodeRabbit on the pull request for a full review of `pr.head` (TR-1977). Everything is read
-        again first: a decision, a new commit or a review that runs meanwhile needs no request, and one
-        that is there for this commit is given, not repeated. The comment is sent once: whether GitHub took
+    async def request_review(self, pr: PRRef) -> ReviewRequest | None:
+        """Ask CodeRabbit on the pull request for a full review of `pr.head` (TR-1977), None when that is not
+        needed any more. A request that is there for this commit is given, not repeated. Right before the
+        comment is sent everything is read again, the head last: a decision, a new commit or a review that
+        runs meanwhile needs no request. The head is read once more after it, because CodeRabbit reviews the
+        commit it finds when it starts, some 12 seconds later. The comment is sent once: whether GitHub took
         it when no answer came is seen by the next call.
 
         A person's token writes it. CodeRabbit does nothing on a command from a bot, which a GitHub App is
         (29 Dec 2026: the same comment on the same commit started a review only when a person wrote it)."""
         repo, number, head = self._asked(pr)
-        if not self._judge(await self._read(repo, number, head), head, "").askable:
-            return ""
-        base = f"{github_hosts.API_GITHUB_COM}/repos/{repo}/issues/{number}/comments"
-        mark = ASK_MARK.format(head=head)
+        base = f"{github_hosts.API_GITHUB_COM}/repos/{repo}"
+        comments = f"{base}/issues/{number}/comments"
+        people = await self._people(repo)
 
-        async def ask(cx) -> str:
-            for c in await self._pages(cx, base, repo, "pr"):
-                if mark in str(c.get("body") or ""):
-                    return str(c.get("html_url") or "") or github_hosts.pr_url(repo, number)
+        async def ask(cx) -> ReviewRequest | None:
+            for c in await self._pages(cx, comments, repo, "pr"):
+                if is_request(c, head, set(people.values())):
+                    return ReviewRequest(str(c.get("html_url") or "") or github_hosts.pr_url(repo, number), head)
+            if not self._judge(await self._read(repo, number, head), head, "").askable:
+                return None
             try:
-                r = await cx.post(base, json={"body": ASK.format(head=head, mark=mark)})
+                r = await cx.post(comments, json={"body": ASK.format(head=head, mark=ASK_MARK.format(head=head))})
             except httpx.HTTPError as e:
                 raise GateUnreadable("transient", f"GitHub did not answer ({type(e).__name__})") from None
             fg.note_rate(github_hosts.API_GITHUB_COM, r)
-            if r.status_code == 201:
-                return str(self._json(r, dict).get("html_url") or "") or github_hosts.pr_url(repo, number)
             if fg._refused(r):
                 raise _Denied(f"GitHub refused the comment on {repo} (HTTP {r.status_code}): the personal access token "
                               "needs the permission Pull requests: write")
-            raise GateUnreadable("transient", f"GitHub answered HTTP {r.status_code} to the comment")
+            if r.status_code != 201:
+                raise GateUnreadable("transient", f"GitHub answered HTTP {r.status_code} to the comment")
+            # it is posted: nothing below may raise, or another credential would post it again
+            try:
+                url = str(self._json(r, dict).get("html_url") or "")
+            except GateUnreadable:
+                url = ""
+            try:
+                now = _sha((self._json(await self._get(cx, f"{base}/pulls/{number}", repo, "pr"), dict)
+                            .get("head") or {}).get("sha"))
+            except (GateUnreadable, _Denied):
+                now = ""
+            return ReviewRequest(url or github_hosts.pr_url(repo, number), now if _FULL_SHA.match(now) else head)
 
-        return await self._with_credential(repo, ask, person=True)
+        return await self._with_credential(repo, ask, list(people))
+
+    async def _people(self, repo: str) -> dict[str, int]:
+        """{token: the id of its GitHub account} for every GitHub.com personal access token here that GitHub
+        still takes. A GitHub App's token is not one (GitHub starts those with `ghs_`)."""
+        tokens = [tok for tok, api in await fg._tokens(self.store, repo)
+                  if api == github_hosts.API_GITHUB_COM and not tok.startswith("ghs_")]
+        out = {}
+        for tok in tokens:
+            async with httpx.AsyncClient(timeout=8, transport=fg._transport, headers=fg._headers(tok)) as cx:
+                try:
+                    r = await self._get(cx, f"{github_hosts.API_GITHUB_COM}/user", repo, "pr")
+                except _Denied:
+                    continue
+            who = _int(self._json(r, dict).get("id"))
+            if not who:
+                raise GateUnreadable("partial", "GitHub did not say whose token it is")
+            out[tok] = who
+        if not out:
+            raise GateUnreadable("denied", "CodeRabbit only acts on a person's comment, and this workspace has no "
+                                           "working GitHub.com personal access token (Settings, GitHub)")
+        return out
 
     # ── the answer ────────────────────────────────────────────────────────────
     def _judge(self, got: dict, head: str, url: str) -> Verdict:
@@ -421,7 +471,8 @@ class CodeRabbitReview(ReviewGate):
             return say("none", "no_decision", "CodeRabbit finished its review without approving this commit or asking "
                        "for changes. Open findings or a failing pre-merge check can hold its approval; "
                        "reviews.auto_approvals.enabled must be on",
-                       askable=pull.get("state") == "open" and not pull.get("draft") and any(
+                       askable=pull.get("state") == "open" and not pull.get("draft")
+                       and reviews_done(got["runs"], *got["of"]) < 2 and any(       # else it had its full review
                            _by_coderabbit(r) and r.get("state") == "CHANGES_REQUESTED"
                            and _sha(r.get("commit_id")) not in ("", head) for r in reviews))
         if pull.get("draft"):
@@ -476,14 +527,11 @@ class CodeRabbitReview(ReviewGate):
         part to is passed over for the next one. Raises GateUnreadable when none can read it all."""
         return await self._with_credential(repo, lambda cx: self._read_all(cx, repo, number, head))
 
-    async def _with_credential(self, repo: str, read, person: bool = False):
-        """What `read(client)` answers with the first GitHub.com credential GitHub does not refuse;
-        `person`: with a person's token only, not a GitHub App's (GitHub starts those with `ghs_`)."""
-        tokens = [tok for tok, api in await fg._tokens(self.store, repo) if api == github_hosts.API_GITHUB_COM
-                  and not (person and tok.startswith("ghs_"))]
-        if not tokens and person:
-            raise GateUnreadable("denied", "CodeRabbit only acts on a person's comment, and this workspace has no "
-                                           "GitHub.com personal access token (Settings, GitHub)")
+    async def _with_credential(self, repo: str, read, tokens: list[str] | None = None):
+        """What `read(client)` answers with the first of `tokens` GitHub does not refuse, by default every
+        GitHub.com credential."""
+        if tokens is None:
+            tokens = [tok for tok, api in await fg._tokens(self.store, repo) if api == github_hosts.API_GITHUB_COM]
         if not tokens:
             raise GateUnreadable("denied", "no GitHub.com credential on this Tares can read the review "
                                            "(Settings, GitHub)")

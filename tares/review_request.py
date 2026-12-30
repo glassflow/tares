@@ -7,7 +7,8 @@ decides. The tool's verdict says when that is so (`askable`), and Tares asks rig
 Once per commit: a row of `review_requests` for the tool, the pull request and the commit is written before
 anything is sent, so refreshes at the same time, two tickets on one pull request and a restart send one
 request. When a try is cut short or gets no clear answer, the next one, RETRY_MINUTES later, first looks for
-the request on the pull request. After TRIES tries Tares stops.
+the request on the pull request. After TRIES tries Tares stops. The tool reviews the commit the pull request
+has when it reads the request, so one that a push overtook is on record for the new commit.
 
 It decides nothing. A request that fails leaves the wait and its question to a person as they are
 (review_wait.py), and only the tool's approval lets a pull request merge (merge_ready).
@@ -49,15 +50,21 @@ async def ask(store, tool, name: str, pr: PRRef, mark: tuple) -> None:
     factory_api.rounds_mark from before the tool was read."""
     if not hasattr(tool, "request_review") or not await asyncio.to_thread(_claim, store, name, pr, mark):
         return
-    url = said = ""
+    got, said = None, ""
     try:
-        url = await asyncio.wait_for(tool.request_review(pr), TRY_SECONDS)
+        got = await asyncio.wait_for(tool.request_review(pr), TRY_SECONDS)
     except Exception as e:  # noqa: BLE001 - tried again later
         said = (str(e) if isinstance(e, GateUnreadable) else "it took too long"
                 if isinstance(e, asyncio.TimeoutError) else f"{type(e).__name__} while it was asked")
         print(f"[tares] {name} could not be asked for a review of {pr.repo}#{pr.number}: {said}", flush=True)
-    await asyncio.to_thread(lambda: store.review_request_end(
-        *_key(name, pr), asked_at=now_utc() if url else None, url=url, said=said[:300]))
+
+    def keep() -> None:
+        now = now_utc()
+        if got and got.head != pr.head:
+            store.review_request_covers(name, pr.repo.lower(), pr.number, got.head, now, got.url)
+        store.review_request_end(*_key(name, pr), asked_at=now if got else None, url=got.url if got else "",
+                                 said=said[:300])
+    await asyncio.to_thread(keep)
 
 
 def words(store, name: str, title: str, repo: str, pr: int, head: str) -> str:
