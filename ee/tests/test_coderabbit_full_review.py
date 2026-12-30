@@ -495,6 +495,7 @@ async def main(cell):
     ours = "@coderabbitai full review\n\nTares asks for this once.\n\n" + mark
     for name, body, who, kind in (("quotes it", "> " + ours.replace("\n", "\n> ") + "\n\nWhat is this?", 501, "User"),
                                   ("only holds the marker", "Seen in the log: " + mark, 501, "User"),
+                                  ("ends with it", "From the ticket:\n\n" + mark, 501, "User"),
                                   ("is someone else's", ours, 999, "User"),
                                   ("is a bot's", ours, 501, "Bot")):
         uid, tid, repo = await fixed(cell, "mark-" + name.split()[-1].replace("'", ""))
