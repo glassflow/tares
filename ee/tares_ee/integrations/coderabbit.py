@@ -220,8 +220,9 @@ def full_review_ran(runs: list[dict], repo: str, number: int, sent: datetime) ->
     """Whether the full review requested at `sent` ran on the commit these check runs are on. CodeRabbit reviews a
     commit on its own first, and that review can start after the request too. So it is the run that started
     after the request and after another review of this pull request that finished. Only finished reviews count: a
-    cancelled or failed check next to CodeRabbit's own review is no sign of a second one. Every full review
-    seen on 29 and 30 Dec 2026 (seven pull requests) left its runs in this order."""
+    cancelled or failed check next to CodeRabbit's own review is no sign of a second one. Seen in this order on
+    eight pull requests, 29 and 30 Dec 2026. On a ninth, with a push right before the request, one run did both.
+    That one is not told from CodeRabbit's own review, so a later commit waits longer and is never asked for twice."""
     done = sorted(at for r in runs if r.get("status") == "completed" and r.get("conclusion") == "success"
                   and pull_of(r, repo) == number and (at := _time(r.get("started_at"))))
     return any(at >= sent and at > done[0] for at in done)
